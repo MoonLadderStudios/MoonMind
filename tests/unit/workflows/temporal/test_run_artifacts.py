@@ -9,6 +9,7 @@ from typing import Any, Callable
 import pytest
 
 from moonmind.workflows.temporal.workflows import run as run_workflow_module
+from moonmind.workflows.temporal.title_search import title_search_terms, title_trigrams
 from moonmind.workflows.skills.tool_registry import (
     compute_registry_digest,
     parse_tool_registry,
@@ -1783,9 +1784,38 @@ def test_update_search_attributes_includes_title_tokens_for_visibility_filter(
 
     by_name = _captured_search_attribute_pairs(monkeypatch, workflow_instance)
 
-    # mm_title is a KeywordList of lowercased, deduped word tokens so operators
-    # can word-match titles in Temporal SQL visibility.
-    assert by_name["mm_title"] == ["release", "the", "kraken"]
+    # mm_title is a KeywordList of lowercased, deduped word tokens followed by
+    # "g:" character trigrams so operators can match any part of the title in
+    # Temporal SQL visibility (MoonLadderStudios/MoonMind#5478).
+    assert by_name["mm_title"][:3] == ["release", "the", "kraken"]
+    assert by_name["mm_title"][3:] == title_trigrams("Release the Kraken")
+    assert {"g:rel", "g:e k", "g:ken"} <= set(by_name["mm_title"])
+
+
+def test_set_title_update_rewrites_title_words_and_trigrams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workflow_instance = MoonMindRunWorkflow()
+    workflow_instance._title = "Release the Kraken"
+    monkeypatch.setattr(workflow_instance, "_update_memo", lambda: None)
+
+    before = _captured_search_attribute_pairs(monkeypatch, workflow_instance)
+    assert "g:kra" in before["mm_title"]
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "upsert_search_attributes",
+        lambda pairs: captured.__setitem__("pairs", pairs),
+    )
+    result = workflow_instance.update_title({"title": "Deployment checks"})
+
+    assert result["title"] == "Deployment checks"
+    by_name = {pair.key.name: pair.value for pair in captured["pairs"]}
+    assert by_name["mm_title"] == title_search_terms("Deployment checks")
+    assert by_name["mm_title"][:2] == ["deployment", "checks"]
+    assert "g:dep" in by_name["mm_title"]
+    assert "g:kra" not in by_name["mm_title"]
 
 
 def test_update_search_attributes_omits_title_when_unset(

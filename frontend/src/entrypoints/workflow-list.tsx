@@ -2305,11 +2305,12 @@ export function WorkflowListPage({ payload }: { payload: BootPayload }) {
             <input
               type="text"
               value={draft.contains || ''}
-              placeholder={field === 'workflowId' ? 'id starts with…' : 'title word…'}
+              placeholder={field === 'workflowId' ? 'id starts with…' : 'title contains…'}
               title={
                 field === 'workflowId'
                   ? 'Prefix match: finds workflow IDs that start with this text.'
-                  : 'Word match: finds titles containing this whole word.'
+                  : 'Finds titles that contain this text anywhere (case-insensitive). ' +
+                    'One or two characters match whole words only.'
               }
               onChange={(event) => updateDraftText(field, event.target.value)}
             />

@@ -388,7 +388,12 @@ from moonmind.workflows.temporal.service import (
     reject_historical_control,
 )
 from moonmind.workflows.temporal.step_ledger import build_initial_step_rows
-from moonmind.workflows.temporal.title_search import tokenize_title
+from moonmind.workflows.temporal.title_search import (
+    TITLE_TRIGRAM_PREFIX,
+    normalize_title_text,
+    title_trigrams,
+    tokenize_title,
+)
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
 _TEMPORAL_SOURCE = "temporal"
@@ -3233,7 +3238,7 @@ def _append_prefix_temporal_filter(
         query_parts.append(f'{attr} STARTS_WITH "{_escape_temporal_value(value)}"')
 
 
-def _append_word_match_temporal_filter(
+def _append_title_temporal_filter(
     query_parts: list[str],
     attr: str,
     raw: str | None,
@@ -3241,21 +3246,70 @@ def _append_word_match_temporal_filter(
     alias: str,
 ) -> None:
     # Temporal SQL visibility supports neither LIKE nor substring matching, and
-    # the custom-Keyword budget is full, so the workflow title is stored as a
-    # KeywordList of word tokens (mm_title) and matched by membership with `=`.
-    # Tokenize the operator's text the same way the workflow does (see
-    # title_search.tokenize_title) and AND the tokens so every typed word must
-    # be present in the title.
+    # the custom-Keyword budget is full, so mm_title is a KeywordList of the
+    # title's word tokens and "g:" trigrams (see title_search), matched by
+    # membership with `=`. Text of 3+ normalized characters matches when the
+    # title holds all of its trigrams, OR all of its words so runs indexed
+    # before trigrams existed stay findable; the list endpoint then drops
+    # trigram false positives (_TitleContainsFilter). Shorter text has no
+    # trigrams and stays a whole-word match.
     value = _normalize_text_filter(raw, alias=alias)
     if not value:
         return
-    tokens = tokenize_title(value)
-    if not tokens:
-        raise TemporalExecutionValidationError(
-            f"{alias} must contain at least one alphanumeric word token."
+
+    def all_of(terms: list[str]) -> str:
+        return " AND ".join(
+            f'{attr} = "{_escape_temporal_value(term)}"' for term in terms
         )
-    for token in tokens:
-        query_parts.append(f'{attr} = "{_escape_temporal_value(token)}"')
+
+    words = tokenize_title(value)
+    trigrams = title_trigrams(value)
+    if trigrams and words:
+        query_parts.append(f"(({all_of(trigrams)}) OR ({all_of(words)}))")
+    elif trigrams:
+        query_parts.append(f"({all_of(trigrams)})")
+    elif words:
+        query_parts.append(all_of(words))
+    else:
+        # One or two punctuation characters: no whole word or trigram to
+        # match, so no title can match.
+        query_parts.append(f"({attr} IS NULL AND {attr} IS NOT NULL)")
+
+
+@dataclass(frozen=True)
+class _TitleContainsFilter:
+    """Confirms trigram candidates against the displayed title."""
+
+    text: str
+    words: frozenset[str]
+
+    @classmethod
+    def from_request(cls, request: Request) -> "_TitleContainsFilter | None":
+        value = _normalize_text_filter(
+            request.query_params.get("titleContains"), alias="titleContains"
+        )
+        if not value or not title_trigrams(value):
+            # Short input is a whole-word match that Temporal already applied.
+            return None
+        return cls(normalize_title_text(value), frozenset(tokenize_title(value)))
+
+    def matches(self, title: str, indexed_terms: object) -> bool:
+        """Keep a row whose title contains the text, or a legacy word match.
+
+        ``indexed_terms`` is the row's ``mm_title`` value from Temporal.
+        """
+        if self.text in normalize_title_text(title):
+            return True
+        if isinstance(indexed_terms, str):
+            indexed_terms = [indexed_terms]
+        if not isinstance(indexed_terms, (list, tuple)):
+            return False
+        terms = {str(term) for term in indexed_terms}
+        if any(term.startswith(TITLE_TRIGRAM_PREFIX) for term in terms):
+            # Indexed with trigrams: only the text itself counts.
+            return False
+        # Indexed before trigrams existed: keep its whole-word match.
+        return bool(self.words) and self.words <= terms
 
 
 def _provider_profile_state_clause(absence: str, *, negate: bool) -> str:
@@ -3517,7 +3571,7 @@ def _build_temporal_execution_query(
             alias="workflowIdContains",
         )
     if attr_available("mm_title") and not excluded("titleContains"):
-        _append_word_match_temporal_filter(
+        _append_title_temporal_filter(
             query_parts,
             "mm_title",
             request.query_params.get("titleContains"),
@@ -16281,6 +16335,7 @@ async def list_executions(
                 canonical_map = {row.workflow_id: row for row in canonical_rows}
 
             items: list[ExecutionModel] = []
+            title_filter = _TitleContainsFilter.from_request(request)
             if page:
                 live_progress_queries: list[tuple[int, str]] = []
                 for wf in page:
@@ -16317,6 +16372,11 @@ async def list_executions(
                             getattr(record_obj, "started_at", None) or datetime.now(UTC)
                         )
                     execution = _serialize_execution_list_item(record_obj)
+                    if title_filter is not None and not title_filter.matches(
+                        execution.title,
+                        (payload.get("search_attributes") or {}).get("mm_title"),
+                    ):
+                        continue
                     if _execution_uses_live_workflow_queries(execution):
                         live_progress_queries.append((len(items), wf.id))
                     items.append(execution)
