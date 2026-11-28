@@ -7,6 +7,7 @@ import base64
 import copy
 import hashlib
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -126,6 +127,11 @@ from moonmind.workflows.temporal.client import WorkflowStartResult
 from moonmind.workflows.temporal.publication_recovery import (
     publication_operation_key,
     publication_recovery_workflow_id,
+)
+from moonmind.workflows.temporal.title_search import (
+    title_search_terms,
+    title_trigrams,
+    tokenize_title,
 )
 from moonmind.workflows.temporal.service import (
     ExecutionDependencySummary,
@@ -2999,21 +3005,15 @@ def test_list_executions_temporal_query_omits_order_by_for_keyword_list_target_s
     assert "ORDER BY" not in list_query
 
 
-def test_list_executions_temporal_query_title_filter_ands_word_tokens() -> None:
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_user_dependencies(app, is_superuser=True)
-
+def _title_filter_client(page: list[object] | None = None) -> SimpleNamespace:
     class _WorkflowIterator:
-        current_page: list[object] = []
+        current_page: list[object] = list(page or [])
         next_page_token: bytes | None = None
 
         async def fetch_next_page(self) -> None:
             return None
 
-    temporal_client = SimpleNamespace(
+    return SimpleNamespace(
         operator_service=SimpleNamespace(
             list_search_attributes=AsyncMock(
                 return_value=SimpleNamespace(
@@ -3026,55 +3026,202 @@ def test_list_executions_temporal_query_title_filter_ands_word_tokens() -> None:
         count_workflows=AsyncMock(return_value=SimpleNamespace(count=0)),
         list_workflows=Mock(return_value=_WorkflowIterator()),
     )
-    app.dependency_overrides[get_temporal_client] = lambda: temporal_client
 
-    with TestClient(app) as test_client:
+
+def _title_filter_app(temporal_client: SimpleNamespace) -> FastAPI:
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[_get_service] = lambda: AsyncMock()
+
+    class _EmptyCanonicalResult:
+        def scalars(self) -> "_EmptyCanonicalResult":
+            return self
+
+        def all(self) -> list[TemporalExecutionCanonicalRecord]:
+            return []
+
+    class _Session:
+        async def execute(self, _stmt: object) -> _EmptyCanonicalResult:
+            return _EmptyCanonicalResult()
+
+    app.dependency_overrides[get_async_session] = lambda: _Session()
+    _override_user_dependencies(app, is_superuser=True)
+    app.dependency_overrides[get_temporal_client] = lambda: temporal_client
+    return app
+
+
+def _title_list_query(title_contains: str) -> str:
+    temporal_client = _title_filter_client()
+    with TestClient(_title_filter_app(temporal_client)) as test_client:
         response = test_client.get(
             "/api/executions",
-            params={"source": "temporal", "titleContains": "Post-Merge Jira"},
+            params={"source": "temporal", "titleContains": title_contains},
         )
+    assert response.status_code == 200, response.text
+    return temporal_client.list_workflows.call_args.kwargs["query"]
 
-    assert response.status_code == 200
-    list_query = temporal_client.list_workflows.call_args.kwargs["query"]
-    # The free-text title is tokenized and ANDed so every typed word must be a
-    # member of the mm_title KeywordList.
-    assert 'mm_title = "post"' in list_query
-    assert 'mm_title = "merge"' in list_query
-    assert 'mm_title = "jira"' in list_query
+
+_MM_TITLE_CLAUSE_RE = re.compile(r'mm_title = "((?:[^"\\]|\\.)*)"')
+
+
+def _temporal_title_match(query: str, indexed_terms: list[str]) -> bool:
+    """Evaluate the generated mm_title clauses the way Temporal would.
+
+    KeywordList ``=`` is membership. The trigram group and the whole-word
+    group are OR'd; the terms inside each group are AND'd.
+    """
+    terms = [
+        re.sub(r"\\(.)", r"\1", value) for value in _MM_TITLE_CLAUSE_RE.findall(query)
+    ]
+    grams = [term for term in terms if term.startswith("g:")]
+    words = [term for term in terms if not term.startswith("g:")]
+    indexed = set(indexed_terms)
+    return bool(grams and set(grams) <= indexed) or bool(
+        words and set(words) <= indexed
+    )
+
+
+def test_list_executions_temporal_query_title_filter_ors_trigrams_with_words() -> None:
+    list_query = _title_list_query("Post-Merge Jira")
+
+    grams = " AND ".join(
+        f'mm_title = "{gram}"' for gram in title_trigrams("Post-Merge Jira")
+    )
+    words = 'mm_title = "post" AND mm_title = "merge" AND mm_title = "jira"'
+    # The trigram group finds titles containing the text anywhere; the
+    # whole-word group keeps runs indexed before trigrams existed findable.
+    # The OR group is parenthesized because the builder ANDs its parts.
+    assert f"(({grams}) OR ({words}))" in list_query
+    assert 'mm_title = "g:t-m"' in list_query
     assert "LIKE" not in list_query
 
 
-def test_list_executions_temporal_query_rejects_title_filter_without_tokens() -> None:
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_user_dependencies(app, is_superuser=True)
-    temporal_client = SimpleNamespace(
-        operator_service=SimpleNamespace(
-            list_search_attributes=AsyncMock(
-                return_value=SimpleNamespace(
-                    custom_attributes={
-                        "mm_title": SimpleNamespace(type=_TARGET_SEARCH_ATTRIBUTE_TYPE),
-                    }
-                )
-            )
-        ),
-        count_workflows=AsyncMock(),
-        list_workflows=Mock(),
-    )
-    app.dependency_overrides[get_temporal_client] = lambda: temporal_client
+@pytest.mark.parametrize(
+    ("title_contains", "title"),
+    [
+        ("deploy", "Deployment checks"),
+        ("DEPLOYMENT CH", "Deployment checks"),
+        ("post-mer", "MM-823: post-merge Jira sync"),
+        ("ira sy", "MM-823: post-merge Jira sync"),
+        ("MM-82", "MM-823: post-merge Jira sync"),
+        ("MM-", "MM-823: post-merge Jira sync"),
+        ("-82", "MM-823: post-merge Jira sync"),
+        (": p", "MM-823: post-merge Jira sync"),
+        ("onboard", "Onboarding flow"),
+    ],
+)
+def test_list_executions_title_filter_matches_substrings_of_new_titles(
+    title_contains: str, title: str
+) -> None:
+    list_query = _title_list_query(title_contains)
 
-    with TestClient(app) as test_client:
-        response = test_client.get(
-            "/api/executions",
-            params={"source": "temporal", "titleContains": "!!!"},
+    assert _temporal_title_match(list_query, title_search_terms(title))
+    assert not _temporal_title_match(
+        list_query, title_search_terms("Unrelated release notes")
+    )
+
+
+def test_list_executions_title_filter_keeps_legacy_whole_word_matches() -> None:
+    list_query = _title_list_query("Jira sync")
+    legacy_terms = tokenize_title("MM-823: post-merge Jira sync")
+
+    assert _temporal_title_match(list_query, legacy_terms)
+    assert not _temporal_title_match(_title_list_query("ira sy"), legacy_terms)
+
+
+def test_list_executions_title_filter_short_input_uses_whole_words_only() -> None:
+    list_query = _title_list_query("de")
+
+    assert 'mm_title = "de"' in list_query
+    assert "g:" not in list_query
+    assert _temporal_title_match(list_query, title_search_terms("Deploy de app"))
+    assert not _temporal_title_match(list_query, title_search_terms("Deployment"))
+
+
+@pytest.mark.parametrize("title_contains", ["-", " #! "])
+def test_list_executions_title_filter_short_punctuation_matches_nothing(
+    title_contains: str,
+) -> None:
+    list_query = _title_list_query(title_contains)
+
+    # No whole word and no trigram exists, so the filter cannot match a title;
+    # it must not error either.
+    assert "(mm_title IS NULL AND mm_title IS NOT NULL)" in list_query
+
+
+def test_list_executions_title_filter_accepts_punctuation_only_input() -> None:
+    list_query = _title_list_query("!!!")
+
+    assert '(mm_title = "g:!!!")' in list_query
+    assert _temporal_title_match(list_query, title_search_terms("Ship it!!!"))
+
+
+def test_list_executions_title_filter_escapes_quotes_in_trigrams() -> None:
+    list_query = _title_list_query('say "hi"')
+
+    assert 'mm_title = "g: \\"h"' in list_query
+    assert _temporal_title_match(list_query, title_search_terms('We say "hi" daily'))
+
+
+def test_list_executions_title_filter_drops_trigram_false_positives() -> None:
+    def _workflow(workflow_id: str, title: str, mm_title: list[str]) -> SimpleNamespace:
+        async def _memo() -> dict[str, object]:
+            return {"title": title, "summary": title}
+
+        return SimpleNamespace(
+            id=workflow_id,
+            run_id=f"run-{workflow_id}",
+            namespace="default",
+            workflow_type="MoonMind.UserWorkflow",
+            status="COMPLETED",
+            start_time=datetime(2026, 4, 4, 18, 0, tzinfo=UTC),
+            close_time=datetime(2026, 4, 4, 18, 5, tzinfo=UTC),
+            execution_time=None,
+            search_attributes={
+                "mm_state": "completed",
+                "mm_owner_id": "system",
+                "mm_owner_type": "system",
+                "mm_entry": "run",
+                "mm_title": mm_title,
+            },
+            memo=_memo,
         )
 
-    assert response.status_code == 422
-    assert response.json()["detail"]["code"] == "invalid_execution_query"
-    assert "titleContains must contain at least one alphanumeric word token" in response.json()["detail"]["message"]
-    temporal_client.count_workflows.assert_not_called()
+    page = [
+        _workflow(
+            "wf-match", "Post merge cleanup", title_search_terms("Post merge cleanup")
+        ),
+        # Every trigram of "post merge" and both of its words are present, but
+        # the text itself is not: a trigram false positive.
+        _workflow(
+            "wf-false-positive",
+            "post mortem merge",
+            title_search_terms("post mortem merge"),
+        ),
+        # Indexed before trigrams existed: found by its whole words.
+        _workflow(
+            "wf-legacy",
+            "Merge and post results",
+            tokenize_title("Merge and post results"),
+        ),
+        # Indexed before trigrams existed, but missing a typed word.
+        _workflow("wf-legacy-miss", "Post results", tokenize_title("Post results")),
+    ]
+    temporal_client = _title_filter_client(page)
+
+    with TestClient(_title_filter_app(temporal_client)) as test_client:
+        response = test_client.get(
+            "/api/executions",
+            params={"source": "temporal", "titleContains": "POST Merge"},
+        )
+
+    assert response.status_code == 200, response.text
+    list_query = temporal_client.list_workflows.call_args.kwargs["query"]
+    assert _temporal_title_match(list_query, title_search_terms("post mortem merge"))
+    assert sorted(item["workflowId"] for item in response.json()["items"]) == [
+        "wf-legacy",
+        "wf-match",
+    ]
 
 
 def test_list_executions_temporal_query_uses_workflow_id_prefix_filter() -> None:

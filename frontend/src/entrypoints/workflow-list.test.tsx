@@ -1074,6 +1074,20 @@ describe('Workflows Entrypoint', () => {
     });
   });
 
+  it('describes the Title filter as a case-insensitive substring match', async () => {
+    renderWithClient(<WorkflowListPage payload={mockPayload} />);
+
+    await screen.findAllByText('Example task');
+    openFilterDrawer();
+
+    const titleInput = screen.getByLabelText('Title filter value');
+    expect(titleInput.getAttribute('placeholder')).toBe('title contains…');
+    expect(titleInput.getAttribute('title')).toBe(
+      'Finds titles that contain this text anywhere (case-insensitive). ' +
+        'One or two characters match whole words only.',
+    );
+  });
+
   it('filters the Updated column by the displayed updated timestamp', async () => {
     renderWithClient(<WorkflowListPage payload={mockPayload} />);
 

@@ -77,6 +77,7 @@ from moonmind.workflows.temporal.service import (
     _visibility_runtime_from_parameters,
     _visibility_skill_from_parameters,
 )
+from moonmind.workflows.temporal.title_search import title_search_terms
 
 
 def test_legacy_no_changes_aliases_are_quarantined_in_compat_helpers() -> None:
@@ -288,7 +289,7 @@ async def test_create_execution_synthesizes_jira_implement_title_metadata(
         )
         assert created.memo["titleSource"] == "integration_target"
         assert created.memo["titleConfidence"] == "high"
-        assert created.search_attributes["mm_title"] == [
+        assert created.search_attributes["mm_title"][:8] == [
             "jira",
             "implement",
             "mm",
@@ -298,6 +299,12 @@ async def test_create_execution_synthesizes_jira_implement_title_metadata(
             "redirect",
             "handling",
         ]
+        # MoonLadderStudios/MoonMind#5478: trigrams follow the word tokens so
+        # the Title filter matches any part of the title.
+        assert created.search_attributes["mm_title"] == title_search_terms(
+            created.memo["title"]
+        )
+        assert "g:mm-" in created.search_attributes["mm_title"]
 
 
 @pytest.mark.asyncio

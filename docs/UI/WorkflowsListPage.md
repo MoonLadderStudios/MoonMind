@@ -228,7 +228,7 @@ Scheduled, Updated, Created, and Finished use date popovers with newest/oldest s
 
 ### 9.6 Text
 
-ID supports exact and prefix/contains matching according to backend support. Title supports word-token matching under Temporal Visibility, so copy says "contains words" rather than promising substring matching. Text filters trim whitespace for the query while preserving the input as typed, and applying one resets pagination.
+ID matches exactly or by prefix. Title matches text anywhere, ignoring case, via `mm_title` trigrams of a title's first 120 characters; the list drops trigram false positives, though counts and facets may include them. One or two characters, and runs indexed before trigrams, match whole words. Text filters trim whitespace for the query, keep the input as typed, and reset pagination.
 
 ### 9.7 Progress
 
@@ -297,7 +297,7 @@ The shared executions query builder implements these parameters for list, metric
 | `providerProfileBlank` | `true` includes all three absence states; `false` includes `recorded`. Not combinable with other Provider Profile parameters. |
 | `targetRuntimeIn` / `targetRuntimeNotIn` | Legacy runtime identifiers; never a Provider Profile alias. |
 | `targetSkill*`, `integration*`, `repoIn` / `repoNotIn`, `repoContains` | Value filters; `repoContains` is prefix-like. |
-| `workflowId` / `workflowIdContains`, `titleContains` | ID and title text filters. |
+| `workflowId` / `workflowIdContains`, `titleContains` | ID exact/prefix and title substring filters (section 9.6). |
 | `<date>From` / `<date>To`, `<field>Blank` | Timestamp bounds for scheduled, updated, created, finished; blank include/exclude. |
 | `progressPctFrom` / `progressPctTo`, `progressBucket*`, `progressSignal*`, `progressStepTitleContains`, `progressBlank` | Progress filters from section 9.7. |
 
@@ -327,10 +327,9 @@ After the operator edits filters, the URL rewrites to the canonical encoding whi
 
 ## 13. API and data
 
-`/api/executions` is the server authority for this page. It supports multi-value include/exclude filters, text and date filters, blank filters, Progress range/bucket/signal filters, sort field and direction, deterministic pagination under active filters, and count with count mode.
+`/api/executions` is the server authority for this page: the filters in section 12.1, sort, deterministic pagination under active filters, and count with count mode.
 
 - The API is the authority for access control; filter params cannot widen visibility, and the normal page query is always bounded to user-visible Workflow Executions.
-- Progress query semantics use the bounded progress summary, not step-ledger hydration.
 - Provider Profile membership, `selectionState`, display summaries, filtering, count, and pagination share one recorded selection scope, and the ID/state union and exclusions apply before count and pagination.
 
 ### 13.1 Facets

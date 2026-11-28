@@ -344,7 +344,7 @@ from moonmind.workflows.temporal.step_ledger import (
     upsert_step_check,
     validate_preserved_dependency_outputs,
 )
-from moonmind.workflows.temporal.title_search import tokenize_title
+from moonmind.workflows.temporal.title_search import title_search_terms
 
 
 class DependencyFailureError(ValueError):
@@ -28028,17 +28028,18 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     self._owner_id,
                 )
             )
-        title_tokens = tokenize_title(self._title)
-        if title_tokens:
-            # mm_title is a KeywordList of the title's word tokens. Temporal SQL
-            # visibility supports neither LIKE nor substring matching, so
-            # operators word-match titles via KeywordList membership
-            # (`mm_title = "word"`). Keep tokenization identical to the
-            # executions list endpoint (see title_search).
+        title_terms = title_search_terms(self._title)
+        if title_terms:
+            # mm_title is a KeywordList of the title's word tokens and "g:"
+            # trigrams. Temporal SQL visibility supports neither LIKE nor
+            # substring matching, so the Title filter matches by KeywordList
+            # membership (see title_search). Core checks only the command type
+            # of a search-attribute upsert on replay, so changing these values
+            # needs no patch gate.
             pairs.append(
                 SearchAttributePair(
                     SearchAttributeKey.for_keyword_list("mm_title"),
-                    title_tokens,
+                    title_terms,
                 )
             )
         if self._repo:
