@@ -12,6 +12,7 @@ import { formatStatusLabel } from '../../utils/formatters';
 import type { WorkflowActionMenuItem } from '../../lib/workflowActions';
 import { WorkflowActionsMenu } from '../WorkflowActionsMenu';
 import {
+  automaticTierModelLabel,
   buildProviderProfileTierPayload,
   FALLBACK_TIER_EFFORT_OPTIONS,
   isTierEffortOptionAvailable,
@@ -5649,7 +5650,9 @@ export function ProviderProfilesManager({
                                 const allowCustomModel = tierCapabilities?.model?.allow_custom === true;
                                 // A family tier offers "Latest automatically" in place of
                                 // Runtime default; any concrete choice pins the tier.
-                                const familyResolution = tierFamilyResolution(tier, index, tierCapabilities);
+                                const automaticResolution = tier.modelMode === 'automatic'
+                                  ? tierFamilyResolution(tier, index, tierCapabilities)
+                                  : null;
                                 const isFamilyTier = Boolean(tier.family);
                                 const knownValues = new Set([
                                   isFamilyTier ? '__automatic__' : '__runtime_default__',
@@ -5682,7 +5685,7 @@ export function ProviderProfilesManager({
                                       handleTierModelChange(tier.clientId, next === '__runtime_default__' || next === '__automatic__' ? null : next);
                                     }} aria-label={`Tier ${tierNumber} model`}>
                                       {isFamilyTier ? (
-                                        <option value="__automatic__">Latest automatically{familyResolution?.model && tier.modelMode === 'automatic' ? ` · currently ${familyResolution.model}` : ''}</option>
+                                        <option value="__automatic__">{automaticTierModelLabel(automaticResolution)}</option>
                                       ) : (
                                         <option value="__runtime_default__">Runtime default{tierCapabilities?.model?.runtime_default ? ` — ${tierCapabilities.model.runtime_default}` : ''}</option>
                                       )}

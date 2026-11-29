@@ -197,13 +197,13 @@ describe('model family tiers', () => {
     expect(tierSummaryModel(saved[1]!)).toBe('gpt-custom');
   });
 
-  it('labels the automatic resolution and its unverified state', () => {
+  it('omits the current model until the profile catalog resolves the family', () => {
     const [opus] = normalizeProviderProfileTiers(saved, 1).tiers;
     const capabilities = {
       families: [{ value: 'opus', label: 'Opus', resolved_model: 'claude-opus-5-5', status: 'unverified', source: 'cold_start_placeholder', reason: null }],
       tiers: [],
     } as never;
-    expect(tierModeLabel(opus!, 0, capabilities)).toBe('Opus — Latest automatically · currently claude-opus-5-5 (not yet observed)');
+    expect(tierModeLabel(opus!, 0, capabilities)).toBe('Opus — Latest automatically');
     expect(tierModeLabel(opus!, 0, null)).toBe('Opus — Latest automatically');
   });
 });
