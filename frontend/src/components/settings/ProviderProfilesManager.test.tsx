@@ -1338,7 +1338,9 @@ describe('ProviderProfilesManager form controls', () => {
       expect(screen.getByLabelText('Tier 1 model mode').textContent).toContain('Fable — Latest automatically · unavailable for this profile');
       expect(screen.getByText('No eligible Fable release is available for this profile.')).toBeTruthy();
       expect(screen.getByLabelText('Tier 3 model mode').textContent).toContain('Sonnet — Pinned to claude-sonnet-5');
-      expect((screen.getByLabelText('Tier 2 model') as HTMLSelectElement).value).toBe('__automatic__');
+      const opusModel = screen.getByLabelText('Tier 2 model') as HTMLSelectElement;
+      expect(opusModel.value).toBe('__automatic__');
+      expect(opusModel.selectedOptions[0]?.textContent).toBe('Latest automatically · currently claude-opus-5-5');
     });
 
     it('keeps every tier mode when only effort changes', async () => {
@@ -3005,7 +3007,11 @@ describe('MoonLadderStudios/MoonMind#3820 guided provider-profile creation', () 
         draftRequests += 1;
         if (draftRequests > 1) return late.response;
         const base = await tierCapabilitiesResponse(url)!.json();
-        return { ok: true, json: async () => ({ ...base, recommended_policy: template }) } as Response;
+        const families = [
+          { value: 'astra', label: 'Astra', resolved_model: 'gpt-6-astra', status: 'unverified', source: 'cold_start_placeholder', reason: null },
+          { value: 'sol', label: 'Sol', resolved_model: 'gpt-6.1-sol', status: 'unverified', source: 'cold_start_placeholder', reason: null },
+        ];
+        return { ok: true, json: async () => ({ ...base, families, recommended_policy: template }) } as Response;
       }
       const creationResponse = openAiCreationResponse(url);
       if (creationResponse) return creationResponse;
@@ -3014,7 +3020,14 @@ describe('MoonLadderStudios/MoonMind#3820 guided provider-profile creation', () 
     renderProviderProfilesManager();
 
     await chooseHarnessAndProvider('codex_cli', 'openai');
+    fireEvent.click(await screen.findByLabelText('OAuth'));
     expect((await screen.findByLabelText('Tier 4 model mode')).textContent).toContain('Luna — Latest automatically');
+    for (const [index, family] of ['Astra', 'Sol'].entries()) {
+      const tier = `Tier ${index + 1}`;
+      const model = screen.getByLabelText(`${tier} model`) as HTMLSelectElement;
+      expect(model.selectedOptions[0]?.textContent).toBe('Latest automatically');
+      expect(screen.getByLabelText(`${tier} model mode`).textContent).toBe(`${family} — Latest automatically · medium`);
+    }
     expect((screen.getByRole('radio', { name: 'Default tier' }) as HTMLInputElement).value).toBe(
       screen.getByLabelText('Tier 2 model mode').closest('li')?.getAttribute('data-tier-client-id'),
     );
