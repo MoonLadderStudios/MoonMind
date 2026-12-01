@@ -10028,6 +10028,7 @@ def _resolve_workflow_publish_payload(
     normalized_tool: Mapping[str, Any] | None,
     skill_publish_metadata: Mapping[str, Any] | None = None,
     skill_side_effect_metadata: Mapping[str, Any] | None = None,
+    default_publish_mode: str | None = None,
 ) -> dict[str, Any]:
     task_publish = _normalize_publish_payload(task_payload.get("publish"))
     top_publish = _normalize_publish_payload(payload.get("publish"))
@@ -10062,6 +10063,7 @@ def _resolve_workflow_publish_payload(
             allow_repository_publish=allow_repository_publish,
             publish_metadata=skill_publish_metadata,
             side_effect_metadata=skill_side_effect_metadata,
+            default_mode=default_publish_mode,
         )
     except WorkflowContractError as exc:
         raise _invalid_workflow_request(str(exc)) from exc
@@ -12060,10 +12062,19 @@ async def _create_execution_from_workflow_request(
     if isinstance(repository_payload, Mapping) and repository_payload.get(
         "revision"
     ) is not None:
+        # Read the snapshot here so this check and admission below share one
+        # saved Default Publish Mode.
+        if creation_defaults_snapshot is None:
+            from api_service.services.settings_catalog import SettingsCatalogService
+
+            creation_defaults_snapshot = await SettingsCatalogService(
+                session=session
+            ).workflow_creation_defaults()
         early_publish_payload = _resolve_workflow_publish_payload(
             payload=payload,
             task_payload=task_payload,
             normalized_tool=_normalize_task_tool(task_payload),
+            default_publish_mode=creation_defaults_snapshot.default_publish_mode,
         )
     _validate_repository_submission_compatibility(
         repository_payload=repository_payload,
@@ -12279,6 +12290,7 @@ async def _create_execution_from_workflow_request(
         normalized_tool=normalized_tool,
         skill_publish_metadata=publish_metadata,
         skill_side_effect_metadata=side_effect_metadata,
+        default_publish_mode=creation_defaults.default_publish_mode,
     )
     try:
         validate_publish_mode_repository_authority(

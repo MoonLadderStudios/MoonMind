@@ -11,10 +11,6 @@
     "section": "user-workspace",
     "type": "object"
   },
-  "skills.policy_mode": {
-    "section": "user-workspace",
-    "type": "enum"
-  },
   "workflow.default_provider_profile_ref": {
     "section": "user-workspace",
     "type": "string"

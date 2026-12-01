@@ -1426,6 +1426,18 @@ def _runtime_effective(value: Any) -> EffectiveSettingValue:
     )
 
 
+def _publish_effective(value: Any) -> EffectiveSettingValue:
+    return EffectiveSettingValue(
+        key="workflow.default_publish_mode",
+        value=value,
+        source="instance_override",
+        source_explanation="instance override",
+        apply_mode="next_workflow",
+        activation_state="pending_next_boundary",
+        active=False,
+    )
+
+
 @pytest.mark.asyncio
 async def test_resolve_dashboard_runtime_config_propagates_overrides() -> None:
     """Effective settings flow into build_runtime_config for the route layer."""
@@ -1435,6 +1447,8 @@ async def test_resolve_dashboard_runtime_config_propagates_overrides() -> None:
     async def fake_effective_value_async(self, key):
         if key == "workflow.default_runtime":
             return _runtime_effective("claude_code")
+        if key == "workflow.default_publish_mode":
+            return _publish_effective("branch")
         if key == "workflow.default_provider_profile_ref":
             return _effective("claude-anthropic")
         raise AssertionError(f"unexpected key: {key}")
@@ -1448,6 +1462,7 @@ async def test_resolve_dashboard_runtime_config_propagates_overrides() -> None:
         )
 
     assert config["system"]["defaultRuntime"] == "claude_code"
+    assert config["system"]["defaultPublishMode"] == "branch"
     assert (
         config["system"]["providerProfiles"]["defaultProfileRef"] == "claude-anthropic"
     )
@@ -1467,6 +1482,8 @@ async def test_resolve_dashboard_runtime_config_drops_invalid_profile_ref(
     async def fake_effective_value_async(self, key):
         if key == "workflow.default_runtime":
             return _runtime_effective(None)
+        if key == "workflow.default_publish_mode":
+            return _publish_effective(None)
         if key == "workflow.default_provider_profile_ref":
             return _effective(
                 "stale-profile",
@@ -1489,6 +1506,59 @@ async def test_resolve_dashboard_runtime_config_drops_invalid_profile_ref(
         )
 
     assert "defaultProfileRef" not in config["system"]["providerProfiles"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_mode", ["none", "branch"])
+async def test_saved_default_publish_mode_reaches_create_boot_payload(
+    tmp_path, monkeypatch, saved_mode
+) -> None:
+    """MoonLadderStudios/MoonMind#5514: Create preselects the saved publish mode."""
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from api_service.api.routers import settings as settings_router
+    from api_service.auth_providers import get_instance_access
+    from api_service.db import base as db_base
+    from api_service.db.models import Base
+    from moonmind.security.operator_admission import OperatorAdmission
+
+    monkeypatch.setattr(settings.workflow, "default_publish_mode", "pr")
+    monkeypatch.setattr(settings.github, "github_token", None)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/settings.db")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(db_base, "async_session_maker", session_maker)
+    app = FastAPI()
+    app.include_router(settings_router.router, prefix="/api/v1")
+    app.dependency_overrides[get_instance_access] = lambda: OperatorAdmission(
+        via="loopback"
+    )
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            response = await client.patch(
+                "/api/v1/settings",
+                json={
+                    "changes": {"workflow.default_publish_mode": saved_mode},
+                    "expected_versions": {"workflow.default_publish_mode": 1},
+                },
+            )
+        assert response.status_code == 200, response.text
+
+        async with session_maker() as session:
+            config = await dashboard_view_model.resolve_dashboard_runtime_config(
+                "/workflows/new", session=session
+            )
+    finally:
+        await engine.dispose()
+
+    assert config["system"]["defaultPublishMode"] == saved_mode
 
 
 @pytest.mark.asyncio

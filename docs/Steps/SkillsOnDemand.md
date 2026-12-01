@@ -126,12 +126,11 @@ Even when enabled, MoonMind must still enforce:
 
 1. source-kind restrictions;
 2. repo Skill and local-only Skill permissions;
-3. Skill allowlists or policy mode where configured;
-4. runtime compatibility;
-5. version pins;
-6. selected Tool policy;
-7. autonomy and approval policy;
-8. checksum and artifact validation.
+3. runtime compatibility;
+4. version pins;
+5. selected Tool policy;
+6. autonomy and approval policy;
+7. checksum and artifact validation.
 
 ---
 
@@ -594,7 +593,7 @@ Given the feature is enabled and the requested Skill is policy-eligible, MoonMin
 
 ### 16.5 Request denied by policy
 
-Given the feature is enabled but source or allowlist policy forbids the requested Skill, MoonMind returns `policy_denied` and keeps the current snapshot active.
+Given the feature is enabled but source policy forbids the requested Skill, MoonMind returns `policy_denied` and keeps the current snapshot active.
 
 ### 16.6 Materialization failure
 

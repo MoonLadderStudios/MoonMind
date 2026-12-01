@@ -105,16 +105,11 @@ try {
     );
     await visit("/settings/operations#advanced", async () => {
       await page.getByRole("heading", { name: "Operations", exact: true }).waitFor({ state: "visible" });
-      // Read expected data through the same browser context, then check the UI.
       const catalogResponse = await page.request.get(base + "/api/v1/settings/catalog");
       if (!catalogResponse.ok()) {
         throw new Error(`GET settings catalog returned ${catalogResponse.status()}`);
       }
-      const catalog = await catalogResponse.json();
-      const descriptors = Object.values(catalog.categories || {}).flat();
-      const skillPolicy = descriptors.find((item) => item.key === "skills.policy_mode");
-      if (!skillPolicy) throw new Error("Advanced settings catalog is missing Skill Policy Mode");
-      await page.getByText(skillPolicy.title, { exact: true }).first().waitFor({ state: "visible" });
+      await page.getByRole("region", { name: "Advanced settings", exact: true }).waitFor({ state: "visible" });
       await page.getByRole("button", { name: "Reset dashboard preferences", exact: true }).waitFor({ state: "visible" });
       if (await page.getByLabel("Settings scope", { exact: true }).count()) {
         throw new Error("Advanced settings still has a human-scope selector");

@@ -307,7 +307,7 @@ export function OperationsSettingsPage({ payload }: { payload: BootPayload }) {
       >
         <OperationsSettingsSection workerPauseConfig={workerPauseConfig} />
         <AdvancedSettings id="advanced" label="Advanced">
-          <GeneratedSettingsSection excludeKeys={NEW_WORK_DEFAULT_KEYS} title="Advanced settings" description="Skill policy, canary rollout and other advanced controls. Each control retains its diagnostics, reset and audit history." />
+          <GeneratedSettingsSection excludeKeys={NEW_WORK_DEFAULT_KEYS} title="Advanced settings" description="Descriptor-driven advanced controls. Each control retains its diagnostics, reset and audit history." />
         </AdvancedSettings>
         <DashboardPreferencesSettings />
       </SettingsPageFrame>

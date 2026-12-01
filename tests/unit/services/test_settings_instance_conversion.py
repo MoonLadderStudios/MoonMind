@@ -26,7 +26,7 @@ TOKEN = "integrations.github.token_ref"
 PROFILE = "workflow.default_provider_profile_ref"
 PUBLISH = "workflow.default_publish_mode"
 OPERATION = "workflow.operation_mode"
-POLICY = "skills.policy_mode"
+RUNTIME = "workflow.default_runtime"
 
 pytestmark = pytest.mark.asyncio
 
@@ -316,7 +316,7 @@ async def test_instance_edit_during_refused_conversion_is_not_replaced(factory):
             [
                 _personal(operator, TOKEN, "env://STALE_PERSONAL"),
                 _personal(operator, PUBLISH, "branch"),
-                _personal(operator, POLICY, "allowlist"),
+                _personal(operator, RUNTIME, "claude_code"),
                 # An unrelated collision keeps the conversion refused.
                 _workspace(OPERATION, "normal"),
                 _workspace(OPERATION, "read_only"),
@@ -332,8 +332,8 @@ async def test_instance_edit_during_refused_conversion_is_not_replaced(factory):
         await service.apply_overrides(
             changes={TOKEN: "env://OPERATOR_NEW", PUBLISH: "branch"}
         )
-        await service.apply_overrides(changes={POLICY: "permissive"})
-        await service.reset_override(POLICY)
+        await service.apply_overrides(changes={RUNTIME: "codex_cli"})
+        await service.reset_override(RUNTIME)
 
         # Resolving only the unrelated key must not publish the stale personal
         # value over the operator's confirmed writes.
@@ -343,7 +343,7 @@ async def test_instance_edit_during_refused_conversion_is_not_replaced(factory):
         assert still_refused.published is False
         assert still_refused.decision.reason_code == "settings_collision"
         assert TOKEN in still_refused.decision.detail
-        assert POLICY in still_refused.decision.detail
+        assert RUNTIME in still_refused.decision.detail
         # An equal instance write agrees with the personal choice.
         assert PUBLISH not in still_refused.decision.detail
         assert "env://" not in str(still_refused.to_sanitized_dict())
@@ -361,7 +361,7 @@ async def test_instance_edit_during_refused_conversion_is_not_replaced(factory):
             collision_resolutions={
                 OPERATION: "read_only",
                 TOKEN: "env://OPERATOR_NEW",
-                POLICY: "allowlist",
+                RUNTIME: "claude_code",
             },
         )
         assert resolved.published is True
@@ -369,7 +369,7 @@ async def test_instance_edit_during_refused_conversion_is_not_replaced(factory):
         assert {key: (row.scope, row.value_json) for key, row in rows.items()} == {
             TOKEN: (None, "env://OPERATOR_NEW"),
             PUBLISH: (None, "branch"),
-            POLICY: (None, "allowlist"),
+            RUNTIME: (None, "claude_code"),
             OPERATION: (None, "read_only"),
         }
         converted = {

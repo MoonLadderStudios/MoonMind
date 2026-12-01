@@ -37,6 +37,38 @@ from api_service.services.settings_change_subscribers import (
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
 
 SETTINGS_USER_DEP = get_instance_access
+WORKER_RELOAD_KEY = "test.worker_reload_mode"
+
+
+def _install_worker_reload_setting(monkeypatch) -> None:
+    """The shipped catalog has no worker_reload setting; add one for this flow."""
+    from api_service.api.routers import settings as settings_router
+    from api_service.services.settings_catalog import (
+        _REGISTRY,
+        SettingRegistryEntry,
+        SettingsCatalogService,
+    )
+
+    entry = SettingRegistryEntry(
+        key=WORKER_RELOAD_KEY,
+        title="Worker Reload Mode",
+        category="Test",
+        section="user-workspace",
+        value_type="enum",
+        ui="select",
+        default_value="permissive",
+        apply_mode="worker_reload",
+        requires_reload=True,
+        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
+        applies_to=("workflow_runtime",),
+        order=99,
+    )
+
+    def _factory(*args, **kwargs):
+        kwargs.setdefault("registry", (*_REGISTRY, entry))
+        return SettingsCatalogService(*args, **kwargs)
+
+    monkeypatch.setattr(settings_router, "SettingsCatalogService", _factory)
 
 
 @pytest_asyncio.fixture
@@ -124,8 +156,9 @@ async def test_task_creation_defaults_subscriber_fires_on_next_task_setting(
 
 
 async def test_worker_reload_subscriber_records_soft_reload_intent_for_worker_reload_mode(
-    settings_subscriber_env,
+    settings_subscriber_env, monkeypatch
 ):
+    _install_worker_reload_setting(monkeypatch)
     start_count = len(settings_subscriber_env.worker_reload.pending_intents)
 
     async with AsyncClient(
@@ -134,8 +167,8 @@ async def test_worker_reload_subscriber_records_soft_reload_intent_for_worker_re
         response = await client.patch(
             "/api/v1/settings",
             json={
-                "changes": {"skills.policy_mode": "allowlist"},
-                "expected_versions": {"skills.policy_mode": 1},
+                "changes": {WORKER_RELOAD_KEY: "allowlist"},
+                "expected_versions": {WORKER_RELOAD_KEY: 1},
             },
         )
 
@@ -145,7 +178,7 @@ async def test_worker_reload_subscriber_records_soft_reload_intent_for_worker_re
     intent = intents[-1]
     assert intent.intent == "soft_reload"
     assert intent.apply_mode == "worker_reload"
-    assert intent.key == "skills.policy_mode"
+    assert intent.key == WORKER_RELOAD_KEY
     assert intent.refresh_target == "worker_reloaders"
     assert "workflow_runtime" in intent.affected_systems
 
@@ -439,10 +472,11 @@ async def test_provider_profile_refresh_hook_signals_each_known_runtime_on_patch
 
 
 async def test_worker_reload_hook_broadcasts_intent_on_patch(
-    settings_subscriber_env_with_hooks,
+    settings_subscriber_env_with_hooks, monkeypatch
 ):
     """End-to-end: patching a worker_reload-mode setting must reach the
     configured broadcaster with the normalized intent payload."""
+    _install_worker_reload_setting(monkeypatch)
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
@@ -450,8 +484,8 @@ async def test_worker_reload_hook_broadcasts_intent_on_patch(
         response = await client.patch(
             "/api/v1/settings",
             json={
-                "changes": {"skills.policy_mode": "allowlist"},
-                "expected_versions": {"skills.policy_mode": 1},
+                "changes": {WORKER_RELOAD_KEY: "allowlist"},
+                "expected_versions": {WORKER_RELOAD_KEY: 1},
             },
         )
 
@@ -461,7 +495,7 @@ async def test_worker_reload_hook_broadcasts_intent_on_patch(
     payload = broadcasts[0]
     assert payload["intent"] == "soft_reload"
     assert payload["apply_mode"] == "worker_reload"
-    assert payload["key"] == "skills.policy_mode"
+    assert payload["key"] == WORKER_RELOAD_KEY
     assert "workflow_runtime" in payload["affected_systems"]
     # The Temporal client provider must not be exercised for worker_reload-only
     # settings: refresh hook is keyed off the provider_profile_manager refresh

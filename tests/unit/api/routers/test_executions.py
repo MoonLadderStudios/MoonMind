@@ -89,7 +89,10 @@ from api_service.services.omnigent_execution_plan_service import (
 from api_service.services.recurring_workflows_service import (
     RecurringWorkflowValidationError,
 )
-from api_service.services.settings_catalog import WorkflowCreationDefaults
+from api_service.services.settings_catalog import (
+    SettingsCatalogService,
+    WorkflowCreationDefaults,
+)
 from moonmind.config.settings import (
     FeatureFlagsSettings,
     TemporalDashboardSettings,
@@ -1734,6 +1737,9 @@ def _reset_default_runtime_for_legacy_tests(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(settings.workflow, "default_runtime", "codex_cli")
     yield
+
+
+_PERSISTED_SETTINGS_OVERRIDES = SettingsCatalogService._get_overrides
 
 
 @pytest.fixture(autouse=True)
@@ -6250,6 +6256,209 @@ def test_create_task_shaped_execution_applies_default_publish_mode(
     ]
     assert initial_parameters["publishMode"] == "pr"
     assert initial_parameters["workflow"]["publish"]["mode"] == "pr"
+
+
+@pytest.fixture
+def saved_settings_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_overrides: dict[str, Any],
+) -> Iterator[tuple[TestClient, AsyncMock]]:
+    """Executions and Settings API sharing one database, as in the deployed app."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from api_service.api.routers import settings as settings_router
+    from api_service.auth_providers import get_instance_access
+    from api_service.db import base as db_base
+    from api_service.db.models import Base, SettingsOverride
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/settings.db")
+
+    async def _create_schema() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_create_schema())
+    session_maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(db_base, "async_session_maker", session_maker)
+    # Read what the Settings API persisted instead of the module's in-memory rows.
+    monkeypatch.setattr(
+        SettingsCatalogService, "_get_overrides", _PERSISTED_SETTINGS_OVERRIDES
+    )
+
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(settings_router.router, prefix="/api/v1")
+    service = AsyncMock()
+    service.create_execution.return_value = _build_execution_record()
+    app.dependency_overrides[_get_service] = lambda: service
+    app.dependency_overrides[get_instance_access] = lambda: OperatorAdmission(
+        via="loopback"
+    )
+
+    async def _saved_settings_session():
+        # Shape-test storage for every other row; settings rows come from the
+        # database the Settings API wrote.
+        fake = _artifact_session([])
+        fake_execute = fake.execute
+
+        async def execute(statement):
+            entity = statement.column_descriptions[0].get("entity")
+            if entity is SettingsOverride:
+                async with session_maker() as session:
+                    return await session.execute(statement)
+            return await fake_execute(statement)
+
+        fake.execute = execute
+        yield fake
+
+    app.dependency_overrides[get_async_session] = _saved_settings_session
+    _override_temporal_client(app)
+    _override_user_dependencies(app, is_superuser=False)
+
+    with TestClient(app) as test_client:
+        yield test_client, service
+
+    app.dependency_overrides.clear()
+    asyncio.run(engine.dispose())
+
+
+def _save_setting(test_client: TestClient, key: str, value: Any) -> None:
+    current = test_client.get(f"/api/v1/settings/effective/{key}")
+    assert current.status_code == 200, current.text
+    response = test_client.patch(
+        "/api/v1/settings",
+        json={
+            "changes": {key: value},
+            "expected_versions": {key: current.json()["value_version"]},
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("saved_mode", ["none", "branch"])
+def test_saved_default_publish_mode_applies_to_omitted_submission(
+    saved_settings_client: tuple[TestClient, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    saved_mode: str,
+) -> None:
+    """MoonLadderStudios/MoonMind#5514: Settings' Default Publish Mode is used."""
+    test_client, service = saved_settings_client
+    monkeypatch.setattr(settings.workflow, "default_publish_mode", "pr")
+    _save_setting(test_client, "workflow.default_publish_mode", saved_mode)
+
+    response = test_client.post(
+        "/api/executions",
+        json={
+            "type": "workflow",
+            "payload": {
+                "repository": "MoonLadderStudios/MoonMind",
+                "workflow": {
+                    "instructions": "Fix the failing workflow.",
+                    "runtime": {"mode": "codex"},
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    initial_parameters = service.create_execution.call_args.kwargs[
+        "initial_parameters"
+    ]
+    assert initial_parameters["publishMode"] == saved_mode
+    assert initial_parameters["workflow"]["publish"]["mode"] == saved_mode
+
+
+def test_saved_default_publish_mode_admits_revision_pinned_omitted_submission(
+    saved_settings_client: tuple[TestClient, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The revision check and admission read the same saved publish default."""
+    test_client, service = saved_settings_client
+    monkeypatch.setattr(settings.workflow, "default_publish_mode", "pr")
+    _save_setting(test_client, "workflow.default_publish_mode", "none")
+
+    response = test_client.post(
+        "/api/executions",
+        json={
+            "type": "workflow",
+            "payload": {
+                "repository": {
+                    "provider": "git",
+                    "connectionRef": "repository-connection:git-default",
+                    "repository": {"name": "Moon/Mind"},
+                    "branch": {"name": "main"},
+                    "revision": {"kind": "git_commit", "commitSha": "abcdef012345"},
+                },
+                "targetRuntime": "codex",
+                "workflow": {"instructions": "Inspect an immutable revision."},
+            },
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert (
+        service.create_execution.call_args.kwargs["initial_parameters"][
+            "publishMode"
+        ]
+        == "none"
+    )
+
+
+def test_saved_default_publish_mode_keeps_explicit_and_auto_capable_modes(
+    saved_settings_client: tuple[TestClient, AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The saved fallback never overrides an authored mode or a Skill's Auto."""
+    test_client, service = saved_settings_client
+    monkeypatch.setattr(settings.workflow, "default_publish_mode", "pr")
+    _save_setting(test_client, "workflow.default_publish_mode", "none")
+
+    explicit = test_client.post(
+        "/api/executions",
+        json={
+            "type": "workflow",
+            "payload": {
+                "repository": "MoonLadderStudios/MoonMind",
+                "publishMode": "branch",
+                "workflow": {
+                    "instructions": "Push a branch.",
+                    "runtime": {"mode": "codex"},
+                },
+            },
+        },
+    )
+    assert explicit.status_code == 201, explicit.text
+    assert (
+        service.create_execution.call_args.kwargs["initial_parameters"][
+            "publishMode"
+        ]
+        == "branch"
+    )
+
+    auto_capable = test_client.post(
+        "/api/executions",
+        json={
+            "type": "workflow",
+            "payload": {
+                "repository": "MoonLadderStudios/MoonMind",
+                "workflow": {
+                    "instructions": "Resolve the pull request.",
+                    "runtime": {"mode": "codex"},
+                    "skill": {"name": "pr-resolver"},
+                    "inputs": {"repo": "MoonLadderStudios/MoonMind", "pr": 123},
+                },
+            },
+        },
+    )
+    assert auto_capable.status_code == 201, auto_capable.text
+    assert (
+        service.create_execution.call_args.kwargs["initial_parameters"][
+            "publishMode"
+        ]
+        == "auto"
+    )
+
 
 def test_create_task_shaped_execution_allows_jira_orchestrate_pr_publish(
     client: tuple[TestClient, AsyncMock, SimpleNamespace],
