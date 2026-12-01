@@ -58,7 +58,7 @@ def _worker_intent(
 ) -> WorkerReloadIntent:
     return WorkerReloadIntent(
         intent=intent,
-        key="skills.policy_mode",
+        key="hypothetical.worker_reload_setting",
         apply_mode=apply_mode,
         refresh_target="worker_reloaders",
         affected_systems=("workflow_runtime", "skills"),
@@ -193,7 +193,7 @@ async def test_worker_reload_broadcast_hook_invokes_broadcaster_with_intent_payl
     assert len(seen) == 1
     payload = seen[0]
     assert payload["intent"] == "soft_reload"
-    assert payload["key"] == "skills.policy_mode"
+    assert payload["key"] == "hypothetical.worker_reload_setting"
     assert payload["apply_mode"] == "worker_reload"
     assert "scope" not in payload
     assert "workflow_runtime" in payload["affected_systems"]

@@ -258,7 +258,6 @@ def list_available_skill_names() -> tuple[str, ...]:
     """List currently resolvable skill names for dashboard/task selection UX."""
 
     cfg = settings.workflow
-    allowlisted = set(cfg.allowed_skills or ())
 
     # 1) Gather all raw candidate names in intended display precedence.
     raw_candidates: list[str] = []
@@ -268,10 +267,6 @@ def list_available_skill_names() -> tuple[str, ...]:
         raw_candidates.append(default_skill)
 
     raw_candidates.extend(_discover_local_skill_names())
-
-    # Include explicit allowlist entries so configured skills still surface
-    # even when they are not mirrored locally.
-    raw_candidates.extend(str(item).strip() for item in (cfg.allowed_skills or ()))
 
     # 2) Validate and deduplicate while preserving order.
     candidates: list[str] = []
@@ -289,16 +284,9 @@ def list_available_skill_names() -> tuple[str, ...]:
         seen.add(skill_name)
         candidates.append(skill_name)
 
-    # 3) Filter by policy and source resolvability.
+    # 3) Filter by source resolvability.
     discovered: list[str] = []
     for skill_name in candidates:
-        if (
-            cfg.skill_policy_mode == "allowlist"
-            and allowlisted
-            and skill_name not in allowlisted
-        ):
-            continue
-
         try:
             _resolve_source_uri(
                 skill_name=skill_name,
@@ -356,19 +344,12 @@ def resolve_run_skill_selection(
         raw_selection = queue_profile
         selection_source = "queue_profile"
     else:
-        cfg = settings.workflow
-        default = cfg.default_skill
-        if cfg.skill_policy_mode == "allowlist":
-            allowed = tuple(cfg.allowed_skills or ())
-            if default and default not in allowed:
-                allowed = (*allowed, default)
-            raw_selection = allowed
-        else:
-            auto_selection: list[str] = []
-            if default:
-                auto_selection.append(default)
-            auto_selection.extend(_discover_local_skill_names())
-            raw_selection = tuple(dict.fromkeys(auto_selection))
+        default = settings.workflow.default_skill
+        auto_selection: list[str] = []
+        if default:
+            auto_selection.append(default)
+        auto_selection.extend(_discover_local_skill_names())
+        raw_selection = tuple(dict.fromkeys(auto_selection))
         selection_source = "global_default"
 
     normalized = _normalize_skill_selection(raw_selection)

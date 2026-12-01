@@ -520,22 +520,28 @@ class TestWorkflowSettings:
 
         settings = WorkflowSettings(_env_file=None)
         assert settings.default_skill == "auto"
-        assert settings.skill_policy_mode == "permissive"
-        assert settings.allowed_skills == ("auto",)
         assert settings.skills_local_mirror_root == ".agents/skills/local"
         assert settings.skills_legacy_mirror_root == ".agents/skills"
 
     def test_skills_overrides(self):
         """Skill settings should accept explicit override values."""
 
-        settings = WorkflowSettings(
-            _env_file=None,
-            default_skill="custom",
-            allowed_skills=("speckit", "custom"),
-        )
+        settings = WorkflowSettings(_env_file=None, default_skill="custom")
 
         assert settings.default_skill == "custom"
-        assert settings.allowed_skills == ("speckit", "custom")
+
+    def test_retired_skill_policy_environment_names_are_ignored(self, monkeypatch):
+        """Deployments that still set the removed allowlist variables keep loading."""
+
+        monkeypatch.setenv("WORKFLOW_SKILL_POLICY_MODE", "allowlist")
+        monkeypatch.setenv("SKILL_POLICY_MODE", "not-a-mode")
+        monkeypatch.setenv("WORKFLOW_ALLOWED_SKILLS", "speckit")
+
+        settings = WorkflowSettings(_env_file=None)
+
+        assert settings.default_skill == "auto"
+        assert not hasattr(settings, "skill_policy_mode")
+        assert not hasattr(settings, "allowed_skills")
 
     def test_skills_mirror_env_overrides(self, monkeypatch):
         """Skill mirror roots should honor explicit WORKFLOW_SKILLS_* env overrides."""
@@ -695,32 +701,6 @@ class TestWorkflowSettings:
             AppSettings(_env_file=None, **app_settings_defaults)
 
         monkeypatch.delenv("WORKFLOW_GITHUB_REPOSITORY", raising=False)
-
-    def test_default_skill_is_added_to_allowlist(self):
-        """Allowlist mode should include default skill in allowlist."""
-
-        settings = WorkflowSettings(
-            _env_file=None,
-            skill_policy_mode="allowlist",
-            default_skill="custom-default",
-            allowed_skills=("speckit",),
-        )
-
-        assert settings.default_skill == "custom-default"
-        assert settings.allowed_skills == ("speckit", "custom-default")
-
-    def test_permissive_mode_does_not_modify_allowlist(self):
-        """Permissive mode should not force default skill into allowlist."""
-
-        settings = WorkflowSettings(
-            _env_file=None,
-            skill_policy_mode="permissive",
-            default_skill="custom-default",
-            allowed_skills=("speckit",),
-        )
-
-        assert settings.default_skill == "custom-default"
-        assert settings.allowed_skills == ("speckit",)
 
 def test_workflow_settings_ignore_retired_queues_keep_exchange(monkeypatch) -> None:
     """Retired queue values are inert; the separate exchange field is unchanged."""

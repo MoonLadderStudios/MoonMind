@@ -56,22 +56,6 @@ _ENV_NAMES: dict[str, tuple[tuple[str, ...], str, object, str]] = {
         "speckit",
         "other",
     ),
-    "skill_policy_mode": (
-        (
-            "WORKFLOW_SKILL_POLICY_MODE",
-            "MOONMIND_SKILL_POLICY_MODE",
-            "SKILL_POLICY_MODE",
-        ),
-        "allowlist",
-        "allowlist",
-        "permissive",
-    ),
-    "allowed_skills": (
-        ("WORKFLOW_ALLOWED_SKILLS", "MOONMIND_ALLOWED_SKILLS"),
-        "alpha,beta",
-        ("alpha", "beta"),
-        "gamma",
-    ),
 }
 
 _SETTINGS_TYPES = (WorkflowSettings, AppWorkflowSettings)

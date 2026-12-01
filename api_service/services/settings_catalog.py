@@ -104,6 +104,7 @@ class WorkflowCreationDefaults:
     default_runtime: str | None
     provider_profile_ref: str | None
     provider_profile_inferred: bool = False
+    default_publish_mode: str | None = None
 
 
 class SettingOption(BaseModel):
@@ -577,27 +578,6 @@ _REGISTRY: tuple[SettingRegistryEntry, ...] = (
         order=20,
     ),
     SettingRegistryEntry(
-        key="skills.policy_mode",
-        title="Skill Policy Mode",
-        description="Policy used when resolving workflow skills.",
-        category="Skills",
-        section="user-workspace",
-        value_type="enum",
-        ui="select",
-        default_value="permissive",
-        settings_path=("workflow", "skill_policy_mode"),
-        env_aliases=(
-            "WORKFLOW_SKILL_POLICY_MODE",
-            "MOONMIND_SKILL_POLICY_MODE",
-            "SKILL_POLICY_MODE",
-        ),
-        apply_mode="worker_reload",
-        requires_reload=True,
-        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
-        applies_to=("workflow_runtime", "skills"),
-        order=30,
-    ),
-    SettingRegistryEntry(
         key="integrations.github.token_ref",
         title="GitHub Token Reference",
         description="Secret reference used for GitHub API access.",
@@ -665,6 +645,14 @@ _CATALOG_MIGRATION_RULES: tuple[SettingMigrationRule, ...] = (
         old_key="skills.canary_percent",
         state="removed",
         message="Skills stage rollout was removed; skill resolution uses the active resolver policy.",
+    ),
+    SettingMigrationRule(
+        old_key="skills.policy_mode",
+        state="removed",
+        message=(
+            "Skill policy mode was removed because nothing enforced it; "
+            "workflows resolve any available Skill."
+        ),
     ),
     SettingMigrationRule(
         old_key="workflow.default_task_runtime",
@@ -1132,12 +1120,16 @@ class SettingsCatalogService:
         )
 
     async def workflow_creation_defaults(self) -> WorkflowCreationDefaults:
-        """Read runtime and account defaults from the same settings snapshot.
+        """Read the New Work Defaults from the same settings snapshot.
 
         Missing, disabled, and unready accounts must reach admission validation;
         treating them as an omission could silently authorize another account.
         """
-        keys = ("workflow.default_runtime", "workflow.default_provider_profile_ref")
+        keys = (
+            "workflow.default_runtime",
+            "workflow.default_provider_profile_ref",
+            "workflow.default_publish_mode",
+        )
         overrides = await self._get_effective_overrides(keys=list(keys))
         values = {
             key: self._resolve_value_from_overrides(
@@ -1147,10 +1139,16 @@ class SettingsCatalogService:
         }
         runtime = values["workflow.default_runtime"]
         profile = values["workflow.default_provider_profile_ref"]
+        publish_mode = values["workflow.default_publish_mode"]
         return WorkflowCreationDefaults(
             default_runtime=runtime.strip() if isinstance(runtime, str) else None,
             provider_profile_ref=(
                 profile.strip() or None if isinstance(profile, str) else None
+            ),
+            default_publish_mode=(
+                publish_mode.strip().lower() or None
+                if isinstance(publish_mode, str)
+                else None
             ),
         )
 
