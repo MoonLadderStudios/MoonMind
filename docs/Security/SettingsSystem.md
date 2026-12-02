@@ -47,10 +47,10 @@ Distinguish absence, an intentional null override, an inherited null, missing de
 
 After the cutover, an explicit supported workflow selection is preserved for new authoring. Omission and `default` both mean the same composition-specific Auto, resolved from pinned definition metadata and task inputs. Scoped children inherit the authenticated parent's frozen intent. Settings-owned allowed-operation/approval constraints may reject incompatible effects, but may not rewrite Auto to None/Branch/PR or silently alter an explicit choice. An unresolved declaration is a compiler error, not permission to consult the retired setting.
 
-Retirement preserves configured operator intent through the existing settings migration/audit owner:
+Retirement preserves configured operator intent and records each disposition in settings audit:
 
 - Reject new writes to the removed setting with the established removed-key error. Do not expose an active Default Publish Mode control, return its value as an active fallback, or prefill a workflow with it as though it were explicitly selected.
-- Retain existing configured override rows as diagnostic-only evidence under [removal semantics](#242-removing-settings), with settings.migration.removed audit events. Detect explicitly configured legacy environment values as well as database overrides. Their continued presence is actionable retirement state, not runtime authority.
+- Retain existing configured override rows as diagnostic-only evidence under [removal semantics](#242-removing-settings). Detect explicitly configured legacy environment values as well as database overrides. Their continued presence is actionable retirement state, not runtime authority.
 - Preserve original admitted histories and recorded effective values. Their frozen decoder must not read today's workspace or environment fallback.
 - For saved drafts/definitions whose recorded input origin proves the fallback supplied their old publishing choice, preserve that choice as an explicit workflow selection with migration provenance and ordinary compatibility checks. Do not overwrite a previously explicit selection or an established child-policy distinction.
 - A configured fallback without sufficient per-input provenance, a conflicting policy, or an unattended definition whose meaning cannot be preserved requires visible review before affected new/defaulted launches are enabled. Show the old configured source/value and the proposed composition result. Do not silently discard a configured None or Branch and start publishing PRs, or replace a PR workflow with None.
@@ -100,21 +100,15 @@ Operations remain explicit commands with target, reason where needed, confirmati
 
 ## 23. Backup and Recovery
 
-Back up settings overrides and audit with their dependent managed-secret and provider-profile records. Settings rows contain references, not managed-secret plaintext; restoring encrypted secret records separately requires the external root key described in [Secrets System](./SecretsSystem.md).
-
-### Backup contents and exclusions
-
-[export_settings_backup](../../api_service/services/settings_backup.py) produces a `SettingsBackupBundle` with keys, non-sensitive values, SecretRefs, resource references, versions, reset markers, and audit/migration provenance. It excludes redaction-marked non-SecretRef override values and lists their keys in `excluded_keys`. SecretRef values remain references; malformed secret-reference values or redacted audit rows that still contain payloads raise `SettingsBackupViolation` instead of emitting a leaking bundle.
+Back up settings overrides and audit in the same database backup as their dependent managed-secret and provider-profile records. Settings rows contain references, not managed-secret plaintext; restoring encrypted secret records separately requires the external root key described in [Secrets System](./SecretsSystem.md). A settings backup is not a substitute for backing up encrypted secrets, provider profiles, OAuth credential volumes, or external key custody, and it must keep reset state and the same confidentiality expectations.
 
 Revision 414 adds reset markers without changing existing values, versions, subjects or audit. Older applications cannot interpret those markers: do not start an older binary against the upgraded database. The API’s Compose dependency requires successful selected-image `init-db`, whose Alembic graph rejects an unknown newer revision. Worker fleets do not share that gate. The predecessor worker readers use the unchanged pause-state and assessment-authorization representations; this is not a guarantee for arbitrary older binaries or direct/mixed-version launches with incompatible consumers. Downgrade refuses while reset markers exist rather than deleting generations or turning inherited values into explicit nulls. Repair forward after markers are in use.
 
-Custom database backups must preserve reset state and the same confidentiality expectations. The Settings-only exporter is not a substitute for backing up encrypted secrets, provider profiles, OAuth credential volumes, or external key custody.
-
 ### Partial restore and recovery procedure
 
-1. Take and verify a database backup covering settings overrides/audit and dependent secret/profile records. Use the Settings-only exporter for a portable redaction-checked snapshot when needed.
-2. Restore dependencies before settings where possible. Retain migration audit events alongside the affected rows.
-3. Run `scan_broken_references` from the backup service after a partial or staged restore. It reports instance SecretRefs and provider-profile references whose targets are missing, disabled, or invalid, and never substitutes another credential or profile.
+1. Take and verify a database backup covering settings overrides/audit and dependent secret/profile records.
+2. Restore dependencies before settings where possible. Retain audit events alongside the affected rows.
+3. After a partial or staged restore, read the Settings catalog diagnostics. A setting whose SecretRef no longer resolves reports `unresolved_secret_ref`; one whose provider profile is missing, disabled, or lacks its OAuth volume reports `provider_profile_not_found`, `provider_profile_disabled`, or `provider_profile_oauth_volume_missing`. Nothing substitutes another credential or profile.
 4. Repair the dependency, select a valid reference, or reset the affected override before resuming dependent launches. Resolver diagnostics must remain visible; inherited/default fallback is not proof that the original dependency was restored.
 5. Rehearse full and partial restores in an isolated environment, including settings without managed secrets and secrets without settings. Confirm diagnostics, preserved values, and absence of spurious audit changes.
 
@@ -122,24 +116,20 @@ A restored publication-default row follows [section 10.6](#106-publication-defau
 
 ## 24. Migration and Deprecation
 
-Registry migration metadata and row migration are separate. `SettingMigrationRule` drives deprecation diagnostics, write rejection, and rename-aware resolution. [SettingsMigrationOrchestrator](../../api_service/services/settings_migrations.py) applies row changes and records audit. Neither the existence of a rule nor an updated document proves migration ran against a deployment.
+`SettingMigrationRule` registry metadata drives deprecation diagnostics, write rejection, and rename-aware resolution. No service rewrites stored rows for a rule, so neither the existence of a rule nor an updated document proves a deployment's data changed.
 
 ### 24.1 Renaming Settings
 
-`apply_rename` preserves the instance value, schema version, value version, and reset state at the new key, and records `settings.migration.renamed`. Retained predecessor rows are left for the guarded conversion. A pre-existing target raises `SettingsMigrationCollisionError` unless explicitly skipped. Preserve effective values and report collisions rather than overwriting accepted configuration.
+A `renamed` rule resolves an override stored at the old key as the value of the new key and reports `setting_renamed_override`; an override saved at the new key wins. The old row is retained, so effective values survive the rename without overwriting accepted configuration.
 
 ### 24.2 Removing Settings
 
-Removed/deprecated keys reject writes through `setting_not_exposed`. `apply_removal` retains existing rows for diagnostics and records `settings.migration.removed`; explicitly resetting those rows is a separate decision. For publication defaults, retained evidence is historical only after cutover, and a generic removal/reset cannot establish that every affected saved schedule or draft has been reviewed.
+Removed/deprecated keys reject writes through `setting_not_exposed`. Existing rows are retained and reported as `setting_deprecated_override`; explicitly resetting those rows is a separate decision. For publication defaults, retained evidence is historical only after cutover, and a generic removal/reset cannot establish that every affected saved schedule or draft has been reviewed.
 
 ### 24.3 Changing Types
 
-`apply_type_change` requires explicit `TypeChangeCoercion`, including a target schema version matching the migration rule. It never guesses how old JSON should be interpreted. Missing coercions are reported as skipped rules, and old-schema rows remain diagnosable as `post_migration_invalid`.
-
-### 24.4 Audit and Backup Visibility
-
-Keep rename, removal, and `settings.migration.type_changed` events in backups with their rows. Pass `redact_keys` for sensitive descriptors so migrations do not leak values into audit. Preserve configured intent through conversion; missing evidence is a reason to report a blocker, not permission to discard data or loosen policy.
+A type-change rule names its `expected_schema_version`. An override stored under another schema version is never reinterpreted: it resolves to no value and reports `post_migration_invalid` until it is rewritten or reset. Preserve configured intent through conversion; missing evidence is a reason to report a blocker, not permission to discard data or loosen policy.
 
 ## Verification references
 
-Behavior coverage lives in [settings migration tests](../../tests/unit/services/test_settings_migrations.py), [backup tests](../../tests/unit/services/test_settings_backup.py), [instance conversion tests](../../tests/unit/services/test_settings_instance_conversion.py), and [backup/recovery integration coverage](../../tests/integration/api/test_settings_backup_recovery_contract.py). They exercise their own boundaries, not a deployment's conversion or the publication-default cutover; inspect deployment evidence before claiming either ran.
+Behavior coverage lives in [catalog tests](../../tests/unit/services/test_settings_catalog.py) and [instance conversion tests](../../tests/unit/services/test_settings_instance_conversion.py). They exercise their own boundaries, not a deployment's conversion or the publication-default cutover; inspect deployment evidence before claiming either ran.

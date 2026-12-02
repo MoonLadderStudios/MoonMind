@@ -16,6 +16,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactStateError,
 )
 from tests.artifact_access import access_for_test
+from tests.helpers.agent_skills import save_deployment_skill
 from tests.unit.workflows.temporal.test_saved_work_retention_4017 import (
     _complete_artifact,
     _service,
@@ -28,14 +29,13 @@ FUTURE = datetime.now(UTC) + timedelta(days=400)
 
 
 async def test_current_saved_deployment_skill_content_survives_expiry(tmp_path):
-    from api_service.services.agent_skills_service import AgentSkillsService
-
     async with temporal_db(tmp_path) as sessions, sessions() as session:
         artifacts = _service(session, tmp_path)
-        skills = AgentSkillsService(session, artifact_service=artifacts)
-        await skills.create_skill(slug="current-saved-skill", title="Current Skill")
-        skill = await skills.update_skill_content(
-            skill_slug="current-saved-skill",
+        skill = await save_deployment_skill(
+            session,
+            artifacts,
+            slug="current-saved-skill",
+            title="Current Skill",
             content="# Current Skill\nKeep this saved content.\n",
             principal="operator",
         )
@@ -55,7 +55,6 @@ async def test_saved_deployment_skill_keeps_its_frozen_content_after_skill_updat
     tmp_path, monkeypatch, enabled, legacy_incomplete
 ):
     from api_service.services import omnigent_execution_plan_service as plans
-    from api_service.services.agent_skills_service import AgentSkillsService
     from api_service.services.recurring_workflows_service import (
         RecurringWorkflowsService,
     )
@@ -127,11 +126,12 @@ async def test_saved_deployment_skill_keeps_its_frozen_content_after_skill_updat
             )
         )
         artifacts = _service(session, tmp_path)
-        skills = AgentSkillsService(session, artifact_service=artifacts)
-        await skills.create_skill(slug="retained-deployment-skill", title="Saved Skill")
         frozen_content = "# Saved Skill\nUse this admitted content.\n"
-        skill = await skills.update_skill_content(
-            skill_slug="retained-deployment-skill",
+        skill = await save_deployment_skill(
+            session,
+            artifacts,
+            slug="retained-deployment-skill",
+            title="Saved Skill",
             content=frozen_content,
             principal="user-1",
         )
@@ -238,8 +238,10 @@ async def test_saved_deployment_skill_keeps_its_frozen_content_after_skill_updat
                 )
             )
             await session.commit()
-        updated = await skills.update_skill_content(
-            skill_slug="retained-deployment-skill",
+        updated = await save_deployment_skill(
+            session,
+            artifacts,
+            slug="retained-deployment-skill",
             content="# Saved Skill\nDifferent content for future admissions.\n",
             principal="user-1",
         )

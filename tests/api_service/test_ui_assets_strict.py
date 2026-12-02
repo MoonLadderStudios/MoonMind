@@ -324,16 +324,6 @@ def test_resolve_dashboard_dist_root_returns_after_bundled_usable_candidate(
     monkeypatch.setattr(ui_assets_module, "local_ui_dist_root", lambda: local_dist_root)
     monkeypatch.setenv("MOONMIND_BUNDLED_UI_DIST_ROOT", str(bundled_dist_root))
 
-    mtimes = {
-        local_dist_root: 1,
-        bundled_dist_root: 2,
-    }
-    monkeypatch.setattr(
-        ui_assets_module,
-        "_dist_root_manifest_mtime_ns",
-        lambda dist_root: mtimes[dist_root],
-    )
-
     checked_candidates: list[Path] = []
 
     def fake_manifest_tree_is_usable(dist_root: Path, entrypoint: str | None = None) -> bool:

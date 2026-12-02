@@ -1,11 +1,3 @@
-interface MarkedGlobal {
-  parse(markdown: string): string;
-}
-
-interface Window {
-  marked?: MarkedGlobal;
-}
-
 declare const process: {
   cwd(): string;
 };

@@ -97,11 +97,8 @@ vi.mock('@xterm/addon-fit', () => ({
 }));
 
 function renderPage() {
-  const payload: BootPayload = {
-    page: 'oauth-terminal',
-    apiBase: '/api',
-    initialData: { sessionId: 'session-1' },
-  };
+  // The session comes from the page URL (see beforeEach), as in production.
+  const payload: BootPayload = { page: 'oauth-terminal', apiBase: '/api' };
   render(<OAuthTerminalPage payload={payload} />);
 }
 

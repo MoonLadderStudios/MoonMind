@@ -1,4 +1,4 @@
-import type { BootPayload } from '../boot/parseBootPayload';
+import type { BootPayload, ServerBootPayload } from '../boot/parseBootPayload';
 import { WORKFLOW_DETAIL_SUPPORTED_SUBROUTES } from './workflowDetailRoutes';
 
 export type DashboardPage =
@@ -375,11 +375,6 @@ export function isDashboardInternalUrl(url: URL): boolean {
   return legacySettingsRedirect(url.pathname, url.search) !== null;
 }
 
-function baseInitialData(payload: BootPayload): Record<string, unknown> {
-  const raw = payload.initialData;
-  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
-}
-
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? { ...(value as Record<string, unknown>) }
@@ -387,45 +382,36 @@ function objectValue(value: unknown): Record<string, unknown> | null {
 }
 
 export function payloadForDashboardRoute(
-  payload: BootPayload,
+  payload: ServerBootPayload,
   route: DashboardRoute,
   uiInfo?: DashboardUiInfo | null,
 ): BootPayload {
-  const initialData = baseInitialData(payload);
-  const routeDashboardConfig = objectValue(uiInfo?.dashboardConfig);
-  const dashboardConfig =
-    routeDashboardConfig ??
-    (initialData.dashboardConfig && typeof initialData.dashboardConfig === 'object'
-      ? { ...(initialData.dashboardConfig as Record<string, unknown>) }
-      : null);
-  const nextDashboardConfig = dashboardConfig
-      ? { ...dashboardConfig, initialPath: route.currentPath }
-      : { initialPath: route.currentPath };
-  const layout =
-    initialData.layout && typeof initialData.layout === 'object'
-      ? { ...(initialData.layout as Record<string, unknown>) }
-      : {};
-  layout.dataWidePanel = route.dataWidePanel;
-  initialData.dashboardConfig = nextDashboardConfig;
-  initialData.layout = layout;
-  initialData.uiEndpoints = objectValue(uiInfo?.endpoints) ?? {};
+  const dashboardConfig = {
+    ...(objectValue(uiInfo?.dashboardConfig) ?? {}),
+    initialPath: route.currentPath,
+  };
+  const initialData: Record<string, unknown> = {
+    dashboardConfig,
+    layout: { dataWidePanel: route.dataWidePanel },
+    uiEndpoints: objectValue(uiInfo?.endpoints) ?? {},
+  };
 
   if (route.page.startsWith('settings-')) {
-    initialData.workerPause = objectValue(uiInfo?.workerPause) ?? initialData.workerPause ?? {
+    initialData.workerPause = objectValue(uiInfo?.workerPause) ?? {
       get: '/api/system/worker-pause',
       post: '/api/system/worker-pause',
     };
-    initialData.runtimeConfig = initialData.runtimeConfig ?? nextDashboardConfig;
+    initialData.runtimeConfig = dashboardConfig;
   }
 
-  return {
+  const routed: BootPayload = {
     ...payload,
     page: route.page,
     apiBase: typeof uiInfo?.apiBase === 'string' ? uiInfo.apiBase : payload.apiBase,
-    features:
-      uiInfo?.features && typeof uiInfo.features === 'object'
-        ? (uiInfo.features as Record<string, boolean>)
-        : payload.features,
     initialData,
   };
+  if (uiInfo?.features && typeof uiInfo.features === 'object') {
+    routed.features = uiInfo.features as Record<string, boolean>;
+  }
+  return routed;
 }

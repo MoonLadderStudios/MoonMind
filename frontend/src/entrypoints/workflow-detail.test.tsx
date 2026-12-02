@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { screen, waitFor, act, fireEvent, within, cleanup } from '@testing-library/react';
 import { renderWithClient } from '../utils/test-utils';
@@ -11,7 +11,6 @@ import {
   parseObservabilityEventsResponse,
   WORKFLOW_SIDEBAR_ANIMATED_RESTART_MS,
   WORKFLOW_SIDEBAR_ROUTE_ICON_ANIMATION_MS,
-  WorkflowDetailEntrypoint,
   WorkflowDetailPage,
   workflowDetailQueryOptions,
   workflowEvidenceStaleTime,
@@ -92,6 +91,25 @@ import {
   updateDashboardPreferences,
 } from '../utils/dashboardPreferences';
 import { WorkflowListPage } from './workflow-list';
+import { WorkflowWorkspaceShell } from '../components/workflows/WorkflowWorkspaceShell';
+import { readWorkflowListDisplayMode } from '../lib/collectionListDisplayMode';
+import { decodeWorkflowIdFromPath } from '../lib/workflowDetailRoutes';
+
+/** What WorkflowsWorkspacePage renders for a desktop workflow detail route. */
+function DesktopWorkspaceDetail({ payload }: { payload: BootPayload }) {
+  const workflowId = decodeWorkflowIdFromPath(window.location.pathname) ?? '';
+  const search = useMemo(() => new URLSearchParams(window.location.search), []);
+  return (
+    <WorkflowWorkspaceShell
+      payload={payload}
+      workflowId={workflowId}
+      search={search}
+      displayMode={readWorkflowListDisplayMode(payload)}
+    >
+      <WorkflowDetailPage payload={payload} />
+    </WorkflowWorkspaceShell>
+  );
+}
 
 declare const __dirname: string;
 
@@ -988,7 +1006,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(sidebar).toBeTruthy();
@@ -1007,7 +1025,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     await screen.findByRole('heading', { level: 1 });
     await waitFor(() => {
@@ -1044,7 +1062,7 @@ describe('Workflow Detail Entrypoint', () => {
       return response;
     });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     await screen.findByRole('heading', { level: 1 });
     await waitFor(() => {
@@ -1085,7 +1103,7 @@ describe('Workflow Detail Entrypoint', () => {
 
     window.history.pushState({}, 'Workspace Cache Test', '/workflows/test-123?limit=25&source=temporal');
     view.rerender(
-      <WorkflowDetailEntrypoint
+      <DesktopWorkspaceDetail
         payload={{
           ...stepsPayload,
           initialData: {
@@ -1110,7 +1128,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(sidebar.classList.contains('collection-sidebar')).toBe(true);
@@ -1183,7 +1201,7 @@ describe('Workflow Detail Entrypoint', () => {
     });
 
     window.history.pushState({}, 'Workspace Loading Slice Test', '/workflows/test-123?source=temporal');
-    const loadingRender = renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    const loadingRender = renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
     const loadingSidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const loadingTable = await within(loadingSidebar).findByRole('table', { name: 'Workflow list table slice' });
     expect(within(loadingTable).getByRole('columnheader', { name: 'Workflow' })).toBeTruthy();
@@ -1192,7 +1210,7 @@ describe('Workflow Detail Entrypoint', () => {
 
     mockWorkflowWorkspaceSidebarFailure();
     window.history.pushState({}, 'Workspace Error Slice Test', '/workflows/test-123?source=temporal');
-    const errorRender = renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    const errorRender = renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
     const errorSidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const errorTable = await within(errorSidebar).findByRole('table', { name: 'Workflow list table slice' });
     expect(within(errorTable).getByRole('columnheader', { name: 'Workflow' })).toBeTruthy();
@@ -1201,7 +1219,7 @@ describe('Workflow Detail Entrypoint', () => {
 
     mockWorkflowWorkspaceFetches({ rows: [] });
     window.history.pushState({}, 'Workspace Empty Slice Test', '/workflows/test-123?source=temporal&stateIn=failed');
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
     const emptySidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const emptyTable = await within(emptySidebar).findByRole('table', { name: 'Workflow list table slice' });
     expect(within(emptyTable).getByRole('columnheader', { name: 'Workflow' })).toBeTruthy();
@@ -1213,7 +1231,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetchesWithSelectedOutsideList();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const pinnedGroup = await within(sidebar).findByRole('rowgroup', { name: 'Current workflow' });
@@ -1231,7 +1249,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetchesWithSelectedOutsideList();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const pinnedGroup = await within(sidebar).findByRole('rowgroup', { name: 'Current workflow' });
@@ -1259,7 +1277,7 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(await within(sidebar).findByRole('link', { name: /Authorized sidebar workflow/i })).toBeTruthy();
@@ -1298,7 +1316,7 @@ describe('Workflow Detail Entrypoint', () => {
       })),
     });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const expectedIcons = [
@@ -1347,7 +1365,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(within(sidebar).queryByRole('rowgroup', { name: 'Current workflow' })).toBeNull();
@@ -1361,7 +1379,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches({ rows: [] });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(await within(sidebar).findByText('No workflows match the current list filters.')).toBeTruthy();
@@ -1380,7 +1398,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockWorkflowWorkspaceSidebarFailure();
 
     renderWithClient(
-      <WorkflowDetailEntrypoint
+      <DesktopWorkspaceDetail
         payload={{
           ...stepsPayload,
           initialData: {
@@ -1419,7 +1437,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceDetailFailure();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     const active = await within(sidebar).findByRole('link', { name: /MM-1010 sidebar remains loaded/i });
@@ -1438,7 +1456,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('complementary', { name: 'Workflow navigation' })).toBeTruthy();
     expect(lastFetchUrl(fetchSpy, '/api/executions?')).toBe(
@@ -1455,7 +1473,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(lastFetchUrl(fetchSpy, '/api/executions?')).toBe(
@@ -1480,7 +1498,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('complementary', { name: 'Workflow navigation' })).toBeTruthy();
     expect(lastFetchUrl(fetchSpy, '/api/executions?')).toBe(
@@ -1494,7 +1512,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockWorkflowWorkspaceFetches();
 
     const { container } = renderWithClient(
-      <WorkflowDetailEntrypoint
+      <DesktopWorkspaceDetail
         payload={{
           ...stepsPayload,
           initialData: {
@@ -1519,7 +1537,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    const firstRender = renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    const firstRender = renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('complementary', { name: 'Workflow navigation' })).toBeTruthy();
     expect(firstRender.container.querySelector('.workflow-workspace-shell')?.getAttribute('data-workflow-list-display-mode')).toBe(
@@ -1530,7 +1548,7 @@ describe('Workflow Detail Entrypoint', () => {
     window.localStorage.clear();
     updateDashboardPreferences({ workflowListDisplayMode: 'hidden' });
 
-    const secondRender = renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    const secondRender = renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: 'Workflow navigation' })).toBeNull();
@@ -1546,7 +1564,7 @@ describe('Workflow Detail Entrypoint', () => {
     updateDashboardPreferences({ workflowListDisplayMode: 'hidden' });
 
     renderWithClient(
-      <WorkflowDetailEntrypoint
+      <DesktopWorkspaceDetail
         payload={{
           ...stepsPayload,
           initialData: {
@@ -1581,7 +1599,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockWorkflowWorkspaceFetches();
     updateDashboardPreferences({ workflowListDisplayMode: 'hidden' });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
     expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open workflow sidebar' })).toBeNull();
@@ -1597,7 +1615,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(within(sidebar).queryByRole('link', { name: 'Expand to full list' })).toBeNull();
@@ -1609,7 +1627,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(within(sidebar).queryByRole('button', { name: 'Close sidebar' })).toBeNull();
@@ -1639,7 +1657,7 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     });
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     // The sidebar row is now just the title and a status icon; untrusted fields
     // must not become live DOM nodes.
@@ -1656,7 +1674,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Workflow navigation' });
     expect(within(sidebar).queryByRole('link', { name: 'Expand to full list' })).toBeNull();
@@ -1669,7 +1687,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockWorkflowWorkspaceFetches();
     updateDashboardPreferences({ workflowListDisplayMode: 'hidden' });
 
-    const { container } = renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    const { container } = renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open workflow sidebar' })).toBeNull();
@@ -1708,37 +1726,10 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(true);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<DesktopWorkspaceDetail payload={stepsPayload} />);
 
     expect(await screen.findByRole('complementary', { name: 'Workflow navigation' })).toBeTruthy();
     expect(await screen.findByRole('heading', { name: heading })).toBeTruthy();
-  });
-
-  it('MM-997 disables only the desktop workspace shell when the runtime flag is false', async () => {
-    window.history.pushState({}, 'Workspace Disabled Test', '/workflows/test-123?source=temporal');
-    mockDesktopViewport(true);
-    mockWorkflowWorkspaceFetches();
-
-    renderWithClient(
-      <WorkflowDetailEntrypoint
-        payload={{
-          ...stepsPayload,
-          initialData: {
-            dashboardConfig: {
-              pollIntervalsMs: { detail: 1 },
-              features: {
-                temporalDashboard: {
-                  workspaceShellEnabled: false,
-                },
-              },
-            },
-          },
-        }}
-      />,
-    );
-
-    expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
-    expect(screen.queryByRole('complementary', { name: 'Workflow navigation' })).toBeNull();
   });
 
   it('MM-997 keeps mobile detail navigation standalone even when the shell flag is enabled', async () => {
@@ -1746,7 +1737,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockDesktopViewport(false);
     mockWorkflowWorkspaceFetches();
 
-    renderWithClient(<WorkflowDetailEntrypoint payload={stepsPayload} />);
+    renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
     expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: 'Workflow navigation' })).toBeNull();
@@ -1758,7 +1749,7 @@ describe('Workflow Detail Entrypoint', () => {
     mockWorkflowWorkspaceFetches();
 
     renderWithClient(
-      <WorkflowDetailEntrypoint
+      <WorkflowDetailPage
         payload={{
           ...stepsPayload,
           initialData: {

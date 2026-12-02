@@ -361,29 +361,6 @@ def _append_branch_option(
     )
 
 
-def _fetch_repository_default_branch(
-    client: Any,
-    headers: dict[str, str],
-    normalized_repository: str,
-) -> str | None:
-    """Fetch only the small repository metadata projection (default branch)."""
-
-    try:
-        metadata_response = client.get(
-            _GITHUB_REPOSITORY_METADATA_URL_TEMPLATE.format(
-                repository=normalized_repository
-            ),
-            headers=headers,
-        )
-        metadata_response.raise_for_status()
-        metadata = metadata_response.json()
-    except (httpx.HTTPError, ValueError):
-        return None
-    if isinstance(metadata, dict):
-        return str(metadata.get("default_branch") or "").strip() or None
-    return None
-
-
 def _filter_branch_options(
     options: list[BranchOption], query: str
 ) -> list[BranchOption]:
@@ -397,113 +374,6 @@ def _filter_branch_options(
         for option in options
         if normalized_query in option.value.lower()
     ]
-
-
-def _fetch_github_branch_options(
-    token: str,
-    repository: str,
-    query: str = "",
-    limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
-) -> tuple[list[BranchOption], str | None, str | None, bool]:
-    """Fetch at most one bounded branch page; never fetch metadata here.
-
-    Metadata is intentionally not a dependency of suggestion search: callers
-    compose cached default-branch metadata separately so one settled value
-    never pays for both a suggestion page and metadata on the same path.
-    Only a single GitHub branch page is ever read per call; ``has_more``
-    reports whether GitHub advertises further pages instead of draining them.
-    The returned ``default_branch`` is always ``None``; use the metadata cache.
-    """
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not token or not normalized_repository:
-        return [], None, None, False
-    normalized_query = _normalize_branch_query(query)
-    clamped_limit = _clamp_branch_suggestion_limit(limit)
-    headers = _github_branch_headers(token)
-    branch_url = _GITHUB_BRANCH_DISCOVERY_URL_TEMPLATE.format(
-        repository=normalized_repository
-    )
-    try:
-        client_kwargs: dict[str, Any] = {
-            "timeout": _GITHUB_REPOSITORY_DISCOVERY_TIMEOUT_SECONDS
-        }
-        limits = _branch_http_limits()
-        if limits is not None:
-            client_kwargs["limits"] = limits
-        with httpx.Client(**client_kwargs) as client:
-            try:
-                response = client.get(
-                    branch_url,
-                    headers=headers,
-                    params={"per_page": clamped_limit},
-                )
-                response.raise_for_status()
-                data = response.json()
-                page_options: list[BranchOption] = []
-                page_seen: set[str] = set()
-                if isinstance(data, list):
-                    for item in data:
-                        if not isinstance(item, Mapping):
-                            continue
-                        _append_branch_option(
-                            page_options,
-                            page_seen,
-                            item.get("name"),
-                        )
-                has_more = bool(response.links.get("next", {}).get("url"))
-            except (httpx.HTTPError, ValueError):
-                return [], "GitHub branch lookup is unavailable.", None, False
-    except (httpx.HTTPError, ValueError):
-        return [], "GitHub branch lookup is unavailable.", None, False
-
-    return (
-        _filter_branch_options(page_options, normalized_query),
-        None,
-        None,
-        has_more,
-    )
-
-
-def _fetch_github_branch_page(
-    token: str,
-    repository: str,
-    limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
-) -> tuple[list[BranchOption], str | None, bool]:
-    """Fetch one raw bounded branch page without filtering or metadata."""
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not token or not normalized_repository:
-        return [], "GitHub branch lookup is unavailable.", False
-    clamped_limit = _clamp_branch_suggestion_limit(limit)
-    headers = _github_branch_headers(token)
-    branch_url = _GITHUB_BRANCH_DISCOVERY_URL_TEMPLATE.format(
-        repository=normalized_repository
-    )
-    client_kwargs: dict[str, Any] = {
-        "timeout": _GITHUB_REPOSITORY_DISCOVERY_TIMEOUT_SECONDS
-    }
-    limits = _branch_http_limits()
-    if limits is not None:
-        client_kwargs["limits"] = limits
-    try:
-        with httpx.Client(**client_kwargs) as client:
-            response = client.get(
-                branch_url, headers=headers, params={"per_page": clamped_limit}
-            )
-            response.raise_for_status()
-            data = response.json()
-            page_options: list[BranchOption] = []
-            page_seen: set[str] = set()
-            if isinstance(data, list):
-                for item in data:
-                    if not isinstance(item, Mapping):
-                        continue
-                    _append_branch_option(page_options, page_seen, item.get("name"))
-            has_more = bool(response.links.get("next", {}).get("url"))
-    except (httpx.HTTPError, ValueError):
-        return [], "GitHub branch lookup is unavailable.", False
-    return page_options, None, has_more
 
 
 async def _fetch_github_branch_page_async(
@@ -541,111 +411,12 @@ async def _fetch_github_branch_page_async(
     return page_options, None, has_more
 
 
-async def _fetch_github_branch_options_async(
-    token: str,
-    repository: str,
-    query: str = "",
-    limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
-) -> tuple[list[BranchOption], str | None, str | None, bool]:
-    """Awaited async variant so async routes never block the event loop.
-
-    Metadata-free by design; see the sync variant.
-    """
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not token or not normalized_repository:
-        return [], None, None, False
-    normalized_query = _normalize_branch_query(query)
-    clamped_limit = _clamp_branch_suggestion_limit(limit)
-    page_options, error, has_more = await _fetch_github_branch_page_async(
-        token, normalized_repository, clamped_limit
-    )
-    if error:
-        return [], error, None, False
-    return (
-        _filter_branch_options(page_options, normalized_query),
-        None,
-        None,
-        has_more,
-    )
-
-
-def _fetch_github_branch_exact(
-    token: str,
-    repository: str,
-    branch: str,
-) -> tuple[bool, str | None, str | None, bool]:
-    """Resolve one exact branch name without scanning suggestion pages.
-
-    Returns ``(found, resolved_name, error, inconclusive)``. A 404 for the
-    branch is only reported as definitively absent when repository metadata is
-    independently reachable; otherwise the outcome is inconclusive so callers
-    never turn an unknown repository/access state into a false diagnosis.
-    """
-
-    normalized_repository = _normalize_repository_value(repository)
-    candidate = str(branch or "").strip()
-    if not token or not normalized_repository or not _is_valid_branch_name(candidate):
-        return False, None, None, True
-    headers = _github_branch_headers(token)
-    encoded_branch = quote(candidate, safe="/")
-    branch_url = (
-        f"https://api.github.com/repos/{normalized_repository}"
-        f"/branches/{encoded_branch}"
-    )
-    try:
-        client_kwargs: dict[str, Any] = {
-            "timeout": _GITHUB_REPOSITORY_DISCOVERY_TIMEOUT_SECONDS
-        }
-        limits = _branch_http_limits()
-        if limits is not None:
-            client_kwargs["limits"] = limits
-        with httpx.Client(**client_kwargs) as client:
-            try:
-                response = client.get(branch_url, headers=headers)
-                if response.status_code == 404:
-                    # Confirm the repository itself is reachable before
-                    # calling a branch definitively absent.
-                    try:
-                        probe = client.get(
-                            _GITHUB_REPOSITORY_METADATA_URL_TEMPLATE.format(
-                                repository=normalized_repository
-                            ),
-                            headers=headers,
-                        )
-                        probe.raise_for_status()
-                    except (httpx.HTTPError, ValueError):
-                        return False, None, (
-                            "GitHub branch lookup is unavailable."
-                        ), True
-                    return False, None, None, False
-                response.raise_for_status()
-                payload = response.json()
-                returned = (
-                    str(payload.get("name") or "").strip()
-                    if isinstance(payload, Mapping)
-                    else ""
-                )
-                if returned and returned == candidate:
-                    return True, returned, None, False
-                return False, None, None, True
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code if exc.response is not None else None
-                if status in (403, 429):
-                    return False, None, (
-                        "GitHub branch lookup is unavailable."
-                    ), True
-                raise
-    except (httpx.HTTPError, ValueError):
-        return False, None, "GitHub branch lookup is unavailable.", True
-
-
 async def _fetch_github_branch_exact_async(
     token: str,
     repository: str,
     branch: str,
 ) -> tuple[bool, str | None, str | None, bool]:
-    """Awaited async variant of the exact-name branch lookup."""
+    """Exact-name branch lookup over the shared async client."""
 
     normalized_repository = _normalize_repository_value(repository)
     candidate = str(branch or "").strip()
@@ -738,57 +509,6 @@ def _get_cached_github_repository_options(
     _GITHUB_REPOSITORY_OPTIONS_CACHE[cache_key] = (now, tuple(options), error)
     return options, error
 
-def _get_cached_github_branch_options(
-    token: str,
-    repository: str,
-    query: str = "",
-    limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
-) -> tuple[list[BranchOption], str | None, str | None, bool]:
-    """Return filtered suggestions from one cached raw page.
-
-    The underlying GitHub page is cached by repository + limit only, so
-    changing the search text filters the already-loaded page locally without
-    re-downloading the same fixed page. Default-branch metadata is composed
-    separately by the caller and is never a dependency of this path.
-    """
-
-    clamped_limit = _clamp_branch_suggestion_limit(limit)
-    normalized_query = _normalize_branch_query(query)
-    now = time.monotonic()
-    cache_key = _github_branch_page_cache_key(
-        token, repository, clamped_limit
-    )
-    cached = _GITHUB_BRANCH_PAGE_CACHE.get(cache_key)
-    if cached:
-        cached_at, cached_page, cached_error, cached_has_more = cached
-        if now - cached_at < _GITHUB_REPOSITORY_DISCOVERY_CACHE_TTL_SECONDS:
-            if cached_error:
-                return [], cached_error, None, False
-            return (
-                _filter_branch_options(list(cached_page), normalized_query),
-                None,
-                None,
-                cached_has_more,
-            )
-
-    page_options, error, has_more = _fetch_github_branch_page(
-        token, repository, clamped_limit
-    )
-    _bounded_cache_put(
-        _GITHUB_BRANCH_PAGE_CACHE,
-        cache_key,
-        (now, tuple(page_options), error, has_more),
-    )
-    if error:
-        return [], error, None, False
-    return (
-        _filter_branch_options(page_options, normalized_query),
-        None,
-        None,
-        has_more,
-    )
-
-
 async def _get_cached_github_branch_options_async(
     token: str,
     repository: str,
@@ -837,42 +557,6 @@ async def _get_cached_github_branch_options_async(
         None,
         has_more,
     )
-
-
-def _get_cached_repository_default_branch(
-    token: str,
-    repository: str,
-) -> tuple[str | None, str | None]:
-    """Return cached default-branch metadata without enumerating branches."""
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not token or not normalized_repository:
-        return None, None
-    now = time.monotonic()
-    cache_key = _github_branch_metadata_cache_key(token, repository)
-    cached = _GITHUB_BRANCH_METADATA_CACHE.get(cache_key)
-    if cached:
-        cached_at, cached_default = cached
-        if now - cached_at < _GITHUB_REPOSITORY_DISCOVERY_CACHE_TTL_SECONDS:
-            return cached_default, None
-    headers = _github_branch_headers(token)
-    try:
-        client_kwargs: dict[str, Any] = {
-            "timeout": _GITHUB_REPOSITORY_DISCOVERY_TIMEOUT_SECONDS
-        }
-        limits = _branch_http_limits()
-        if limits is not None:
-            client_kwargs["limits"] = limits
-        with httpx.Client(**client_kwargs) as client:
-            default_branch = _fetch_repository_default_branch(
-                client, headers, normalized_repository
-            )
-    except (httpx.HTTPError, ValueError):
-        return None, "GitHub branch lookup is unavailable."
-    _bounded_cache_put(
-        _GITHUB_BRANCH_METADATA_CACHE, cache_key, (now, default_branch)
-    )
-    return default_branch, None
 
 
 async def _get_cached_repository_default_branch_async(
@@ -941,36 +625,6 @@ def _peek_cached_repository_default_branch(
         if now - cached_at < _GITHUB_REPOSITORY_DISCOVERY_CACHE_TTL_SECONDS:
             return cached_default
     return None
-
-
-def _get_cached_branch_exact(
-    token: str,
-    repository: str,
-    branch: str,
-) -> tuple[bool, str | None, str | None, bool]:
-    """Return a cached exact-name observation without scanning pages."""
-
-    candidate = str(branch or "").strip()
-    if not _is_valid_branch_name(candidate):
-        return False, None, None, True
-    now = time.monotonic()
-    cache_key = _github_branch_resolve_cache_key(token, repository, candidate)
-    cached = _GITHUB_BRANCH_RESOLVE_CACHE.get(cache_key)
-    if cached:
-        cached_at, found, resolved, error = cached
-        if now - cached_at < _GITHUB_REPOSITORY_DISCOVERY_CACHE_TTL_SECONDS:
-            if found or error is None:
-                # Definitive observations (found, or definitively absent with
-                # no error) stay definitive.
-                return found, resolved, error, False
-            return found, resolved, error, True
-    found, resolved, error, inconclusive = _fetch_github_branch_exact(
-        token, repository, candidate
-    )
-    _bounded_cache_put(
-        _GITHUB_BRANCH_RESOLVE_CACHE, cache_key, (now, found, resolved, error)
-    )
-    return found, resolved, error, inconclusive
 
 
 async def _get_cached_branch_exact_async(
@@ -1092,60 +746,12 @@ def _github_branch_token() -> tuple[bool, str]:
     return github_enabled, github_token
 
 
-def build_repository_branch_options(
-    repository: str,
-    query: str = "",
-    limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
-) -> dict[str, Any]:
-    """Build bounded suggestions; metadata composed separately, never coupled."""
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not normalized_repository:
-        return {
-            "items": [],
-            "error": "Repository must be owner/repo before branches can be loaded.",
-            "defaultBranch": None,
-            "hasMore": False,
-        }
-
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
-        return {
-            "items": [],
-            "error": "GitHub branch lookup is unavailable.",
-            "defaultBranch": None,
-            "hasMore": False,
-        }
-
-    options, error, _, has_more = _get_cached_github_branch_options(
-        github_token,
-        normalized_repository,
-        query,
-        limit,
-    )
-    # Default-branch evidence comes from the scoped metadata cache only; a
-    # suggestion lookup never fetches metadata as a dependency.
-    default_branch, metadata_error = _get_cached_repository_default_branch(
-        github_token, normalized_repository
-    )
-    if error:
-        error = "GitHub branch lookup is unavailable."
-    if metadata_error:
-        metadata_error = "GitHub branch lookup is unavailable."
-    return {
-        "items": [option.to_payload() for option in options],
-        "error": error or metadata_error if not options and metadata_error else error,
-        "defaultBranch": default_branch,
-        "hasMore": has_more,
-    }
-
-
 async def build_repository_branch_options_async(
     repository: str,
     query: str = "",
     limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    """Awaited variant so async routes never block the event loop on HTTP."""
+    """Bounded branch suggestions plus default-branch metadata for one repository."""
 
     normalized_repository = _normalize_repository_value(repository)
     if not normalized_repository:
@@ -1192,35 +798,10 @@ async def build_repository_branch_options_async(
     }
 
 
-def build_repository_branch_metadata(repository: str) -> dict[str, Any]:
-    """Resolve only default-branch metadata without enumerating branches."""
-
-    normalized_repository = _normalize_repository_value(repository)
-    if not normalized_repository:
-        return {
-            "defaultBranch": None,
-            "error": "Repository must be owner/repo before branches can be loaded.",
-        }
-
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
-        return {
-            "defaultBranch": None,
-            "error": "GitHub branch lookup is unavailable.",
-        }
-
-    default_branch, error = _get_cached_repository_default_branch(
-        github_token, normalized_repository
-    )
-    if error:
-        error = "GitHub branch lookup is unavailable."
-    return {"defaultBranch": default_branch, "error": error}
-
-
 async def build_repository_branch_metadata_async(
     repository: str,
 ) -> dict[str, Any]:
-    """Awaited metadata-only variant for async routes."""
+    """Default-branch metadata only, so form init never enumerates branches."""
 
     normalized_repository = _normalize_repository_value(repository)
     if not normalized_repository:
@@ -1244,61 +825,10 @@ async def build_repository_branch_metadata_async(
     return {"defaultBranch": default_branch, "error": error}
 
 
-def resolve_repository_branch(repository: str, branch: str) -> dict[str, Any]:
-    """Resolve one exact branch name independent of suggestion pages."""
-
-    normalized_repository = _normalize_repository_value(repository)
-    candidate = str(branch or "").strip()
-    if not normalized_repository:
-        return {
-            "found": False,
-            "branch": None,
-            "defaultBranch": None,
-            "error": "Repository must be owner/repo before branches can be loaded.",
-            "inconclusive": True,
-        }
-    if not _is_valid_branch_name(candidate):
-        return {
-            "found": False,
-            "branch": None,
-            "defaultBranch": None,
-            "error": None,
-            "inconclusive": True,
-        }
-
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
-        return {
-            "found": False,
-            "branch": None,
-            "defaultBranch": None,
-            "error": "GitHub branch lookup is unavailable.",
-            "inconclusive": True,
-        }
-
-    found, resolved, error, inconclusive = _get_cached_branch_exact(
-        github_token, normalized_repository, candidate
-    )
-    # Resolution never waits for metadata: surface opportunistically cached
-    # default-branch evidence only, without any network fetch.
-    default_branch = _peek_cached_repository_default_branch(
-        github_token, normalized_repository
-    )
-    if error:
-        error = "GitHub branch lookup is unavailable."
-    return {
-        "found": found,
-        "branch": resolved,
-        "defaultBranch": default_branch,
-        "error": error,
-        "inconclusive": inconclusive or bool(error),
-    }
-
-
 async def resolve_repository_branch_async(
     repository: str, branch: str
 ) -> dict[str, Any]:
-    """Awaited exact-name variant for async routes."""
+    """Resolve one exact branch name without scanning suggestion pages."""
 
     normalized_repository = _normalize_repository_value(repository)
     candidate = str(branch or "").strip()
@@ -1441,26 +971,6 @@ _STATUS_MAPS: dict[str, dict[str, str]] = {
     },
 
 }
-
-def normalize_status(source: str, raw_status: str | None) -> str:
-    """Normalize source-specific status values into dashboard display states."""
-
-    status_key = (raw_status or "").strip().lower()
-
-    mapping = _STATUS_MAPS.get("temporal")
-
-    if mapping and status_key in mapping:
-        return mapping[status_key]
-
-    # Fallback for unexpected values so the dashboard remains renderable.
-    if "running" in status_key:
-        return "running"
-    if status_key in {"success", "completed", "done"}:
-        return "succeeded"
-    if status_key in {"error", "failed", "failure"}:
-        return "failed"
-
-    return "queued"
 
 def status_maps() -> dict[str, dict[str, str]]:
     """Return a copy of status maps so callers can safely mutate local copies."""
@@ -1773,15 +1283,11 @@ async def resolve_dashboard_runtime_config(
 
 __all__ = [
     "build_live_logs_feature_config",
-    "build_repository_branch_metadata",
     "build_repository_branch_metadata_async",
-    "build_repository_branch_options",
     "build_repository_branch_options_async",
     "build_runtime_config",
     "resolve_dashboard_runtime_config",
-    "resolve_repository_branch",
     "resolve_repository_branch_async",
-    "normalize_status",
     "BranchOption",
     "RepositoryOption",
     "status_maps",

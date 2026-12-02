@@ -4,14 +4,8 @@ Thin adapter over :mod:`moonmind.security.operator_admission` (the owning
 boundary). No ``User`` table, session store, or account-lifecycle imports
 appear on this path: admission is transport + trusted-ingress proof only.
 
-* :func:`require_operator` — strict dependency for operator HTTP routes
-  (queries, mutations, artifact previews/downloads, SSE, chat controls).
-* :func:`require_operator_optional` — worker-tolerant counterpart: absent
-  admission signals proceed as ``None`` for separately authenticated
-  machine paths; a bad presented credential is never swallowed.
-* :func:`admit_websocket` — WebSocket handshake/reconnect admission.
-  Query-string material is never consulted (credentials do not travel in
-  URLs); only handshake headers and the connecting peer decide.
+:func:`require_operator` is the strict dependency for operator HTTP routes
+(queries, mutations, artifact previews/downloads, SSE, chat controls).
 """
 
 from __future__ import annotations
@@ -142,65 +136,3 @@ async def require_operator(request: Request) -> OperatorAdmission:
         return resolve_operator_admission(**_request_inputs(request))
     except OperatorAdmissionError as exc:
         raise _http_exception(exc) from exc
-
-
-async def require_operator_optional(request: Request) -> OperatorAdmission | None:
-    """Optional counterpart for separately authenticated machine paths.
-
-    Missing admission signals return ``None``; an invalid presented
-    credential raises instead of falling back to anonymous success.
-    """
-    from moonmind.security.operator_admission import _proxy_identity_header_name
-
-    inputs = _request_inputs(request)
-    headers = {str(k).lower(): v for k, v in inputs["headers"].items()}
-    try:
-        loopback = ipaddress.ip_address(
-            (inputs["client_host"] or "").strip().strip("[]").split("%")[0]
-        ).is_loopback
-    except ValueError:
-        loopback = False
-    host_peer = (
-        bool(inputs["local_host_gateway"])
-        and inputs["client_host"] == inputs["local_host_gateway"]
-    )
-    if not loopback and not host_peer and not headers.get(_proxy_identity_header_name()):
-        # No admission signal presented: the separately authenticated
-        # machine path authorizes below; nothing is swallowed.
-        return None
-    try:
-        return resolve_operator_admission(**inputs)
-    except OperatorAdmissionError as exc:
-        raise _http_exception(exc) from exc
-
-
-async def admit_websocket(websocket) -> OperatorAdmission:
-    """Admit a WebSocket handshake through the operator boundary.
-
-    Only handshake headers and the connecting peer are consulted; URL
-    query parameters are ignored entirely so token-in-URL reconnects
-    cannot acquire operator authority. The handshake is treated as
-    origin-sensitive (CORS does not protect WebSockets): a presented
-    foreign Origin/Referer is denied even though the upgrade itself is a
-    GET, so a page on a foreign origin cannot open the loopback socket.
-    """
-    headers = dict(websocket.headers)
-    client_host = websocket.client.host if websocket.client else None
-    try:
-        return resolve_operator_admission(
-            client_host=client_host,
-            host_header=headers.get("host"),
-            # WebSocket upgrades are origin-sensitive; validating as an
-            # unsafe method forces Origin/Referer checks that CORS alone
-            # would never provide for sockets.
-            method="POST",
-            headers=headers,
-            local_host_gateway=_local_compose_host_gateway(),
-            direct_backend_peer=_is_direct_backend_peer(client_host),
-        )
-    except OperatorAdmissionError as exc:
-        logger.info(
-            "auth_event boundary=operator reason=ws_denial code=%s",
-            exc.code,
-        )
-        raise

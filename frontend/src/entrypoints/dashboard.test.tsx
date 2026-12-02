@@ -856,15 +856,7 @@ describe('Dashboard shared entry', () => {
 
   it('renders dashboard alerts and lazy-loads the requested page component', async () => {
     window.history.replaceState({}, '', '/workflows');
-    const payload: BootPayload = {
-      page: 'dashboard',
-      apiBase: '/api',
-      initialData: {
-        layout: {
-          dataWidePanel: true,
-        },
-      },
-    };
+    const payload: BootPayload = { page: 'dashboard', apiBase: '/api' };
 
     renderWithClient(<DashboardApp payload={payload} />);
 
@@ -895,7 +887,7 @@ describe('Dashboard shared entry', () => {
       }
       return Promise.resolve({ ok: false, status: 404, text: async () => '' } as Response);
     });
-    const payload: BootPayload = { page: 'dashboard', apiBase: '/api', initialData: {} };
+    const payload: BootPayload = { page: 'dashboard', apiBase: '/api' };
 
     try {
       const { queryClient } = renderWithClient(<DashboardApp payload={payload} />);
@@ -3907,7 +3899,7 @@ describe('Dashboard shared entry', () => {
   });
 
   it('renders the OAuth terminal page and attaches through the session bridge', async () => {
-    window.history.replaceState({}, '', '/oauth-terminal');
+    window.history.replaceState({}, '', '/oauth-terminal?session_id=oas_terminal_ui');
     const sentFrames: string[] = [];
     const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const clipboardMock = { writeText: vi.fn() };
@@ -3981,11 +3973,7 @@ describe('Dashboard shared entry', () => {
 
       renderWithClient(
         <DashboardApp
-          payload={{
-            page: 'dashboard',
-            apiBase: '/api',
-            initialData: { sessionId: 'oas_terminal_ui' },
-          }}
+          payload={{ page: 'dashboard', apiBase: '/api' }}
         />,
       );
 
@@ -4046,7 +4034,7 @@ describe('Dashboard shared entry', () => {
   });
 
   it('waits for OAuth terminal readiness before requesting an attach token', async () => {
-    window.history.replaceState({}, '', '/oauth-terminal');
+    window.history.replaceState({}, '', '/oauth-terminal?session_id=oas_terminal_wait');
     const sentFrames: string[] = [];
     const attachCalls: string[] = [];
     const sessionStatuses = [
@@ -4122,11 +4110,7 @@ describe('Dashboard shared entry', () => {
 
     renderWithClient(
       <DashboardApp
-        payload={{
-          page: 'dashboard',
-          apiBase: '/api',
-          initialData: { sessionId: 'oas_terminal_wait' },
-        }}
+        payload={{ page: 'dashboard', apiBase: '/api' }}
       />,
     );
 
@@ -4152,7 +4136,7 @@ describe('Dashboard shared entry', () => {
   });
 
   it('attaches the OAuth terminal when a Claude session reaches awaiting user', async () => {
-    window.history.replaceState({}, '', '/oauth-terminal');
+    window.history.replaceState({}, '', '/oauth-terminal?session_id=oas_claude_wait');
     const sentFrames: string[] = [];
     const attachCalls: string[] = [];
     const websocketUrls: string[] = [];
@@ -4237,11 +4221,7 @@ describe('Dashboard shared entry', () => {
 
     renderWithClient(
       <DashboardApp
-        payload={{
-          page: 'dashboard',
-          apiBase: '/api',
-          initialData: { sessionId: 'oas_claude_wait' },
-        }}
+        payload={{ page: 'dashboard', apiBase: '/api' }}
       />,
     );
 

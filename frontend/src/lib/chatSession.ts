@@ -327,16 +327,6 @@ export function projectChatSessionBlocks(
   return seedOptimisticUserMessages(projected, pendingOptimisticMessages);
 }
 
-export function reduceChatSessionEvent(
-  state: ChatSessionState,
-  event: ChatSessionEvent,
-): ChatSessionState {
-  if (state.seenEventIds.has(event.id)) return state;
-  const next = cloneState(state);
-  applyChatSessionEvent(next, event);
-  return next;
-}
-
 /** Applies one unseen event to a state this reducer owns (mutated in place). */
 function applyChatSessionEvent(next: ChatSessionState, event: ChatSessionEvent): void {
   next.seenEventIds.add(event.id);

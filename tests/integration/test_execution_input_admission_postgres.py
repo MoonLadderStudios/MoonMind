@@ -300,7 +300,6 @@ async def test_frozen_compile_resolves_deployment_skill_in_callers_transaction(
 ):
     from api_service.db.models import AgentSkillDefinition, OmnigentExecutionPlanRecord
     from api_service.services import omnigent_execution_plan_service as plans
-    from api_service.services.agent_skills_service import AgentSkillsService
     from moonmind.omnigent.harness_platform.catalog import (
         TrustState,
         classify_harness_trust,
@@ -315,6 +314,7 @@ async def test_frozen_compile_resolves_deployment_skill_in_callers_transaction(
         _configure_ready_host_image_pair,
         _protected_support_evidence,
     )
+    from tests.helpers.agent_skills import save_deployment_skill
     from tests.unit.workflows.temporal.test_saved_work_retention_4017 import (
         _service as local_artifacts,
     )
@@ -387,21 +387,22 @@ async def test_frozen_compile_resolves_deployment_skill_in_callers_transaction(
     helper_content = "# Saved helper\nKeep the required Skill too.\n"
     async with sessions() as writer:
         artifacts = local_artifacts(writer, tmp_path)
-        skill_service = AgentSkillsService(writer, artifact_service=artifacts)
-        await skill_service.create_skill(
-            slug="saved-database-helper", title="Saved helper"
-        )
-        helper = await skill_service.update_skill_content(
-            skill_slug="saved-database-helper",
+        helper = await save_deployment_skill(
+            writer,
+            artifacts,
+            slug="saved-database-helper",
+            title="Saved helper",
             content=helper_content,
             principal="user-1",
         )
         helper_ref = helper.artifact_ref
-        skill = await skill_service.create_skill(
-            slug="saved-database-skill", title="Saved database Skill"
-        )
-        skill = await skill_service.update_skill_content(
-            skill_slug=skill.slug, content=content, principal="user-1"
+        skill = await save_deployment_skill(
+            writer,
+            artifacts,
+            slug="saved-database-skill",
+            title="Saved database Skill",
+            content=content,
+            principal="user-1",
         )
         skill_id, content_ref = skill.id, skill.artifact_ref
         task_ref, task_digest = await plans.persist_json_artifact(

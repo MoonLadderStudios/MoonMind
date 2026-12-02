@@ -123,15 +123,6 @@ export function StepExecutionStatusPill({ status }: DomainStatusPillProps) {
   );
 }
 
-export function IntegrationProviderStatusPill({ status }: DomainStatusPillProps) {
-  return (
-    <StatusPill
-      label={formatIntegrationStatusLabel(status, '-')}
-      pillProps={integrationStatusPillProps(status)}
-    />
-  );
-}
-
 function VocabularyStatusPill({ vocabulary, status }: { vocabulary: StatusVocabulary; status: string | null | undefined }) {
   return <StatusPill label={vocabulary.label(status)} pillProps={vocabulary.pillProps(status)} />;
 }

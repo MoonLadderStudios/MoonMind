@@ -14,7 +14,6 @@ from api_service.api.routers import executions
 from api_service.db.models import RecurringWorkflowDefinition, TemporalArtifactLink
 from api_service.services import omnigent_execution_plan_service as plans
 from api_service.services import recurring_workflows_service as recurring
-from api_service.services.agent_skills_service import AgentSkillsService
 from moonmind.omnigent.harness_platform.planner import compile_execution_plan
 from moonmind.omnigent.harness_platform.stores import SessionExecutionPlanStore
 from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
@@ -26,6 +25,7 @@ from moonmind.workflows.temporal.artifacts import (
 )
 from moonmind.workflows.temporal.service import TemporalExecutionService
 from tests.artifact_access import access_for_test
+from tests.helpers.agent_skills import save_deployment_skill
 from tests.integration import test_execution_input_admission_postgres as admission
 from tests.integration.test_execution_start_admission import _submit
 from tests.unit.omnigent.test_admitted_input_authority import _put
@@ -54,10 +54,11 @@ async def test_api_create_and_saved_schedule_edit_share_inputs_without_deadlock(
     skill_body = b"# Shared Skill\nInspect the admitted input.\n"
     async with sessions() as session:
         artifacts = TemporalArtifactService(TemporalArtifactRepository(session))
-        skills = AgentSkillsService(session, artifact_service=artifacts)
-        await skills.create_skill(slug="shared-lock-skill", title="Shared Skill")
-        skill = await skills.update_skill_content(
-            skill_slug="shared-lock-skill",
+        skill = await save_deployment_skill(
+            session,
+            artifacts,
+            slug="shared-lock-skill",
+            title="Shared Skill",
             content=skill_body.decode(),
             principal="system",
         )

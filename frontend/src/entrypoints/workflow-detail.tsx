@@ -61,7 +61,6 @@ import {
   taskEditHref,
 } from '../lib/temporalTaskEditing';
 import { navigateTo as navigateToDashboardRoute } from '../lib/navigation';
-import { readWorkflowListDisplayMode } from '../lib/collectionListDisplayMode';
 import {
   WORKFLOW_SIDEBAR_ANIMATED_RESTART_MS,
   WORKFLOW_SIDEBAR_ROUTE_ICON_ANIMATION_MS,
@@ -96,7 +95,6 @@ import {
   workflowDetailSubrouteFromPath,
   workflowDetailSubrouteHref,
 } from '../lib/workflowDetailRoutes';
-import { WorkflowWorkspaceShell } from '../components/workflows/WorkflowWorkspaceShell';
 import {
   governanceReportExplanation,
   governanceReportHref,
@@ -118,7 +116,6 @@ type DashboardConfig = {
       temporalWorkflowEditing?: boolean;
       temporalTaskEditing?: boolean;
       debugFieldsEnabled?: boolean;
-      workspaceShellEnabled?: boolean;
     };
     logStreamingEnabled?: boolean;
   };
@@ -131,30 +128,6 @@ type DashboardConfig = {
 const GITHUB_PULL_REQUEST_PATH_PATTERN = /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/i;
 const SESSION_PROJECTION_POLL_MS = 5000;
 const SESSION_CAPABILITY_POLL_MS = 5000;
-const WORKFLOW_WORKSPACE_DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
-
-function useWorkflowWorkspaceDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return true;
-    }
-    return window.matchMedia(WORKFLOW_WORKSPACE_DESKTOP_MEDIA_QUERY).matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return undefined;
-    }
-    const query = window.matchMedia(WORKFLOW_WORKSPACE_DESKTOP_MEDIA_QUERY);
-    const update = () => setIsDesktop(query.matches);
-    update();
-    query.addEventListener?.('change', update);
-    return () => query.removeEventListener?.('change', update);
-  }, []);
-
-  return isDesktop;
-}
-
 function isCodexManagedRuntime(runtimeId: string | null | undefined): boolean {
   const normalized = String(runtimeId || '').trim().toLowerCase();
   return normalized === 'codex' || normalized === 'codex_cli';
@@ -11025,30 +10998,4 @@ export function WorkflowDetailPage({ payload }: { payload: BootPayload }) {
   );
 }
 
-export function WorkflowDetailEntrypoint({ payload }: { payload: BootPayload }) {
-  const cfg = readDashboardConfig(payload);
-  const isDesktop = useWorkflowWorkspaceDesktop();
-  const workflowId = typeof window !== 'undefined'
-    ? decodeWorkflowIdFromPath(window.location.pathname)
-    : null;
-  const search = useMemo(() => new URLSearchParams(typeof window !== 'undefined' ? window.location.search : ''), []);
-  const workspaceShellEnabled = cfg?.features?.temporalDashboard?.workspaceShellEnabled !== false;
-  const displayMode = readWorkflowListDisplayMode(payload);
-
-  if (workspaceShellEnabled && isDesktop && workflowId) {
-    return (
-      <WorkflowWorkspaceShell
-        payload={payload}
-        workflowId={workflowId}
-        search={search}
-        displayMode={displayMode}
-      >
-        <WorkflowDetailPage payload={payload} />
-      </WorkflowWorkspaceShell>
-    );
-  }
-
-  return <WorkflowDetailPage payload={payload} />;
-}
-
-export default WorkflowDetailEntrypoint;
+export default WorkflowDetailPage;

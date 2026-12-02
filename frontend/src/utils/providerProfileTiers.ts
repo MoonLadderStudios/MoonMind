@@ -309,26 +309,3 @@ export function duplicateTierDraft(source: ProviderProfileTierDraft): ProviderPr
     annotations: { ...source.annotations },
   };
 }
-
-export function mapTierApiErrorsToClientIds(
-  errors: Array<{ path: string; message: string }>,
-  tiers: ProviderProfileTierDraft[],
-): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const err of errors) {
-    const match = err.path.match(/^model_tiers\.(\d+)\.(model|effort|label|parameters|annotations)$/);
-    if (match) {
-      const tierIndex = parseInt(match[1]!, 10);
-      const field = match[2]!;
-      const tier = tiers[tierIndex];
-      if (tier) {
-        map.set(`${tier.clientId}.${field}`, err.message);
-      }
-    } else if (err.path === 'default_model_tier') {
-      map.set('default_model_tier', err.message);
-    } else if (err.path === 'model_tiers') {
-      map.set('model_tiers', err.message);
-    }
-  }
-  return map;
-}

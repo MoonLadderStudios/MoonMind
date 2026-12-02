@@ -2,7 +2,7 @@ import json
 import os
 from html import escape
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 from urllib.parse import urlsplit, urlunsplit
 
 class DashboardUIAssetsError(Exception):
@@ -77,32 +77,6 @@ def _vite_dev_server_url() -> str | None:
     normalized_path = parsed.path.rstrip("/")
     return urlunsplit((parsed.scheme, parsed.netloc, normalized_path, "", ""))
 
-class ViteAssetResolver:
-    """Loads the Vite manifest for tests and tooling (lenient I/O)."""
-
-    def __init__(self, manifest_path: str):
-        self.manifest_path = manifest_path
-        self._manifest_cache: Optional[Dict[str, Any]] = None
-
-    def get_manifest(self) -> Dict[str, Any]:
-        if self._manifest_cache is None:
-            try:
-                with open(self.manifest_path, "r", encoding="utf-8") as f:
-                    self._manifest_cache = json.load(f)
-            except FileNotFoundError:
-                self._manifest_cache = {}
-            except json.JSONDecodeError:
-                self._manifest_cache = {}
-
-        return self._manifest_cache
-
-    def resolve_entrypoint(self, entrypoint: str) -> Dict[str, Any]:
-        manifest = self.get_manifest()
-        key = _manifest_entry_key(entrypoint)
-        if key in manifest:
-            return manifest[key]
-        return {}
-
 def _dist_root_for_manifest(manifest_path: str) -> Path:
     return Path(manifest_path).resolve().parent.parent
 
@@ -155,13 +129,6 @@ def _manifest_tree_is_usable(
         return False
 
     return True
-
-def _dist_root_manifest_mtime_ns(dist_root: Path) -> int:
-    manifest_path = _manifest_path_for_dist_root(dist_root)
-    try:
-        return manifest_path.stat().st_mtime_ns
-    except OSError:
-        return -1
 
 def resolve_dashboard_dist_root(entrypoint: str = "dashboard") -> Path:
     configured_manifest_path = _configured_manifest_path()

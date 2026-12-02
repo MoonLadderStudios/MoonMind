@@ -14,7 +14,7 @@ vi.mock('./workflow-list', () => ({
 
 vi.mock('./workflow-detail', () => {
   importedRouteModules.push('workflow-detail');
-  return { default: () => null, WorkflowDetailPage: () => null };
+  return { default: () => null };
 });
 
 vi.mock('./workflow-start', () => {

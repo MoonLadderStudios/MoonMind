@@ -11,8 +11,7 @@ vi.mock('./workflow-list', () => ({
 }));
 
 vi.mock('./workflow-detail', () => ({
-  default: () => <div data-testid="workflow-detail-entrypoint">Workflow detail entrypoint</div>,
-  WorkflowDetailPage: () => <div data-testid="workflow-detail-page">Workflow detail page</div>,
+  default: () => <div data-testid="workflow-detail-page">Workflow detail page</div>,
 }));
 
 vi.mock('../components/workflows/WorkflowWorkspaceShell', () => ({
@@ -77,7 +76,16 @@ describe('WorkflowsWorkspacePage', () => {
       },
     });
 
-    expect(await screen.findByTestId('workflow-detail-entrypoint')).toBeTruthy();
+    expect(await screen.findByTestId('workflow-detail-page')).toBeTruthy();
+    expect(screen.queryByTestId('workflow-workspace-shell')).toBeNull();
+  });
+
+  it('keeps mobile workflow detail routes standalone', async () => {
+    mockDesktopViewport(false);
+
+    renderWorkspace({ page: 'dashboard', apiBase: '/api' });
+
+    expect(await screen.findByTestId('workflow-detail-page')).toBeTruthy();
     expect(screen.queryByTestId('workflow-workspace-shell')).toBeNull();
   });
 
@@ -87,7 +95,6 @@ describe('WorkflowsWorkspacePage', () => {
     // The shell renders at once; the detail page fills it after its chunk loads.
     expect(screen.getByTestId('workflow-workspace-shell')).toBeTruthy();
     expect(await screen.findByTestId('workflow-detail-page')).toBeTruthy();
-    expect(screen.queryByTestId('workflow-detail-entrypoint')).toBeNull();
   });
 
   it('keeps /workflows as the table primary surface', () => {

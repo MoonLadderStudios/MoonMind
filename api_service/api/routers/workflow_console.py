@@ -939,18 +939,8 @@ def _vite_assets_or_error(page: str) -> HTMLResponse | str:
         return _dashboard_ui_error_response(page, _DASHBOARD_UI_ERROR_DETAIL)
 
 
-async def _render_react_page(
-    request: Request,
-    page: str,
-    current_path: str,
-    initial_data: dict | None = None,
-    *,
-    data_wide_panel: bool = False,
-    session: AsyncSession | None = None,
-    user: OperatorAdmission | None = None,
-) -> HTMLResponse:
-    _ = (current_path, initial_data, data_wide_panel, session, user)
-    boot_payload = generate_boot_payload("dashboard")
+def _render_react_page(request: Request, page: str) -> HTMLResponse:
+    """Serve the dashboard shell; the client routes from the URL."""
     assets_html = _vite_assets_or_error(page)
     if isinstance(assets_html, HTMLResponse):
         return assets_html
@@ -960,10 +950,8 @@ async def _render_react_page(
         "react_dashboard.html",
         {
             "request": request,
-            "boot_payload": boot_payload,
+            "boot_payload": generate_boot_payload("dashboard"),
             "assets_html": assets_html,
-            "current_path": current_path,
-            "build_id": None,
         },
     )
     response.headers["Cache-Control"] = DASHBOARD_HTML_CACHE_CONTROL
@@ -1287,78 +1275,44 @@ async def secrets_route(
 @router.get("/workflows", name="workflow_console_root", response_class=HTMLResponse)
 async def workflow_console_root(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the React-powered workflow list page."""
-    destination = _dashboard_destination("workflows")
-    return await _render_react_page(
-        request,
-        "workflow-list",
-        destination.canonical_path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, "workflow-list")
 
 
 @router.get("/schedules", response_class=HTMLResponse)
 async def schedules_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the React-powered schedules page."""
     destination = _dashboard_destination("recurring")
-    return await _render_react_page(
-        request,
-        destination.page,
-        destination.canonical_path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/schedules/{schedule_id}", response_class=HTMLResponse)
 async def schedule_detail_route(
     request: Request,
     schedule_id: str,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the schedules shell for schedule deep links."""
     if not _is_safe_detail_segment(schedule_id) or schedule_id.lower() == "new":
         raise HTTPException(status_code=404, detail="Not Found")
     destination = _dashboard_destination("recurring")
-    return await _render_react_page(
-        request,
-        destination.page,
-        f"/schedules/{schedule_id}",
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/artifacts", response_class=HTMLResponse)
 @router.get("/observability", response_class=HTMLResponse)
 async def artifact_collection_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the capability-gated artifact and observability collection shell."""
     destination = _dashboard_destination("artifacts")
-    current_path = request.url.path
-    return await _render_react_page(
-        request,
-        destination.page,
-        current_path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/workers")
@@ -1379,39 +1333,26 @@ async def task_workers_route(
 @router.get("/security/reports", response_class=HTMLResponse)
 async def security_workspace_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Reuse instance admission for the Security workspace and saved scope."""
-    return await _render_react_page(
-        request, "security", request.url.path, data_wide_panel=True,
-        session=session, user=_user,
-    )
+    return _render_react_page(request, "security")
 
 
 @router.get("/settings", response_class=HTMLResponse)
 async def task_settings_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the React-powered settings page."""
     destination = _dashboard_destination("settings-providers-secrets")
-    return await _render_react_page(
-        request,
-        destination.page,
-        request.url.path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/settings/{dashboard_path:path}", response_class=HTMLResponse)
 async def settings_spa_fallback_route(
     request: Request,
     dashboard_path: str,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> Response:
     """Serve the settings SPA shell for extensionless settings sub-routes.
@@ -1424,34 +1365,22 @@ async def settings_spa_fallback_route(
     # route fragment identifiers, which are not sent to the server.
     if dashboard_path and not _is_extensionless_dashboard_path(dashboard_path):
         _raise_dashboard_route_not_found()
-    return await task_settings_route(request, session=session, _user=_user)
+    return await task_settings_route(request, _user=_user)
 
 
 @router.get("/oauth-terminal", response_class=HTMLResponse)
 async def oauth_terminal_route(
     request: Request,
-    session_id: str = Query("", alias="session_id"),
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the OAuth terminal shell launched from Settings."""
-    current_path = "/oauth-terminal"
-    return await _render_react_page(
-        request,
-        "oauth-terminal",
-        current_path,
-        initial_data={"sessionId": session_id},
-        data_wide_panel=True,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, "oauth-terminal")
 
 
 @router.get("/omnigent/agents", response_class=HTMLResponse)
 @router.get("/omnigent/policies", response_class=HTMLResponse)
 async def omnigent_inventory_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve reloadable capability-gated Omnigent inventory routes."""
@@ -1460,78 +1389,46 @@ async def omnigent_inventory_route(
         if request.url.path.startswith("/omnigent/policies")
         else "omnigent-agents"
     )
-    return await _render_react_page(
-        request,
-        destination.page,
-        request.url.path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/workflows/new", response_class=HTMLResponse)
 async def task_create_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the React-powered workflow start page."""
     destination = _dashboard_destination("create")
-    return await _render_react_page(
-        request,
-        destination.page,
-        destination.canonical_path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/skills", response_class=HTMLResponse)
 async def skills_route(
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the React-powered skills page."""
     destination = _dashboard_destination("skills")
-    return await _render_react_page(
-        request,
-        destination.page,
-        destination.canonical_path,
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/skills/{dashboard_path:path}", response_class=HTMLResponse)
 async def skills_spa_fallback_route(
     request: Request,
     dashboard_path: str,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve the skills SPA shell for extensionless skills sub-routes."""
     if not _is_extensionless_dashboard_path(dashboard_path):
         _raise_dashboard_route_not_found()
     destination = _dashboard_destination("skills")
-    return await _render_react_page(
-        request,
-        destination.page,
-        f"/skills/{dashboard_path.strip('/')}",
-        data_wide_panel=destination.data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, destination.page)
 
 
 @router.get("/workflows/{workflow_path:path}", response_class=HTMLResponse)
 async def workflow_console_route(
     request: Request,
     workflow_path: str,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve dashboard sub-routes from one HTML shell."""
@@ -1539,16 +1436,7 @@ async def workflow_console_route(
     normalized = _normalize_workflow_detail_path(workflow_path)
     if normalized is None:
         _raise_dashboard_route_not_found()
-
-    detail_path = f"/workflows/{normalized}"
-    return await _render_react_page(
-        request,
-        "workflow-detail",
-        detail_path,
-        data_wide_panel=_dashboard_destination("workflows").data_wide_panel,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, "workflow-detail")
 
 
 @router.get("/artifacts/{dashboard_path:path}", response_class=HTMLResponse)
@@ -1558,7 +1446,6 @@ async def workflow_console_route(
 async def collection_spa_fallback_route(
     request: Request,
     dashboard_path: str,
-    session: AsyncSession = Depends(get_async_session),
     _user: OperatorAdmission = Depends(get_instance_access),
 ) -> HTMLResponse:
     """Serve recognized extensionless collection deep links from the SPA shell."""
@@ -1571,14 +1458,7 @@ async def collection_spa_fallback_route(
         },
     ):
         _raise_dashboard_route_not_found()
-    return await _render_react_page(
-        request,
-        "dashboard",
-        request.url.path,
-        data_wide_panel=True,
-        session=session,
-        user=_user,
-    )
+    return _render_react_page(request, "dashboard")
 
 
 @router.get("/api/ui/info", response_model=DashboardUiInfoResponse)

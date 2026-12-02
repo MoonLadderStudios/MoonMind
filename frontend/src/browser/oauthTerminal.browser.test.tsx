@@ -31,9 +31,10 @@ it.each(['codex_cli', 'claude_code'])('supports the mobile %s terminal with nati
       ? { websocket_url: '/ws/oauth' }
       : { session_id: 'mobile', runtime_id: runtime, status: 'awaiting_user', terminal_session_id: 'terminal', terminal_bridge_id: 'bridge' },
   ), { status: 200 })));
+  window.history.replaceState({}, '', '/oauth-terminal?session_id=mobile');
   render(
     <main className="dashboard-root"><div className="dashboard-content"><section className="panel">
-      <OAuthTerminalPage payload={{ page: 'oauth-terminal', apiBase: '/api', initialData: { sessionId: 'mobile' } }} />
+      <OAuthTerminalPage payload={{ page: 'oauth-terminal', apiBase: '/api' }} />
     </section></div></main>,
   );
   await waitFor(() => expect(sockets).toHaveLength(1));

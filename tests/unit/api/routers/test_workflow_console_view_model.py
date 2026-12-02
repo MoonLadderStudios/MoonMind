@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -20,24 +21,15 @@ from moonmind.config.settings import (
     settings,
 )
 
-def test_normalize_status_maps_temporal_awaiting_external_to_action() -> None:
-    assert (
-        dashboard_view_model.normalize_status("temporal", "awaiting_external")
-        == "awaiting_action"
-    )
-
-def test_normalize_status_maps_temporal_executing_to_running() -> None:
-    assert dashboard_view_model.normalize_status("temporal", "executing") == "running"
-
-def test_normalize_status_maps_temporal_planning_to_running() -> None:
-    assert dashboard_view_model.normalize_status("temporal", "planning") == "running"
-
-def test_normalize_status_maps_temporal_canceled_spellings_to_canceled() -> None:
-    assert dashboard_view_model.normalize_status("temporal", "canceled") == "canceled"
-    assert dashboard_view_model.normalize_status("temporal", "cancelled") == "canceled"
-
-def test_normalize_status_fallback_for_unknown_source() -> None:
-    assert dashboard_view_model.normalize_status("unknown-source", "anything") == "queued"
+def test_status_maps_translate_temporal_states_for_the_dashboard() -> None:
+    temporal = dashboard_view_model.status_maps()["temporal"]
+    assert temporal["awaiting_external"] == "awaiting_action"
+    assert temporal["executing"] == "running"
+    assert temporal["planning"] == "running"
+    assert temporal["canceled"] == "canceled"
+    assert temporal["cancelled"] == "canceled"
+    assert temporal["awaiting_slot"] == "queued"
+    assert temporal["waiting_on_dependencies"] == "waiting"
 
 def test_status_maps_returns_copy() -> None:
     mapping = dashboard_view_model.status_maps()
@@ -455,468 +447,273 @@ def test_build_runtime_config_carries_discovered_default_branches(
         },
     ]
 
-def test_build_repository_branch_options_uses_github_lookup(monkeypatch) -> None:
+
+_BRANCHES_URL = "https://api.github.com/repos/Octo/Repo/branches"
+_REPOSITORY_URL = "https://api.github.com/repos/Octo/Repo"
+_UNAVAILABLE = "GitHub branch lookup is unavailable."
+
+
+class _FakeGitHubResponse:
+    def __init__(
+        self,
+        payload: object,
+        status: int = 200,
+        links: dict[str, object] | None = None,
+    ) -> None:
+        self._payload = payload
+        self.status_code = status
+        self.links = links or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise dashboard_view_model.httpx.HTTPStatusError(
+                "status", request=None, response=self
+            )
+
+    def json(self) -> object:
+        return self._payload
+
+
+@pytest.fixture
+def github_branch_api(monkeypatch):
+    """Answer branch lookups on the shared async client from ``api.respond``."""
+
+    api = SimpleNamespace(calls=[], respond=None)
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def get(
+            self,
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,
+            params: dict[str, int] | None = None,
+        ) -> _FakeGitHubResponse:
+            api.calls.append({"url": url, "headers": headers, "params": params})
+            return api.respond(url)
+
+    dashboard_view_model._reset_branch_http_state_for_tests()
+    monkeypatch.setattr(dashboard_view_model.httpx, "AsyncClient", FakeAsyncClient)
     monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
     monkeypatch.setattr(settings.github, "github_enabled", True)
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_github_branch_options",
-        lambda token, repository, query="", limit=20: (
-            [
-                dashboard_view_model.BranchOption(
-                    value="main",
-                    label="main",
-                    source="github",
-                ),
-                dashboard_view_model.BranchOption(
-                    value="feature/create-page",
-                    label="feature/create-page",
-                    source="github",
-                ),
-            ],
-            None,
-            None,
-            False,
-        ),
-    )
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_repository_default_branch",
-        lambda token, repository: ("main", None),
-    )
+    yield api
+    dashboard_view_model._reset_branch_http_state_for_tests()
 
-    payload = dashboard_view_model.build_repository_branch_options("Octo/Repo")
+
+@pytest.mark.asyncio
+async def test_branch_options_read_one_bounded_page_and_default_branch(
+    github_branch_api,
+) -> None:
+    def respond(url: str) -> _FakeGitHubResponse:
+        if url == _BRANCHES_URL:
+            return _FakeGitHubResponse(
+                [{"name": "main"}, {"name": "feature/page-one"}],
+                links={"next": {"url": "https://api.github.com/page/2"}},
+            )
+        assert url == _REPOSITORY_URL
+        return _FakeGitHubResponse({"default_branch": "main"})
+
+    github_branch_api.respond = respond
+
+    payload = await dashboard_view_model.build_repository_branch_options_async(
+        "Octo/Repo"
+    )
 
     assert payload == {
         "items": [
             {"value": "main", "label": "main", "source": "github"},
             {
-                "value": "feature/create-page",
-                "label": "feature/create-page",
+                "value": "feature/page-one",
+                "label": "feature/page-one",
                 "source": "github",
             },
         ],
         "error": None,
         "defaultBranch": "main",
-        "hasMore": False,
+        "hasMore": True,
     }
-
-
-def test_build_repository_branch_options_reports_has_more(monkeypatch) -> None:
-    monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_github_branch_options",
-        lambda token, repository, query="", limit=20: (
-            [
-                dashboard_view_model.BranchOption(
-                    value="main",
-                    label="main",
-                    source="github",
-                ),
-            ],
-            None,
-            None,
-            True,
-        ),
-    )
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_repository_default_branch",
-        lambda token, repository: ("main", None),
-    )
-
-    payload = dashboard_view_model.build_repository_branch_options("Octo/Repo")
-
-    assert payload["hasMore"] is True
-    assert payload["defaultBranch"] == "main"
-
-
-def test_fetch_github_branch_options_reads_single_bounded_page(monkeypatch) -> None:
-    branch_payload = {
-        "json": [{"name": "main"}, {"name": "feature/page-one"}],
-        "links": {"next": {"url": "https://api.github.com/page/2"}},
-    }
-    calls = []
-
-    class FakeResponse:
-        def __init__(self, payload: dict[str, object]) -> None:
-            self._payload = payload
-            self.links = payload["links"]
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> object:
-            return self._payload["json"]
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            calls.append({"url": url, "headers": headers, "params": params})
-            return FakeResponse(branch_payload)
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    options, error, default_branch, has_more = (
-        dashboard_view_model._fetch_github_branch_options(
-            "ghp_test_token",
-            "Octo/Repo",
-        )
-    )
-
-    assert error is None
-    # Suggestion search never fetches metadata: one bounded branch page only.
-    assert default_branch is None
-    # Bounded cold discovery: only one page is read; the advertised next page
-    # is reported via has_more instead of being drained automatically.
-    assert [option.value for option in options] == [
-        "main",
-        "feature/page-one",
-    ]
-    assert has_more is True
-    assert calls == [
+    # Bounded cold discovery: one branch page is read; the advertised next
+    # page is reported via hasMore instead of being drained.
+    assert [
+        call for call in github_branch_api.calls if call["url"] == _BRANCHES_URL
+    ] == [
         {
-            "url": "https://api.github.com/repos/Octo/Repo/branches",
+            "url": _BRANCHES_URL,
             "headers": {
                 "Accept": "application/vnd.github+json",
                 "Authorization": "Bearer ghp_test_token",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
             "params": {"per_page": 20},
-        },
+        }
     ]
 
 
-def test_fetch_github_branch_options_filters_single_page_locally(
-    monkeypatch,
+@pytest.mark.asyncio
+async def test_branch_suggestions_filter_one_cached_page_without_metadata(
+    github_branch_api,
 ) -> None:
-    class FakeResponse:
-        def __init__(self, payload: object, links: object = None) -> None:
-            self._payload = payload
-            self.links = links or {}
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> object:
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            assert url == "https://api.github.com/repos/Octo/Repo/branches"
-            return FakeResponse(
-                [{"name": "main"}, {"name": "Feature/Page-One"}],
-                links={},
-            )
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    options, error, default_branch, has_more = (
-        dashboard_view_model._fetch_github_branch_options(
-            "ghp_test_token", "Octo/Repo", query="feat"
-        )
+    github_branch_api.respond = lambda url: _FakeGitHubResponse(
+        [{"name": "main"}, {"name": "Feature/Page-One"}]
     )
 
-    assert error is None
-    assert [option.value for option in options] == ["Feature/Page-One"]
-    assert default_branch is None
-    assert has_more is False
-
-
-def test_fetch_github_branch_options_reports_page_failure_without_metadata(
-    monkeypatch,
-) -> None:
-    class FakeResponse:
-        def __init__(self, payload: object) -> None:
-            self._payload = payload
-            self.links = {}
-
-        def raise_for_status(self) -> None:
-            raise dashboard_view_model.httpx.HTTPError("branch page failed")
-
-        def json(self) -> object:
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            assert url == "https://api.github.com/repos/Octo/Repo/branches"
-            return FakeResponse([])
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    options, error, default_branch, has_more = (
-        dashboard_view_model._fetch_github_branch_options(
-            "ghp_test_token", "Octo/Repo"
-        )
+    first = await dashboard_view_model._get_cached_github_branch_options_async(
+        "ghp_test_token", "Octo/Repo", "feat"
+    )
+    second = await dashboard_view_model._get_cached_github_branch_options_async(
+        "ghp_test_token", "Octo/Repo", "feature/p"
     )
 
-    assert options == []
-    assert error == "GitHub branch lookup is unavailable."
-    assert default_branch is None
-    assert has_more is False
+    assert [option.value for option in first[0]] == ["Feature/Page-One"]
+    assert [option.value for option in second[0]] == ["Feature/Page-One"]
+    assert first[1:] == (None, None, False)
+    # One page download serves both queries, and suggestions never fetch
+    # repository metadata.
+    assert [call["url"] for call in github_branch_api.calls] == [_BRANCHES_URL]
 
-def test_fetch_github_branch_options_fetches_only_branch_page(
-    monkeypatch,
+
+@pytest.mark.asyncio
+async def test_branch_page_failure_keeps_independent_default_branch(
+    github_branch_api,
 ) -> None:
-    calls = []
+    def respond(url: str) -> _FakeGitHubResponse:
+        if url == _BRANCHES_URL:
+            return _FakeGitHubResponse({"message": "boom"}, status=500)
+        return _FakeGitHubResponse({"default_branch": "main"})
 
-    class FakeResponse:
-        def __init__(self, payload: object) -> None:
-            self._payload = payload
-            self.links = {}
+    github_branch_api.respond = respond
 
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> object:
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            calls.append({"url": url, "params": params})
-            return FakeResponse([{"name": "main"}, {"name": "feature/page-one"}])
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    options, error, default_branch, _has_more = (
-        dashboard_view_model._fetch_github_branch_options(
-            "ghp_test_token",
-            "Octo/Repo",
-        )
+    payload = await dashboard_view_model.build_repository_branch_options_async(
+        "Octo/Repo"
     )
 
-    assert error is None
-    assert default_branch is None
-    assert [option.value for option in options] == ["main", "feature/page-one"]
-    # Suggestion search is metadata-free: exactly one branch-page request.
-    assert calls == [
-        {
-            "url": "https://api.github.com/repos/Octo/Repo/branches",
-            "params": {"per_page": 20},
-        },
-    ]
+    assert payload == {
+        "items": [],
+        "error": _UNAVAILABLE,
+        "defaultBranch": "main",
+        "hasMore": False,
+    }
 
-def test_fetch_github_branch_exact_matches_case_sensitively(
-    monkeypatch,
-) -> None:
-    seen_urls = []
 
-    class FakeResponse:
-        def __init__(self, payload: object, status: int = 200) -> None:
-            self._payload = payload
-            self.status_code = status
-            self.links = {}
+@pytest.mark.asyncio
+async def test_branch_options_sanitize_lookup_errors(monkeypatch) -> None:
+    monkeypatch.setattr(settings.github, "github_token", "ghp_secret_token")
+    monkeypatch.setattr(settings.github, "github_enabled", True)
 
-        def raise_for_status(self) -> None:
-            if self.status_code >= 400:
-                raise dashboard_view_model.httpx.HTTPStatusError(
-                    "status", request=None, response=self
-                )
+    async def failed_page(token, repository, query="", limit=20):
+        return [], "GitHub failed with ghp_secret_token", None, False
 
-        def json(self) -> object:
-            return self._payload
+    async def default_branch(token, repository):
+        return "main", None
 
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            seen_urls.append(url)
-            return FakeResponse({"name": "Feature/Foo"})
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    found, resolved, error, inconclusive = (
-        dashboard_view_model._fetch_github_branch_exact(
-            "ghp_test_token", "Octo/Repo", "Feature/Foo"
-        )
+    monkeypatch.setattr(
+        dashboard_view_model, "_get_cached_github_branch_options_async", failed_page
+    )
+    monkeypatch.setattr(
+        dashboard_view_model,
+        "_get_cached_repository_default_branch_async",
+        default_branch,
     )
 
-    assert found is True
-    assert resolved == "Feature/Foo"
-    assert error is None
-    assert inconclusive is False
+    payload = await dashboard_view_model.build_repository_branch_options_async(
+        "Octo/Repo"
+    )
+
+    assert payload["items"] == []
+    assert payload["error"] == _UNAVAILABLE
+    assert payload["defaultBranch"] == "main"
+
+
+@pytest.mark.asyncio
+async def test_exact_branch_lookup_matches_case_sensitively(
+    github_branch_api,
+) -> None:
+    github_branch_api.respond = lambda url: _FakeGitHubResponse({"name": "Feature/Foo"})
+
+    assert await dashboard_view_model._fetch_github_branch_exact_async(
+        "ghp_test_token", "Octo/Repo", "Feature/Foo"
+    ) == (True, "Feature/Foo", None, False)
+    assert await dashboard_view_model._fetch_github_branch_exact_async(
+        "ghp_test_token", "Octo/Repo", "feature/foo"
+    ) == (False, None, None, True)
     # Slash-containing names stay path-safe without case folding.
-    assert seen_urls == [
-        "https://api.github.com/repos/Octo/Repo/branches/Feature/Foo"
+    assert [call["url"] for call in github_branch_api.calls] == [
+        f"{_BRANCHES_URL}/Feature/Foo",
+        f"{_BRANCHES_URL}/feature/foo",
     ]
 
 
-def test_fetch_github_branch_exact_absent_only_when_repo_reachable(
-    monkeypatch,
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("repository_status", "expected"),
+    [
+        (200, (False, None, None, False)),
+        (403, (False, None, _UNAVAILABLE, True)),
+    ],
+)
+async def test_missing_branch_is_absent_only_when_repository_is_reachable(
+    github_branch_api, repository_status, expected
 ) -> None:
-    class FakeResponse:
-        def __init__(self, payload: object, status: int = 200) -> None:
-            self._payload = payload
-            self.status_code = status
-            self.links = {}
+    def respond(url: str) -> _FakeGitHubResponse:
+        if "/branches/" in url:
+            return _FakeGitHubResponse({"message": "not found"}, status=404)
+        return _FakeGitHubResponse({"default_branch": "main"}, status=repository_status)
 
-        def raise_for_status(self) -> None:
-            if self.status_code >= 400:
-                raise dashboard_view_model.httpx.HTTPStatusError(
-                    "status", request=None, response=self
-                )
+    github_branch_api.respond = respond
 
-        def json(self) -> object:
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            if "/branches/" in url:
-                return FakeResponse({"message": "not found"}, status=404)
-            return FakeResponse({"default_branch": "main"})
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    found, _resolved, error, inconclusive = (
-        dashboard_view_model._fetch_github_branch_exact(
+    assert (
+        await dashboard_view_model._fetch_github_branch_exact_async(
             "ghp_test_token", "Octo/Repo", "missing-branch"
         )
+        == expected
     )
 
-    assert found is False
-    assert error is None
-    assert inconclusive is False
+
+@pytest.mark.asyncio
+async def test_resolve_branch_never_fetches_metadata(github_branch_api) -> None:
+    github_branch_api.respond = lambda url: _FakeGitHubResponse({"name": "main"})
+
+    payload = await dashboard_view_model.resolve_repository_branch_async(
+        "Octo/Repo", "main"
+    )
+
+    assert payload == {
+        "found": True,
+        "branch": "main",
+        "defaultBranch": None,
+        "error": None,
+        "inconclusive": False,
+    }
+    assert [call["url"] for call in github_branch_api.calls] == [
+        f"{_BRANCHES_URL}/main"
+    ]
 
 
-def test_fetch_github_branch_exact_inconclusive_when_repo_unreachable(
-    monkeypatch,
+@pytest.mark.asyncio
+async def test_resolve_branch_rejects_invalid_repository(github_branch_api) -> None:
+    payload = await dashboard_view_model.resolve_repository_branch_async(
+        "not-a-repo", "main"
+    )
+
+    assert payload["found"] is False
+    assert payload["inconclusive"] is True
+    assert github_branch_api.calls == []
+
+
+@pytest.mark.asyncio
+async def test_branch_metadata_returns_default_without_listing_branches(
+    github_branch_api,
 ) -> None:
-    class FakeResponse:
-        def __init__(self, payload: object, status: int = 200) -> None:
-            self._payload = payload
-            self.status_code = status
-            self.links = {}
-
-        def raise_for_status(self) -> None:
-            if self.status_code >= 400:
-                raise dashboard_view_model.httpx.HTTPStatusError(
-                    "status", request=None, response=self
-                )
-
-        def json(self) -> object:
-            return self._payload
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(
-            self,
-            url: str,
-            *,
-            headers: dict[str, str],
-            params: dict[str, int] | None = None,
-        ) -> FakeResponse:
-            if "/branches/" in url:
-                return FakeResponse({"message": "not found"}, status=404)
-            return FakeResponse({"message": "denied"}, status=403)
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-
-    found, _resolved, error, inconclusive = (
-        dashboard_view_model._fetch_github_branch_exact(
-            "ghp_test_token", "Octo/Repo", "missing-branch"
-        )
+    github_branch_api.respond = lambda url: _FakeGitHubResponse(
+        {"default_branch": "main"}
     )
 
-    assert found is False
-    assert error == "GitHub branch lookup is unavailable."
-    assert inconclusive is True
+    assert await dashboard_view_model.build_repository_branch_metadata_async(
+        "Octo/Repo"
+    ) == {"defaultBranch": "main", "error": None}
+    assert [call["url"] for call in github_branch_api.calls] == [_REPOSITORY_URL]
 
 
 def test_branch_page_cache_scopes_by_repo_and_preserves_branch_case() -> None:
@@ -944,92 +741,6 @@ def test_branch_page_cache_scopes_by_repo_and_preserves_branch_case() -> None:
     assert resolve_upper != resolve_lower
 
 
-def test_branch_page_cache_filters_locally_without_refetch(monkeypatch) -> None:
-    dashboard_view_model._reset_branch_http_state_for_tests()
-    calls: list[str] = []
-
-    class FakeResponse:
-        links: dict[str, object] = {}
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> object:
-            return [{"name": "main"}, {"name": "feature/one"}]
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(self, url: str, **kwargs: object) -> FakeResponse:
-            calls.append(url)
-            return FakeResponse()
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-    try:
-        first, _, _, _ = dashboard_view_model._get_cached_github_branch_options(
-            "tok", "Octo/Repo", "feat", 20
-        )
-        second, _, _, _ = dashboard_view_model._get_cached_github_branch_options(
-            "tok", "Octo/Repo", "feature/o", 20
-        )
-        assert [o.value for o in first] == ["feature/one"]
-        assert [o.value for o in second] == ["feature/one"]
-        # One underlying page download serves both queries.
-        assert calls == ["https://api.github.com/repos/Octo/Repo/branches"] * 1
-    finally:
-        dashboard_view_model._reset_branch_http_state_for_tests()
-
-
-def test_resolve_never_fetches_metadata(monkeypatch) -> None:
-    dashboard_view_model._reset_branch_http_state_for_tests()
-    calls: list[str] = []
-
-    class FakeResponse:
-        status_code = 200
-        links: dict[str, object] = {}
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> object:
-            return {"name": "main"}
-
-    class FakeClient:
-        def __init__(self, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> "FakeClient":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(self, url: str, **kwargs: object) -> FakeResponse:
-            calls.append(url)
-            return FakeResponse()
-
-    monkeypatch.setattr(dashboard_view_model.httpx, "Client", FakeClient)
-    monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
-    try:
-        payload = dashboard_view_model.resolve_repository_branch(
-            "Octo/Repo", "main"
-        )
-        assert payload["found"] is True
-        # Exactly one exact-branch request; no metadata dependency.
-        assert calls == ["https://api.github.com/repos/Octo/Repo/branches/main"]
-        assert payload["defaultBranch"] is None
-    finally:
-        dashboard_view_model._reset_branch_http_state_for_tests()
-
-
 def test_branch_cache_evicts_oldest_entries() -> None:
     cache: dict[str, int] = {}
     for index in range(
@@ -1049,36 +760,6 @@ def test_clamp_branch_suggestion_limit_bounds() -> None:
         == dashboard_view_model._BRANCH_SUGGESTION_DEFAULT_LIMIT
     )
     assert dashboard_view_model._clamp_branch_suggestion_limit(25) == 25
-
-
-def test_resolve_repository_branch_rejects_invalid_repository(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
-
-    payload = dashboard_view_model.resolve_repository_branch(
-        "not-a-repo", "main"
-    )
-
-    assert payload["found"] is False
-    assert payload["inconclusive"] is True
-
-
-def test_build_repository_branch_metadata_returns_default_without_branches(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_repository_default_branch",
-        lambda token, repository: ("main", None),
-    )
-
-    payload = dashboard_view_model.build_repository_branch_metadata("Octo/Repo")
-
-    assert payload == {"defaultBranch": "main", "error": None}
 
 
 @pytest.mark.asyncio
@@ -1135,7 +816,7 @@ async def test_async_branch_lookup_keeps_event_loop_responsive(
     try:
         ticker_task = asyncio.create_task(ticker())
         options, error, default_branch, _has_more = (
-            await dashboard_view_model._fetch_github_branch_options_async(
+            await dashboard_view_model._get_cached_github_branch_options_async(
                 "ghp_test_token", "Octo/Repo"
             )
         )
@@ -1149,33 +830,6 @@ async def test_async_branch_lookup_keeps_event_loop_responsive(
     finally:
         dashboard_view_model._reset_branch_http_state_for_tests()
 
-def test_build_repository_branch_options_sanitizes_errors(monkeypatch) -> None:
-    monkeypatch.setattr(settings.github, "github_token", "ghp_secret_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_github_branch_options",
-        lambda token, repository, query="", limit=20: (
-            [],
-            "GitHub failed with ghp_secret_token",
-            None,
-            False,
-        ),
-    )
-    monkeypatch.setattr(
-        dashboard_view_model,
-        "_get_cached_repository_default_branch",
-        lambda token, repository: ("main", None),
-    )
-
-    payload = dashboard_view_model.build_repository_branch_options("Octo/Repo")
-
-    assert payload["items"] == []
-    assert payload["error"] == "GitHub branch lookup is unavailable."
-    assert "ghp_secret_token" not in payload["error"]
-    # Independently successful metadata survives the failed suggestion page.
-    assert payload["defaultBranch"] == "main"
-
 def test_build_runtime_config_uses_repo_runtime_model_defaults(monkeypatch) -> None:
     monkeypatch.delenv("MOONMIND_CODEX_MODEL", raising=False)
     monkeypatch.delenv("CODEX_MODEL", raising=False)
@@ -1188,9 +842,6 @@ def test_build_runtime_config_uses_repo_runtime_model_defaults(monkeypatch) -> N
 
     assert config["system"]["defaultModelByRuntime"]["codex_cli"] == "gpt-5.5"
     assert config["system"]["defaultModelByRuntime"]["claude_code"] == "claude-opus-4-8"
-
-def test_normalize_status_maps_temporal_waits_to_awaiting_action() -> None:
-    assert dashboard_view_model.normalize_status("temporal", "awaiting_external") == "awaiting_action"
 
 def test_build_runtime_config_includes_claude_without_api_key(monkeypatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -1322,13 +973,6 @@ def test_runtime_config_omits_retired_manifest_nodes_endpoint() -> None:
     config = dashboard_view_model.build_runtime_config("/workflows")
     assert "manifestNodes" not in config["sources"]["temporal"]
 
-def test_normalize_status_maps_manifest_ingest_states() -> None:
-    """Manifest-ingest-specific temporal states should map correctly."""
-    assert dashboard_view_model.normalize_status("temporal", "executing") == "running"
-    assert dashboard_view_model.normalize_status("temporal", "planning") == "running"
-    assert dashboard_view_model.normalize_status("temporal", "canceled") == "canceled"
-    assert dashboard_view_model.normalize_status("temporal", "awaiting_external") == "awaiting_action"
-
 def test_runtime_config_temporal_update_endpoint_for_manifest_updates() -> None:
     """The update endpoint used for manifest SetConcurrency/Pause/Resume must exist."""
     config = dashboard_view_model.build_runtime_config("/workflows")
@@ -1336,15 +980,6 @@ def test_runtime_config_temporal_update_endpoint_for_manifest_updates() -> None:
         config["sources"]["temporal"]["update"]
         == "/api/executions/{workflowId}/update"
     )
-
-def test_normalize_status_maps_temporal_awaiting_slot_to_queued() -> None:
-    """awaiting_slot (auth-slot wait) should map to queued on the dashboard."""
-    assert dashboard_view_model.normalize_status("temporal", "awaiting_slot") == "queued"
-
-def test_normalize_status_maps_temporal_waiting_on_dependencies_to_waiting() -> None:
-    """waiting_on_dependencies should map to waiting on the dashboard."""
-    assert dashboard_view_model.normalize_status("temporal", "waiting_on_dependencies") == "waiting"
-
 
 def test_build_runtime_config_runtime_override_wins_over_settings(monkeypatch) -> None:
     """An effective workflow.default_runtime override should win over settings."""

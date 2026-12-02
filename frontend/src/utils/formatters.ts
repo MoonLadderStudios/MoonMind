@@ -1,13 +1,3 @@
-export function formatTaskSkills(
-  taskSkills: string[] | null | undefined,
-  skillId: string | null | undefined
-): string {
-  if (taskSkills?.length) {
-    return taskSkills.join(', ');
-  }
-  return skillId || '—';
-}
-
 export function formatStatusLabel(status: string | null | undefined, fallback = '—'): string {
   const raw = String(status || fallback).trim();
   if (!raw) return fallback;
