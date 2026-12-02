@@ -685,7 +685,6 @@ const mockDashboardConfig = {
     },
     github: {
       branches: "/api/github/branches?repository={repository}",
-      issues: "/api/github/issues?repository={repository}&q={query}",
     },
   },
   system: {

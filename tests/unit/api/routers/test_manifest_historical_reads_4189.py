@@ -110,8 +110,8 @@ async def _historical_app(tmp_path: Path, *, owner_id: str | None, **record_fiel
             ] = lambda: artifacts
             app.dependency_overrides[get_async_session] = lambda: session
             app.dependency_overrides[get_temporal_client] = _RetiredTemporalClient
-            # Routes that reach Temporal directly (reschedule) or through the
-            # adapter dependency (retry-publication) share the recorded adapter.
+            # Routes that reach Temporal directly or through the adapter
+            # dependency (retry-publication) share the recorded adapter.
             app.dependency_overrides[get_temporal_client_adapter] = lambda: adapter
             app.dependency_overrides[get_instance_access] = lambda: admission
             app.dependency_overrides[get_instance_access_optional] = lambda: admission
@@ -346,7 +346,6 @@ _MUTATIONS = [
     ("signal", _OPEN, lambda r: {"signalName": "Resume"}),
     ("cancel", _OPEN, lambda r: {"reason": "retire"}),
     ("cancel", _OPEN, lambda r: {"reason": "retire", "graceful": False}),
-    ("reschedule", MoonMindWorkflowState.SCHEDULED, lambda r: {"scheduledFor": "2030-01-01T00:00:00Z"}),
     ("rerun", _FAILED, lambda r: None),
     ("continue", _FAILED, lambda r: {"idempotencyKey": "historical-continue"}),
     ("retry-from-step", _FAILED, lambda r: {"idempotencyKey": "historical-retry"}),
@@ -424,49 +423,8 @@ async def test_historical_manifest_run_rejects_every_mutation(
 
 
 @pytest.mark.parametrize(
-    ("workflow_type", "entry", "expected_status", "signals"),
-    [
-        (TemporalWorkflowType.MANIFEST_INGEST, "manifest", 409, 0),
-        # Control: the same request still reschedules an ordinary run.
-        (TemporalWorkflowType.USER_WORKFLOW, "user_workflow", 202, 1),
-    ],
-)
-@pytest.mark.asyncio
-async def test_reschedule_reaches_temporal_only_for_ordinary_runs(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    workflow_type: TemporalWorkflowType,
-    entry: str,
-    expected_status: int,
-    signals: int,
-) -> None:
-    from moonmind.config.settings import settings
-
-    monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
-    owner = str(uuid4())
-    async with _historical_app(
-        tmp_path,
-        owner_id=owner,
-        workflow_type=workflow_type,
-        entry=entry,
-        state=MoonMindWorkflowState.SCHEDULED,
-        close_status=None,
-        closed_at=None,
-    ) as ctx:
-        ctx.adapter.send_reschedule_signal = AsyncMock(return_value=None)
-
-        response = await ctx.client.post(
-            f"/api/executions/{ctx.record.workflow_id}/reschedule",
-            json={"scheduledFor": "2030-01-01T00:00:00Z"},
-        )
-
-        assert response.status_code == expected_status, response.text
-        assert ctx.adapter.send_reschedule_signal.await_count == signals
-
-
-@pytest.mark.parametrize(
     "subpath",
-    ["checkpoints", "checkpoint-branches", "continuations", "remediations"],
+    ["checkpoint-branches", "remediations"],
 )
 @pytest.mark.asyncio
 async def test_historical_manifest_run_subresource_reads_are_not_denied(

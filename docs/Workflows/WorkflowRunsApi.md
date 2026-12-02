@@ -39,9 +39,6 @@ The public `/api/agent-runs` path comes from the `agent_runs` router's `prefix="
 |---|---|---|
 | `GET` | `/api/executions/{workflowId}/steps` | Fetch the latest/current run Step ledger. |
 | `GET` | `/api/executions/{workflowId}/chat-binding` | Resolve the browser-safe, caller-authorized native Workflow Chat binding. |
-| `POST` | `/api/executions/{workflowId}/integration` | Register/update integration monitoring state. |
-| `POST` | `/api/executions/{workflowId}/integration/poll` | Record integration poll results. |
-| `POST` | `/api/executions/{workflowId}/reschedule` | Change the scheduled time of a scheduled execution. |
 | `POST` | `/api/executions/{workflowId}/rerun` | Create a fresh execution with the original parameters and a new `workflowId`. |
 | `POST` | `/api/executions/{workflowId}/retry-from-step` | Reset a failed run's Temporal history to the start of the failed or a chosen Step; same `workflowId`, new `runId`. |
 | `POST` | `/api/executions/{workflowId}/continue` | Create an authorized linked continuation from terminal source evidence when the product exposes **Continue in a new workflow**. |

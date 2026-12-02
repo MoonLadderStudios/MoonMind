@@ -511,12 +511,7 @@ Reports are usually more valuable than transient logs.
 
 ## 15.2 Pinning
 
-Final reports should be easy to pin from the UI.
-
-Recommended behavior:
-
-- allow explicit pin/unpin through the existing artifact API
-- consider product-level auto-pinning for workflows where the final report is the primary deliverable
+Pins are set by the producers that own a retention decision; there is no operator pin API. Product-level auto-pinning remains an option for workflows where the final report is the primary deliverable.
 
 ## 15.3 Deletion
 
@@ -718,7 +713,7 @@ The questions that were open in the Draft revision are resolved as follows. Item
    Producers set `report_type` to a stable identifier (e.g. `unit_test_report`, `coverage_report`, `security_pentest_report`, `benchmark_report`). The runtime validates it as a bounded string only — it does not enforce membership in a closed enum. Workflow rollouts under `REPORT_WORKFLOW_MAPPINGS` in `moonmind/workflows/temporal/report_artifacts.py` codify the conventions for the families we ship and can be extended without changing the contract.
 
 2. **Auto-pinning of final reports is opt-in, not default.**
-   The artifact retention defaults in section 15.1 already give `report.primary` and `report.summary` `long` retention, which is the durability guarantee operators need. Auto-pin remains a per-workflow product policy decision; the platform exposes pin/unpin through the existing artifact API and does not auto-pin from the report contract itself.
+   The artifact retention defaults in section 15.1 already give `report.primary` and `report.summary` `long` retention, which is the durability guarantee operators need. Auto-pin remains a per-workflow product policy decision; the report contract itself does not auto-pin.
 
 3. **No dedicated `/report` endpoint is shipped; `reportProjection` is the canonical surface.**
    See section 18.2. This is **Deferred** future work.

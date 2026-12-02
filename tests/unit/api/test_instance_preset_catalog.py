@@ -59,8 +59,6 @@ async def test_instance_catalog_roundtrip_without_person_or_scope(tmp_path):
             )
             recent = (await session.execute(select(PresetRecent))).scalar_one()
             assert recent.user_id is None
-            await catalog.clear_favorite(slug="instance-demo")
-            assert await catalog.list_templates(favorites_only=True) == []
             with pytest.raises(PresetConflictError):
                 await catalog.create_template(
                     slug="instance-demo",
@@ -162,9 +160,8 @@ async def test_admitted_http_journey_does_not_load_person(tmp_path, monkeypatch)
             assert response.status_code == 201, response.text
             assert response.json()["releaseStatus"] == "active"
             assert "scope" not in response.json()
-            assert (
-                await client.post("/api/presets/http-demo:favorite", json={})
-            ).status_code == 204
+            async with maker() as session:
+                await PresetCatalogService(session).set_favorite(slug="http-demo")
             expanded = await client.post(
                 "/api/presets/http-demo:expand", json={"inputs": {}}
             )

@@ -1110,40 +1110,6 @@ async def _fail_oauth_session_workflow(session_id: str, reason: str) -> None:
     await fail_oauth_session_workflow(session_id, reason)
 
 
-@router.get("/history/{profile_id}")
-async def get_session_history(
-    profile_id: str,
-    db: AsyncSession = Depends(get_async_session),
-    current_user: Any = Depends(get_instance_access),
-    limit: int = 20,
-):
-    """Return the session history for a given profile."""
-    from sqlalchemy import desc
-
-    result = await db.execute(
-        select(ManagedAgentOAuthSession)
-        .where(
-            ManagedAgentOAuthSession.profile_id == profile_id,
-        )
-        .order_by(desc(ManagedAgentOAuthSession.created_at))
-        .limit(min(limit, 100))
-    )
-    sessions = result.scalars().all()
-
-    return [
-        {
-            "session_id": s.session_id,
-            "profile_id": s.profile_id,
-            "runtime_id": s.runtime_id,
-            "status": s.status.value if s.status else None,
-            "created_at": s.created_at.isoformat() if s.created_at else None,
-            "completed_at": s.completed_at.isoformat() if s.completed_at else None,
-            "failure_reason": s.failure_reason,
-        }
-        for s in sessions
-    ]
-
-
 @router.post(
     "/{session_id}/reconnect",
     response_model=OAuthSessionResponse,

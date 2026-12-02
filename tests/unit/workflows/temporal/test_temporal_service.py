@@ -78,6 +78,7 @@ from moonmind.workflows.temporal.service import (
     _visibility_skill_from_parameters,
 )
 from moonmind.workflows.temporal.title_search import title_search_terms
+from tests.helpers.integration_monitoring import seed_integration_monitoring
 
 
 def test_legacy_no_changes_aliases_are_quarantined_in_compat_helpers() -> None:
@@ -1705,17 +1706,6 @@ async def test_create_execution_persists_remediation_link_and_supports_lookups(
         assert [item.remediation_workflow_id for item in inbound] == [
             remediation.workflow_id
         ]
-
-        with patch.object(
-            service,
-            "_attach_remediation_checkpoint_branch_links",
-            new=AsyncMock(),
-        ) as attach_branch_links:
-            inventory = await service.list_remediation_links()
-        assert [item.remediation_workflow_id for item in inventory] == [
-            remediation.workflow_id
-        ]
-        attach_branch_links.assert_not_awaited()
 
         prerequisites = await service.list_prerequisites(remediation.workflow_id)
         assert prerequisites == []
@@ -7144,131 +7134,6 @@ async def test_signal_external_event_requires_source_and_event_type(tmp_path):
                 payload_artifact_ref=None,
             )
 
-@pytest.mark.asyncio
-async def test_configure_integration_monitoring_persists_visibility_and_callback_key(
-    tmp_path,
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title="Run with integration",
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        configured = await service.configure_integration_monitoring(
-            workflow_id=created.workflow_id,
-            integration_name="OpenClaw",
-            correlation_id=None,
-            external_operation_id="task-123",
-            normalized_status="running",
-            provider_status="in_progress",
-            callback_supported=True,
-            callback_correlation_key=None,
-            recommended_poll_seconds=30,
-            external_url="https://openclaw.example.test/tasks/task-123",
-            provider_summary={"queue": "primary"},
-            result_refs=["artifact://events/start"],
-        )
-
-        assert configured.state is MoonMindWorkflowState.AWAITING_EXTERNAL
-        assert configured.awaiting_external is True
-        assert configured.search_attributes["mm_integration"] == "openclaw"
-        assert (
-            configured.memo["external_url"]
-            == "https://openclaw.example.test/tasks/task-123"
-        )
-        assert configured.integration_state is not None
-        assert configured.integration_state["callback_correlation_key"]
-        assert configured.integration_state["external_operation_id"] == "task-123"
-        assert "artifact://events/start" in configured.artifact_refs
-
-
-@pytest.mark.asyncio
-async def test_configure_integration_monitoring_rejects_waiting_states(tmp_path):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-
-        for state in (
-            MoonMindWorkflowState.WAITING_ON_DEPENDENCIES,
-            MoonMindWorkflowState.AWAITING_SLOT,
-        ):
-            created = await service.create_execution(
-                workflow_type="MoonMind.UserWorkflow",
-                owner_id=uuid4(),
-                title=f"Run waiting in {state.value}",
-                input_artifact_ref=None,
-                plan_artifact_ref="artifact://plan/1",
-                manifest_artifact_ref=None,
-                failure_policy=None,
-                initial_parameters=_valid_user_workflow_parameters(),
-                idempotency_key=None,
-            )
-            source = await service._require_source_execution(created.workflow_id)
-            service._set_state(source, state)
-            await session.commit()
-
-            with pytest.raises(TemporalExecutionValidationError):
-                await service.configure_integration_monitoring(
-                    workflow_id=created.workflow_id,
-                    integration_name="openclaw",
-                    correlation_id=None,
-                    external_operation_id=f"task-{state.value}",
-                    normalized_status="running",
-                    provider_status="running",
-                    callback_supported=True,
-                    callback_correlation_key=None,
-                    recommended_poll_seconds=30,
-                    external_url=None,
-                    provider_summary={},
-                    result_refs=[],
-                )
-
-
-@pytest.mark.asyncio
-async def test_configure_integration_monitoring_rejects_blank_external_operation_id(
-    tmp_path,
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title="Run with invalid integration id",
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        with pytest.raises(
-            TemporalExecutionValidationError,
-            match="external_operation_id is required",
-        ):
-            await service.configure_integration_monitoring(
-                workflow_id=created.workflow_id,
-                integration_name="openclaw",
-                correlation_id=None,
-                external_operation_id="   ",
-                normalized_status="running",
-                provider_status="running",
-                callback_supported=True,
-                callback_correlation_key=None,
-                recommended_poll_seconds=30,
-                external_url=None,
-                provider_summary={},
-                result_refs=[],
-            )
 
 @pytest.mark.asyncio
 async def test_ingest_integration_callback_deduplicates_provider_event_ids(
@@ -7289,19 +7154,14 @@ async def test_ingest_integration_callback_deduplicates_provider_event_ids(
             initial_parameters=_valid_user_workflow_parameters(),
             idempotency_key=None,
         )
-        configured = await service.configure_integration_monitoring(
+        configured = await seed_integration_monitoring(
+            service,
             workflow_id=created.workflow_id,
             integration_name="openclaw",
             correlation_id="corr-1",
             external_operation_id="task-123",
-            normalized_status="running",
             provider_status="running",
-            callback_supported=True,
             callback_correlation_key="cb-123",
-            recommended_poll_seconds=15,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
         )
 
         first = await service.ingest_integration_callback(
@@ -7331,62 +7191,6 @@ async def test_ingest_integration_callback_deduplicates_provider_event_ids(
         assert second.integration_state["provider_event_ids_seen"] == ["evt-1"]
         assert "Ignored duplicate external event" in second.memo["summary"]
 
-@pytest.mark.asyncio
-async def test_wait_cycle_continue_as_new_preserves_active_integration_monitoring(
-    tmp_path,
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(
-            session,
-            run_continue_as_new_step_threshold=100,
-            run_continue_as_new_wait_cycle_threshold=2,
-        )
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        configured = await service.configure_integration_monitoring(
-            workflow_id=created.workflow_id,
-            integration_name="openclaw",
-            correlation_id="corr-continue",
-            external_operation_id="task-continue",
-            normalized_status="running",
-            provider_status="running",
-            callback_supported=True,
-            callback_correlation_key="cb-continue",
-            recommended_poll_seconds=5,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-        )
-        original_run_id = configured.run_id
-
-        updated = await service.record_integration_poll(
-            workflow_id=created.workflow_id,
-            normalized_status="running",
-            provider_status="running",
-            observed_at=None,
-            recommended_poll_seconds=5,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-            completed_wait_cycles=2,
-        )
-
-        assert updated.run_id != original_run_id
-        assert updated.state is MoonMindWorkflowState.AWAITING_EXTERNAL
-        assert updated.awaiting_external is True
-        assert updated.wait_cycle_count == 0
-        assert updated.integration_state["external_operation_id"] == "task-continue"
-        assert updated.integration_state["callback_correlation_key"] == "cb-continue"
 
 @pytest.mark.asyncio
 async def test_mark_execution_failed_rejects_unknown_error_category(tmp_path):
@@ -8116,73 +7920,6 @@ async def test_list_executions_still_filters_integration_after_a_state_change(tm
 
 
 @pytest.mark.asyncio
-async def test_polling_backoff_resets_after_status_change_and_updates_visibility(
-    tmp_path,
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(
-            session,
-            integration_poll_initial_seconds=5,
-            integration_poll_max_seconds=30,
-            integration_poll_jitter_ratio=0.0,
-        )
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title="Backoff test",
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        configured = await service.configure_integration_monitoring(
-            workflow_id=created.workflow_id,
-            integration_name="openclaw",
-            correlation_id="corr-backoff",
-            external_operation_id="task-backoff",
-            normalized_status="queued",
-            provider_status="pending",
-            callback_supported=True,
-            callback_correlation_key="cb-backoff",
-            recommended_poll_seconds=None,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-        )
-        assert configured.integration_state["poll_interval_seconds"] == 5
-        assert configured.search_attributes["mm_stage"] == "queued"
-
-        first_poll = await service.record_integration_poll(
-            workflow_id=created.workflow_id,
-            normalized_status="queued",
-            provider_status="pending",
-            observed_at=None,
-            recommended_poll_seconds=None,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-            completed_wait_cycles=0,
-        )
-        assert first_poll.integration_state["poll_interval_seconds"] == 10
-
-        second_poll = await service.record_integration_poll(
-            workflow_id=created.workflow_id,
-            normalized_status="running",
-            provider_status="in_progress",
-            observed_at=None,
-            recommended_poll_seconds=None,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-            completed_wait_cycles=0,
-        )
-        assert second_poll.integration_state["poll_interval_seconds"] == 5
-        assert second_poll.search_attributes["mm_stage"] == "running"
-
-@pytest.mark.asyncio
 async def test_late_non_terminal_callback_is_ignored_after_terminal_completion(
     tmp_path, mock_client_adapter
 ):
@@ -8201,19 +7938,14 @@ async def test_late_non_terminal_callback_is_ignored_after_terminal_completion(
             initial_parameters=_valid_user_workflow_parameters(),
             idempotency_key=None,
         )
-        await service.configure_integration_monitoring(
+        await seed_integration_monitoring(
+            service,
             workflow_id=created.workflow_id,
             integration_name="openclaw",
             correlation_id="corr-late",
             external_operation_id="task-late",
-            normalized_status="running",
             provider_status="running",
-            callback_supported=True,
             callback_correlation_key="cb-late",
-            recommended_poll_seconds=5,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
         )
         await service.ingest_integration_callback(
             integration_name="openclaw",
@@ -8240,51 +7972,6 @@ async def test_late_non_terminal_callback_is_ignored_after_terminal_completion(
 
         assert late.integration_state["normalized_status"] == "completed"
         assert "Ignored late non-terminal external event" in late.memo["summary"]
-
-@pytest.mark.asyncio
-async def test_failed_poll_marks_integration_error_summary(tmp_path):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        await service.configure_integration_monitoring(
-            workflow_id=created.workflow_id,
-            integration_name="openclaw",
-            correlation_id="corr-fail",
-            external_operation_id="task-fail",
-            normalized_status="running",
-            provider_status="running",
-            callback_supported=False,
-            callback_correlation_key=None,
-            recommended_poll_seconds=5,
-            external_url=None,
-            provider_summary={},
-            result_refs=[],
-        )
-        failed = await service.record_integration_poll(
-            workflow_id=created.workflow_id,
-            normalized_status="failed",
-            provider_status="errored",
-            observed_at=None,
-            recommended_poll_seconds=None,
-            external_url=None,
-            provider_summary={"message": "boom"},
-            result_refs=[],
-            completed_wait_cycles=0,
-        )
-
-        assert failed.memo["error_category"] == "integration_error"
-        assert failed.awaiting_external is False
 
 
 # ---------------------------------------------------------------------------

@@ -21,8 +21,6 @@ from moonmind.schemas.temporal_artifact_models import (
     ArtifactListResponse,
     ArtifactMetadataModel,
     CreateArtifactResponse,
-    PresignDownloadResponse,
-    PresignUploadPartResponse,
 )
 
 def _build_artifact() -> SimpleNamespace:
@@ -82,7 +80,7 @@ def _build_app() -> tuple[FastAPI, AsyncMock]:
         app.dependency_overrides[dependency] = lambda: OperatorAdmission(via="loopback")
     return app, service
 
-def test_temporal_artifact_create_and_presign_contracts() -> None:
+def test_temporal_artifact_create_contract() -> None:
     app, service = _build_app()
     artifact = _build_artifact()
     service.create.return_value = (
@@ -96,13 +94,6 @@ def test_temporal_artifact_create_and_presign_contracts() -> None:
             required_headers={},
         ),
     )
-    service.presign_upload_part.return_value = SimpleNamespace(
-        part_number=1,
-        url="https://example.test/upload-part",
-        expires_at=datetime.now(UTC),
-        required_headers={},
-    )
-
     with TestClient(app) as client:
         create_response = client.post(
             "/api/artifacts",
@@ -111,14 +102,7 @@ def test_temporal_artifact_create_and_presign_contracts() -> None:
         assert create_response.status_code == 201
         CreateArtifactResponse.model_validate(create_response.json())
 
-        part_response = client.post(
-            f"/api/artifacts/{artifact.artifact_id}/presign-upload-part",
-            json={"part_number": 1},
-        )
-        assert part_response.status_code == 200
-        PresignUploadPartResponse.model_validate(part_response.json())
-
-def test_temporal_artifact_get_list_presign_download_contracts() -> None:
+def test_temporal_artifact_get_and_list_contracts() -> None:
     app, service = _build_app()
     artifact = _build_artifact()
     link = _build_link()
@@ -141,17 +125,12 @@ def test_temporal_artifact_get_list_presign_download_contracts() -> None:
             params={"include_download": "true"},
         )
         assert metadata_response.status_code == 200
-        ArtifactMetadataModel.model_validate(metadata_response.json())
+        metadata = ArtifactMetadataModel.model_validate(metadata_response.json())
+        assert metadata.download_url == "https://example.test/download"
 
         list_response = client.get("/api/executions/moonmind/wf-1/run-1/artifacts")
         assert list_response.status_code == 200
         ArtifactListResponse.model_validate(list_response.json())
-
-        download_response = client.post(
-            f"/api/artifacts/{artifact.artifact_id}/presign-download"
-        )
-        assert download_response.status_code == 200
-        PresignDownloadResponse.model_validate(download_response.json())
 
 def test_temporal_artifact_latest_report_contract() -> None:
     app, service = _build_app()

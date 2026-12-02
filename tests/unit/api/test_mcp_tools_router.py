@@ -14,7 +14,6 @@ from moonmind.integrations.jira.errors import JiraToolError
 from moonmind.mcp.executable_tool_registry import ExecutableToolDiscoveryRegistry
 from moonmind.mcp.jira_tool_registry import JiraToolRegistry
 from moonmind.mcp.skills_on_demand_registry import SkillsOnDemandToolRegistry
-from moonmind.mcp.tool_registry import ResourceListResponse
 from moonmind.schemas.container_job_models import OwnerIdentity
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.container_job_capabilities import (
@@ -725,39 +724,6 @@ async def test_streamable_http_get_reports_sse_not_available(
 
     assert response.status_code == 405
 
-
-async def test_list_resources_returns_mcp_resource_catalog(
-    router_app: FastAPI,
-) -> None:
-    async with AsyncClient(
-        transport=ASGITransport(app=router_app),
-        base_url="http://testserver",
-    ) as client:
-        response = await client.get("/api/mcp/resources")
-
-    assert response.status_code == 200
-    resources = {
-        resource["name"]: resource for resource in response.json()["resources"]
-    }
-    assert set(resources) == {"tool-catalog"}
-    assert resources["tool-catalog"]["uri"] == "moonmind://mcp/tools"
-    assert resources["tool-catalog"]["mimeType"] == "application/json"
-
-async def test_resource_metadata_allows_optional_mcp_fields() -> None:
-    response = ResourceListResponse(
-        resources=[{"uri": "moonmind://minimal", "name": "minimal"}]
-    )
-
-    assert response.model_dump(by_alias=True) == {
-        "resources": [
-            {
-                "uri": "moonmind://minimal",
-                "name": "minimal",
-                "description": None,
-                "mimeType": None,
-            }
-        ]
-    }
 
 async def test_call_tool_dispatches_to_jira_service(
     router_app: FastAPI,

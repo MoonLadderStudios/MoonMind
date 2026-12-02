@@ -865,7 +865,6 @@ describe('Dashboard shared entry', () => {
     expect(document.querySelectorAll('.route-nav-icon')).toHaveLength(3);
     expect(screen.getByText('vtest-build')).toBeTruthy();
     expect(screen.queryByLabelText('Operational metrics')).toBeNull();
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith('/api/executions/metrics'))).toBe(false);
     await waitFor(() => {
       expect(document.querySelector('.panel--data-wide')).toBeTruthy();
       expect(document.querySelector('.dashboard-alerts-region')).toBeTruthy();
@@ -2829,7 +2828,6 @@ describe('Dashboard shared entry', () => {
     expect(screen.getByRole('link', { name: 'Workflows' }).getAttribute('href')).toBe('/workflows');
     expect(screen.queryByLabelText('Operational metrics')).toBeNull();
     expect(screen.queryByText('Operational metrics are unavailable.')).toBeNull();
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith('/api/executions/metrics'))).toBe(false);
   });
 
   it('uses the fluid data-wide shell for the skills workspace', async () => {

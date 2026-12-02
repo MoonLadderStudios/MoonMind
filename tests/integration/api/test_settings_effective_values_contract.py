@@ -79,10 +79,6 @@ async def test_effective_values_contract_reports_metadata_and_operator_lock(monk
         effective = await client.get(
             "/api/v1/settings/effective",
         )
-        diagnostics = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={"key": "test.locked"},
-        )
 
     assert effective.status_code == 200
     values = effective.json()["values"]
@@ -94,14 +90,10 @@ async def test_effective_values_contract_reports_metadata_and_operator_lock(monk
     assert values["test.locked"]["source"] == "operator_lock"
     assert values["test.locked"]["read_only"] is True
     assert values["test.locked"]["read_only_reason"] == "Controlled by operator policy."
-    assert diagnostics.status_code == 200
-    locked = diagnostics.json()["values"]["test.locked"]
-    assert locked["source"] == "operator_lock"
-    assert locked["read_only"] is True
 
 
 @pytest.mark.asyncio
-async def test_mm656_effective_preview_and_readiness_share_validation_details(monkeypatch):
+async def test_mm656_effective_values_report_policy_validation_details(monkeypatch):
     def _factory(*args, **kwargs):
         kwargs["env"] = {}
         kwargs["workspace_policy"] = SettingsWorkspacePolicy(
@@ -115,25 +107,11 @@ async def test_mm656_effective_preview_and_readiness_share_validation_details(mo
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        effective = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
-        diagnostics = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={"key": "workflow.default_publish_mode"},
-        )
+        effective = await client.get("/api/v1/settings/effective")
 
     assert effective.status_code == 200
-    assert effective.json()["diagnostics"][0]["code"] == (
-        "publication_mode_policy_denied"
-    )
-    assert effective.json()["diagnostics"][0]["details"]["boundary"] == (
-        "effective_preview"
-    )
-    assert diagnostics.status_code == 200
-    diagnostic = diagnostics.json()["values"]["workflow.default_publish_mode"][
+    diagnostic = effective.json()["values"]["workflow.default_publish_mode"][
         "diagnostics"
     ][0]
     assert diagnostic["code"] == "publication_mode_policy_denied"
-    assert diagnostic["details"]["boundary"] == "readiness_diagnostics"
-    assert "readiness" in diagnostic["details"]["blocks"]
+    assert diagnostic["details"]["boundary"] == "effective_preview"

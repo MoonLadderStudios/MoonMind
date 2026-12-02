@@ -73,6 +73,12 @@ def _assert_settings_error_envelope(
     assert isinstance(body["details"], dict)
 
 
+async def _effective_setting(client: AsyncClient, key: str) -> dict:
+    response = await client.get("/api/v1/settings/effective")
+    assert response.status_code == 200
+    return response.json()["values"][key]
+
+
 @pytest.fixture
 def settings_api_db(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/settings-api.db")
@@ -180,24 +186,6 @@ async def test_settings_catalog_endpoint_reports_persisted_override_versions(set
 
 
 @pytest.mark.asyncio
-async def test_effective_setting_endpoint_returns_structured_unknown_key_error():
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(
-            "/api/v1/settings/effective/workflow.github_token",
-        )
-
-    assert response.status_code == 404
-    assert response.json() == {
-        "error": "unknown_setting",
-        "message": "Unknown setting: workflow.github_token.",
-        "key": "workflow.github_token",
-        "details": {},
-    }
-
-
-@pytest.mark.asyncio
 async def test_settings_write_to_unexposed_key_returns_setting_not_exposed():
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
@@ -252,7 +240,7 @@ async def test_patch_deprecated_setting_key_is_rejected_without_echoing_value(
 
 
 @pytest.mark.asyncio
-async def test_effective_setting_endpoint_resolves_renamed_override(
+async def test_effective_settings_endpoint_resolves_renamed_override(
     settings_api_db,
     monkeypatch,
 ):
@@ -280,56 +268,12 @@ async def test_effective_setting_endpoint_resolves_renamed_override(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        response = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
+        body = await _effective_setting(client, "workflow.default_publish_mode")
 
-    assert response.status_code == 200
-    body = response.json()
     assert body["value"] == "branch"
     assert body["source"] == "instance_override"
     assert body["value_version"] == 5
     assert body["diagnostics"][0]["code"] == "setting_renamed_override"
-
-
-@pytest.mark.asyncio
-async def test_settings_diagnostics_include_deprecated_override_without_plaintext(
-    settings_api_db,
-    monkeypatch,
-):
-    _install_settings_migration_rules(
-        monkeypatch,
-        (
-            SettingMigrationRule(
-                old_key="workflow.removed_secret",
-                state="removed",
-                message="workflow.removed_secret was removed.",
-            ),
-        ),
-    )
-    async with settings_api_db() as session:
-        session.add(
-            SettingsOverride(
-                key="workflow.removed_secret",
-                value_json="ghp_removed_plaintext",
-                value_version=7,
-            )
-        )
-        await session.commit()
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(
-            "/api/v1/settings/diagnostics",
-        )
-
-    assert response.status_code == 200
-    value = response.json()["values"]["workflow.removed_secret"]
-    assert value["source"] == "deprecated_override"
-    assert value["diagnostics"][0]["code"] == "setting_deprecated_override"
-    assert value["diagnostics"][0]["details"]["value_version"] == 7
-    assert "ghp_removed_plaintext" not in response.text
 
 
 @pytest.mark.asyncio
@@ -432,9 +376,7 @@ async def test_patch_workspace_setting_persists_override(settings_api_db):
                 "reason": "Use branch mode.",
             },
         )
-        effective = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
+        effective = await _effective_setting(client, "workflow.default_publish_mode")
 
     assert response.status_code == 200
     body = response.json()
@@ -442,7 +384,7 @@ async def test_patch_workspace_setting_persists_override(settings_api_db):
     assert value["value"] == "branch"
     assert value["source"] == "instance_override"
     assert value["value_version"] == 2
-    assert effective.json()["source"] == "instance_override"
+    assert effective["source"] == "instance_override"
 
 
 @pytest.mark.asyncio
@@ -453,9 +395,7 @@ async def test_clients_share_committed_configuration_and_conflict_on_stale_versi
     async with AsyncClient(
         transport=transport, base_url="http://testserver"
     ) as first, AsyncClient(transport=transport, base_url="http://testserver") as second:
-        stale = (
-            await second.get("/api/v1/settings/effective/integrations.github.token_ref")
-        ).json()
+        stale = await _effective_setting(second, "integrations.github.token_ref")
         written = await first.patch(
             "/api/v1/settings",
             json={
@@ -463,14 +403,12 @@ async def test_clients_share_committed_configuration_and_conflict_on_stale_versi
                 "expected_versions": {"integrations.github.token_ref": 1},
             },
         )
-        seen = await second.get(
-            "/api/v1/settings/effective/integrations.github.token_ref"
-        )
+        seen = await _effective_setting(second, "integrations.github.token_ref")
         updated = await first.patch(
             "/api/v1/settings",
             json={
                 "changes": {"integrations.github.token_ref": "env://NEWER_TOKEN"},
-                "expected_versions": {"integrations.github.token_ref": seen.json()["value_version"]},
+                "expected_versions": {"integrations.github.token_ref": seen["value_version"]},
             },
         )
         conflict = await second.patch(
@@ -478,23 +416,21 @@ async def test_clients_share_committed_configuration_and_conflict_on_stale_versi
             json={
                 "changes": {"integrations.github.token_ref": "env://STALE_TOKEN"},
                 "expected_versions": {
-                    "integrations.github.token_ref": seen.json()["value_version"]
+                    "integrations.github.token_ref": seen["value_version"]
                 },
             },
         )
-        final = await second.get(
-            "/api/v1/settings/effective/integrations.github.token_ref"
-        )
+        final = await _effective_setting(second, "integrations.github.token_ref")
 
     assert stale["source"] != "instance_override"
     assert written.status_code == 200
-    assert seen.json()["source"] == "instance_override"
-    assert seen.json()["value"] == "env://INSTANCE_TOKEN"
+    assert seen["source"] == "instance_override"
+    assert seen["value"] == "env://INSTANCE_TOKEN"
     assert updated.status_code == 200
     assert conflict.status_code == 409
     assert conflict.json()["error"] == "version_conflict"
-    assert final.json()["value"] == "env://NEWER_TOKEN"
-    assert final.json()["value_version"] == 3
+    assert final["value"] == "env://NEWER_TOKEN"
+    assert final["value_version"] == 3
 
 
 @pytest.mark.asyncio
@@ -561,17 +497,13 @@ async def test_version_conflict_returns_error_and_does_not_partially_persist(set
                 },
             },
         )
-        publish_mode = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
-        runtime = await client.get(
-            "/api/v1/settings/effective/workflow.default_runtime",
-        )
+        publish_mode = await _effective_setting(client, "workflow.default_publish_mode")
+        runtime = await _effective_setting(client, "workflow.default_runtime")
 
     assert conflict.status_code == 409
     assert conflict.json()["error"] == "version_conflict"
-    assert publish_mode.json()["value"] == "branch"
-    assert runtime.json()["value"] == "codex_cli"
+    assert publish_mode["value"] == "branch"
+    assert runtime["value"] == "codex_cli"
 
 
 @pytest.mark.asyncio
@@ -631,12 +563,8 @@ async def test_mm656_patch_settings_returns_structured_validation_error_and_no_m
                 },
             },
         )
-        publish_mode = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
-        token_ref = await client.get(
-            "/api/v1/settings/effective/integrations.github.token_ref",
-        )
+        publish_mode = await _effective_setting(client, "workflow.default_publish_mode")
+        token_ref = await _effective_setting(client, "integrations.github.token_ref")
 
     body = rejected.json()
     assert accepted.status_code == 200
@@ -647,8 +575,8 @@ async def test_mm656_patch_settings_returns_structured_validation_error_and_no_m
     assert body["details"]["boundary"] == "write_request"
     assert "persistence" in body["details"]["blocks"]
     assert raw_secret_value not in rejected.text
-    assert publish_mode.json()["value"] == "branch"
-    assert token_ref.json()["value"] != raw_secret_value
+    assert publish_mode["value"] == "branch"
+    assert token_ref["value"] != raw_secret_value
 
 
 @pytest.mark.asyncio
@@ -695,15 +623,14 @@ async def test_oversized_override_payload_rejected_and_effective_value_unchanged
                 "expected_versions": {"workflow.default_provider_profile_ref": 1},
             },
         )
-        effective = await client.get(
-            "/api/v1/settings/effective/workflow.default_provider_profile_ref",
+        effective = await _effective_setting(
+            client, "workflow.default_provider_profile_ref"
         )
 
     assert rejected.status_code == 400
     assert rejected.json()["error"] == "invalid_setting_value"
     assert "x" * 64 not in rejected.text
-    assert effective.status_code == 200
-    assert effective.json()["source"] in {"config_file", "environment", "default"}
+    assert effective["source"] in {"config_file", "environment", "default"}
 
 
 @pytest.mark.asyncio
@@ -832,90 +759,6 @@ async def test_mm657_validate_returns_structured_issues_without_echoing_secret(
         "unsafe_setting_payload"
     )
     assert raw_secret_value not in response.text
-    assert await _settings_override_count(settings_api_db) == 0
-    assert await _settings_audit_count(settings_api_db) == 0
-
-
-@pytest.mark.asyncio
-async def test_mm657_preview_returns_diff_warnings_reload_and_no_commit(
-    settings_api_db, monkeypatch
-):
-    # The shipped catalog has no worker_reload setting; preview one of our own.
-    reload_entry = SettingRegistryEntry(
-        key="test.worker_reload_mode",
-        title="Worker Reload Mode",
-        category="Test",
-        section="user-workspace",
-        value_type="enum",
-        ui="select",
-        default_value="permissive",
-        apply_mode="worker_reload",
-        requires_reload=True,
-        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
-        applies_to=("workflow_runtime",),
-        order=1,
-    )
-
-    def _factory(*args, **kwargs):
-        kwargs["registry"] = (reload_entry,)
-        kwargs["env"] = {}
-        return SettingsCatalogService(*args, **kwargs)
-
-    monkeypatch.setattr(settings_router, "SettingsCatalogService", _factory)
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.post(
-            "/api/v1/settings/preview",
-            json={
-                "changes": {"test.worker_reload_mode": "allowlist"},
-                "expected_versions": {"test.worker_reload_mode": 1},
-            },
-        )
-        effective = await client.get(
-            "/api/v1/settings/effective/test.worker_reload_mode",
-        )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["accepted"] is True
-    diff = body["diffs"][0]
-    assert diff["key"] == "test.worker_reload_mode"
-    assert diff["before"]["value"] != diff["after"]["value"]
-    assert diff["after"]["value"] == "allowlist"
-    assert diff["redacted"] is False
-    assert body["reload_requirements"][0]["key"] == "test.worker_reload_mode"
-    assert body["reload_requirements"][0]["requires_reload"] is True
-    assert body["dependency_warnings"] == []
-    assert effective.json()["value"] != "allowlist"
-    assert await _settings_override_count(settings_api_db) == 0
-    assert await _settings_audit_count(settings_api_db) == 0
-
-
-@pytest.mark.asyncio
-async def test_mm657_preview_reports_missing_references_without_secret_material(
-    settings_api_db,
-):
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.post(
-            "/api/v1/settings/preview",
-            json={
-                "changes": {"integrations.github.token_ref": "db://missing-token"},
-                "expected_versions": {"integrations.github.token_ref": 1},
-            },
-        )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["accepted"] is False
-    assert body["issues_by_key"]["integrations.github.token_ref"][0]["code"] == (
-        "secret_ref_unresolved"
-    )
-    assert body["diffs"][0]["redacted"] is True
-    assert body["diffs"][0]["after"]["value"] is None
-    assert "missing-token" not in response.text
     assert await _settings_override_count(settings_api_db) == 0
     assert await _settings_audit_count(settings_api_db) == 0
 
@@ -1197,7 +1040,7 @@ async def test_settings_audit_endpoint_lists_one_instance_history(
 
 
 @pytest.mark.asyncio
-async def test_settings_diagnostics_endpoint_returns_actionable_sanitized_output(
+async def test_effective_settings_report_actionable_sanitized_output(
     settings_api_db,
 ):
 
@@ -1212,17 +1055,11 @@ async def test_settings_diagnostics_endpoint_returns_actionable_sanitized_output
                 "reason": "select managed secret",
             },
         )
-        response = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={"key": "integrations.github.token_ref"},
-        )
+        value = await _effective_setting(client, "integrations.github.token_ref")
 
     assert rejected.status_code == 400
     assert rejected.json()["details"]["code"] == "secret_ref_unresolved"
-    assert response.status_code == 200
-    value = response.json()["values"]["integrations.github.token_ref"]
     assert value["source"] in {"config_file", "environment", "default"}
-    assert value["recent_change"] is None
     assert value["apply_mode"] == "next_launch"
     assert value["activation_state"] == "active"
     assert value["active"] is True
@@ -1231,32 +1068,7 @@ async def test_settings_diagnostics_endpoint_returns_actionable_sanitized_output
     )
     assert value["affected_process_or_worker"] == "github, integrations"
     assert value["diagnostics"][0]["code"] == "inherited_null"
-    assert "missing-token" not in response.text
-
-
-@pytest.mark.asyncio
-async def test_settings_diagnostics_endpoint_falls_back_without_db(monkeypatch):
-    class FailingSessionMaker:
-        def __call__(self):
-            raise SQLAlchemyError("database unavailable")
-
-    monkeypatch.setattr(settings_router, "_should_attempt_settings_db", lambda: True)
-    monkeypatch.setattr(db_base, "async_session_maker", FailingSessionMaker())
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={"key": "workflow.default_publish_mode"},
-        )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["values"]["workflow.default_publish_mode"]["source"] in {
-        "config_file",
-        "environment",
-    }
+    assert "missing-token" not in json.dumps(value)
 
 
 @pytest.mark.asyncio
@@ -1335,7 +1147,7 @@ async def test_db_secret_ref_catalog_diagnostics_report_missing_and_inactive(set
 
 
 @pytest.mark.asyncio
-async def test_mm655_effective_setting_endpoint_exposes_complete_contract(monkeypatch):
+async def test_mm655_effective_settings_endpoint_exposes_complete_contract(monkeypatch):
     configured_entry = SettingRegistryEntry(
         key="test.configured",
         title="Configured",
@@ -1364,12 +1176,8 @@ async def test_mm655_effective_setting_endpoint_exposes_complete_contract(monkey
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        response = await client.get(
-            "/api/v1/settings/effective/test.configured",
-        )
+        body = await _effective_setting(client, "test.configured")
 
-    assert response.status_code == 200
-    body = response.json()
     assert body["source"] == "config_file"
     assert body["default_value"] == "built-in"
     assert body["inheritance_state"] == "inherited"
@@ -1404,12 +1212,8 @@ async def test_mm655_operator_lock_endpoint_returns_read_only_reason(monkeypatch
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        response = await client.get(
-            "/api/v1/settings/effective/test.locked",
-        )
+        body = await _effective_setting(client, "test.locked")
 
-    assert response.status_code == 200
-    body = response.json()
     assert body["value"] == "operator-value"
     assert body["source"] == "operator_lock"
     assert body["inheritance_state"] == "locked"
@@ -1418,7 +1222,7 @@ async def test_mm655_operator_lock_endpoint_returns_read_only_reason(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_mm655_diagnostics_endpoint_reports_distinct_states(monkeypatch):
+async def test_mm655_effective_settings_report_policy_blocked_state(monkeypatch):
     policy_entry = SettingRegistryEntry(
         key="test.policy_blocked",
         title="Policy Blocked",
@@ -1441,13 +1245,8 @@ async def test_mm655_diagnostics_endpoint_reports_distinct_states(monkeypatch):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        response = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={"key": "test.policy_blocked"},
-        )
+        value = await _effective_setting(client, "test.policy_blocked")
 
-    assert response.status_code == 200
-    value = response.json()["values"]["test.policy_blocked"]
     assert value["diagnostics"][0]["code"] == "policy_blocked"
     assert value["source"] == "default"
 
@@ -1632,13 +1431,12 @@ async def test_catalog_checks_saved_pack_identity_access_and_effectivity(
         base_url="http://localhost",
     ) as client:
         key = "security.assessment_projects"
-        effective = await client.get(f"/api/v1/settings/effective/{key}")
-        assert effective.status_code == 200
+        effective = await _effective_setting(client, key)
         response = await client.patch(
             "/api/v1/settings",
             json={
                 "changes": {key: doc},
-                "expected_versions": {key: effective.json()["value_version"]},
+                "expected_versions": {key: effective["value_version"]},
                 "reason": "Register standards",
             },
         )

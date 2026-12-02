@@ -12,8 +12,8 @@ Rows with a subject are retained predecessor data. Instance reads, audit history
 
 ## Responsibilities and sources
 
-- [Settings registry and service](../../api_service/services/settings_catalog.py): descriptors, eligibility, effective values, validation, overrides, diagnostics, and audit read models.
-- [Settings API](../../api_service/api/routers/settings.py): authenticated catalog/effective reads, preview, validation, updates, reset, and audit access.
+- [Settings registry and service](../../api_service/services/settings_catalog.py): descriptors, eligibility, effective values and their diagnostics, validation, overrides, and audit read models.
+- [Settings API](../../api_service/api/routers/settings.py): authenticated catalog/effective reads, validation, updates, reset, and audit access.
 - [Application configuration](../../moonmind/config/settings.py): typed deployment configuration and environment inputs.
 - [Settings Configuration Pages](../UI/SettingsPage.md): navigation and UI composition. Existing `user-workspace` labels do not define a new tenancy model.
 - [Secrets System](./SecretsSystem.md): SecretRefs, encryption, root-key custody, resolution, rotation, and plaintext redaction. Settings can select references or expose specialized secret management, but never read stored plaintext back into a generic form.
@@ -64,7 +64,7 @@ The new contract requires a coordinated cutover of the backend descriptor/config
 
 The `settings_overrides` and `settings_audit_events` models are the source for exact schema. Overrides hold small non-secret JSON values or references, schema/value versions, provenance, and an `is_reset` marker for inherited values; a partial unique index allows one instance row per key. Audit holds event identity, key, reason, request id, and redacted before/after values.
 
-The router provides `GET /api/v1/settings/catalog`, `/effective`, `/effective/{key}`, `/diagnostics` and `/audit`, `POST /validate` and `/preview`, `PATCH /api/v1/settings` for updates, and `DELETE /api/v1/settings/{key}` for reset. Writes use server validation and expected-version protection, so a stale version cannot overwrite another client's accepted change. The first accepted override advances inherited version 1 to 2. Reset advances the retained generation; resetting an already inherited value is a no-op. Preconditions can include unchanged, read-only companion keys without writing those values. Missing companions retain an inherited generation row, preventing concurrent first inserts from bypassing a multi-key precondition. Reset honors the same lock and authorization boundary as update.
+The router provides `GET /api/v1/settings/catalog`, `/effective` and `/audit`, `POST /validate`, `PATCH /api/v1/settings` for updates, and `DELETE /api/v1/settings/{key}` for reset. Writes use server validation and expected-version protection, so a stale version cannot overwrite another client's accepted change. The first accepted override advances inherited version 1 to 2. Reset advances the retained generation; resetting an already inherited value is a no-op. Preconditions can include unchanged, read-only companion keys without writing those values. Missing companions retain an inherited generation row, preventing concurrent first inserts from bypassing a multi-key precondition. Reset honors the same lock and authorization boundary as update.
 
 ## Reusable assessment projects
 
@@ -116,7 +116,7 @@ A restored publication-default row follows [section 10.6](#106-publication-defau
 
 ## 24. Migration and Deprecation
 
-`SettingMigrationRule` registry metadata drives deprecation diagnostics, write rejection, and rename-aware resolution. No service rewrites stored rows for a rule, so neither the existence of a rule nor an updated document proves a deployment's data changed.
+`SettingMigrationRule` registry metadata drives migration diagnostics, write rejection, and rename-aware resolution. No service rewrites stored rows for a rule, so neither the existence of a rule nor an updated document proves a deployment's data changed.
 
 ### 24.1 Renaming Settings
 
@@ -124,7 +124,7 @@ A `renamed` rule resolves an override stored at the old key as the value of the 
 
 ### 24.2 Removing Settings
 
-Removed/deprecated keys reject writes through `setting_not_exposed`. Existing rows are retained and reported as `setting_deprecated_override`; explicitly resetting those rows is a separate decision. For publication defaults, retained evidence is historical only after cutover, and a generic removal/reset cannot establish that every affected saved schedule or draft has been reviewed.
+Removed/deprecated keys reject writes through `setting_not_exposed`. Existing rows are retained but neither resolve nor appear in effective values; explicitly resetting those rows is a separate decision. For publication defaults, retained evidence is historical only after cutover, and a generic removal/reset cannot establish that every affected saved schedule or draft has been reviewed.
 
 ### 24.3 Changing Types
 

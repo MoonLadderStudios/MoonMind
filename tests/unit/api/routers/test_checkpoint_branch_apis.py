@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -49,7 +47,6 @@ from api_service.services.checkpoint_branch_turn_execution import (
 )
 from moonmind.schemas.temporal_models import StepLedgerSnapshotModel
 from moonmind.security.operator_admission import OperatorAdmission
-from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
 
 def _empty_dependency() -> SimpleNamespace:
@@ -117,12 +114,11 @@ def test_checkpoint_projection_accepts_durable_capture_reference_shapes(prefix):
         ("mm:other-owner", "capture-run"),
     ],
 )
-async def test_checkpoint_list_uses_owned_execution_ledger(
+async def test_checkpoint_summaries_use_owned_execution_ledger(
     monkeypatch, ledger_workflow, ledger_run
 ):
     from api_service.api.routers import executions
 
-    user = SimpleNamespace(id=uuid4())
     record = SimpleNamespace(
         workflow_id="mm:capture-owner",
         run_id="capture-run",
@@ -130,9 +126,6 @@ async def test_checkpoint_list_uses_owned_execution_ledger(
         memo={"stepCheckpointRef": "art_after_assess"},
         parameters={},
         finish_summary_json={},
-    )
-    monkeypatch.setattr(
-        executions, "_get_owned_execution", AsyncMock(return_value=record)
     )
     ledger = StepLedgerSnapshotModel.model_validate(
         {
@@ -161,32 +154,27 @@ async def test_checkpoint_list_uses_owned_execution_ledger(
     )
     load = AsyncMock(return_value=ledger)
     monkeypatch.setattr(executions, "_load_execution_step_ledger", load)
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[_get_service] = _empty_dependency
-    app.dependency_overrides[executions.get_temporal_client_adapter] = (
-        _checkpoint_temporal_adapter
-    )
-    _override_user_dependencies(app, user)
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(f"/api/executions/{record.workflow_id}/checkpoints")
     if ledger_run != record.run_id or ledger_workflow != record.workflow_id:
-        assert response.status_code == 409
-        assert response.json()["detail"]["code"] == "invalid_source"
+        with pytest.raises(HTTPException) as error:
+            await executions._load_execution_checkpoint_summaries(
+                record=record, temporal_client_adapter=_checkpoint_temporal_adapter()
+            )
+        assert error.value.status_code == 409
+        assert error.value.detail["code"] == "invalid_source"
     else:
-        assert response.status_code == 200
-        assert {
-            (x["checkpointRef"], x["checkpointBoundary"])
-            for x in response.json()["items"]
-        } == {
+        items = [
+            item.model_dump(by_alias=True)
+            for item in await executions._load_execution_checkpoint_summaries(
+                record=record, temporal_client_adapter=_checkpoint_temporal_adapter()
+            )
+        ]
+        assert {(x["checkpointRef"], x["checkpointBoundary"]) for x in items} == {
             ("artifact://art_after_assess", "after_execution"),
             ("artifact://art_before_publish", "before_publication"),
         }
-        assert all(x["runId"] == record.run_id for x in response.json()["items"])
-        assert all(x["logicalStepId"] == "assess" for x in response.json()["items"])
-        assert all(x["executionOrdinal"] == 1 for x in response.json()["items"])
+        assert all(x["runId"] == record.run_id for x in items)
+        assert all(x["logicalStepId"] == "assess" for x in items)
+        assert all(x["executionOrdinal"] == 1 for x in items)
         load.assert_awaited_once()
 
 
@@ -196,7 +184,7 @@ async def test_checkpoint_list_uses_owned_execution_ledger(
 @pytest.mark.parametrize(
     "failure", ["history_expired", "query_unavailable", "query_timeout", "connect"]
 )
-async def test_checkpoint_list_retains_persisted_checkpoints_when_temporal_unavailable(
+async def test_checkpoint_summaries_retain_persisted_checkpoints_when_temporal_unavailable(
     monkeypatch, close_status, stored_location, failure
 ):
     from api_service.api.routers import executions
@@ -228,9 +216,6 @@ async def test_checkpoint_list_retains_persisted_checkpoints_when_temporal_unava
                 "checkpointDigest": digest,
             }
         }
-    monkeypatch.setattr(
-        executions, "_get_owned_execution", AsyncMock(return_value=record)
-    )
     query_error = (
         TimeoutError("Temporal query timed out")
         if failure == "query_timeout"
@@ -256,18 +241,11 @@ async def test_checkpoint_list_retains_persisted_checkpoints_when_temporal_unava
             return_value=SimpleNamespace(),
         )
     )
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[_get_service] = _empty_dependency
-    app.dependency_overrides[executions.get_temporal_client_adapter] = lambda: adapter
-    _override_user_dependencies(app, SimpleNamespace(id=uuid4()))
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(f"/api/executions/{record.workflow_id}/checkpoints")
+    items = await executions._load_execution_checkpoint_summaries(
+        record=record, temporal_client_adapter=adapter
+    )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["items"] == [
+    assert [item.model_dump(by_alias=True) for item in items] == [
         {
             "checkpointRef": ref,
             "checkpointBoundary": "after_execution",
@@ -284,7 +262,7 @@ async def test_checkpoint_list_retains_persisted_checkpoints_when_temporal_unava
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_list_does_not_hide_invalid_live_evidence(monkeypatch):
+async def test_checkpoint_summaries_do_not_hide_invalid_live_evidence(monkeypatch):
     from api_service.api.routers import executions
 
     record = SimpleNamespace(
@@ -297,27 +275,17 @@ async def test_checkpoint_list_does_not_hide_invalid_live_evidence(monkeypatch):
         finish_summary_json={},
     )
     monkeypatch.setattr(
-        executions, "_get_owned_execution", AsyncMock(return_value=record)
-    )
-    monkeypatch.setattr(
         executions,
         "_query_workflow_for_detail",
         AsyncMock(return_value={"workflowId": record.workflow_id, "steps": [{}]}),
     )
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[_get_service] = _empty_dependency
-    app.dependency_overrides[executions.get_temporal_client_adapter] = (
-        _checkpoint_temporal_adapter
-    )
-    _override_user_dependencies(app, SimpleNamespace(id=uuid4()))
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        response = await client.get(f"/api/executions/{record.workflow_id}/checkpoints")
+    with pytest.raises(HTTPException) as error:
+        await executions._load_execution_checkpoint_summaries(
+            record=record, temporal_client_adapter=_checkpoint_temporal_adapter()
+        )
 
-    assert response.status_code == 500
-    assert response.json()["detail"]["code"] == "invalid_execution_query_payload"
+    assert error.value.status_code == 500
+    assert error.value.detail["code"] == "invalid_execution_query_payload"
 
 
 def _record_like(user: SimpleNamespace) -> SimpleNamespace:
@@ -864,14 +832,6 @@ async def test_checkpoint_branch_create_rejects_profile_provider_conflict(
 async def test_checkpoint_branch_api_lists_creates_details_turns_and_is_idempotent(
     checkpoint_branch_client: AsyncClient,
 ) -> None:
-    checkpoints = await checkpoint_branch_client.get(
-        "/api/executions/mm:wf-branch/checkpoints"
-    )
-    assert checkpoints.status_code == 200
-    assert checkpoints.json()["items"][0]["checkpointRef"] == (
-        "artifact://checkpoints/after-implement"
-    )
-
     first = await checkpoint_branch_client.post(
         "/api/executions/mm:wf-branch/checkpoint-branches",
         json=_create_payload(),
@@ -995,521 +955,6 @@ async def test_checkpoint_branch_api_create_dispatches_server_owned_turn_idempot
         "output.branch_turn.step_execution_manifest.json",
         "output.branch_turn.launch_diagnostics.json",
     }
-
-
-@pytest.mark.asyncio
-async def test_remediation_checkpoint_branch_repair_creates_fresh_branch_from_context(
-    checkpoint_branch_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user = SimpleNamespace(
-        id=uuid4(),
-        email="checkpoint-branches@example.com",
-        is_superuser=True,
-        roles=[],
-    )
-    record = _record_like(user)
-    link = SimpleNamespace(
-        remediation_workflow_id="mm:remediation-1",
-        remediation_run_id="run-remediation-1",
-        target_workflow_id="mm:wf-branch",
-        target_run_id="run-branch",
-        context_artifact_ref="ctx-remediation-1",
-        latest_action_summary=None,
-    )
-    checkpoint_branch_client.app.dependency_overrides[_get_service] = lambda: SimpleNamespace(
-        describe_execution=AsyncMock(return_value=record),
-        list_remediation_targets=AsyncMock(return_value=[link]),
-    )
-
-    class _ArtifactService:
-        async def read(self, *, artifact_id: str, access):
-            assert ArtifactAccessContext.require(access).is_operator
-            assert artifact_id == "ctx-remediation-1"
-            return (
-                SimpleNamespace(
-                    metadata_json={"artifact_type": "remediation.context"}
-                ),
-                json.dumps(
-                    {
-                        "schemaVersion": "v1",
-                        "target": {
-                            "workflowId": "mm:wf-branch",
-                            "runId": "run-branch",
-                        },
-                        "selectedSteps": [
-                            {
-                                "logicalStepId": "implement",
-                                "executionOrdinal": 2,
-                                "checkpointBoundary": "after_execution",
-                                "checkpointRef": "artifact://checkpoints/after-implement",
-                                "checkpointDigest": "sha256:checkpointdigest",
-                            }
-                        ],
-                    }
-                ).encode(),
-            )
-
-    monkeypatch.setattr(
-        "api_service.api.routers.executions.get_temporal_artifact_service",
-        lambda session, *, transaction_ownership: _ArtifactService(),
-    )
-    snapshot = {
-        "profileId": "agent-profile-remediation",
-        "version": 2,
-        "digest": "sha256:remediation-profile-v2",
-        "providerProfileRef": "provider-profile-remediation",
-    }
-    resolver = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr(
-        "api_service.api.routers.executions.resolve_agent_profile_snapshot",
-        resolver,
-    )
-
-    repair_payload = {
-        "checkpointRef": "artifact://checkpoints/after-implement",
-        "instructions": {"text": "Repair with corrected instructions."},
-        "idempotencyKey": "MM-1119:remediation-branch",
-        "maxBudgetUsd": 2.0,
-        "providerProfileRef": "provider-profile-remediation",
-        "agentProfile": {"profileId": "agent-profile-remediation", "version": 2},
-    }
-    first = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-1/remediation/checkpoint-branches",
-        json=repair_payload,
-    )
-    second = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-1/remediation/checkpoint-branches",
-        json=repair_payload,
-    )
-    changed_agent_profile = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-1/remediation/checkpoint-branches",
-        json={
-            **repair_payload,
-            "agentProfile": {
-                "profileId": "agent-profile-remediation",
-                "version": 3,
-            },
-        },
-    )
-    changed_provider_profile = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-1/remediation/checkpoint-branches",
-        json={
-            **repair_payload,
-            "providerProfileRef": "provider-profile-other",
-        },
-    )
-
-    assert first.status_code == 201
-    assert second.status_code == 201
-    assert second.json()["branchId"] == first.json()["branchId"]
-    assert first.json()["runtimeContextPolicy"] == "fresh_agent_run"
-    assert changed_agent_profile.status_code == 409
-    assert changed_agent_profile.json()["detail"]["code"] == (
-        "idempotency_key_conflict"
-    )
-    assert changed_provider_profile.status_code == 409
-    assert changed_provider_profile.json()["detail"]["code"] == (
-        "idempotency_key_conflict"
-    )
-
-    async for session in checkpoint_branch_client.app.dependency_overrides[  # type: ignore[attr-defined]
-        get_async_session
-    ]():
-        operation = (
-            await session.execute(
-                select(WorkflowCheckpointBranchOperation).where(
-                    WorkflowCheckpointBranchOperation.idempotency_key
-                    == "MM-1119:remediation-branch"
-                )
-            )
-        ).scalar_one()
-        branch = await session.get(WorkflowCheckpointBranch, first.json()["branchId"])
-        turn = await session.get(
-            WorkflowCheckpointBranchTurn,
-            operation.branch_turn_id,
-        )
-        remediation_input = (
-            await session.execute(
-                select(WorkflowCheckpointBranchArtifact).where(
-                    WorkflowCheckpointBranchArtifact.branch_id == branch.branch_id,
-                    WorkflowCheckpointBranchArtifact.branch_turn_id
-                    == operation.branch_turn_id,
-                    WorkflowCheckpointBranchArtifact.artifact_kind
-                    == "input.branch_turn.remediation_context.json",
-                )
-            )
-        ).scalar_one()
-
-    assert branch is not None
-    assert turn is not None
-    assert branch.workflow_id == "mm:wf-branch"
-    assert branch.diagnostics["repairActionKind"] == (
-        "checkpoint_branch.create_from_remediation_context"
-    )
-    assert branch.diagnostics["runtimeSelection"]["agentProfileSnapshot"] == snapshot
-    assert branch.diagnostics["runtimeSelection"]["maxBudgetUsd"] == 2.0
-    assert turn.diagnostics["remediationContextRef"] == "ctx-remediation-1"
-    assert turn.diagnostics["maxBudgetUsd"] == 2.0
-    assert remediation_input.artifact_ref == "ctx-remediation-1"
-    assert operation.response_payload["runtimeSelection"]["agentProfileSnapshot"] == snapshot
-    resolver.assert_awaited_once()
-    assert operation.response_payload["remediation"] == {
-        "workflowId": "mm:remediation-1",
-        "runId": "run-remediation-1",
-        "contextArtifactRef": "ctx-remediation-1",
-        "checkpointRef": "artifact://checkpoints/after-implement",
-        "actionKind": "checkpoint_branch.create_from_remediation_context",
-        "runtimeContextPolicy": "fresh_agent_run",
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("from_ledger", [False, True])
-async def test_remediation_checkpoint_branch_repair_resolves_recovery_boundary(
-    checkpoint_branch_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-    from_ledger: bool,
-) -> None:
-    from api_service.api.routers import executions
-
-    user = SimpleNamespace(
-        id=uuid4(),
-        email="checkpoint-branches@example.com",
-        is_superuser=True,
-        roles=[],
-    )
-    record = _record_like(user)
-    record.memo = {
-        **record.memo,
-        "recoveryCheckpointRef": "artifact://checkpoints/before-recovery",
-    }
-    checkpoint_ref = "artifact://checkpoints/before-recovery"
-    selected_ref = checkpoint_ref
-    boundary = "before_recovery_restoration"
-    if from_ledger:
-        checkpoint_ref = "artifact://art_before_recovery"
-        selected_ref = "artifact:art_before_recovery"
-        boundary = "before_publication"
-        record.memo = {
-            key: value
-            for key, value in record.memo.items()
-            if key not in {"stepCheckpointRef", "recoveryCheckpointRef"}
-        }
-        record.parameters = {
-            key: value for key, value in record.parameters.items() if key != "steps"
-        }
-        ledger = StepLedgerSnapshotModel.model_validate(
-            {
-                "workflowId": record.workflow_id,
-                "runId": record.run_id,
-                "steps": [
-                    {
-                        "logicalStepId": "implement",
-                        "order": 1,
-                        "title": "Implement",
-                        "tool": {"name": "agent.run", "version": "1.0"},
-                        "status": "completed",
-                        "executionOrdinal": 2,
-                        "updatedAt": "2026-10-09T04:18:00Z",
-                        "refs": {"checkpointRefsByBoundary": {boundary: selected_ref}},
-                    }
-                ],
-            }
-        )
-        monkeypatch.setattr(
-            executions, "_load_execution_step_ledger", AsyncMock(return_value=ledger)
-        )
-    link = SimpleNamespace(
-        remediation_workflow_id="mm:remediation-recovery",
-        remediation_run_id="run-remediation-1",
-        target_workflow_id="mm:wf-branch",
-        target_run_id="run-branch",
-        context_artifact_ref="ctx-remediation-recovery",
-        latest_action_summary=None,
-    )
-    checkpoint_branch_client.app.dependency_overrides[_get_service] = (
-        lambda: SimpleNamespace(
-            describe_execution=AsyncMock(return_value=record),
-            list_remediation_targets=AsyncMock(return_value=[link]),
-        )
-    )
-
-    class _ArtifactService:
-        async def read(self, *, artifact_id: str, access):
-            assert ArtifactAccessContext.require(access).is_operator
-            return (
-                SimpleNamespace(metadata_json={"artifact_type": "remediation.context"}),
-                json.dumps(
-                    {
-                        "schemaVersion": "v1",
-                        "target": {
-                            "workflowId": "mm:wf-branch",
-                            "runId": "run-branch",
-                        },
-                        "selectedSteps": [
-                            {
-                                "checkpointRef": selected_ref,
-                            }
-                        ],
-                    }
-                ).encode(),
-            )
-
-    monkeypatch.setattr(
-        "api_service.api.routers.executions.get_temporal_artifact_service",
-        lambda session, *, transaction_ownership: _ArtifactService(),
-    )
-
-    response = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-recovery/remediation/checkpoint-branches",
-        json={
-            "checkpointRef": checkpoint_ref,
-            "instructions": {"text": "Repair from recovery checkpoint."},
-            "idempotencyKey": "MM-1119:recovery-boundary",
-        },
-    )
-
-    assert response.status_code == 201, response.json()
-    async for session in checkpoint_branch_client.app.dependency_overrides[  # type: ignore[attr-defined]
-        get_async_session
-    ]():
-        branch = await session.get(
-            WorkflowCheckpointBranch, response.json()["branchId"]
-        )
-
-    assert branch is not None
-    assert branch.source_checkpoint_boundary == boundary
-    assert branch.source_checkpoint_ref == checkpoint_ref
-
-
-@pytest.mark.asyncio
-async def test_remediation_checkpoint_branch_repair_rejects_empty_idempotency_key(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    response = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-1/remediation/checkpoint-branches",
-        json={
-            "checkpointRef": "artifact://checkpoints/after-implement",
-            "instructions": {"text": "Repair with corrected instructions."},
-            "idempotencyKey": "",
-        },
-    )
-
-    assert response.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_remediation_checkpoint_branch_repair_rejects_empty_context_body(
-    checkpoint_branch_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user = SimpleNamespace(
-        id=uuid4(),
-        email="checkpoint-branches@example.com",
-        is_superuser=True,
-        roles=[],
-    )
-    record = _record_like(user)
-    link = SimpleNamespace(
-        remediation_workflow_id="mm:remediation-empty-context",
-        remediation_run_id="run-remediation-1",
-        target_workflow_id="mm:wf-branch",
-        target_run_id="run-branch",
-        context_artifact_ref="ctx-remediation-empty",
-    )
-    checkpoint_branch_client.app.dependency_overrides[_get_service] = lambda: SimpleNamespace(
-        describe_execution=AsyncMock(return_value=record),
-        list_remediation_targets=AsyncMock(return_value=[link]),
-    )
-
-    class _ArtifactService:
-        async def read(self, *, artifact_id: str, access):
-            assert ArtifactAccessContext.require(access).is_operator
-            return (
-                SimpleNamespace(
-                    metadata_json={"artifact_type": "remediation.context"}
-                ),
-                None,
-            )
-
-    monkeypatch.setattr(
-        "api_service.api.routers.executions.get_temporal_artifact_service",
-        lambda session, *, transaction_ownership: _ArtifactService(),
-    )
-
-    response = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-empty-context/remediation/checkpoint-branches",
-        json={
-            "checkpointRef": "artifact://checkpoints/after-implement",
-            "instructions": {"text": "Repair with corrected instructions."},
-            "idempotencyKey": "MM-1119:empty-context",
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == {
-        "code": "invalid_remediation_context",
-        "reason": "empty_body",
-    }
-
-
-@pytest.mark.asyncio
-async def test_remediation_checkpoint_branch_repair_fails_closed_for_unselected_checkpoint(
-    checkpoint_branch_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user = SimpleNamespace(
-        id=uuid4(),
-        email="checkpoint-branches@example.com",
-        is_superuser=True,
-        roles=[],
-    )
-    record = _record_like(user)
-    link = SimpleNamespace(
-        remediation_workflow_id="mm:remediation-missing-checkpoint",
-        remediation_run_id="run-remediation-1",
-        target_workflow_id="mm:wf-branch",
-        target_run_id="run-branch",
-        context_artifact_ref="ctx-remediation-missing",
-    )
-    checkpoint_branch_client.app.dependency_overrides[_get_service] = lambda: SimpleNamespace(
-        describe_execution=AsyncMock(return_value=record),
-        list_remediation_targets=AsyncMock(return_value=[link]),
-    )
-
-    class _ArtifactService:
-        async def read(self, *, artifact_id: str, access):
-            assert ArtifactAccessContext.require(access).is_operator
-            return (
-                SimpleNamespace(
-                    metadata_json={"artifact_type": "remediation.context"}
-                ),
-                json.dumps(
-                    {
-                        "schemaVersion": "v1",
-                        "target": {
-                            "workflowId": "mm:wf-branch",
-                            "runId": "run-branch",
-                        },
-                        "selectedSteps": [],
-                    }
-                ).encode(),
-            )
-
-    monkeypatch.setattr(
-        "api_service.api.routers.executions.get_temporal_artifact_service",
-        lambda session, *, transaction_ownership: _ArtifactService(),
-    )
-
-    response = await checkpoint_branch_client.post(
-        "/api/executions/mm:remediation-missing-checkpoint/remediation/checkpoint-branches",
-        json={
-            "checkpointRef": "artifact://checkpoints/after-implement",
-            "instructions": {"text": "Repair with corrected instructions."},
-            "idempotencyKey": "MM-1119:missing-checkpoint",
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == {
-        "code": "checkpoint_invalidity",
-        "reason": "checkpoint_not_selected_in_remediation_context",
-    }
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_branch_api_launch_rejects_caller_runtime_authority(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    created = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches",
-        json=_create_payload("mm-1100:create-launch-requires-step"),
-    )
-    branch_id = created.json()["branchId"]
-    turns = await checkpoint_branch_client.get(
-        f"/api/executions/mm:wf-branch/checkpoint-branches/{branch_id}/turns"
-    )
-    branch_turn_id = turns.json()["items"][0]["branchTurnId"]
-
-    endpoint = (
-        f"/api/executions/mm:wf-branch/checkpoint-branches/{branch_id}/turns/"
-        f"{branch_turn_id}/launch"
-    )
-    for field, value in {
-        "createdStepExecutionId": "caller-step",
-        "runtimeAgentRunId": "caller-run",
-        "providerSessionId": "caller-session",
-        "workspaceBaseline": {"kind": "git_ref", "ref": "main"},
-        "runtimeRequestRef": "artifact://caller/request",
-        "runtimeResultRef": "artifact://caller/result",
-        "diagnosticsRef": "artifact://caller/diagnostics",
-        "checkpointRef": "artifact://caller/checkpoint",
-        "hostRef": "host://caller",
-        "leaseRef": "lease://caller",
-    }.items():
-        response = await checkpoint_branch_client.post(
-            endpoint,
-            json={"idempotencyKey": f"old-field-{field}", field: value},
-        )
-        assert response.status_code == 422
-        assert response.json()["detail"][0]["type"] == "extra_forbidden"
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_branch_api_serializes_concurrent_launch_and_recovers_preclaim(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    created = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches",
-        json=_create_payload("mm-1100:create-concurrent-launch"),
-    )
-    branch_id = created.json()["branchId"]
-    turns = await checkpoint_branch_client.get(
-        f"/api/executions/mm:wf-branch/checkpoint-branches/{branch_id}/turns"
-    )
-    branch_turn_id = turns.json()["items"][0]["branchTurnId"]
-    endpoint = (
-        f"/api/executions/mm:wf-branch/checkpoint-branches/{branch_id}/turns/"
-        f"{branch_turn_id}/launch"
-    )
-    launch_body = {"idempotencyKey": "mm-1100:explicit-launch"}
-
-    first, raced = await asyncio.gather(
-        checkpoint_branch_client.post(endpoint, json=launch_body),
-        checkpoint_branch_client.post(endpoint, json=launch_body),
-    )
-
-    assert first.status_code == raced.status_code == 200
-    assert first.json()["createdStepExecutionId"] == raced.json()[
-        "createdStepExecutionId"
-    ]
-    async for session in checkpoint_branch_client.app.dependency_overrides[  # type: ignore[attr-defined]
-        get_async_session
-    ]():
-        operation = (
-            await session.execute(
-                select(WorkflowCheckpointBranchOperation).where(
-                    WorkflowCheckpointBranchOperation.operation
-                    == "checkpoint_branch.turn.launch",
-                    WorkflowCheckpointBranchOperation.idempotency_key
-                    == launch_body["idempotencyKey"],
-                )
-            )
-        ).scalar_one()
-        operation.response_payload = {
-            "branchId": branch_id,
-            "branchTurnId": branch_turn_id,
-            "immutableLaunchFields": {},
-            "claimState": "claimed",
-        }
-        await session.commit()
-
-    recovered = await checkpoint_branch_client.post(endpoint, json=launch_body)
-    assert recovered.status_code == 200
-    assert recovered.json()["createdStepExecutionId"] == first.json()[
-        "createdStepExecutionId"
-    ]
 
 
 @pytest.mark.asyncio
@@ -2310,7 +1755,7 @@ async def test_checkpoint_branch_api_allows_operator_for_foreign_record(
     # Single-user (#4351): the admitted operator reads every instance
     # execution without a human-owner lookup.
     response = await checkpoint_branch_denied_client.get(
-        "/api/executions/mm:wf-branch/checkpoints"
+        "/api/executions/mm:wf-branch/checkpoint-branches"
     )
     assert response.status_code == 200
 
@@ -2800,168 +2245,6 @@ async def _count_branches(client: AsyncClient) -> int:
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_branch_comparison_preview_reports_bounded_preview_without_launch(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    """MoonLadderStudios/MoonMind#2215: previewing saved results launches nothing."""
-
-    created = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches",
-        json=_create_payload("mm-2215:create-preview"),
-    )
-    branch_id = created.json()["branchId"]
-    await _accept_server_owned_branch_head(checkpoint_branch_client, branch_id)
-    forked = await checkpoint_branch_client.post(
-        f"/api/executions/mm:wf-branch/checkpoint-branches/{branch_id}/fork",
-        json={
-            "label": "Forked branch",
-            "instructions": {"text": "Fork for preview comparison."},
-            "idempotencyKey": "mm-2215:fork-preview",
-        },
-    )
-    fork_id = forked.json()["branchId"]
-    branches_before = await _count_branches(checkpoint_branch_client)
-    operations_before = await _count_compare_operations(checkpoint_branch_client)
-
-    previewed = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Compare two saved candidates.",
-            "rubricId": "checkpoint-branch-gates",
-            "allowNewRuns": False,
-            "candidates": [
-                {"candidateId": "left", "branchId": branch_id},
-                {"candidateId": "right", "branchId": fork_id},
-            ],
-        },
-    )
-
-    assert previewed.status_code == 200
-    preview = previewed.json()
-    assert preview["selectedRunCount"] == 0
-    assert preview["reuseExistingCount"] == 2
-    assert preview["willLaunchNewWork"] is False
-    assert preview["authorizesNewInference"] is False
-    assert preview["noCartesianExpansion"] is True
-    assert preview["creationPath"]
-    assert await _count_branches(checkpoint_branch_client) == branches_before
-    assert await _count_compare_operations(checkpoint_branch_client) == (
-        operations_before
-    )
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_branch_comparison_preview_rejects_cartesian_expansion(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    """MoonLadderStudios/MoonMind#2215: no eager expansion across model/provider grids."""
-
-    matrix = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Compare everything.",
-            "allowNewRuns": True,
-            "expandCartesian": True,
-            "candidates": [
-                {"candidateId": "left", "sourceIntentRef": "artifact://intent/a"},
-                {"candidateId": "right", "sourceIntentRef": "artifact://intent/a"},
-            ],
-        },
-    )
-    assert matrix.status_code == 422
-
-    oversized = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Compare too many candidates.",
-            "allowNewRuns": False,
-            "candidates": [
-                {"candidateId": f"candidate-{index}"} for index in range(5)
-            ],
-        },
-    )
-    assert oversized.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_branch_comparison_preview_requires_bounded_configs_for_new_runs(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    """MoonLadderStudios/MoonMind#2215: requested runs need bounds, shared intent, budgets."""
-
-    unbounded = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Request new candidates without bounds.",
-            "allowNewRuns": True,
-            "candidates": [
-                {
-                    "candidateId": "left",
-                    "sourceIntentRef": "artifact://intent/shared",
-                },
-                {
-                    "candidateId": "right",
-                    "sourceIntentRef": "artifact://intent/shared",
-                    "maxBudgetUsd": 2.0,
-                },
-            ],
-        },
-    )
-    assert unbounded.status_code == 422
-
-    diverged = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Request new candidates with diverged intent.",
-            "allowNewRuns": True,
-            "candidates": [
-                {
-                    "candidateId": "left",
-                    "sourceIntentRef": "artifact://intent/one",
-                    "maxBudgetUsd": 2.0,
-                },
-                {
-                    "candidateId": "right",
-                    "sourceIntentRef": "artifact://intent/two",
-                    "maxBudgetUsd": 2.0,
-                },
-            ],
-        },
-    )
-    assert diverged.status_code == 422
-
-    branches_before = await _count_branches(checkpoint_branch_client)
-    bounded = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Request two bounded candidates.",
-            "allowNewRuns": True,
-            "candidates": [
-                {
-                    "candidateId": "left",
-                    "sourceIntentRef": "artifact://intent/shared",
-                    "maxBudgetUsd": 2.0,
-                },
-                {
-                    "candidateId": "right",
-                    "sourceIntentRef": "artifact://intent/shared",
-                    "maxBudgetUsd": 3.0,
-                },
-            ],
-        },
-    )
-    assert bounded.status_code == 200
-    preview = bounded.json()
-    assert preview["selectedRunCount"] == 2
-    assert preview["willLaunchNewWork"] is False
-    assert preview["authorizesNewInference"] is False
-    assert preview["costDeltas"]["totalMaxBudgetUsd"] == 5.0
-    assert preview["privacyChanges"]
-    assert preview["authorityChanges"]
-    assert await _count_branches(checkpoint_branch_client) == branches_before
-
-
-@pytest.mark.asyncio
 async def test_checkpoint_branch_compare_uses_persisted_verifier_verdicts(
     checkpoint_branch_client: AsyncClient,
 ) -> None:
@@ -3151,80 +2434,3 @@ async def test_checkpoint_branch_compare_rejects_unsupported_rubric(
     assert compared.status_code in {422, 409}
 
 
-@pytest.mark.asyncio
-async def test_checkpoint_branch_comparison_preview_honest_workspace_privacy(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    """MoonLadderStudios/MoonMind#2215: isolation is attested only when guaranteed."""
-
-    previewed = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Request runs without an isolating workspace policy.",
-            "allowNewRuns": True,
-            "candidates": [
-                {
-                    "candidateId": "left",
-                    "sourceIntentRef": "artifact://intent/shared",
-                    "maxBudgetUsd": 2.0,
-                },
-                {
-                    "candidateId": "right",
-                    "sourceIntentRef": "artifact://intent/shared",
-                    "maxBudgetUsd": 2.0,
-                    "workspacePolicy": "continue_from_previous_execution",
-                },
-            ],
-        },
-    )
-
-    assert previewed.status_code == 200
-    assert (
-        "isolated_workspace_per_requested_run"
-        not in previewed.json()["privacyChanges"]
-    )
-
-
-@pytest.mark.asyncio
-async def test_checkpoint_branch_comparison_preview_rejects_headless_branch_reuse(
-    checkpoint_branch_client: AsyncClient,
-) -> None:
-    """MoonLadderStudios/MoonMind#2215: branches without completed results are not reusable."""
-
-    created = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches",
-        json=_create_payload("mm-2215:create-headless-reuse"),
-    )
-    branch_id = created.json()["branchId"]
-    await _accept_server_owned_branch_head(checkpoint_branch_client, branch_id)
-    second = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches",
-        json=_create_payload("mm-2215:create-headless-reuse-second"),
-    )
-    second_id = second.json()["branchId"]
-
-    async for session in checkpoint_branch_client.app.dependency_overrides[  # type: ignore[attr-defined]
-        get_async_session
-    ]():
-        result = await session.execute(
-            select(WorkflowCheckpointBranch).where(
-                WorkflowCheckpointBranch.branch_id == second_id
-            )
-        )
-        branch = result.scalar_one()
-        branch.current_head_step_execution_id = None
-        await session.commit()
-
-    previewed = await checkpoint_branch_client.post(
-        "/api/executions/mm:wf-branch/checkpoint-branches/comparison-preview",
-        json={
-            "objective": "Reuse a branch with no completed result.",
-            "allowNewRuns": False,
-            "candidates": [
-                {"candidateId": "left", "branchId": branch_id},
-                {"candidateId": "right", "branchId": second_id},
-            ],
-        },
-    )
-
-    assert previewed.status_code in {404, 409, 422}

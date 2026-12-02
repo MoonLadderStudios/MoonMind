@@ -120,8 +120,7 @@ async def test_session_and_direct_recovery_share_trusted_operator_scope(
                 response = await client.get(f"/api/artifacts/{rows['main']}?include_download=true")
                 assert response.status_code == 200, response.text
                 assert response.json()["raw_access_allowed"] is True
-                response = await client.post(f"/api/artifacts/{rows['main']}/presign-download")
-                assert response.status_code == 200, response.text
+                assert response.json()["download_url"]
                 for action in ("content", "download"):
                     response = await client.get(
                         f"/api/sessions/{record.session_id}/resources/{rows['main']}/{action}")
@@ -210,8 +209,9 @@ async def test_oidc_artifacts_created_after_conversion_recover_at_account_free_s
                 transport=httpx.ASGITransport(app=mounted_app(local, tmp_path)),
                 base_url="http://localhost",
             ) as client:
-                response = await client.post(f"/api/artifacts/{original_id}/presign-download")
+                response = await client.get(f"/api/artifacts/{original_id}?include_download=true")
                 assert response.status_code == 200, response.text
+                assert response.json()["download_url"]
                 if create_default_artifact:
                     response = await client.post("/api/artifacts", json={
                         "content_type": "application/octet-stream", "redaction_level": "restricted"})
@@ -295,13 +295,10 @@ async def test_oidc_artifacts_created_after_conversion_recover_at_account_free_s
                 assert response.status_code == 200, response.text
                 assert response.json()["raw_access_allowed"] is True
                 assert response.json()["created_by_principal"] == owner
-                response = await client.post(f"/api/artifacts/{artifact_id}/presign-download")
-                assert response.status_code == 200, response.text
+                assert response.json()["download_url"]
                 for label, expected in [("quarantined", 409), ("machine", 403)]:
                     artifact_id = later[label]
                     response = await client.get(f"/api/artifacts/{artifact_id}/download")
-                    assert response.status_code == expected, response.text
-                    response = await client.post(f"/api/artifacts/{artifact_id}/presign-download")
                     assert response.status_code == expected, response.text
                     response = await client.get(f"/api/artifacts/{artifact_id}?include_download=true")
                     assert response.status_code == 200, response.text
@@ -355,17 +352,8 @@ async def test_mounted_converted_historical_owner_recovers_without_changing_clai
                 assert response.json()["raw_access_allowed"] is True
                 assert response.json()["created_by_principal"] == owner
                 assert response.json()["download_url"].endswith("/download")
-                response = await client.post(f"/api/artifacts/{artifact_id}/presign-download")
-                assert response.status_code == 200, response.text
                 # Mutation responses use the same read policy as GET, without
                 # replacing the normal principal used by the mutation itself.
-                response = await client.post(f"/api/artifacts/{artifact_id}/pin",
-                    json={"reason": "operator retention"})
-                assert response.status_code == 200, response.text
-                assert response.json()["raw_access_allowed"] is True
-                response = await client.delete(f"/api/artifacts/{artifact_id}/pin")
-                assert response.status_code == 200, response.text
-                assert response.json()["raw_access_allowed"] is True
                 response = await client.post(f"/api/artifacts/{artifact_id}/links", json={
                     "namespace": "default", "workflow_id": "retained-workflow",
                     "run_id": "retained-run", "link_type": "output"})
@@ -391,8 +379,6 @@ async def test_mounted_converted_historical_owner_recovers_without_changing_clai
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                         base_url="http://localhost") as client:
                 response = await client.get(f"/api/artifacts/{artifact_id}/download")
-                assert response.status_code == 409, response.text
-                response = await client.post(f"/api/artifacts/{artifact_id}/presign-download")
                 assert response.status_code == 409, response.text
                 response = await client.get(f"/api/artifacts/{artifact_id}?include_download=true")
                 assert response.status_code == 200, response.text

@@ -33,7 +33,6 @@ from api_service.services.settings_catalog import (
     SettingsCatalogService,
     SettingSection,
     SettingsError,
-    SettingsPreviewResponse,
     SettingsValidationError,
     SettingsValidationResponse,
     settings_error,
@@ -164,13 +163,6 @@ def _settings_db_error_response(*, key: str | None = None) -> JSONResponse:
             "Settings persistence is unavailable.",
             key=key,
         ),
-    )
-
-
-def _unknown_setting_response(key: str | None) -> JSONResponse:
-    return _error_response(
-        404,
-        settings_error("unknown_setting", f"Unknown setting: {key}.", key=key),
     )
 
 
@@ -405,41 +397,6 @@ async def get_effective_settings(
         return _settings_db_error_response()
 
 
-@router.get("/effective/{key}")
-async def get_effective_setting(
-    key: str,
-    user: Any = Depends(SETTINGS_CURRENT_USER_DEP),
-):
-    try:
-        if not _should_attempt_settings_db():
-            return SettingsCatalogService().effective_value(key)
-        async with db_base.async_session_maker() as session:
-            service = SettingsCatalogService(session=session)
-            return await service.effective_value_async(key)
-    except SQLAlchemyError:
-        return _settings_db_error_response(key=key)
-    except KeyError:
-        return _unknown_setting_response(key)
-
-
-@router.get("/diagnostics")
-async def get_settings_diagnostics(
-    key: Annotated[str | None, Query()] = None,
-    user: Any = Depends(SETTINGS_CURRENT_USER_DEP),
-):
-    try:
-        if not _should_attempt_settings_db():
-            return await SettingsCatalogService().diagnostics(key=key)
-        try:
-            async with db_base.async_session_maker() as session:
-                service = SettingsCatalogService(session=session)
-                return await service.diagnostics(key=key)
-        except SQLAlchemyError:
-            return await SettingsCatalogService().diagnostics(key=key)
-    except KeyError:
-        return _unknown_setting_response(key)
-
-
 @router.post("/validate")
 async def validate_settings(
     payload: SettingsProposalRequest,
@@ -452,30 +409,6 @@ async def validate_settings(
         async with db_base.async_session_maker() as session:
             service = SettingsCatalogService(session=session)
             response = await service.validate_changes(
-                changes=payload.changes,
-                expected_versions=payload.expected_versions,
-                confirmation=payload.confirmation,
-            )
-    except SQLAlchemyError:
-        return _settings_db_error_response()
-    blocker = _validation_blocker_response(response)
-    if blocker is not None:
-        return blocker
-    return response
-
-
-@router.post("/preview")
-async def preview_settings(
-    payload: SettingsProposalRequest,
-    user: Any = Depends(SETTINGS_CURRENT_USER_DEP),
-):
-    rejected = _proposal_error(payload)
-    if rejected is not None:
-        return rejected
-    try:
-        async with db_base.async_session_maker() as session:
-            service = SettingsCatalogService(session=session)
-            response: SettingsPreviewResponse = await service.preview_changes(
                 changes=payload.changes,
                 expected_versions=payload.expected_versions,
                 confirmation=payload.confirmation,

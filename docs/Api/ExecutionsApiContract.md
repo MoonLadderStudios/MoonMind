@@ -21,7 +21,6 @@ In scope: authenticated create/describe/list/update/signal/cancel, identifiers, 
 
 `workflowId` is the durable handle. Remediation uses ordinary `POST /api/executions` with canonical `task.remediation`, not a privileged one-click path. Related remediation routes:
 
-- `GET /api/executions/remediations` returns the compact remediation inventory: one compact row per link whose remediation and source executions are both visible. A link that cannot be loaded does not fail the response: `unavailableCount` counts such links, and `unavailableItems` names up to 25 of them by remediation and source workflow ID with a code and client-safe message. The raw error goes to the API log.
 - `GET /api/executions/{workflowId}/remediations?direction=inbound|outbound` returns bidirectional lineage and bounded remediation projections (authored intent, selected evidence, context availability, approvals, locks, operator controls, action results, verification, lifecycle artifacts, and Checkpoint Branch state).
 - `POST /api/executions/{remediationWorkflowId}/remediation/approvals/{requestId}` accepts an authenticated `decision` and optional `comment`. Takeover, pause, resume, and cancel remain normal workflow controls. Create admission independently validates target/run visibility, selected Step Executions, checkpoints, Agent Runs, profile and configuration snapshots, action and launch policy, and repository/branch/publication intent.
 
@@ -65,7 +64,7 @@ Bodies are JSON with camelCase fields.
 | POST | `/api/executions/{workflowId}/retry-from-step` | Retry a closed run's step or failed checkpoint, retaining completed execution ([Workflow Runs API §4.1](../Workflows/WorkflowRunsApi.md#41-retry-behavior)) | 202 |
 | POST | `/api/executions/{workflowId}/checkpoint-branches/{branchId}/verification` | Admit a runtime-published objective-verifier report for the exact branch head | 200 |
 
-Checkpoint verification accepts only `verifierArtifactRef`, an existing immutable artifact reference. The branch owner validates producer, source run, completed turn, Step Execution, exact head, and verdict before recording the receipt and continuing pending remediation verification. Rejected evidence returns 409 `checkpoint_verification_rejected`; invalid fields return 422. [Checkpoint Branch System §8.5](../Workflows/CheckpointBranchSystem.md#85-launch-branch-turn) covers report admission.
+Checkpoint verification accepts only `verifierArtifactRef`, an existing immutable artifact reference. The branch owner validates producer, source run, completed turn, Step Execution, exact head, and verdict before recording the receipt and continuing pending remediation verification. Rejected evidence returns 409 `checkpoint_verification_rejected`; invalid fields return 422. [Checkpoint Branch System §8.5](../Workflows/CheckpointBranchSystem.md#85-branch-turn-execution-and-verification) covers report admission.
 
 ## 6. Authentication and authorization
 

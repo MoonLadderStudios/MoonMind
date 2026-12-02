@@ -226,34 +226,6 @@ def _assert_validation_issue(
     assert "active-secret-plaintext" not in dumped
 
 
-def _assert_preview_issue(
-    response,
-    *,
-    key: str,
-    code: str,
-) -> None:
-    assert response.accepted is False
-    assert response.issues_by_key[key][0].code == code
-    dumped = response.model_dump_json()
-    assert ("gh" + "p_raw_plaintext") not in dumped
-    assert "active-secret-plaintext" not in dumped
-
-
-def _assert_redacted_diff(response, *, key: str) -> None:
-    diff = next(item for item in response.diffs if item.key == key)
-    assert diff.redacted is True
-    assert diff.after.value is None
-    dumped = diff.model_dump_json()
-    assert "missing-token" not in dumped
-
-
-def _assert_reload_requirement(response, *, key: str) -> None:
-    requirement = next(item for item in response.reload_requirements if item.key == key)
-    assert requirement.requires_reload is True
-    assert requirement.apply_mode == "worker_reload"
-    assert requirement.applies_to
-
-
 # The shipped catalog has no worker_reload setting; these tests keep covering
 # the apply mode with a registry entry of their own.
 _WORKER_RELOAD_KEY = "test.worker_reload_mode"
@@ -692,88 +664,6 @@ async def test_mm657_validate_changes_returns_version_and_value_issues(
     )
     assert rows == []
     assert raw_secret_value not in response.model_dump_json()
-
-
-@pytest.mark.asyncio
-async def test_mm657_preview_changes_reports_diffs_reload_and_no_commit(
-    settings_session_maker,
-):
-    async with settings_session_maker() as settings_session:
-        service = SettingsCatalogService(
-            env={}, session=settings_session, registry=_worker_reload_registry()
-        )
-
-        response = await service.preview_changes(
-            changes={_WORKER_RELOAD_KEY: "allowlist"},
-            expected_versions={_WORKER_RELOAD_KEY: 1},
-        )
-        persisted = await service.effective_value_async(_WORKER_RELOAD_KEY)
-        rows = (
-            await settings_session.execute(select(SettingsOverride))
-        ).scalars().all()
-        audit_count = await service.audit_event_count()
-
-    assert response.accepted is True
-    assert response.issues == []
-    assert response.diffs[0].key == _WORKER_RELOAD_KEY
-    assert response.diffs[0].before.value != response.diffs[0].after.value
-    assert response.diffs[0].after.value == "allowlist"
-    _assert_reload_requirement(response, key=_WORKER_RELOAD_KEY)
-    assert response.dependency_warnings == []
-    assert persisted.value != "allowlist"
-    assert rows == []
-    assert audit_count == 0
-
-
-@pytest.mark.asyncio
-async def test_mm657_preview_changes_reports_dependency_warnings_and_redacted_refs(
-    settings_session_maker,
-):
-    registry = (
-        *_mm656_registry(),
-        SettingRegistryEntry(
-            key="test.dependent",
-            title="Dependent",
-            category="MM-657",
-            section="user-workspace",
-            value_type="string",
-            ui="input",
-            default_value="off",
-            depends_on=(
-                SettingDependency(
-                    key="test.boolean",
-                    required_value=True,
-                    reason="dependent mode requires enablement",
-                ),
-            ),
-            order=100,
-        ),
-    )
-    async with settings_session_maker() as settings_session:
-        service = SettingsCatalogService(
-            env={},
-            registry=registry,
-            session=settings_session,
-        )
-
-        dependency_response = await service.preview_changes(
-            changes={"test.dependent": "on"},
-            expected_versions={"test.dependent": 1},
-        )
-        secret_response = await service.preview_changes(
-            changes={"test.secret_ref": "db://missing-token"},
-            expected_versions={"test.secret_ref": 1},
-        )
-
-    assert dependency_response.accepted is False
-    assert dependency_response.dependency_warnings[0].key == "test.dependent"
-    assert dependency_response.dependency_warnings[0].dependency_key == "test.boolean"
-    _assert_preview_issue(
-        secret_response,
-        key="test.secret_ref",
-        code="secret_ref_unresolved",
-    )
-    _assert_redacted_diff(secret_response, key="test.secret_ref")
 
 
 @pytest.mark.asyncio
@@ -1221,7 +1111,7 @@ async def _instance_override_persists_and_reports_version(settings_session):
         ("manual_operation", "pending_manual_operation"),
     ],
 )
-async def test_override_activation_across_read_preview_and_save_boundaries(
+async def test_override_activation_across_read_and_save_boundaries(
     settings_session_maker, mode, state
 ):
     entry = SettingRegistryEntry(
@@ -1240,11 +1130,6 @@ async def test_override_activation_across_read_preview_and_save_boundaries(
     )
     async with settings_session_maker() as session:
         service = SettingsCatalogService(env={}, registry=(entry,), session=session)
-        preview = await service.preview_changes(
-            changes={entry.key: "after"},
-            expected_versions={entry.key: 1},
-            confirmation="Apply manual change",
-        )
         saved = await service.apply_overrides(
             changes={entry.key: "after"},
             expected_versions={entry.key: 1},
@@ -1252,7 +1137,6 @@ async def test_override_activation_across_read_preview_and_save_boundaries(
         )
         effective = await service.effective_value_async(entry.key)
         catalog = await service.catalog_async(section="user-workspace")
-        assert preview.diffs[0].after.activation_state == state
         for value in [
             saved.values[entry.key],
             effective,
@@ -1428,7 +1312,7 @@ async def test_migration_diagnostic_is_cleared_after_direct_override_resolution(
 
 
 @pytest.mark.asyncio
-async def test_deprecated_override_diagnostics_do_not_expose_raw_value(
+async def test_removed_setting_override_rejects_writes(
     settings_session_maker,
 ):
     rules = (
@@ -1459,69 +1343,9 @@ async def test_deprecated_override_diagnostics_do_not_expose_raw_value(
                 changes={"test.removed_token": "new-value"},
                 expected_versions={"test.removed_token": 1},
             )
-        diagnostics = await service.diagnostics()
 
     assert removed_write.value.issues[0].code == "setting_not_exposed"
     assert removed_write.value.issues[0].rule == "migration_state"
-    deprecated = diagnostics.values["test.removed_token"]
-    assert deprecated.source == "deprecated_override"
-    assert deprecated.diagnostics[0].code == "setting_deprecated_override"
-    assert deprecated.diagnostics[0].details == {
-        "old_key": "test.removed_token",
-        "state": "removed",
-        "value_version": 2,
-        "schema_version": 1,
-    }
-    assert "ghp_should_never_leak" not in deprecated.model_dump_json()
-
-
-@pytest.mark.asyncio
-async def test_key_scoped_diagnostics_exclude_unrelated_deprecated_overrides(
-    settings_session_maker,
-):
-    entry_type = SettingsCatalogService(env={})._registry[0].__class__
-    registry = (
-        entry_type(
-            key="test.active_runtime",
-            title="Active Runtime",
-            category="Test",
-            section="user-workspace",
-            value_type="string",
-            ui="text",
-            default_value="default-runtime",
-            order=1,
-            apply_mode="next_workflow",
-            applies_to=("workflow_creation",),
-        ),
-    )
-    rules = (
-        SettingMigrationRule(
-            old_key="test.removed_token",
-            state="removed",
-            message="test.removed_token was removed and requires migration.",
-        ),
-    )
-    async with settings_session_maker() as settings_session:
-        settings_session.add(
-            SettingsOverride(
-                key="test.removed_token",
-                value_json="ghp_should_never_leak",
-                value_version=2,
-            )
-        )
-        await settings_session.commit()
-
-        service = SettingsCatalogService(
-            env={},
-            registry=registry,
-            migration_rules=rules,
-            session=settings_session,
-        )
-        diagnostics = await service.diagnostics(
-            key="test.active_runtime",
-        )
-
-    assert list(diagnostics.values) == ["test.active_runtime"]
 
 
 @pytest.mark.asyncio
@@ -1829,7 +1653,7 @@ async def test_default_provider_profile_ref_keeps_instance_and_environment_prece
 
 
 @pytest.mark.asyncio
-async def test_late_diagnostics_report_restored_reference_gaps_without_plaintext(
+async def test_late_effective_values_report_restored_reference_gaps_without_plaintext(
     settings_session_maker,
 ) -> None:
     async with settings_session_maker() as settings_session:
@@ -1849,9 +1673,7 @@ async def test_late_diagnostics_report_restored_reference_gaps_without_plaintext
             expected_versions={"integrations.github.token_ref": 1},
             reason="restore settings reference",
         )
-        healthy = await service.diagnostics(
-            key="integrations.github.token_ref",
-        )
+        healthy = await service.effective_values_async()
         healthy_github = healthy.values["integrations.github.token_ref"]
         assert healthy_github.diagnostics == []
         assert healthy_github.pending_value is None
@@ -1867,9 +1689,7 @@ async def test_late_diagnostics_report_restored_reference_gaps_without_plaintext
         await settings_session.commit()
 
         late_service = SettingsCatalogService(env={}, session=settings_session)
-        broken = await late_service.diagnostics(
-            key="integrations.github.token_ref",
-        )
+        broken = await late_service.effective_values_async()
 
     github = broken.values["integrations.github.token_ref"]
     assert github.diagnostics[0].code == "unresolved_secret_ref"
@@ -2571,7 +2391,7 @@ async def test_audit_redactor_reports_stored_redacted_null_values(
 
 
 @pytest.mark.asyncio
-async def test_settings_diagnostics_include_source_restart_and_recent_change(
+async def test_effective_values_include_source_activation_and_reference_gap(
     settings_session_maker,
 ):
     async with settings_session_maker() as settings_session:
@@ -2582,24 +2402,13 @@ async def test_settings_diagnostics_include_source_restart_and_recent_change(
                 value_version=1,
             )
         )
-        settings_session.add(
-            SettingsAuditEvent(
-                event_type="settings.override.updated",
-                key="integrations.github.token_ref",
-                new_value_json="db://missing-token",
-                redacted=True,
-                reason="wire github token",
-            )
-        )
         await settings_session.commit()
         service = SettingsCatalogService(env={}, session=settings_session)
 
-        diagnostics = await service.diagnostics()
+        effective = await service.effective_values_async()
 
-    github = diagnostics.values["integrations.github.token_ref"]
+    github = effective.values["integrations.github.token_ref"]
     assert github.source == "secret_ref"
-    assert github.recent_change is not None
-    assert github.recent_change.reason == "wire github token"
     assert github.apply_mode == "next_launch"
     assert github.activation_state == "active"
     assert github.active is True
@@ -2609,7 +2418,6 @@ async def test_settings_diagnostics_include_source_restart_and_recent_change(
     assert github.affected_process_or_worker == "github, integrations"
     assert github.diagnostics[0].code == "unresolved_secret_ref"
     assert github.diagnostics[0].details["launch_blocker"] is True
-    assert "missing-token" not in github.model_dump_json()
 
 
 def test_invalid_secret_ref_diagnostic_does_not_fallback_to_sensitive_source(monkeypatch):
@@ -3346,10 +3154,6 @@ async def test_removed_skill_setting_override_does_not_block_settings(
             expected_versions={"workflow.default_publish_mode": 1},
         )
         assert saved.values["workflow.default_publish_mode"].value == "branch"
-        diagnostics = await service.diagnostics()
-        retired = diagnostics.values[removed_key]
-        assert retired.source == "deprecated_override"
-        assert retired.diagnostics[0].details["state"] == "removed"
         with pytest.raises(SettingsValidationError) as exc:
             await service.apply_overrides(
                 changes={removed_key: saved_value},

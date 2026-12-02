@@ -28688,6 +28688,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if message is None:
             raise ValueError("message is required when sending an operator message.")
 
+    # No API sends this signal any more. It stays registered because a deferred
+    # run started while POST /api/executions/{id}/reschedule existed may have
+    # recorded it, and replaying that history without the handler would wait
+    # for the original start time. Remove it once no such run can be replayed.
     @workflow.signal(name="reschedule")
     def reschedule(self, new_scheduled_for: str) -> None:
         self._scheduled_for = new_scheduled_for

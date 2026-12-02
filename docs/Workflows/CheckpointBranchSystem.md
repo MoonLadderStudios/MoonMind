@@ -227,7 +227,6 @@ appropriately authorized diagnostic/patch artifacts rather than compact records.
 ### 8.1 Branch discovery
 
 ```http
-GET /api/executions/{workflowId}/checkpoints
 GET /api/executions/{workflowId}/checkpoint-branches
 GET /api/executions/{workflowId}/checkpoint-branches/{branchId}
 GET /api/executions/{workflowId}/checkpoint-branches/{branchId}/turns
@@ -282,17 +281,9 @@ cleanup, or terminal evidence.
 
 Continue/fork allocate a new semantic Step Execution from the accepted parent turn output, digest, and execution identity. They never revert to the root after progress or re-evaluate publication defaults. [Typed requests](../../moonmind/schemas/checkpoint_branch_models.py) own exact current serialization.
 
-### 8.5 Launch branch turn
+### 8.5 Branch turn execution and verification
 
-```http
-POST /api/executions/{workflowId}/checkpoint-branches/{branchId}/turns/{branchTurnId}/launch
-```
-
-The body accepts stable idempotencyKey and, where required, expectedBranchHeadVersion.
-Unknown fields are rejected. No runtime identity, workspace, result, publication,
-diagnostics, capture, cleanup, or terminal authority can be supplied by a caller.
-
-One durable owner validates pinned source/lineage/digests, instructions, bindings, scope, stored policies/profiles, current credentials, and expected head. It claims the turn and persists Step Execution/AgentRun identities before dispatch. The shared realizer runs the recorded plan with `checkpointRecovery.recoveryAction = branch_required`, owning host/session/evidence/cleanup. Harvest result, workspace, checkpoint, publication, capture, and cleanup evidence before releasing host/Profile authority. Turn outcome remains separate from remediation verification.
+Create, continue, and fork launch their turn through one durable owner; there is no separate public launch request. That owner validates pinned source/lineage/digests, instructions, bindings, scope, stored policies/profiles, current credentials, and expected head. It claims the turn and persists Step Execution/AgentRun identities before dispatch. The shared realizer runs the recorded plan with `checkpointRecovery.recoveryAction = branch_required`, owning host/session/evidence/cleanup. Harvest result, workspace, checkpoint, publication, capture, and cleanup evidence before releasing host/Profile authority. Turn outcome remains separate from remediation verification.
 
 `POST /api/executions/{workflowId}/checkpoint-branches/{branchId}/verification` accepts only `verifierArtifactRef` (`artifact://...`). The owner reads immutable JSON and checks publisher, source workflow/run, completed checking turn, Step Execution, exact head version/ref/digest, and canonical verdict. It records through the remediation-head owner; callers cannot provide verdict/head updates. Rejected evidence returns 409 `checkpoint_verification_rejected`; schema-invalid requests return 422. Accepted receipts resume the saved action without repeating compute. Candidate mutation by the verifier records objective failure. Failed/canceled/blocked turns and finalization retries resume the same read-only action verification.
 
@@ -307,8 +298,6 @@ GET /api/executions/{workflowId}/checkpoint-branches/{branchId}/compare?against=
 ```
 
 Return artifact-backed diffs, gates, and explanation for one explicit objective and the sole supported `checkpoint-branch-gates` rubric; reject other rubrics. Preserve both candidates, source differences, missing-evidence flags, limits, observed/estimated cost and provenance, winner-or-none, and no-side-effect attestation. No work, defaults, deployment, promotion, publication, or inference is authorized. Missing promotion gates fall back to `latest_verification_verdict`; budgets use `diagnostics.runtimeSelection`. Partial/failed/evidence-poor samples have no winner or universal quality/security claim. Incompatible lineage fails with `incompatible_checkpoint_lineage`. Repeated identical requests reuse the ledgered report; changed diagnostics invalidate it.
-
-`POST /api/executions/{workflowId}/checkpoint-branches/comparison-preview` previews 2–4 explicit candidates without effects. With `allowNewRuns: false`, each names a distinct existing branch with completed head. With true, each new candidate supplies shared nonblank `sourceIntentRef`, positive finite `maxBudgetUsd`, explicit workspace policy, and fresh agent run within resource bounds. Reused candidates carry no new-run settings. Reject Cartesian expansion. Attest isolation only when every new run uses an isolating policy; otherwise disclose it. Return run count, material cost/privacy/authority changes, and stable preview digest. Actual creation still uses ordinary admission.
 
 ### 8.7 Promote branch
 

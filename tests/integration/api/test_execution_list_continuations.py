@@ -171,20 +171,6 @@ async def test_list_filters_and_counts_follow_current_run_after_continuation(tmp
                                 (current.run_id, state)
                             ]
 
-                        # SQLite Visibility cannot sort the terminal sample.
-                        # Active-only metrics still expose leaked predecessors
-                        # in active counts, including after termination.
-                        response = await client.get(
-                            "/api/executions/metrics",
-                            params={
-                                "source": "temporal",
-                                "stateNotIn": "completed,failed,canceled,no_commit",
-                            },
-                        )
-                        assert response.status_code == 200, response.text
-                        assert response.json()["totalRuns"] == (0 if closed else 1)
-                        assert response.json()["failedRuns"] == 0
-
                         response = await client.get(
                             "/api/executions/facets",
                             params={

@@ -38,7 +38,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_service.api.routers.workflow_console_view_model import (
     build_repository_branch_metadata_async,
     build_repository_branch_options_async,
-    build_repository_issue_options,
     resolve_dashboard_runtime_config,
     resolve_repository_branch_async,
 )
@@ -448,25 +447,6 @@ class DashboardBranchResolveResponse(BaseModel):
     inconclusive: bool = Field(True)
 
     model_config = {"populate_by_name": True}
-
-
-class DashboardIssueOption(BaseModel):
-    """Serializable GitHub issue option exposed to dashboard clients."""
-
-    repository: str
-    number: int
-    title: str = ""
-    body: str = ""
-    url: str = ""
-    state: str = ""
-    labels: list[str] = Field(default_factory=list)
-
-
-class DashboardIssueListResponse(BaseModel):
-    """Dashboard response containing GitHub issue options for one repository."""
-
-    items: list[DashboardIssueOption] = Field(default_factory=list)
-    error: str | None = Field(None)
 
 
 class DashboardUiInfoResponse(BaseModel):
@@ -1706,18 +1686,6 @@ async def list_dashboard_github_branches(
     return DashboardBranchListResponse(**payload)
 
 
-@router.get("/api/github/issues", response_model=DashboardIssueListResponse)
-def list_dashboard_github_issues(
-    repository: str = Query(..., min_length=1),
-    q: str = Query(""),
-    _user: OperatorAdmission = Depends(get_instance_access),
-) -> DashboardIssueListResponse:
-    """List GitHub issues through MoonMind so browsers never call GitHub directly."""
-
-    payload = build_repository_issue_options(repository, q)
-    return DashboardIssueListResponse(**payload)
-
-
 @router.post(
     "/api/workflows/skills",
     status_code=201,
@@ -1762,21 +1730,6 @@ async def create_skill_import(
     """Create a new local skill from an uploaded zip bundle."""
 
     return await _import_skill_zip(file, collision_policy)
-
-
-@router.post(
-    "/api/workflows/skills/upload",
-    status_code=201,
-)
-async def upload_dashboard_skill_zip(
-    file: UploadFile = File(...),
-    _user: OperatorAdmission = Depends(get_instance_access),
-) -> dict[str, str]:
-    """Create a new local skill from an uploaded zip bundle."""
-
-    result = await _import_skill_zip(file, "reject")
-
-    return {"status": "success", "skill": result.name}
 
 
 __all__ = [

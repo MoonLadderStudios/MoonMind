@@ -477,11 +477,6 @@ class PresetReviewRequestSchema(_InstancePresetInput):
         ..., alias="releaseStatus"
     )
 
-class PresetFavoriteRequestSchema(_InstancePresetInput):
-    """Favorite toggle payload."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
 class SecretCreateRequest(BaseModel):
     """Request body to create a new secret."""
 
@@ -596,7 +591,6 @@ __all__ = [
     "PresetExpandOptionsSchema",
     "PresetExpandRequestSchema",
     "PresetExpandResponseSchema",
-    "PresetFavoriteRequestSchema",
     "PresetInputSchema",
     "PresetListResponseSchema",
     "PresetResponseSchema",

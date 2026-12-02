@@ -521,11 +521,9 @@ async def test_system_assessment_outputs_download_for_operator_without_owner_ali
     ) as client:
         metadata = await client.get(f"/api/artifacts/{ref}?include_download=true")
         assert metadata.status_code == 200 and metadata.json()["raw_access_allowed"]
+        assert metadata.json()["download_url"]
         download = await client.get(f"/api/artifacts/{ref}/download")
         assert download.status_code == 200 and download.content == raw
-        assert (
-            await client.post(f"/api/artifacts/{ref}/presign-download")
-        ).status_code == 200
     artifact = await service._repository.get_artifact(ref)
     assert artifact.created_by_principal == "workflow:assessment"
     assert not artifact.operator_recovery_granted
@@ -661,9 +659,11 @@ async def test_operator_output_requires_current_paired_grants_and_lifecycle(
         assert (
             await client.get(f"/api/artifacts/{artifact.artifact_id}/download")
         ).status_code in {403, 409}
-        assert (
-            await client.post(f"/api/artifacts/{artifact.artifact_id}/presign-download")
-        ).status_code in {403, 409}
+        # Metadata may describe the artifact but must not issue a download URL.
+        metadata = await client.get(
+            f"/api/artifacts/{artifact.artifact_id}?include_download=true"
+        )
+        assert metadata.status_code != 200 or metadata.json()["download_url"] is None
     assert (
         artifact.created_by_principal == "workflow:assessment"
         and not artifact.operator_recovery_granted

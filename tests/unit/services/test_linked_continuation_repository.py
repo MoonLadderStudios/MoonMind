@@ -112,20 +112,17 @@ async def test_reserve_rejects_reused_key_with_different_request() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_and_lookup_only_return_finalized_relationships() -> None:
+async def test_list_for_source_returns_only_finalized_relationships() -> None:
     engine, sessions = await _database()
     async with sessions() as session:
         repo = SqlLinkedContinuationRepository(session)
-        pending = await repo.reserve_or_get(**_reserve_kwargs())
+        await repo.reserve_or_get(**_reserve_kwargs())
         await session.commit()
 
     # Pending (unfinalized) reservation is not yet a durable relationship.
     async with sessions() as session:
         repo = SqlLinkedContinuationRepository(session)
         assert await repo.list_for_source("mm:source") == []
-        assert (
-            await repo.get_for_destination(pending.destination_workflow_id) is None
-        )
 
     async with sessions() as session:
         repo = SqlLinkedContinuationRepository(session)
@@ -139,12 +136,7 @@ async def test_list_and_lookup_only_return_finalized_relationships() -> None:
         assert [r.destination_workflow_id for r in outbound] == [
             reservation.destination_workflow_id
         ]
-        inbound = await repo.get_for_destination(
-            reservation.destination_workflow_id
-        )
-        assert inbound is not None
-        assert inbound.source_workflow_id == "mm:source"
-        assert inbound.relationship_type == RELATIONSHIP_TYPE_LINKED_CONTINUATION
+        assert outbound[0].relationship_type == RELATIONSHIP_TYPE_LINKED_CONTINUATION
     await engine.dispose()
 
 

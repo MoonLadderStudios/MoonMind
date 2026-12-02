@@ -38,13 +38,13 @@ from moonmind.workflows.temporal.artifacts import (
     (TemporalArtifactBytesMissingError("art_fixture", operation="read"), 409, "artifact_bytes_missing"),
     (TemporalArtifactAuthorizationError("reader denied"), 403, "artifact_forbidden"),
 ])
-@pytest.mark.parametrize("surface", ["metadata", "download", "presign-download"])
+@pytest.mark.parametrize("surface", ["metadata", "download"])
 def test_artifact_routes_preserve_failure_categories(error, status_code, code, surface):
     for client, service in _client_with_service():
-        method = {"metadata": "get_metadata", "download": "read_path", "presign-download": "presign_download"}[surface]
+        method = {"metadata": "get_metadata", "download": "read_path"}[surface]
         getattr(service, method).side_effect = error
         path = "/api/artifacts/art_fixture" + ("" if surface == "metadata" else f"/{surface}")
-        response = client.post(path) if surface == "presign-download" else client.get(path)
+        response = client.get(path)
         assert response.status_code == status_code
         assert response.json()["detail"]["code"] == code
         assert (response.headers.get("retry-after") == "5") is (status_code == 503)
@@ -275,28 +275,6 @@ def test_upload_content_maps_validation_to_413() -> None:
 
         assert response.status_code == 413
         assert response.json()["detail"]["code"] == "artifact_too_large"
-
-def test_presign_upload_part_returns_descriptor() -> None:
-    """Multipart presign endpoint should surface URL, headers, and part number."""
-
-    for test_client, service in _client_with_service():
-        artifact = _build_artifact()
-        service.presign_upload_part.return_value = SimpleNamespace(
-            part_number=3,
-            url=f"https://minio.local/{artifact.artifact_id}?partNumber=3",
-            expires_at=datetime.now(UTC),
-            required_headers={"x-amz-server-side-encryption": "AES256"},
-        )
-
-        response = test_client.post(
-            f"/api/artifacts/{artifact.artifact_id}/presign-upload-part",
-            json={"part_number": 3},
-        )
-
-        assert response.status_code == 200
-        body = response.json()
-        assert body["part_number"] == 3
-        assert "partNumber=3" in body["url"]
 
 def test_get_metadata_include_download() -> None:
     """Metadata endpoint should include download hints when requested."""

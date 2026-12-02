@@ -183,17 +183,14 @@ All endpoints are server-relative; authentication follows the app auth mode. Req
 | --- | --- |
 | `POST /api/artifacts` | Create an artifact (optional `content_type`, `size_bytes`, `sha256`, `retention_class`, initial `link`, `metadata`, `redaction_level`, `encryption`). Returns `artifact_ref` plus an `upload` descriptor (mode, URL or upload ID, expiry, max size, required headers). |
 | `PUT /api/artifacts/{artifact_id}/content` | Upload the raw request body; a `Content-Type` header becomes the artifact `content_type`. |
-| `POST /api/artifacts/{artifact_id}/presign-upload-part` | Presign one multipart part (`part_number` → `url`, `expires_at`, `required_headers`). |
 | `POST /api/artifacts/{artifact_id}/complete` | Complete a multipart upload from `parts[]` (`part_number`, `etag`); returns `ArtifactRef`. |
 | `GET /api/artifacts/{artifact_id}` | Metadata. `include_download=true` adds `download_url`/`download_expires_at` when raw access is allowed; otherwise those fields are absent. |
-| `POST /api/artifacts/{artifact_id}/presign-download` | Presigned raw download (`url`, `expires_at`) for raw-download affordances when `raw_access_allowed=true`. |
 | `GET /api/artifacts/{artifact_id}/download` | API-proxied download with `Content-Type` from the artifact (or `application/octet-stream`) and `Content-Disposition: attachment; filename="{artifact_id}"`. |
 | `POST /api/artifacts/{artifact_id}/links` | Link to an execution (`namespace`, `workflow_id`, `run_id`, `link_type`, optional `label`, optional provenance `created_by_activity_type`/`created_by_worker`); returns updated metadata. |
 | `GET /api/executions/{namespace}/{workflow_id}/{run_id}/artifacts` | List artifacts for one execution, optionally filtered by `link_type`, with `latest_only`. Returns `{ "artifacts": [...] }`. |
 | `GET /api/agent-runs/{agent_run_id}/artifact-sessions/{session_id}` | `SessionProjection` for a workflow-scoped session. |
 | `GET /api/sessions/{session_id}/resources` (and `/resources/files`) | Read-only `SessionResourceList` for a session. |
 | `GET /api/sessions/{session_id}/resources/{artifact_id}/content` and `/download` | Content and download for an artifact in that session. |
-| `POST` / `DELETE /api/artifacts/{artifact_id}/pin` | Pin (optional `reason`) or unpin. |
 | `DELETE /api/artifacts/{artifact_id}` | Delete; returns metadata, typically `status=deleted`. |
 
 Behavior worth knowing:
@@ -240,7 +237,7 @@ The artifact detail drawer/page fetches `GET /api/artifacts/{artifact_id}`, rend
 
 ### 9.2 Default read, download, and redaction
 
-Default rendering resolves `default_read_ref.artifact_id`, fetches its metadata if needed, and renders it with the renderer-selection rules in section 10. Raw download calls `presign-download` and navigates to the URL only when `raw_access_allowed=true`; otherwise the UI shows a restricted message. `presign-download` is not used for inline preview by default, because that would bypass the preview/redaction choice.
+Default rendering resolves `default_read_ref.artifact_id`, fetches its metadata if needed, and renders it with the renderer-selection rules in section 10. Raw download links to `GET /api/artifacts/{artifact_id}/download` only when `raw_access_allowed=true`; otherwise the UI shows a restricted message. Inline preview renders `default_read_ref` rather than issuing a raw download, because a raw download would bypass the preview/redaction choice.
 
 - `raw_access_allowed=false`: no raw download. With a `preview_artifact_ref`, `default_read_ref` is the preview target; without one, the UI shows "Preview not yet available" with refresh.
 - `redaction_level=restricted` with raw access allowed: the UI may de-emphasize raw download or note the restriction, and still uses `default_read_ref` for display.
@@ -427,4 +424,4 @@ Clients honor `raw_access_allowed` and `default_read_ref`, avoid forbidden retri
 
 ## 15. Retention and pinning
 
-Retention semantics are owned by the artifact system. The UI shows retention class and expiry where useful, shows pinned state prominently on important outputs and reports, does not imply permanence unless an artifact is pinned or under long retention, and offers pin/unpin where authorized. When the API returns tombstones, deleted artifacts render as unavailable rather than silently disappearing from historical context.
+Retention semantics are owned by the artifact system. The UI shows retention class and expiry where useful, shows pinned state prominently on important outputs and reports, and does not imply permanence unless an artifact is pinned or under long retention. Pins are set by the producers that own a retention decision; there is no operator pin API. When the API returns tombstones, deleted artifacts render as unavailable rather than silently disappearing from historical context.

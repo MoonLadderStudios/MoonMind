@@ -308,17 +308,6 @@ class _MultipartMemoryStore(TemporalArtifactStore):
         self._uploads[upload_id] = {}
         return upload_id
 
-    def presign_upload_part(
-        self,
-        *,
-        storage_key: str,
-        upload_id: str,
-        part_number: int,
-        expires_in_seconds: int,
-    ):
-        _ = storage_key, expires_in_seconds
-        return f"https://example.test/upload-part/{upload_id}/{part_number}", {}
-
     def upload_multipart_part(
         self,
         *,

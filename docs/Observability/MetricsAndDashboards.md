@@ -48,13 +48,7 @@ Policy/user denials and planned maintenance are excluded. Initial objectives rem
 
 Alerts use short/long multi-window burn pairs, start as tickets, and become pages only after threshold calibration. Every alert carries owner, severity, dedupe key, impact, first dashboard, query guidance, runbook, and recovery condition. Single-run failures never page.
 
-## Objective and attempt evidence
-
-`GET /api/executions/metrics` includes `objectiveMetrics`, a bounded projection with `scope=observed_sample`. It is not an exhaustive 30-day SLI. The existing execution totals retain their independent query semantics. A full-window SLI requires collecting the complete authorized interval and preserving attempt identities and terminal evidence.
-
-Root workflows declare their parent, outcome and scheduling state in durable memos. Missing historical lineage, chronology or scheduling is reported as unknown. Idle scans and cancellations do not enter the eligible-objective denominator; succeeded, failed and verification-blocked objectives do. Child workflows are counted separately. Recovery runs join an objective only through a verified saved-work lineage whose source run is present in the sample.
-
-The latest observed outcome determines objective success. `attemptOutcomes` retains failed attempts after a recovery succeeds. `attemptProgress` accumulates remediation, evidence-retry, contract-repair, activity-retry and no-progress counters across distinct observed workflow runs. Repeated observations of the same run do not add cost twice. Saved-work availability is known only when a producer has verified a recoverable checkpoint; missing evidence is unknown. Recovery success is the fraction of observed linked recovery objectives that ended successfully. These projections must be read together: successful recovery does not erase prior failures or retry cost.
+## Duplicate effect observations
 
 `moonmind_duplicate_effect_observations` counts reconciliations that observe multiple distinct, validated remote receipts for one owned side effect. Duplicate API rows with the same receipt ID are deduplicated first. Re-observing an unresolved duplicate may increment the counter again, so this is an incident signal, not a global count of unique duplicate effects. Runtime command deduplication remains owned by Omnigent's existing command telemetry. Telemetry export failure cannot change the authoritative operation result.
 

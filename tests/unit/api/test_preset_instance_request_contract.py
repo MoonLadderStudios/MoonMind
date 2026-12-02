@@ -6,7 +6,6 @@ from pydantic import ValidationError
 from api_service.api.schemas import (
     PresetCreateRequestSchema,
     PresetExpandRequestSchema,
-    PresetFavoriteRequestSchema,
     PresetReviewRequestSchema,
     PresetSaveFromWorkflowRequestSchema,
     PresetStepBlueprintSchema,
@@ -18,7 +17,6 @@ from api_service.api.schemas import (
     (PresetCreateRequestSchema, {"title": "Test", "description": "Test"}),
     (PresetSaveFromWorkflowRequestSchema, {"title": "Test", "description": "Test"}),
     (PresetExpandRequestSchema, {}),
-    (PresetFavoriteRequestSchema, {}),
     (PresetReviewRequestSchema, {"releaseStatus": "active"}),
     (PresetStepBlueprintSchema, {"kind": "include", "slug": "test"}),
 ])

@@ -912,10 +912,10 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
       if (!response.ok) {
         throw await responseError(response, 'Failed to upload skill zip');
       }
-      return response.json() as Promise<{ name?: string; skill?: string }>;
+      return response.json() as Promise<{ name?: string }>;
     },
     onSuccess: async (result) => {
-      const uploadedSkillId = result.name || result.skill || zipFile?.name.replace(/\.zip$/i, '') || '';
+      const uploadedSkillId = result.name || zipFile?.name.replace(/\.zip$/i, '') || '';
       await queryClient.invalidateQueries({ queryKey: ['skills', 'detail'] });
       setIsDrawerOpen(false);
       setZipFile(null);

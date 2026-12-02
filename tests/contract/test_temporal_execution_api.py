@@ -723,25 +723,6 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             assert "task" + "RunId" not in steps_body["steps"][0]["refs"]
             assert steps_body["steps"][0]["refs"]["agentRunId"] == "agent-run-123"
 
-            configure_integration = await client.post(
-                f"/api/executions/{workflow_id}/integration",
-                json={
-                    "integrationName": "openclaw",
-                    "externalOperationId": "task-123",
-                    "normalizedStatus": "running",
-                    "providerStatus": "queued",
-                    "callbackSupported": True,
-                    "recommendedPollSeconds": 30,
-                    "externalUrl": "https://openclaw.example.test/workflows/task-123",
-                },
-            )
-            assert configure_integration.status_code == 202
-            configured_body = configure_integration.json()
-            assert configured_body["state"] == "awaiting_external"
-            assert configured_body["searchAttributes"]["mm_integration"] == "openclaw"
-            callback_key = configured_body["integration"]["callbackCorrelationKey"]
-            assert callback_key
-
             update_response = await client.post(
                 f"/api/executions/task:{workflow_id}/update",
                 json={
@@ -791,6 +772,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             assert rerun_execution["detailHref"] == f"/workflows/{workflow_id}"
             assert rerun_execution["runId"] != original_run_id
             assert rerun_execution["runId"] == latest_rerun_run_id
+            state_before_pause = rerun_execution["state"]
 
             pause_response = await client.post(
                 f"/api/executions/{workflow_id}/signal",
@@ -810,46 +792,9 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             )
             assert resume_response.status_code == 202
             resume_body = resume_response.json()
-            # The pause/resume overlay preserves the underlying state: the
-            # external integration is still pending here, so resuming clears
-            # the operator pause but correctly stays awaiting_external until
-            # the integration poll/callback below completes.
-            assert resume_body["state"] == "awaiting_external"
-            # Resume clears the operator pause but restores the still-pending
-            # integration wait: callbackSupported=True records
-            # waitingReason="external_callback" with attention_required=False
-            # at the record level. The detail serializer reports
-            # attentionRequired=True for any awaiting_external dashboard
-            # state, so the API-level assertion is True.
-            assert resume_body["waitingReason"] == "external_callback"
-            assert resume_body["attentionRequired"] is True
-            assert resume_body["dashboardStatus"] == "awaiting_action"
-            assert resume_body["status"] == "awaiting_action"
-
-            poll_response = await client.post(
-                f"/api/executions/{workflow_id}/integration/poll",
-                json={
-                    "normalizedStatus": "running",
-                    "providerStatus": "running",
-                    "completedWaitCycles": 1,
-                },
-            )
-            assert poll_response.status_code == 202
-            assert poll_response.json()["integration"]["monitorAttemptCount"] == 1
-
-            callback_response = await client.post(
-                f"/api/integrations/openclaw/callbacks/{callback_key}",
-                json={
-                    "eventType": "completed",
-                    "providerEventId": "evt-1",
-                    "normalizedStatus": "completed",
-                    "providerStatus": "completed",
-                },
-            )
-            assert callback_response.status_code == 202
-            callback_body = callback_response.json()
-            assert callback_body["state"] == "executing"
-            assert callback_body["integration"]["normalizedStatus"] == "completed"
+            # The pause/resume overlay preserves the underlying state.
+            assert resume_body["state"] == state_before_pause
+            assert resume_body["waitingReason"] != "operator_paused"
 
             cancel_response = await client.post(
                 f"/api/executions/{workflow_id}/cancel",
@@ -1844,20 +1789,6 @@ def _request_component_for(path: str) -> dict[str, object]:
     ]["schema"]
     ref = request["$ref"].removeprefix("#/components/schemas/")
     return schema["components"]["schemas"][ref]
-
-
-def test_checkpoint_branch_launch_openapi_is_intent_only_and_closed() -> None:
-    contract = _request_component_for(
-        "/api/executions/{workflow_id}/checkpoint-branches/{branch_id}/turns/"
-        "{branch_turn_id}/launch"
-    )
-
-    assert contract["additionalProperties"] is False
-    assert set(contract["properties"]) == {
-        "idempotencyKey",
-        "expectedBranchHeadVersion",
-    }
-    assert contract["required"] == ["idempotencyKey"]
 
 
 def test_checkpoint_branch_current_write_contracts_exclude_runtime_authority() -> None:

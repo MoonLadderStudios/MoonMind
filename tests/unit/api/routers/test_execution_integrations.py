@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from api_service.api.routers import (
     execution_integrations as execution_integrations_router,
 )
+from api_service.api.routers import executions as executions_router
 from api_service.auth_providers import get_instance_access, get_instance_access_optional
 from api_service.db import base as db_base
 from api_service.db.models import Base
@@ -17,6 +18,7 @@ from api_service.main import app
 from moonmind.config.settings import settings
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.temporal.client import WorkflowStartResult
+from tests.helpers.integration_monitoring import seed_integration_monitoring
 
 CURRENT_USER_DEP = get_instance_access
 CURRENT_USER_OPTIONAL_DEP = get_instance_access_optional
@@ -127,18 +129,16 @@ async def _create_monitored_execution(
     assert create_response.status_code == 201
     workflow_id = create_response.json()["workflowId"]
 
-    configure_response = await client.post(
-        f"/api/executions/{workflow_id}/integration",
-        json={
-            "integrationName": integration_name,
-            "externalOperationId": f"task-{execution_suffix}",
-            "normalizedStatus": "running",
-            "providerStatus": "running",
-            "callbackSupported": True,
-        },
-    )
-    assert configure_response.status_code == 202
-    callback_key = configure_response.json()["integration"]["callbackCorrelationKey"]
+    callback_key = uuid4().hex
+    async with db_base.async_session_maker() as session:
+        await seed_integration_monitoring(
+            await executions_router._get_service(session),
+            workflow_id=workflow_id,
+            integration_name=integration_name,
+            external_operation_id=f"task-{execution_suffix}",
+            provider_status="running",
+            callback_correlation_key=callback_key,
+        )
     return workflow_id, callback_key
 
 def _shared_client(shared_user_id):
@@ -353,46 +353,6 @@ async def test_callback_can_capture_raw_payload_artifact(tmp_path, monkeypatch):
         str(ref).startswith("art_")
         for ref in response.json().get("artifactRefs", [])
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("retired_name", ["codex_cloud", "jules", "jules_api"])
-async def test_removed_integration_binding_is_rejected_without_signalling(
-    monkeypatch, retired_name
-):
-    """A generic binding cannot re-enable Codex Cloud or Jules."""
-    signals = []
-
-    async def signal(*args, **kwargs):
-        signals.append((args, kwargs))
-
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter.signal_workflow",
-        signal,
-    )
-    async with _shared_client(uuid4()) as client:
-        created = await client.post(
-            "/api/executions",
-            json={
-                "workflowType": "MoonMind.UserWorkflow",
-                "title": "Preserve",
-                "planArtifactRef": "old-cloud-plan",
-                "idempotencyKey": uuid4().hex,
-            },
-        )
-        assert created.status_code == 201
-        bound = await client.post(
-            f"/api/executions/{created.json()['workflowId']}/integration",
-            json={
-                "integrationName": retired_name,
-                "externalOperationId": "old-operation",
-                "normalizedStatus": "running",
-                "callbackSupported": True,
-            },
-        )
-        assert bound.status_code == 422
-        assert "unsupported" in bound.text.lower()
-        assert signals == []
 
 
 @pytest.mark.asyncio

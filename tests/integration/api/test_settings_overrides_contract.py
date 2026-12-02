@@ -51,9 +51,7 @@ async def test_settings_override_contract_round_trips_and_resets(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        inherited = await client.get(
-            "/api/v1/settings/effective/integrations.github.token_ref"
-        )
+        inherited = await client.get("/api/v1/settings/effective")
         instance = await client.patch(
             "/api/v1/settings",
             json={
@@ -68,7 +66,10 @@ async def test_settings_override_contract_round_trips_and_resets(
 
     inherited_sources = {"config_file", "environment", "default", "no_default"}
     assert inherited.status_code == 200
-    assert inherited.json()["source"] in inherited_sources
+    assert (
+        inherited.json()["values"]["integrations.github.token_ref"]["source"]
+        in inherited_sources
+    )
     assert instance.status_code == 200
     assert instance.json()["values"]["integrations.github.token_ref"]["source"] == (
         "instance_override"
@@ -136,12 +137,7 @@ async def test_settings_override_contract_rejects_stale_unsafe_and_oversized_wri
                 "expected_versions": {"workflow.default_provider_profile_ref": 1},
             },
         )
-        publish_mode = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
-        runtime = await client.get(
-            "/api/v1/settings/effective/workflow.default_runtime",
-        )
+        effective = await client.get("/api/v1/settings/effective")
 
     assert conflict.status_code == 409
     assert conflict.json()["error"] == "version_conflict"
@@ -151,8 +147,9 @@ async def test_settings_override_contract_rejects_stale_unsafe_and_oversized_wri
     assert unsafe.status_code == 400
     assert unsafe.json()["error"] == "invalid_setting_value"
     assert "oauth_session_blob" not in unsafe.text
-    assert publish_mode.json()["value"] == "branch"
-    assert runtime.json()["value"] == "codex_cli"
+    values = effective.json()["values"]
+    assert values["workflow.default_publish_mode"]["value"] == "branch"
+    assert values["workflow.default_runtime"]["value"] == "codex_cli"
 
 
 async def test_mm656_settings_override_contract_rejects_invalid_references_and_policy(

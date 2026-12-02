@@ -177,24 +177,19 @@ async def test_reset_reads_live_defaults_and_retains_generation_everywhere(
     assert inherited["source"] == "config_file"
     repeated = await context.client.delete(f"/api/v1/settings/{RUNTIME}")
     assert repeated.json()["value_version"] == generation
-    effective = await context.client.get(f"/api/v1/settings/effective/{RUNTIME}")
-    assert effective.json()["value_version"] == generation
-    diagnostics = await context.client.get("/api/v1/settings/diagnostics")
-    assert diagnostics.json()["values"][RUNTIME]["value_version"] == generation
+    effective = await context.client.get("/api/v1/settings/effective")
+    assert effective.json()["values"][RUNTIME]["value_version"] == generation
     proposal = {
         "changes": {RUNTIME: "omnigent"},
         "expected_versions": {RUNTIME: generation - 1},
     }
-    for endpoint in ("validate", "preview"):
-        response = await context.client.post(
-            f"/api/v1/settings/{endpoint}", json=proposal
-        )
-        assert response.status_code == 409, response.text
-        assert response.json()["details"]["details"]["current_version"] == generation
+    response = await context.client.post("/api/v1/settings/validate", json=proposal)
+    assert response.status_code == 409, response.text
+    assert response.json()["details"]["details"]["current_version"] == generation
     proposal["expected_versions"][RUNTIME] = generation
-    preview = await context.client.post("/api/v1/settings/preview", json=proposal)
-    assert preview.status_code == 200, preview.text
-    assert preview.json()["diffs"][0]["before"]["value_version"] == generation
+    validated = await context.client.post("/api/v1/settings/validate", json=proposal)
+    assert validated.status_code == 200, validated.text
+    assert validated.json()["accepted"] is True
     audit = await context.client.get("/api/v1/settings/audit", params={"key": RUNTIME})
     events = audit.json()["items"]
     assert [event["event_type"] for event in events].count(
@@ -226,11 +221,8 @@ async def test_unchanged_companion_precondition_rejects_stale_atomic_write(
         "changes": {changed_key: None if changed_key == PROFILE else "omnigent"},
         "expected_versions": versions,
     }
-    for endpoint in ("validate", "preview"):
-        result = await context.client.post(
-            f"/api/v1/settings/{endpoint}", json=proposal
-        )
-        assert result.status_code == 409, result.text
+    result = await context.client.post("/api/v1/settings/validate", json=proposal)
+    assert result.status_code == 409, result.text
     result = await context.client.patch("/api/v1/settings", json=proposal)
     assert result.status_code == 409, result.text
     after = await catalog(context)
@@ -275,12 +267,9 @@ async def test_locked_companion_is_a_precondition_not_a_write(
             key: before[key]["value_version"] for key in (RUNTIME, PROFILE)
         },
     }
-    for endpoint in ("validate", "preview"):
-        result = await context.client.post(
-            f"/api/v1/settings/{endpoint}", json=proposal
-        )
-        assert result.status_code == 200, result.text
-        assert result.json()["accepted"]
+    result = await context.client.post("/api/v1/settings/validate", json=proposal)
+    assert result.status_code == 200, result.text
+    assert result.json()["accepted"]
     result = await context.client.patch("/api/v1/settings", json=proposal)
     assert result.status_code == 200, result.text
     assert set(result.json()["values"]) == {changed}
