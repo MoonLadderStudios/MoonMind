@@ -28,12 +28,11 @@ restoring direct egress. Workloads run without privileges or capabilities,
 with `no-new-privileges`, without the Docker socket, and cannot attach a
 secondary network or launch a helper outside the trusted backend. Static
 Compose and on-demand hosts use the same Omnigent profile, internal network,
-isolated listener, and gateway. Deployment-owned runner profiles select an
-explicit network policy: `restricted_egress` uses the provider profile,
-`docker_proxy` reaches only the trusted Docker proxy. Plain Docker `bridge`, the
-Compose-managed `control-plane-network`, and local application URL
-allowlists are non-enforcing development mechanisms and must never be reported
-in `enforcedNetworkRefs`.
+isolated listener, and gateway. A Container Job's `networkMode: bridge`
+launches on that attested restricted-egress network; `none` has no network.
+Plain Docker `bridge`, the Compose-managed `control-plane-network`, and local
+application URL allowlists are non-enforcing development mechanisms and must
+never be reported in `enforcedNetworkRefs`.
 
 The current implementation supports the deployment-selected daemon reached
 through MoonMind's restricted Docker proxy. Arbitrary remote daemon endpoints

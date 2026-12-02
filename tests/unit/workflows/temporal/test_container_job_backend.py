@@ -291,7 +291,7 @@ async def test_create_applies_hardening_shm_pids_and_labels(tmp_path) -> None:
     )
     await backend.create_container(_request(tmp_path))
     create = next(c for c in commands if c[0] == "create")
-    # Reused hardening flags from DockerWorkloadLauncher.
+    # Shared hardening flags from structured_container_security_args().
     assert "--privileged=false" in create
     assert "--cap-drop" in create and "ALL" in create
     assert "no-new-privileges" in create

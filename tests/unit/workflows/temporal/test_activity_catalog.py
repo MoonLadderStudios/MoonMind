@@ -88,7 +88,7 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
         == AGENT_RUNTIME_TASK_QUEUE
     )
     assert (
-        catalog.resolve_activity("workload.run").task_queue
+        catalog.resolve_activity("container_job.submit").task_queue
         == AGENT_RUNTIME_TASK_QUEUE
     )
     assert (
@@ -107,8 +107,11 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
         catalog.resolve_activity("execution.notify_completion").fleet
         == AGENT_RUNTIME_FLEET
     )
-    assert catalog.resolve_activity("workload.run").fleet == AGENT_RUNTIME_FLEET
-    assert catalog.resolve_activity("workload.run").capability_class == "docker_workload"
+    assert catalog.resolve_activity("container_job.submit").fleet == AGENT_RUNTIME_FLEET
+    assert (
+        catalog.resolve_activity("container_job.submit").capability_class
+        == "docker_workload"
+    )
     assert (
         catalog.resolve_activity("oauth_session.start_auth_runner").task_queue
         == AGENT_RUNTIME_TASK_QUEUE
@@ -141,6 +144,7 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
         "sandbox.apply_patch",
         "sandbox.run_command",
         "sandbox.run_tests",
+        "workload.run",
     ],
 )
 def test_activities_without_a_producer_are_not_registered(activity_type) -> None:

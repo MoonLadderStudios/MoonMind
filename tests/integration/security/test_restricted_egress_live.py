@@ -43,12 +43,9 @@ from moonmind.schemas.container_job_models import (
     ContainerJobActivityRequest,
     ContainerJobWorkflowInput,
 )
-from moonmind.schemas.workload_models import RunnerProfile, WorkloadRequest
 from moonmind.workflows.temporal.container_job_backend import (
     DockerContainerJobBackend,
 )
-from moonmind.workloads.docker_launcher import DockerWorkloadLauncher
-from moonmind.workloads.registry import RunnerProfileRegistry
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_deployment]
 
@@ -876,116 +873,6 @@ async def test_generic_container_job_crosses_its_live_trusted_launch_adapter(
             high_security_mode=True,
         )
         assert scan.allowed, scan.sanitized_diagnostics
-
-
-@pytest.mark.asyncio
-async def test_managed_helper_crosses_start_helper_and_survives_cleanup(
-    tmp_path: Path,
-) -> None:
-    """Launch and stop through the production helper owner, then resolve evidence."""
-
-    workspace_root = tmp_path / "helper-workspace"
-    artifacts_dir = workspace_root / "artifacts"
-    artifacts_dir.mkdir(parents=True)
-    volume_name = f"moonmind-egress-helper-{uuid.uuid4().hex[:12]}"
-    created = _docker("volume", "create", volume_name)
-    assert created.returncode == 0, created.stderr[-1000:]
-    profile = {
-        "id": "egress-live-helper",
-        "kind": "bounded_service",
-        "image": "python:3.12-alpine",
-        "entrypoint": ["sh", "-c"],
-        "commandWrapper": [],
-        "workdirTemplate": str(workspace_root),
-        "requiredMounts": [
-            {"type": "volume", "source": volume_name, "target": str(workspace_root)}
-        ],
-        "envAllowlist": [],
-        "networkPolicy": "restricted_egress",
-        "resources": {"cpu": "0.25", "memory": "64m"},
-        "timeoutSeconds": 30,
-        "maxTimeoutSeconds": 30,
-        "maxConcurrency": 1,
-        "helperTtlSeconds": 120,
-        "maxHelperTtlSeconds": 120,
-        "readinessProbe": {
-            "type": "exec",
-            "command": ["python3", "-c", "import urllib.request"],
-            "intervalSeconds": 1,
-            "timeoutSeconds": 5,
-            "retries": 3,
-        },
-        "cleanup": {"removeContainerOnExit": True, "killGraceSeconds": 1},
-        "devicePolicy": {"mode": "none"},
-    }
-    registry = RunnerProfileRegistry(
-        [RunnerProfile.model_validate(profile)],
-        workspace_root=workspace_root,
-        allowed_image_registries=["docker.io"],
-    )
-    request = registry.validate_request(
-        WorkloadRequest.model_validate(
-            {
-                "profileId": "egress-live-helper",
-                "agentRunId": "egress-live",
-                "stepId": uuid.uuid4().hex[:12],
-                "attempt": 1,
-                "toolName": "container.start_helper",
-                "repoDir": str(workspace_root),
-                "artifactsDir": str(artifacts_dir),
-                "command": ["sleep 120"],
-                "ttlSeconds": 120,
-            }
-        )
-    )
-    launcher = DockerWorkloadLauncher()
-    try:
-        started = await launcher.start_helper(request)
-        assert started.status == "ready"
-        helper_name = request.container_name
-        _assert_running_container_policy(
-            helper_name, network_ref=EGRESS_NETWORK_REF
-        )
-        attached_authority = parse_and_verify_conformance_evidence(
-            Path(started.output_refs["security.egress.authority"]).read_bytes(),
-            location="managed-helper-attached-authority",
-        )
-        assert attached_authority["state"] == "attached"
-        assert attached_authority["leaseAuthority"]["state"] == "held"
-
-        stopped = await launcher.stop_helper(request)
-        assert stopped.status == "stopped"
-        assert _docker("inspect", helper_name).returncode != 0
-        resolved = parse_and_verify_conformance_evidence(
-            Path(stopped.output_refs["security.egress"]).read_bytes(),
-            location="managed-helper-egress",
-        )
-        assert resolved["conformanceRow"] == "managed_helper"
-        assert resolved["profileRef"] == DEFAULT_EGRESS_PROFILE.ref
-        assert resolved["cleanupResult"] == "succeeded"
-        assert resolved["reconciliationResult"] == "succeeded"
-        terminal_authority = parse_and_verify_conformance_evidence(
-            Path(stopped.output_refs["security.egress.authority"]).read_bytes(),
-            location="managed-helper-terminal-authority",
-        )
-        assert terminal_authority["state"] == "stopped"
-        assert terminal_authority["leaseAuthority"]["state"] == "released"
-        assert terminal_authority["hostMode"] == "managed_helper"
-        assert terminal_authority["workloadClass"] == "managed_helper"
-        assert terminal_authority["runtimeProvenance"] == (
-            "docker_workload_launcher/docker-engine"
-        )
-        assert terminal_authority["deniedConnectionCount"] > 0
-        assert terminal_authority["denialDiagnostics"]
-        # Both lifecycle artifacts remain digest-resolvable after the helper is
-        # absent; neither path is a live-container authority.
-        assert parse_and_verify_conformance_evidence(
-            Path(started.output_refs["security.egress.authority"]).read_bytes(),
-            location="managed-helper-attached-authority-after-cleanup",
-        )["state"] == "attached"
-    finally:
-        _docker("rm", "--force", request.container_name)
-        _docker("volume", "rm", "--force", volume_name)
 
 
 @pytest.mark.asyncio

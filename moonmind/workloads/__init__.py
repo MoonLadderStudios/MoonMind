@@ -1,24 +1,13 @@
-"""Docker-backed workload contract helpers."""
+"""Container workload contract helpers."""
 
 from typing import TYPE_CHECKING
 
 from moonmind.schemas.workload_models import (
-    RunnerProfile,
     UnrestrictedContainerRequest,
-    ValidatedWorkloadRequest,
-    WorkloadCredentialMount,
     WorkloadGpuRequest,
-    WorkloadMount,
-    WorkloadOwnershipMetadata,
-    WorkloadRequest,
     WorkloadResult,
 )
-from moonmind.workloads.docker_launcher import (
-    DockerContainerJanitor,
-    DockerWorkloadConcurrencyLimiter,
-    DockerWorkloadLauncher,
-    DockerWorkloadLauncherError,
-)
+from moonmind.workloads.container_security import structured_container_security_args
 from moonmind.workloads.gpu import (
     GpuLaunchFailure,
     GpuQualificationRecord,
@@ -26,7 +15,6 @@ from moonmind.workloads.gpu import (
     classify_gpu_launch_failure,
     gpu_device_request_args,
 )
-from moonmind.workloads.registry import RunnerProfileRegistry, WorkloadPolicyError
 
 _TOOL_BRIDGE_EXPORTS = frozenset(
     {
@@ -57,26 +45,15 @@ def __getattr__(name: str) -> object:
 __all__ = [
     "CONTAINER_JOB_TOOL_NAMES",
     "CONTAINER_RUN_JOB_TOOL",
-    "DockerContainerJanitor",
-    "DockerWorkloadConcurrencyLimiter",
-    "DockerWorkloadLauncher",
-    "DockerWorkloadLauncherError",
     "GpuLaunchFailure",
     "GpuQualificationRecord",
-    "RunnerProfile",
-    "RunnerProfileRegistry",
     "UnrestrictedContainerRequest",
-    "ValidatedWorkloadRequest",
-    "WorkloadCredentialMount",
     "WorkloadGpuRequest",
-    "WorkloadMount",
-    "WorkloadOwnershipMetadata",
-    "WorkloadPolicyError",
-    "WorkloadRequest",
     "WorkloadResult",
     "build_container_job_tool_definition_payload",
     "build_gpu_qualification_record",
     "classify_gpu_launch_failure",
     "gpu_device_request_args",
     "is_container_job_tool",
+    "structured_container_security_args",
 ]

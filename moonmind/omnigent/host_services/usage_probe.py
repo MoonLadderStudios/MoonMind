@@ -35,7 +35,7 @@ from moonmind.security.egress import (
     attest_docker_egress,
     omnigent_proxy_env,
 )
-from moonmind.workloads.docker_launcher import structured_container_security_args
+from moonmind.workloads.container_security import structured_container_security_args
 
 PROBE_KIND_LABEL = "moonmind.kind=provider-account-usage-probe"
 _DIGEST_IMAGE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")

@@ -411,7 +411,6 @@ classes:
 | --- | --- | --- | --- |
 | `agent_workspaces` | Yes | `/work/agent_jobs` | workflow repo, session state, artifact spool, per-run Codex home |
 | `codex_auth_volume` | Conditional | `MANAGED_AUTH_VOLUME_PATH`, for example `/home/app/.codex-auth` | source credential material for seeding |
-| workload/cache volumes | No | runner-profile-specific | specialized workload containers only |
 
 The launcher must pass these reserved environment values into the session
 container:

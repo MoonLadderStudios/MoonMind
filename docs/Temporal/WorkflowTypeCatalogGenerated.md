@@ -265,7 +265,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `step_checkpoint.create_v2` | `artifacts` | `mm.activity.artifacts` |
 | `step_checkpoint.validate` | `artifacts` | `mm.activity.artifacts` |
 | `worker.verify_workflow_capability` | `integrations` | `mm.activity.integrations` |
-| `workload.run` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `workspace.apply_checkpoint` | `sandbox` | `mm.activity.sandbox` |
 | `workspace.apply_policy` | `sandbox` | `mm.activity.sandbox` |
 | `workspace.capture_checkpoint` | `sandbox` | `mm.activity.sandbox` |

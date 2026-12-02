@@ -1,11 +1,12 @@
 """CPU-capable qualification fixtures for generic NVIDIA GPU containers.
 
 Qualification layer 1 for MoonLadderStudios/MoonMind#3777. Every test here runs
-on an ordinary CPU-only runner against a synthetic Docker launcher, and proves
-the generic contract: caller-owned image and command, GPU request validation
-independent of profile device policy, device-request construction, workspace and
-output mounts, logs, timeout, cancellation, declared outputs, cleanup, and the
-negative matrix. The real-NVIDIA leg lives in
+on an ordinary CPU-only runner and proves the generic contract owned by
+``moonmind/workloads/gpu.py`` and the GPU request models: caller-owned request
+data, device-request construction, launch-refusal classification, the negative
+matrix, and evidence-bound qualification records. Container-job GPU behavior is
+covered in ``tests/unit/workflows/temporal/test_container_job_gpu_resources.py``;
+the real-NVIDIA leg lives in
 ``tests/integration/workloads/test_nvidia_container_qualification_journey.py``.
 
 No test in this module interprets the workload: the image and command are opaque
@@ -14,11 +15,10 @@ caller data.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -27,11 +27,6 @@ from moonmind.schemas.workload_models import (
     UnrestrictedContainerRequest,
     UnrestrictedDockerRequest,
     WorkloadGpuRequest,
-    WorkloadRequest,
-)
-from moonmind.workloads.docker_launcher import (
-    DockerWorkloadLauncher,
-    DockerWorkloadLauncherError,
 )
 from moonmind.workloads.gpu import (
     GPU_CONTAINER_REQUEST_SCHEMA_VERSION,
@@ -42,14 +37,11 @@ from moonmind.workloads.gpu import (
     moonmind_revision,
     parse_image_digest,
 )
-from moonmind.workloads.registry import RunnerProfileRegistry, WorkloadPolicyError
-from tests.unit.workloads.test_docker_workload_launcher import _Process
 
 # Fixture data only. These are caller-supplied request values, never MoonMind
 # defaults: nothing in ``moonmind/`` references them.
 QUALIFICATION_IMAGE = "docker.io/library/qualification-fixture:1.0.0"
 QUALIFICATION_COMMAND = ("sh", "-lc", "probe --emit report.json")
-SHARED_CACHE_VOLUME = "gpu_qualification_cache"
 
 
 def _workspace(tmp_path: Path, agent_run_id: str) -> dict[str, Path]:
@@ -93,55 +85,6 @@ def _container_request_payload(
     return payload
 
 
-def _validated(paths: dict[str, Path], **kwargs: Any):
-    registry = RunnerProfileRegistry.empty(workspace_root=paths["root"])
-    return registry.validate_request(
-        _container_request_payload(paths, **kwargs),
-        workflow_docker_mode="unrestricted",
-    )
-
-
-def _fake_docker(
-    recorded: list[list[str]],
-    *,
-    run_process: Any = None,
-    stop_ends_run: bool = False,
-) -> Any:
-    workloads: list[_Process] = []
-
-    async def _create(*args: str, **_kwargs: Any) -> _Process:
-        recorded.append(list(args))
-        if len(args) > 1 and args[1] == "run":
-            process = run_process() if callable(run_process) else _Process(returncode=0)
-            workloads.append(process)
-            return process
-        if stop_ends_run and len(args) > 1 and args[1] in {"stop", "kill"}:
-            # A stopped container ends its ``docker run`` process, so the
-            # launcher does not have to wait out the kill grace period.
-            for process in workloads:
-                process.container_exited()
-        return _Process(returncode=0)
-
-    return _create
-
-
-def _install_fake_docker(
-    monkeypatch: pytest.MonkeyPatch,
-    recorded: list[list[str]],
-    *,
-    run_process: Any = None,
-    stop_ends_run: bool = False,
-) -> None:
-    monkeypatch.setattr(
-        "moonmind.workloads.docker_launcher.asyncio.create_subprocess_exec",
-        _fake_docker(recorded, run_process=run_process, stop_ends_run=stop_ends_run),
-    )
-
-
-def _flag_value(args: list[str], flag: str) -> str:
-    return args[args.index(flag) + 1]
-
-
 # ---------------------------------------------------------------------------
 # Generic request ownership
 # ---------------------------------------------------------------------------
@@ -157,21 +100,6 @@ def test_gpu_request_defaults_to_all_devices_for_the_supported_vendor() -> None:
 
 def test_gpu_request_realizes_numeric_count_as_the_device_request() -> None:
     assert gpu_device_request_args(WorkloadGpuRequest(count=2)) == ["--gpus", "2"]
-
-
-def test_caller_owns_the_exact_image_and_command_for_a_gpu_request(
-    tmp_path: Path,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-
-    args = DockerWorkloadLauncher().build_run_args(
-        _validated(paths, gpu={"count": "all"})
-    )
-
-    # MoonMind selects no image and appends no application command: the image is
-    # the last argument before the caller's own argv.
-    assert args[-4:] == [QUALIFICATION_IMAGE, *QUALIFICATION_COMMAND]
-    assert args.count(QUALIFICATION_IMAGE) == 1
 
 
 def test_gpu_request_survives_serialization_and_dispatch(tmp_path: Path) -> None:
@@ -206,335 +134,6 @@ def test_any_repository_skill_can_produce_the_gpu_request_shape(
     assert isinstance(parsed, UnrestrictedContainerRequest)
     assert parsed.resources.gpu == WorkloadGpuRequest(count="all")
     assert parsed.image == QUALIFICATION_IMAGE
-
-
-def test_gpu_request_validation_does_not_consult_profile_device_policy(
-    tmp_path: Path,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    registry = RunnerProfileRegistry.empty(workspace_root=paths["root"])
-
-    validated = registry.validate_request(
-        _container_request_payload(paths, gpu={"count": "all"}),
-        workflow_docker_mode="unrestricted",
-    )
-
-    assert validated.profile is None
-    assert validated.request.resources.gpu == WorkloadGpuRequest(count="all")
-    assert validated.ownership.labels["moonmind.workload_access"] == (
-        "unrestricted_container"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Docker command construction
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("count", "expected"),
-    [("all", "all"), (1, "1"), (8, "8")],
-)
-def test_docker_run_carries_the_requested_device_request(
-    tmp_path: Path,
-    count: Any,
-    expected: str,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-
-    args = DockerWorkloadLauncher().build_run_args(
-        _validated(paths, gpu={"count": count})
-    )
-
-    assert _flag_value(args, "--gpus") == expected
-
-
-def test_gpu_run_keeps_workspace_output_and_cache_mounts(tmp_path: Path) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-
-    args = DockerWorkloadLauncher().build_run_args(
-        _validated(
-            paths,
-            gpu={"count": "all"},
-            cacheMounts=[{"source": SHARED_CACHE_VOLUME, "target": "/work/cache"}],
-        )
-    )
-
-    mounts = {args[index + 1] for index, value in enumerate(args) if value == "--mount"}
-    assert f"type=bind,source={paths['repo']},target={paths['repo']}" in mounts
-    assert f"type=bind,source={paths['artifacts']},target={paths['artifacts']}" in mounts
-    assert f"type=bind,source={paths['scratch']},target={paths['scratch']}" in mounts
-    assert f"type=volume,source={SHARED_CACHE_VOLUME},target=/work/cache" in mounts
-    assert _flag_value(args, "--workdir") == str(paths["repo"])
-    assert "--privileged=false" in args
-
-
-def test_cpu_only_request_emits_no_device_request(tmp_path: Path) -> None:
-    paths = _workspace(tmp_path, "task-cpu")
-
-    args = DockerWorkloadLauncher().build_run_args(_validated(paths))
-
-    assert "--gpus" not in args
-    assert _flag_value(args, "--cpus") == "2"
-    assert _flag_value(args, "--memory") == "2g"
-
-
-# ---------------------------------------------------------------------------
-# Lifecycle, artifacts, and evidence
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_run_publishes_logs_declared_output_and_observations(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    report = paths["artifacts"] / "gpu" / "report.json"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(json.dumps({"devices": 1, "checksum": "ok"}), encoding="utf-8")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(returncode=0, stdout=b"device 0 ready\n"),
-    )
-    validated = _validated(paths, gpu={"count": "all"})
-
-    result = await DockerWorkloadLauncher().run(validated)
-
-    assert result.status == "succeeded"
-    assert result.exit_code == 0
-    assert result.metadata["stdout"] == "device 0 ready\n"
-    assert result.output_refs["output.primary"] == str(report)
-    assert Path(result.output_refs["runtime.stdout"]).is_file()
-    assert Path(result.output_refs["runtime.stderr"]).is_file()
-    observations = result.metadata["workload"]["gpu"]
-    assert observations["request"] == {"vendor": "nvidia", "count": "all"}
-    assert observations["deviceRequestArgs"] == ["--gpus", "all"]
-    assert observations["launchFailure"] is None
-    diagnostics = json.loads(
-        Path(result.output_refs["runtime.diagnostics"]).read_text(encoding="utf-8")
-    )
-    assert diagnostics["gpu"]["deviceRequestArgs"] == ["--gpus", "all"]
-    assert diagnostics["declaredOutputRefs"] == {"output.primary": str(report)}
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_cleanup_removes_only_the_run_owned_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-    validated = _validated(
-        paths,
-        gpu={"count": "all"},
-        cacheMounts=[{"source": SHARED_CACHE_VOLUME, "target": "/work/cache"}],
-    )
-
-    result = await DockerWorkloadLauncher().run(validated)
-
-    container = "mm-workload-task-gpu-gpu-step-1"
-    assert ["docker", "rm", "-f", container] in recorded
-    assert result.metadata["workload"]["containerName"] == container
-    verbs = {args[1] for args in recorded if len(args) > 1}
-    assert "rmi" not in verbs
-    assert "image" not in verbs
-    assert "volume" not in verbs
-    assert "system" not in verbs
-    flattened = [value for args in recorded for value in args]
-    assert QUALIFICATION_IMAGE not in flattened[1:] or all(
-        args[1] == "run" for args in recorded if QUALIFICATION_IMAGE in args
-    )
-    assert SHARED_CACHE_VOLUME not in [
-        value for args in recorded if args[1] != "run" for value in args
-    ]
-
-
-@pytest.mark.asyncio
-async def test_cpu_only_unrestricted_cleanup_semantics_are_unchanged(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A CPU-only unrestricted run keeps the cleanup semantics it was launched with.
-
-    The ``workload.run`` binding is retained so already recorded Temporal
-    commands can replay. An in-flight CPU-only attempt that retries or resumes on
-    this version must not start deleting a container the earlier version retained,
-    and must not report different cleanup metadata.
-    """
-
-    paths = _workspace(tmp_path, "task-cpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-
-    result = await DockerWorkloadLauncher().run(
-        _validated(paths, agent_run_id="task-cpu")
-    )
-
-    container = "mm-workload-task-cpu-gpu-step-1"
-    assert result.metadata["workload"]["containerName"] == container
-    assert result.metadata["workload"]["gpu"] is None
-    assert ["docker", "rm", "-f", container] not in recorded
-    diagnostics = json.loads(
-        Path(result.output_refs["runtime.diagnostics"]).read_text(encoding="utf-8")
-    )
-    assert diagnostics["cleanup"]["removeContainerOnExit"] is False
-
-
-@pytest.mark.asyncio
-async def test_device_bearing_unrestricted_run_owns_its_container_cleanup(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    container = "mm-workload-task-gpu-gpu-step-1"
-    assert ["docker", "rm", "-f", container] in recorded
-    diagnostics = json.loads(
-        Path(result.output_refs["runtime.diagnostics"]).read_text(encoding="utf-8")
-    )
-    assert diagnostics["cleanup"]["removeContainerOnExit"] is True
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_evidence_excludes_docker_endpoint_and_host_environment(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    monkeypatch.setenv("MOONMIND_UNRELATED_HOST_SECRET", "should-not-be-published")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-    launcher = DockerWorkloadLauncher(docker_host="tcp://docker-proxy:2375")
-
-    result = await launcher.run(_validated(paths, gpu={"count": "all"}))
-
-    published = json.dumps(result.model_dump(mode="json", by_alias=True))
-    # Published evidence is what the launcher writes under the artifacts root
-    # and returns as outputRefs.
-    evidence_files = [
-        Path(result.output_refs[artifact_class]).read_text(encoding="utf-8")
-        for artifact_class in ("runtime.diagnostics", "runtime.stdout", "runtime.stderr")
-    ]
-    for evidence in (published, *evidence_files):
-        assert "should-not-be-published" not in evidence
-        assert "MOONMIND_UNRELATED_HOST_SECRET" not in evidence
-    for evidence in evidence_files:
-        assert "tcp://docker-proxy:2375" not in evidence
-        assert "/var/run/docker.sock" not in evidence
-        assert "DOCKER_HOST" not in evidence
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_timeout_targets_only_the_run_owned_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(never_complete=True),
-        stop_ends_run=True,
-    )
-
-    result = await DockerWorkloadLauncher().run(
-        _validated(paths, gpu={"count": "all"}), timeout_seconds=0.01
-    )
-
-    container = "mm-workload-task-gpu-gpu-step-1"
-    assert result.status == "timed_out"
-    assert result.timeout_reason == "workload exceeded timeoutSeconds"
-    assert ["docker", "stop", "-t", "30", container] in recorded
-    assert ["docker", "kill", container] in recorded
-    assert all(
-        container in args for args in recorded if args[1] in {"stop", "kill", "rm"}
-    )
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_timeout_preserves_partial_declared_outputs(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    report = paths["artifacts"] / "gpu" / "report.json"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text('{"partial": true}', encoding="utf-8")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(never_complete=True),
-        stop_ends_run=True,
-    )
-
-    result = await DockerWorkloadLauncher().run(
-        _validated(paths, gpu={"count": "all"}), timeout_seconds=0.01
-    )
-
-    assert result.status == "timed_out"
-    assert result.output_refs["output.primary"] == str(report)
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_cancellation_before_launch_starts_no_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-
-    async def _create(*args: str, **_kwargs: Any) -> _Process:
-        recorded.append(list(args))
-        return _Process(returncode=0)
-
-    monkeypatch.setattr(
-        "moonmind.workloads.docker_launcher.asyncio.create_subprocess_exec", _create
-    )
-    validated = _validated(paths, gpu={"count": "all"})
-    task = asyncio.create_task(DockerWorkloadLauncher().run(validated))
-    task.cancel()
-    await asyncio.wait({task})
-
-    assert task.cancelled()
-    assert recorded == []
-
-
-@pytest.mark.asyncio
-async def test_gpu_container_cancellation_during_execution_stops_the_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    launched: list[_Process] = []
-
-    def _run_process() -> _Process:
-        process = _Process(never_complete=True)
-        launched.append(process)
-        return process
-
-    _install_fake_docker(monkeypatch, recorded, run_process=_run_process)
-    validated = _validated(paths, gpu={"count": "all"})
-    task = asyncio.create_task(DockerWorkloadLauncher().run(validated))
-    await asyncio.sleep(0)
-    task.cancel()
-    await asyncio.wait({task})
-
-    container = "mm-workload-task-gpu-gpu-step-1"
-    assert task.cancelled()
-    assert ["docker", "stop", "-t", "30", container] in recorded
-    assert ["docker", "kill", container] in recorded
-    assert launched and launched[0].terminated
 
 
 # ---------------------------------------------------------------------------
@@ -587,61 +186,6 @@ def test_malformed_gpu_request_is_rejected(tmp_path: Path, gpu: dict[str, Any]) 
         )
 
 
-def test_profile_backed_request_rejects_gpu_without_device_policy_support(
-    tmp_path: Path,
-) -> None:
-    workspace_root = tmp_path / "agent-workspaces"
-    (workspace_root / "task-gpu" / "repo").mkdir(parents=True)
-    registry_path = tmp_path / "profiles.json"
-    registry_path.write_text(
-        json.dumps(
-            {
-                "profiles": [
-                    {
-                        "id": "local-python",
-                        "kind": "one_shot",
-                        "image": "python:3.12-slim",
-                        "workdirTemplate": "/work",
-                        "requiredMounts": [
-                            {
-                                "type": "volume",
-                                "source": "agent_workspaces",
-                                "target": str(workspace_root),
-                            }
-                        ],
-                        "networkPolicy": "none",
-                        "timeoutSeconds": 60,
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    registry = RunnerProfileRegistry.load_file(
-        registry_path, workspace_root=workspace_root
-    )
-
-    with pytest.raises(WorkloadPolicyError) as exc_info:
-        registry.validate_request(
-            WorkloadRequest.model_validate(
-                {
-                    "profileId": "local-python",
-                    "agentRunId": "task-gpu",
-                    "stepId": "gpu-step",
-                    "attempt": 1,
-                    "toolName": "container.run_workload",
-                    "repoDir": str(workspace_root / "task-gpu" / "repo"),
-                    "artifactsDir": str(workspace_root / "task-gpu" / "repo"),
-                    "command": ["python", "-V"],
-                    "resources": {"gpu": {"count": "all"}},
-                }
-            )
-        )
-
-    assert exc_info.value.reason == "unsupported_gpu_request"
-    assert exc_info.value.details["devicePolicyMode"] == "none"
-
-
 def test_raw_docker_cli_request_rejects_a_gpu_resource(tmp_path: Path) -> None:
     paths = _workspace(tmp_path, "task-gpu")
 
@@ -658,21 +202,6 @@ def test_raw_docker_cli_request_rejects_a_gpu_resource(tmp_path: Path) -> None:
                 "resources": {"gpu": {"count": "all"}},
             }
         )
-
-
-def test_gpu_request_outside_workspace_root_is_rejected(tmp_path: Path) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    registry = RunnerProfileRegistry.empty(workspace_root=paths["root"])
-
-    with pytest.raises(WorkloadPolicyError) as exc_info:
-        registry.validate_request(
-            _container_request_payload(
-                paths, gpu={"count": "all"}, repoDir="/tmp/elsewhere"
-            ),
-            workflow_docker_mode="unrestricted",
-        )
-
-    assert exc_info.value.reason == "disallowed_mount"
 
 
 @pytest.mark.parametrize(
@@ -693,88 +222,6 @@ def test_unsafe_declared_output_path_is_rejected(
                 paths, gpu={"count": "all"}, declaredOutputs=declared
             )
         )
-
-
-@pytest.mark.asyncio
-async def test_missing_declared_output_is_reported_without_failing_the_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "succeeded"
-    assert "output.primary" not in result.output_refs
-    diagnostics = json.loads(
-        Path(result.output_refs["runtime.diagnostics"]).read_text(encoding="utf-8")
-    )
-    assert diagnostics["missingDeclaredOutputs"] == {
-        "output.primary": "gpu/report.json"
-    }
-    assert diagnostics["reportPublication"]["missingOutputs"] == {
-        "output.primary": "gpu/report.json"
-    }
-    assert "publishedRefs" not in diagnostics["reportPublication"]
-
-
-@pytest.mark.asyncio
-async def test_nonzero_process_exit_is_not_reported_as_a_gpu_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(returncode=3, stderr=b"workload assertion failed\n"),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    assert result.exit_code == 3
-    assert result.metadata["workload"]["gpu"]["launchFailure"] is None
-
-
-@pytest.mark.parametrize(
-    "stderr",
-    [
-        "Failed to initialize NVML: driver/library version mismatch",
-        "nvidia-container-cli mode is unsupported by this workload",
-        'could not select device driver "" with capabilities: [[gpu]]',
-        "detected 0 devices",
-    ],
-)
-@pytest.mark.asyncio
-async def test_started_container_writing_gpu_text_is_not_a_device_refusal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    stderr: str,
-) -> None:
-    """A started container's own diagnostic never becomes a launch refusal.
-
-    Docker forwards the application's stderr and its own exit status. Only
-    Docker's launch-failure status is objective evidence that the device request
-    itself was refused.
-    """
-
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(returncode=1, stderr=stderr.encode() + b"\n"),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    assert result.exit_code == 1
-    assert result.metadata["workload"]["gpu"]["launchFailure"] is None
 
 
 @pytest.mark.parametrize(
@@ -887,241 +334,36 @@ def test_cpu_only_runs_never_produce_a_gpu_failure_classification() -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_docker_daemon_unavailable_stays_a_generic_container_result(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(
-            returncode=125,
-            stderr=b"Cannot connect to the Docker daemon. Is the docker daemon running?\n",
-        ),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    assert result.exit_code == 125
-    assert result.metadata["workload"]["gpu"]["launchFailure"] is None
-
-
-@pytest.mark.asyncio
-async def test_gpu_device_request_rejection_is_reported_on_the_generic_result(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(
-            returncode=125,
-            stderr=(
-                b'docker: Error response from daemon: could not select device driver ""'
-                b" with capabilities: [[gpu]].\n"
-            ),
-        ),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    failure = result.metadata["workload"]["gpu"]["launchFailure"]
-    assert failure["failureClass"] == GPU_DEVICE_REQUEST_REJECTED
-    assert failure["reason"] == "gpu_device_request_rejected"
-    assert ["docker", "rm", "-f", "mm-workload-task-gpu-gpu-step-1"] in recorded
-
-
-@pytest.mark.asyncio
-async def test_cleanup_tolerates_an_already_absent_container(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-
-    async def _create(*args: str, **_kwargs: Any) -> _Process:
-        recorded.append(list(args))
-        if args[1] == "rm":
-            return _Process(returncode=1, stderr=b"Error: No such container\n")
-        return _Process(returncode=0)
-
-    monkeypatch.setattr(
-        "moonmind.workloads.docker_launcher.asyncio.create_subprocess_exec", _create
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "succeeded"
-    assert ["docker", "rm", "-f", "mm-workload-task-gpu-gpu-step-1"] in recorded
-
-
-@pytest.mark.asyncio
-async def test_workspace_mount_unavailable_stays_a_generic_container_result(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(
-            returncode=125,
-            stderr=(
-                b"docker: Error response from daemon: invalid mount config for type "
-                b'"bind": bind source path does not exist.\n'
-            ),
-        ),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    assert result.exit_code == 125
-    # A missing workspace bind is a generic launch failure, not a GPU refusal.
-    assert result.metadata["workload"]["gpu"]["launchFailure"] is None
-    assert ["docker", "rm", "-f", "mm-workload-task-gpu-gpu-step-1"] in recorded
-
-
-@pytest.mark.asyncio
-async def test_image_unavailable_stays_a_generic_container_result(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    recorded: list[list[str]] = []
-    _install_fake_docker(
-        monkeypatch,
-        recorded,
-        run_process=lambda: _Process(
-            returncode=125,
-            stderr=(
-                b"docker: Error response from daemon: pull access denied for "
-                b"private/image, repository does not exist or may require "
-                b"'docker login'.\n"
-            ),
-        ),
-    )
-
-    result = await DockerWorkloadLauncher().run(_validated(paths, gpu={"count": "all"}))
-
-    assert result.status == "failed"
-    assert result.exit_code == 125
-    assert result.metadata["workload"]["gpu"]["launchFailure"] is None
-    assert result.metadata["image"] == QUALIFICATION_IMAGE
-
-
-def test_unsupported_unrestricted_request_shape_fails_before_launch(
-    tmp_path: Path,
-) -> None:
-    paths = _workspace(tmp_path, "task-gpu")
-    validated = _validated(paths, gpu={"count": "all"})
-
-    with pytest.raises(DockerWorkloadLauncherError, match="unsupported unrestricted"):
-        DockerWorkloadLauncher().build_run_args(
-            validated.model_copy(update={"request": _unsupported_request(paths)})
-        )
-
-
-def _unsupported_request(paths: dict[str, Path]) -> Any:
-    class _Unsupported:
-        tool_name = "container.run_container"
-        command = ("noop",)
-        env_overrides: ClassVar[dict[str, str]] = {}
-        declared_outputs: ClassVar[dict[str, str]] = {}
-        collect_globs: tuple[str, ...] = ()
-        repo_dir = str(paths["repo"])
-        artifacts_dir = str(paths["artifacts"])
-
-    return _Unsupported()
-
-
-# ---------------------------------------------------------------------------
-# Warm reuse
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_second_gpu_request_reuses_image_and_cache_with_new_identity(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    paths_first = _workspace(tmp_path, "task-gpu-a")
-    paths_second = _workspace(tmp_path, "task-gpu-b")
-    paths_second["root"] = paths_first["root"]
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-    launcher = DockerWorkloadLauncher()
-    cache = [{"source": SHARED_CACHE_VOLUME, "target": "/work/cache"}]
-
-    first = await launcher.run(
-        _validated(
-            paths_first,
-            agent_run_id="task-gpu-a",
-            gpu={"count": "all"},
-            cacheMounts=cache,
-        )
-    )
-    second = await launcher.run(
-        _validated(
-            paths_second,
-            agent_run_id="task-gpu-b",
-            gpu={"count": "all"},
-            cacheMounts=cache,
-        )
-    )
-
-    # Distinct execution identity, identical caller-supplied image and cache.
-    assert first.request_id != second.request_id
-    assert first.labels["moonmind.agent_run_id"] != second.labels["moonmind.agent_run_id"]
-    assert first.metadata["image"] == second.metadata["image"] == QUALIFICATION_IMAGE
-
-    runs = [args for args in recorded if args[1] == "run"]
-    assert len(runs) == 2
-    for args in runs:
-        # ``docker run`` uses if-missing image behavior by default: no pull is
-        # forced and the image is never rebuilt between requests.
-        assert "--pull" not in args
-        assert f"type=volume,source={SHARED_CACHE_VOLUME},target=/work/cache" in args
-
-    # Cleanup after the first request removed its container only, so the image
-    # and the shared cache volume survive for the second request.
-    removals = [args for args in recorded if args[1] == "rm"]
-    assert [args[-1] for args in removals] == [
-        first.request_id,
-        second.request_id,
-    ]
-    assert not [args for args in recorded if args[1] in {"rmi", "image", "volume"}]
-
-
 # ---------------------------------------------------------------------------
 # Qualification record
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_qualification_record_captures_generic_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_qualification_record_captures_generic_evidence(tmp_path: Path) -> None:
+    from moonmind.schemas.workload_models import WorkloadResult
+
     paths = _workspace(tmp_path, "task-gpu")
     report = paths["artifacts"] / "gpu" / "report.json"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text('{"devices": 1}', encoding="utf-8")
-    recorded: list[list[str]] = []
-    _install_fake_docker(monkeypatch, recorded)
-    validated = _validated(paths, gpu={"count": 2})
+    stdout_log = paths["artifacts"] / "runtime" / "stdout.log"
+    stdout_log.parent.mkdir(parents=True, exist_ok=True)
+    stdout_log.write_text("probe ok\n", encoding="utf-8")
+    request = UnrestrictedContainerRequest.model_validate(
+        _container_request_payload(paths, gpu={"count": 2})
+    )
+    result = WorkloadResult.model_validate(
+        {
+            **_foreign_result(request).model_dump(mode="json", by_alias=True),
+            "outputRefs": {
+                "output.primary": str(report),
+                "runtime.stdout": str(stdout_log),
+            },
+        }
+    )
 
-    result = await DockerWorkloadLauncher().run(validated)
     record = build_gpu_qualification_record(
-        request=validated.request,
+        request=request,
         result=result,
         recorded_at=datetime(2026, 8, 26, 12, 0, tzinfo=UTC),
         image_digest="sha256:" + "a" * 64,

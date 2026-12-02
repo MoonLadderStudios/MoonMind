@@ -1605,19 +1605,6 @@ def build_default_activity_catalog(
             retries=_activity_retries(max_attempts=2, max_interval_seconds=60),
         ),
         TemporalActivityDefinition(
-            activity_type="workload.run",
-            family="workload",
-            capability_class="docker_workload",
-            task_queue=cfg.activity_agent_runtime_task_queue,
-            fleet=AGENT_RUNTIME_FLEET,
-            timeouts=TemporalActivityTimeouts(3600, 3900),
-            retries=_activity_retries(
-                max_attempts=1,
-                max_interval_seconds=300,
-                non_retryable=NON_RETRYABLE_ERRORS,
-            ),
-        ),
-        TemporalActivityDefinition(
             activity_type="container_job.assessment_readiness",
             family="container_job",
             capability_class="docker_workload",

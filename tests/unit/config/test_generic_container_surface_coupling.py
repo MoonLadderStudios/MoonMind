@@ -32,7 +32,7 @@ GENERIC_CONTAINER_SURFACES: tuple[str, ...] = (
     "workflows/temporal/workflows/container_job.py",
     "schemas/workload_models.py",
     "workloads/__init__.py",
-    "workloads/docker_launcher.py",
+    "workloads/container_security.py",
     "workloads/gpu.py",
 )
 
