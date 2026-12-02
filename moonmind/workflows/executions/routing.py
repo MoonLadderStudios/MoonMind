@@ -1,16 +1,5 @@
 from collections.abc import Mapping
-from typing import Any, Literal
-
-from moonmind.config.settings import settings
-
-WorkflowTarget = Literal["temporal"]
-
-class TemporalSubmitDisabledError(RuntimeError):
-    """Raised when Temporal task submission is disabled via configuration.
-
-    API routers should catch this and return HTTP 503 Service Unavailable
-    with a structured error body rather than allowing it to surface as a 500.
-    """
+from typing import Any
 
 # Accepted truthy string forms: 1, true, yes, on
 # Accepted falsy string forms:  0, false, no, off
@@ -58,26 +47,3 @@ def merge_automation_candidates(
         ),
         parameters.get("mergeAutomation") or parameters.get("merge_automation"),
     )
-
-
-def get_routing_target_for_workflow(
-    *,
-    is_run: bool = False,
-    task_payload: object | None = None,
-) -> WorkflowTarget:
-    """Determine the deterministic backend execution target for a task.
-
-    All tasks now route to Temporal. The legacy task system
-    execution substrates are deprecated and no longer supported.
-
-    ``task_payload`` is accepted for API stability; run routing does not branch on it.
-    """
-    if not settings.temporal_dashboard.submit_enabled:
-        raise TemporalSubmitDisabledError(
-            "Temporal task submission is disabled "
-            "(temporal_dashboard.submit_enabled=False). "
-            "The legacy queue execution substrate is no longer supported. "
-            "Enable Temporal submission to proceed."
-        )
-
-    return "temporal"

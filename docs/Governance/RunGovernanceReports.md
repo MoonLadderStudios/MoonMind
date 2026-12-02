@@ -19,8 +19,8 @@ arbitrary runtime activity.
 
 The report is a versioned JSON document (`contract_version = 1`,
 `report_kind = "run_governance_report"` in
-`moonmind/governance/run_reports.py`). The human-readable Markdown rendering
-is generated from the same JSON; there are never two independent reports.
+`moonmind/governance/run_reports.py`). It is the only report form; MoonMind
+generates no separate Markdown rendering.
 
 ## 2. Contract
 
