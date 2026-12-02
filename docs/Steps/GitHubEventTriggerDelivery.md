@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative
 **Viewpoint:** Module Contract Specification
-**Status:** Implemented (first slice: `issues/labeled`)
 **Owners:** MoonMind Engineering
-**Updated:** 2026-09-22
 **Audience:** Operators and contributors wiring repository events to presets
 **Authority:** Opt-in event admission and durable delivery receipt for one repository event. App enrollment stays with the repository-connections surface, preset semantics stay with the preset catalog, and the `@mm` command language stays with its owning vocabulary.
 **Owning Surface:** `POST /api/v1/github/events` ingress, `github_event_delivery_receipts` receipt table, existing Temporal execution admission

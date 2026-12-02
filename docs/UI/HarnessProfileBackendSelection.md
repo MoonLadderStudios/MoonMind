@@ -1,9 +1,7 @@
 # Harness, Provider Profile, and Backend Selection
 
-**Status:** Current
 **Document Class:** System / Feature Design View
 **Owners:** MoonMind Product and Platform
-**Updated:** 2026-11-25
 **Authority:** Product terminology, ordinary agent selection, advanced Backend disclosure, and identity presentation across authoring and workflow views. Existing admission, credential, persistence, and lifecycle owners remain authoritative for their mechanisms.
 **Related:** [Create Page](CreatePage.md), [Workflows List](WorkflowsListPage.md), [Workflow Model Selection](WorkflowModelSelection.md), [Provider Profiles](../Security/ProviderProfiles.md), [Execution Configurations](../Omnigent/AgentProfiles.md), [Primary Backend Strategy](../Omnigent/PrimaryRuntimeProviderStrategy.md), [Selection and Transition](../Omnigent/RuntimeProviderRollout.md), [Model and Effort Tiers](../Security/ProviderProfileModelEffortTiers.md).
 

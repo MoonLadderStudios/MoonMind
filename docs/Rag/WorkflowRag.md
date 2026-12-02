@@ -4,17 +4,13 @@
 > no manifest registry or ingest pipeline, no RAG retrieval execution
 > (embedding + vector search + context injection), and no `/retrieval` query
 > API. This document describes authorized explicit context assembly only (explicit attachments, artifact
-> refs, scoped workspace access, skill snapshots). Historical
-> retrieval-injection details below remain readable as evidence; they are
-> not live capabilities.
+> refs, scoped workspace access, skill snapshots).
 
 Omnigent [policy snapshots](../Omnigent/PolicyAuthority.md) do not carry
 retrieval scope or budgets; versions that
 recorded a `rag` section remain readable as history.
 
-**Status:** Implemented
 **Owners:** MoonMind Engineering
-**Last Updated:** 2026-09-10
 
 > **See also:**
 > - [ManagedAgentArchitecture.md](../ManagedAgents/ManagedAgentArchitecture.md)
@@ -171,14 +167,3 @@ A managed runtime Provider Profile resolves execution configuration; it is not
 a generic source of retrieval credentials. MoonMind owns the outbound context
 path: most session containers need no special context credentials because
 MoonMind resolves and delivers context before the step runs.
-
----
-
-## 8. Historical note (non-active)
-
-Earlier revisions of this document described embedding-model-assisted semantic
-search against a MoonMind-managed Qdrant service. That capability is retired:
-new authoring must not reference it, and explicit references are rejected
-before execution. Mentions of that history in old workflow payloads, preserved
-artifacts, replay fixtures, and negative-test assertions remain readable as
-historical evidence only.

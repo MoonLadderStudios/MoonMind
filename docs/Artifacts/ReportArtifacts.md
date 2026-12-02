@@ -1,9 +1,7 @@
 # Report Artifacts
 
 **Document Class:** Module Contract Specification
-Status: Adopted (implemented)
 Owners: MoonMind Platform + Dashboard
-Last updated: 2026-05-15
 
 The core contract in this document — `report.*` link types, the compact `report_bundle_v = 1` workflow result, the `reportProjection` execution-detail summary, retention defaults, the dashboard report-first surface, and the report/observability separation — is implemented across the specs called out in section 22. Sections that are still future work (a dedicated `/report` endpoint, stronger evidence grouping semantics, multi-step workflow-level projections) are marked **Deferred** inline.
 

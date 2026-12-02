@@ -1,9 +1,7 @@
 # Omnigent Concurrency Qualification
 
-Status: Target design
 Document Class: System / Feature Design View
 Owners: MoonMind Platform
-Last updated: 2026-09-06
 
 ## Related docs
 

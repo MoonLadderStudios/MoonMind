@@ -1,7 +1,6 @@
 # Temporal Agent Execution
 
 **Document Class:** Module Architecture View
-**Status:** Current
 **Owner:** MoonMind Platform  
 **Audience:** backend, workflow authors, operators
 

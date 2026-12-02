@@ -1,9 +1,7 @@
 # Managed Runtime Cleanup Model
 
 - **Document Class:** Canonical declarative
-- **Status:** Canonical desired state
 - **Owners:** MoonMind Platform
-- **Last updated:** 2026-10-06
 - **Audience:** Contributors, operators, runtime authors, and infrastructure maintainers
 - **Purpose:** Declarative cleanup design for managed-runtime resources, including managed-session orphan reaping and automatic retained workspace/artifact cleanup.
 

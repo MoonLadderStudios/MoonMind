@@ -1,9 +1,7 @@
 # Explicit Follow-Up Work System
 
-**Status:** Implemented  
 **Document Class:** Cross-Cutting Concept View and architectural decision record  
-**Owners:** MoonMind Platform  
-**Last Updated:** 2026-09-03
+**Owners:** MoonMind Platform
 
 ## Decision
 

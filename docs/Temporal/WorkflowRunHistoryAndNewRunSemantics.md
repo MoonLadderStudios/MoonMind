@@ -1,9 +1,6 @@
 # MoonMind Workflow Run History and New Run Semantics
 
-Last updated: 2026-10-17
-
 **Document class:** Canonical declarative lifecycle contract.
-**Status:** Normative
 **Owner:** MoonMind Platform.
 **Audience:** Backend, dashboard, workflow authors, and API owners.
 

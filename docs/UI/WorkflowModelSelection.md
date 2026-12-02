@@ -1,10 +1,6 @@
 # Workflow Model Selection
 
-Status: **Implemented workflow and step authoring contract.**
-
 Owners: MoonMind Engineering
-
-Last updated: 2026-11-25
 
 Canonical for: model selection while creating or editing workflows and their steps, including preset, rerun, and schedule round trips.
 

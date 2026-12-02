@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative
 **Viewpoint:** System / Feature Design View
-**Status:** Desired-state design  
-**Owners:** MoonMind Platform  
-**Last updated:** 2026-09-26
+**Owners:** MoonMind Platform
 
 This document defines the durable target-state contract.
 

@@ -1,9 +1,7 @@
 # Omnigent Control-Plane Concurrency and Fencing
 
-Status: Proposed design
 Document Class: System / Feature Design View
 Owners: MoonMind Platform
-Last updated: 2026-08-18
 
 ## Related docs
 

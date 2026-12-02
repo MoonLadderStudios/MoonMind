@@ -2,9 +2,7 @@
 
 **Related design documents:** [../Security/ProviderProfiles.md](../Security/ProviderProfiles.md), [SharedManagedAgentAbstractions.md](./SharedManagedAgentAbstractions.md), [../Temporal/ManagedAndExternalAgentExecutionModel.md](../Temporal/ManagedAndExternalAgentExecutionModel.md), [Provider Profile Model and Effort Tiers](../Security/ProviderProfileModelEffortTiers.md), [Provider Profile Tier Settings](../UI/ProviderProfileModelEffortTierSettings.md)
 
-Status: **Proposed Design**  
-Owners: MoonMind Engineering  
-Last Updated: 2026-10-01
+Owners: MoonMind Engineering
 
 > **Environment default:** setting
 > `OPENROUTER_API_KEY` in `.env` does not seed the Codex/Qwen stock profile

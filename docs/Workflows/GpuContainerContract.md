@@ -1,8 +1,6 @@
 # GPU Container Contract
 
 **Document Class:** Canonical declarative
-**Status:** Current
-**Updated:** 2026-08-27
 **Audience:** Contributors and runtime authors
 **Authority:** Target semantics for caller-supplied GPU containers on MoonMind's container boundaries
 **Owning Surface:** moonmind/workloads/, moonmind/schemas/container_job_models.py

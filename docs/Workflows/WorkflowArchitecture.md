@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Architecture View  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Workflow, API, runtime, recovery, and dashboard contributors  
 **Authority:** Workflow control-plane component responsibilities, authored snapshots, compilation, attachment targeting, and execution/recovery handoffs. Providing subsystem documents own their detailed schemas and policy contracts.  
 **Owning Surface:** Workflow admission/control plane and MoonMind.UserWorkflow integration  

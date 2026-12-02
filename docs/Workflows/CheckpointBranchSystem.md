@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Proposed  
 **Owners:** MoonMind Platform + Workflow Runtime + Dashboard  
-**Updated:** 2026-09-06  
 **Audience:** Workflow, runtime, recovery, API, and dashboard contributors and operators  
 **Authority:** Checkpoint Branch lineage, branch-turn lifecycle, source restoration, promotion, and verified output-branch projection. Workflow Publishing owns authored publication intent; repository-provider contracts own repository targets and publication evidence.  
 **Owning Surface:** Checkpoint Branch records and operations, Step Execution handoff, and recovery/output projections  
@@ -128,7 +126,6 @@ checkpoint_branch.compare
 checkpoint_branch.promote
 checkpoint_branch.archive
 checkpoint_branch.publish
-checkpoint_branch.publish_terminal_checkpoint
 agent_runtime.publish_terminal_checkpoint
 ```
 
@@ -180,18 +177,13 @@ or the branch state.
 
 ## 7. Data model
 
-The following physical columns illustrate existing records. Their Git-specific
-names are not public authoring aliases. Provider-aware target/binding/checkpoint
-interfaces evolve through their existing owners as specified in
-LoreVcsIntegrationDesign, without another parallel repository domain.
-
 ### 7.1 Persistence owners
 
-Exact columns and relationships live in the [database models](../../api_service/db/models.py) (`WorkflowCheckpointBranch`, `WorkflowCheckpointBranchTurn`, `WorkflowCheckpointBranchGitBinding`, `WorkflowCheckpointBranchArtifact`) and [typed models](../../moonmind/schemas/checkpoint_branch_models.py). The [branch service](../../api_service/services/checkpoint_branch_service.py) owns persistence. These sources describe current serialization, not proof that every target-state migration is complete.
+Exact columns and relationships live in the [database models](../../api_service/db/models.py) (`WorkflowCheckpointBranch`, `WorkflowCheckpointBranchTurn`, `WorkflowCheckpointBranchGitBinding`, `WorkflowCheckpointBranchArtifact`) and [typed models](../../moonmind/schemas/checkpoint_branch_models.py). The [branch service](../../api_service/services/checkpoint_branch_service.py) owns persistence.
 
-Branches retain source/parent lineage, policies, current accepted head, repository binding, promotion evidence, and diagnostics. Turns retain immutable source/instructions, stable idempotency and execution identities, outcome and artifact refs. Git-specific physical names are internal bindings, not new public authoring aliases.
+Branches retain source/parent lineage, policies, current accepted head, repository binding, promotion evidence, and diagnostics. Turns retain immutable source/instructions, stable idempotency and execution identities, outcome and artifact refs. Git-specific physical names are internal bindings, not public authoring aliases; provider-aware interfaces evolve through their existing owners per [Lore VCS Integration Design](LoreVcsIntegrationDesign.md).
 
-A system recovery branch requires valid checkpoint or typed source evidence. It may be labelled “Recovered work from failed workflow” with `created_by = system:terminal-checkpoint`; missing source never fabricates a branch record.
+A system recovery branch requires valid checkpoint or typed source evidence; missing source never fabricates a branch record.
 
 `binding_metadata.terminalPublication` is only a bounded recovery projection (intent, disposition/reason, source, revision, remote observation, evidence ref). Its `evidenceRef` points to validated `moonmind.publish.repository.v1` under the exact owning attempt. A writable projection or `remoteVerified` boolean is not proof. Add indexes only for a concrete query need.
 
@@ -205,17 +197,17 @@ remain readable without becoming caller-controlled branch authority.
 
 ### 7.3 Terminal publication evidence
 
-Each finalizer attempt records a bounded recovery-operation artifact, including
-failed or skipped attempts. It identifies workflow/run/Step Execution, branch,
+Each finalizer attempt records a bounded recovery-operation summary
+(`terminalPublication` in the agent result metadata), including failed or
+skipped attempts. It identifies workflow/run/Step Execution, branch,
 source checkpoint/digest, preservation intent, disposition/reason, idempotency,
 source/target association, and safe diagnostics/evidence refs.
 
 For an actual repository publication, the publisher emits the single
 `moonmind.publish.repository.v1` contract owned by
 [Lore VCS Integration Design section 3.13](LoreVcsIntegrationDesign.md#313-unified-repository-publication-evidence).
-The recovery-operation summary references it. Do not introduce a competing
-Git-only publication schema, treat a boolean remoteVerified projection as proof,
-or relabel old evidence as new. None and ineligible skipped operations produce
+The recovery-operation summary references it rather than a competing Git-only
+schema, and old evidence is never relabeled as new. None and ineligible skipped operations produce
 no repository-publication artifact, although their recovery/save summary remains
 required where finalization ran.
 
@@ -405,7 +397,7 @@ they cannot rewrite publication intent or recover old credential grants.
 ### 9.3 Work branch naming
 
 ```text
-mm/{workflow-slug}/{logical-step-slug}/{checkpoint-short}/{branch-short}-{label-slug}
+mm/{workflow-slug}/{logical-step-slug}/cp-{checkpoint-short}/{branch-short}-{label-slug}
 ```
 
 Names are sanitized and stable under idempotency. Protected main/master,
@@ -451,16 +443,9 @@ verified output, choose the admitted isolated work branch, stage only publishabl
 tracked/untracked paths, create at most one deterministic candidate when needed,
 scan the full intended outbound range, use exact provider CAS/lease semantics,
 verify remote revision, retain the unified publication artifact and recovery
-summary, then release cleanup under the save contract.
-
-A bounded deterministic Git commit message may be:
-
-```text
-MoonMind terminal checkpoint for workflow {workflowId} run {runId}
-```
-
-Use existing safe workflow-provided text only when bounded and validated. Never
-force protected refs or reuse broader source credentials to make preservation work.
+summary, then release cleanup under the save contract. The candidate commit uses
+a fixed message naming the run. Never force protected refs or reuse broader
+source credentials to make preservation work.
 
 #### 9.5.3 Checkpoint-restoration fallback
 
@@ -495,11 +480,9 @@ flag, safe projected branch/revision, and the validated evidenceRef. Actual remo
 operations use moonmind.publish.repository.v1 with required connection/client,
 scan, and exact provider proof. Skipped/None results do not fabricate that artifact.
 
-Existing reason codes include graceful_failure_checkpoint_pushed,
-already_published, no_changes, policy_disabled, read_only, checkpoint_unavailable,
-workspace_unavailable, system_failure_ineligible, scan_rejected,
-protected_branch, lease_conflict, authentication_failed, and
-remote_verification_failed. Preserve the distinction between ineligibility and
+Reason codes are owned by `agent_runtime_publish_terminal_checkpoint` in
+[`activity_runtime.py`](../../moonmind/workflows/temporal/activity_runtime.py).
+Preserve the distinction between ineligibility (skipped, not attempted) and
 attempted failure.
 
 #### 9.5.7 Finish-summary semantics
@@ -530,9 +513,8 @@ authority; no synthetic checkout from vague provider output is allowed.
 | external_provider_continuation | Qualified provider continuation contract |
 
 New branches and earlier-turn forks normally use fresh_agent_run. Same-branch
-continuation uses fresh execution or a qualified new epoch. Omnigent's current
-branch mode uses fresh session authority. Future same-session behavior requires
-its explicit typed provider contract, not a generic override.
+continuation uses fresh execution or a qualified new epoch. Omnigent branch turns use
+fresh session authority; same-session continuation follows [section 12.2](#122-qualified-provider-continuation).
 
 Terminal preservation is finalization work, not a new agent turn. It invokes the
 trusted publisher/restorer and does not buy another model request. Later explicit
@@ -560,7 +542,7 @@ and checkpoint bindings without manufacturing a full agent context bundle.
 
 ### 12.1 Fresh Omnigent session from checkpoint
 
-Current mode `fresh_omnigent_session_from_checkpoint` validates source manifest/digests/lineage, exact repository baseline/head, Profile, and current credentials; restores isolated content; sends immutable `parameters.omnigent.prompt.instructionRef`; and captures output into the new turn's artifacts under admitted policy. Launch identity includes workflow/branch/turn and differs from the source first message.
+An Omnigent turn launches a new AgentRun (`runtimeSessionReset.mode: new_agent_run`, reusing neither the source provider session nor its OAuth lease) with the immutable `instructionRef`. It validates source manifest/digests/lineage, exact repository baseline/head, Profile, and current credentials; restores isolated content; and captures output into the new turn's artifacts under admitted policy. Launch identity includes workflow/branch/turn and differs from the source first message.
 
 Independent `branchCreationAvailable` evidence is required; a live session is insufficient. Capacity waits are distinct from permanent source denials.
 
@@ -624,7 +606,7 @@ content, not as a remote branch.
 
 Branch and turn artifacts preserve source checkpoints, immutable instructions, context and restore/binding evidence, agent request/result, Step Execution manifest, accepted head, and diagnostics. Their stable ownership is turn plus artifact kind; see the [turn execution owner](../../api_service/services/checkpoint_branch_turn_execution.py) and [branch workflow](../../moonmind/workflows/temporal/workflows/checkpoint_branch_turn.py).
 
-Promotion records accepted evidence and downstream invalidation. Comparison retains summary, provider range-diff, and metadata. An invoked terminal finalizer writes `output.branch.terminal_publication.json` as its operation summary and links actual unified repository evidence where required. Legacy artifact filenames do not confer provider authority.
+Promotion records accepted evidence and downstream invalidation. Comparison retains summary, provider range-diff, and metadata. An invoked terminal finalizer records its `terminalPublication` operation summary and links actual unified repository evidence where required. Legacy artifact filenames do not confer provider authority.
 
 Record pushed/already_published/no_changes/skipped/failed honestly. Sudden loss
 before finalization does not justify backfilling assumed results. Retention follows
@@ -636,13 +618,9 @@ requires explicit retention policy and audit.
 
 ## 17. Historical compatibility and bounded extension
 
-Implementation phases and rollout checklists belong in the existing temporary
-plans, not this target view. Durable-history compatibility is a contract:
+Durable-history compatibility is a contract:
 
-- Preserve original branch/source/policy payload bytes, digests, and Temporal decisions for recorded histories.
-- Decode legacy startingBranch/targetBranch/task.git only at frozen historical boundaries. No new create/continue/fork/rerun producer emits or accepts them as active source or PR-selector fallbacks.
-- Reconstruct equivalent old intent only with source provenance; surface ambiguous pairs and mixed policies for review.
-- New local/remote save behavior is enabled only with qualified preservation and compatible workers. Existing operations cannot bypass deployed recovery gates because this document proposes another mechanism.
+- Recorded histories keep their original branch/source/policy payload bytes, digests, and Temporal decisions; legacy branch fields decode only there, and reconstruction follows [section 8.10](#810-authored-context-source-evidence-and-historical-decoding).
 - New repository publication uses the unified provider evidence contract and actual admitted connection/client identity. Historical operation summaries remain readable but are not live publication-proof alternatives.
 - Definition/default changes cannot change scoped child policy, permit None recovery pushes, or turn an output branch into a newly authored target.
 - Private-only (local-only scope) checkpoints are never cross-device recovery points: the legacy cutover assessment reports them with their owner and requires owner recovery or an authorized portable handoff; see [GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md).
@@ -650,13 +628,11 @@ plans, not this target view. Durable-history compatibility is a contract:
 A bounded automated-exploration definition can declare triggers, maximum
 branches/turns, approval-gated promotion, workspace policy, and instruction
 artifact templates. It does not supply per-branch publication overrides.
-Same-session continuation and broader exploration require separately qualified
-capabilities, not silent fallbacks from failed restoration.
-
-Metrics include terminal_checkpoint_publication_eligible, attempted, pushed,
-already_published, no_changes, skipped, and failed. Bounded dimensions are failure
-class, runtime family, source kind, and reason code, not repository URLs, branch
-names, errors, or other high-cardinality/private data.
+Same-session continuation, linked-execution versus subordinate-lane delivery,
+no-code promotion, broader exploration, and graceful-cancellation remote
+preservation require separately qualified capabilities, not silent fallbacks
+from failed restoration, and cannot relax source/evidence requirements or None's
+remote-write prohibition.
 
 ---
 
@@ -665,9 +641,3 @@ names, errors, or other high-cardinality/private data.
 Exercise real create/continue/fork → execution → capture → finalization → detail paths, not only projections. Existing coverage includes [branch workflow behavior](../../tests/unit/workflows/test_checkpoint_branches.py), [API admission](../../tests/unit/api/routers/test_checkpoint_branch_apis.py), [turn execution integration](../../tests/integration/workflows/temporal/test_checkpoint_branch_turn_execution.py), and [Omnigent execution](../../tests/unit/omnigent/test_checkpoint_branch_turn_execution.py).
 
 Qualification must cover corrupt/unauthorized source rejection, isolated exact-baseline restoration, stable launch/artifact ownership, head-version races, approval-gated promotion, and historical replay. Preservation cases include caught failures versus sudden loss, clean-ahead and dirty candidates, no-content dispositions, already-published adoption, uncertain push/PR acknowledgments, None's artifact-only path, and secondary failure without lost work. Verify accepted evidence across the publisher and detail UI; a boolean, helper test, or form alone is insufficient.
-
-New-authoring rejection of legacy aliases and scoped publication overrides remains a target requirement. Retained-history readers preserve original meaning, and independent continuation requires fresh admission.
-
-## 19. Qualification limits
-
-Linked-execution versus subordinate-lane delivery, no-code promotion, broader exploration, and graceful-cancellation remote preservation require explicit qualified capabilities. They cannot relax source/evidence requirements, None's remote-write prohibition, or the distinction between failed objectives and verified saved work. Retention and remote deletion remain explicitly policy-owned.

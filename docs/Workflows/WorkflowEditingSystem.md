@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Proposed  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Workflow lifecycle, API, draft reconstruction, and dashboard contributors  
 **Authority:** Shared Create/Edit/Rerun authoring experience, reconstruction of original intent, permitted update boundaries, and immutable input lineage. Execution lifecycle and publication schemas remain with their providing contracts.  
 **Owning Surface:** Workflow input reconstruction and Edit/Rerun integration  
@@ -261,7 +259,3 @@ New UI/docs use workflow Edit/Rerun rather than editJobId, `/tasks/queue/new`, q
 Conformance proves shared Create/Edit/Rerun UX through actual read/compiler/update boundaries; failed/canceled supported reruns; one authored context and policy; immutable artifacts; correct acceptance/redirect behavior; and preserved original-versus-new run lineage.
 
 Regression cases cover coordinator None with PR/Auto children, old None-to-Auto coercion, configured workspace-default retirement, conflicting repository/branch copies, unchanged versus changed definition digests, explicit choices surviving Run changes, new-admission requirements for changed authority, stale lookups, and idempotency conflicts. UI-only prefill tests do not establish safe execution or replay.
-
-## 18. Implementation tracking
-
-This document is the canonical target-state contract. Implementation sequencing, cutover constraints, and execution evidence belong in the existing issues or `docs/tmp/`. Historical support and deployed qualification are not inferred from documentation status.

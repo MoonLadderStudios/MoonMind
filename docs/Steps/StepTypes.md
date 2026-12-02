@@ -2,15 +2,13 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering (Workflow Platform + UI)  
-**Updated:** 2026-09-06  
 **Audience:** Step/catalog, workflow, API, and dashboard contributors  
 **Authority:** Canonical Tool/Skill/Preset taxonomy, discriminated step authoring, expansion boundaries, and step provenance. Input Schema Guidance and Workflow Publishing own context binding and publication policy.  
 **Owning Surface:** Step authoring normalization and executable-plan handoff  
 **Related Implementation:** `moonmind/services/skill_step_inputs.py`, `api_service/data/presets/`, and the shared Create form/compiler.
 
-**Related Docs:** `docs/Workflows/WorkflowPresetsSystem.md`, `docs/Workflows/RequiredCapabilities.md`, `docs/Workflows/WorkflowPublishing.md`, `docs/UI/CreatePage.md`, `docs/Steps/SkillSystem.md`, `docs/Steps/InputSchemaGuidance.md`, `docs/Steps/JiraIntegration.md`, `docs/Temporal/ManagedAndExternalAgentExecutionModel.md`, `docs/Tools/DockerComposeUpdateSystem.md`
+**Related Docs:** `docs/Workflows/WorkflowPresetsSystem.md`, `docs/Workflows/RequiredCapabilities.md`, `docs/Workflows/WorkflowPublishing.md`, `docs/UI/CreatePage.md`, `docs/Steps/SkillSystem.md`, `docs/Steps/InputSchemaGuidance.md`, `docs/Steps/JiraIntegration.md`, `docs/Temporal/ManagedAndExternalAgentExecutionModel.md`, `docs/Steps/DockerComposeUpdateSystem.md`
 
 ## 1. Purpose
 

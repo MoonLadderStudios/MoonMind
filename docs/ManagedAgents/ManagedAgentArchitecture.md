@@ -1,10 +1,8 @@
 # Managed Agent Architecture
 
 **Document Class:** Module Architecture View
-- **Status:** Current
 - **Audience:** Contributors, operators, runtime authors, and integration authors
 - **Purpose:** Subsystem architecture entrypoint for MoonMind's direct managed runtimes and managed sessions
-- **Last updated:** 2026-10-16
 
 **Related:**
 

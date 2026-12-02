@@ -1,8 +1,6 @@
 # Workflow Runs API
 
-Status: Active  
-Owners: MoonMind Engineering  
-Last Updated: 2026-09-13
+Owners: MoonMind Engineering
 
 ## 1. Purpose
 

@@ -1,9 +1,7 @@
 # Source of Truth and Projection Model
 
 **Project:** MoonMind  
-**Doc type:** System architecture / read-model and consistency contract  
-**Status:** Normative steady-state contract  
-**Last updated:** 2026-09-22 (UTC)
+**Doc type:** System architecture / read-model and consistency contract
 
 ---
 

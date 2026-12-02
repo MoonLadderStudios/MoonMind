@@ -1,8 +1,6 @@
 # Omnigent Conformance and Live Smoke
 
 **Document Class:** Canonical declarative  
-**Status:** Current ordinary/strict certification boundary with remaining verification and migration work separately owned\
-**Updated:** 2026-10-14\
 **Authority:** Verification scope and evidence for the shared Omnigent runtime, native interaction, and recovery. Runtime selection and action authority stay with their providing modules.
 
 Related: [AGENTS.md](../../AGENTS.md), [Primary Runtime Provider Strategy](PrimaryRuntimeProviderStrategy.md), [runtime selection and transition](RuntimeProviderRollout.md), [Workflow Remediation](../Workflows/WorkflowRemediation.md), [Repository Access and Workspace Design](../RepositoryAccessAndWorkspaceDesign.md), [review and continuation](../Workflows/StepReviewGateSystem.md), and [deployment updates](../Steps/DockerComposeUpdateSystem.md).

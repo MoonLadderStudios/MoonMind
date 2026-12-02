@@ -1,8 +1,6 @@
 # 🌙 MoonMind Roadmap
 
 **Document Class:** Canonical declarative  
-**Status:** Product destination, not implementation or deployment evidence  
-**Updated:** 2026-09-21
 **Audience:** Operators and contributors deciding product direction and milestone scope
 **Authority:** Product destinations, sequencing, and durable acceptance-claim meaning; module technical contracts stay with their providing owners
 **Owning Surface:** Product roadmap direction (this document)

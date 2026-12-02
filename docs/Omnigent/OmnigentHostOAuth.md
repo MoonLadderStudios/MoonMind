@@ -1,9 +1,7 @@
 # Omnigent Host OAuth
 
 **Document Class:** Canonical declarative  
-**Status:** Current desired state  
-**Owners:** MoonMind Platform  
-**Last updated:** 2026-10-02
+**Owners:** MoonMind Platform
 
 **Authority:** Provider Profile, OAuth materialization, host binding, generation fencing, readiness, cleanup, and migration contract for OAuth-backed Omnigent harnesses
 
@@ -394,7 +392,7 @@ on-demand policy moves to its runtime's on-demand default (`codex-on-demand` or
 `claude-on-demand`) the next time its Provider Profile is idle, keeping the same
 enrollment volume; a busy profile keeps its binding until then. Operators
 migrate deployments as described in
-[Combined Stack Validation](CombinedStackValidationAndRollback.md#doc-req-014-migrating-from-static-hosts).
+[Combined Stack Validation](CombinedStackValidationAndRollback.md#migrating-from-static-hosts).
 
 ## 15. On-demand hosts
 

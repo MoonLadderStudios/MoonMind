@@ -1,9 +1,7 @@
 # Normal Codex-through-Omnigent product-path reconciliation
 
 **Document Class:** Canonical declarative
-**Status:** Accepted
 **Owners:** MoonMind Platform
-**Last updated:** 2026-10-14
 **Authority:** Reconciliation index that pins one internally consistent normal
 Codex-through-Omnigent product path across its canonical owners. It does not
 redefine any owned contract; each stage names the document that owns it.

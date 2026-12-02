@@ -1,8 +1,6 @@
 # OpenTelemetry System Design for MoonMind (Temporal-Idiomatic)
 
-Status: Draft
 Owners: MoonMind Platform
-Last updated: 2026-04-04
 
 ## 1. Purpose
 

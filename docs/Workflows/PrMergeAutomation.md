@@ -12,11 +12,11 @@
 
 PR merge automation keeps implementation's parent active through the requested finish and required post-merge effects. An existing PR can enter the same gate; review-only requests fresh review without a resolver or publication.
 
-`MoonMind.UserWorkflow` awaits its `MoonMind.MergeAutomation` child. The child owns scheduling, review requests, waits, and resolver supervision; the portable Skill owns diagnosis, remediation, merge gating and merge effects. Downstream dependencies retain the original parent workflowId. Resolver capabilities remain hard readiness requirements under [Required Capabilities](RequiredCapabilities.md).
+`MoonMind.UserWorkflow` awaits its `MoonMind.MergeAutomation` child. The child owns scheduling, review requests, waits, and resolver supervision; the portable Skill owns diagnosis, remediation, merge gating and merge effects. Resolver capabilities remain hard readiness requirements under [Required Capabilities](RequiredCapabilities.md).
 
 One authored publishing selection governs the scope. A PR-and-merge policy derives PR publication for implementation, no direct publication for the gate/coordinator, and Skill-owned `auto` for the resolver. These are internal roles, not user overrides, and a coordinator's compiled `none` never becomes a descendant prohibition.
 
-The design reuses existing publication, execution, credential, and workspace owners rather than adding a parallel merger or policy service. It does not provide a separate top-level follow-up dependency, a native replacement for `pr-resolver`, mid-flight broadening of merge policy, or automation for arbitrary non-PR output. Explicit user None does not authorize pushing or merging just because the adopting coordinator has no deliverable of its own.
+The design reuses existing publication, execution, credential, and workspace owners rather than adding a parallel merger, policy service, fixed-delay follow-up, separate dependency target, native `pr-resolver` replacement, semantic execution inside the gate, or second publish selector: the child-workflow substrate and one compiled scope already give durability and portability without leaking internal roles into authoring. Merge policy never broadens mid-flight, and arbitrary non-PR output is out of scope. Explicit user None does not authorize pushing or merging just because the adopting coordinator has no deliverable of its own.
 
 This GitHub resolver flow never merges a Lore-backed repository through its generated GitHub PR: provider-aware merge automation routes Lore work through the exact-revision coordinator contract in Lore VCS Integration Design, a PR projection is not the mutation target, and a Git-only Skill cannot acquire Lore authority through this gate.
 
@@ -26,7 +26,7 @@ The compiler resolves the authored policy and finish/review options, pins defini
 
 For merge and fix-only, the gate waits for configured review/check/Jira state, then starts an ordinary UserWorkflow resolver child that runs the pinned Skill bundle in AgentRun. Its machine-readable result completes the objective, requests review for the exact head, re-enters the gate, or reports a blocker. The gate awaits resolver cancellation before closing so parent-close cannot terminate runtime stop, saved-work capture and cleanup. Review-only uses the owned review-request and evidence operations directly and completes on fresh current-head review.
 
-After verified merge or already-merged, trusted issue Activities complete required Jira/GitHub effects. A retried GitHub finalizer observes an accepted close before issuing another close request. Merge finish requires successful completion or no-op. Fix-only succeeds at a verified clean gate without merging or post-merge effects. Review-only succeeds with review_complete, including when the review has findings. Blocked, failed, and expired fail the parent; canceled cancels it.
+After verified merge or already-merged, trusted issue Activities complete required Jira/GitHub effects. Merge finish requires successful completion or no-op. Fix-only succeeds at a verified clean gate without merging or post-merge effects. Review-only succeeds with review_complete, including when the review has findings. Blocked, failed, and expired fail the parent; canceled cancels it.
 
 A resolver may repair and merge a newer head than the original candidate. On either merged disposition the gate re-reads the tracked PR through the repository readiness Activity before post-merge effects, because the resolver's success claim or a stale returned head cannot substitute for remote observation. Issue finalization independently checks repository, PR, head, branch, issue association, merge, and completion target.
 
@@ -101,7 +101,7 @@ Runtime input never contains unresolved `default`, and presets describe defaults
 
 Only omission takes the merge default. Invalid strings, casing, or types fail with `UNSUPPORTED_MERGE_AUTOMATION_FINISH_MODE` before a resolver starts, so an unknown value is never broadened into merge. Fix-only is not None and cannot make blockers, deferred comments, or pending checks successful; the child derives finish authority from the owning gate rather than a Skill override.
 
-Review-only compiles to publication None and admits only repository read and `review_request`. It requires a supported configured reviewer, rejecting disabled or unsupported review before effects, and admits no writes, destination, work branch, resolver, merge, or post-merge effects. It is a gate finish mode, not a portable `pr-resolver` mode. Its StartInput requires typed `parentExecutionPlan` bound to the admitted parent; caller-supplied tokens, ambient credentials, and arbitrary connections cannot supply or broaden that authority.
+Review-only compiles to publication None with the authority in [section 3.1](#31-review-only-authority), and rejects a disabled or unsupported reviewer before effects. It is a gate finish mode, not a portable `pr-resolver` mode. Its StartInput requires typed `parentExecutionPlan` bound to the admitted parent; caller-supplied tokens, ambient credentials, and arbitrary connections cannot supply or broaden that authority.
 
 ### 4.3 Publish context and parent state
 
@@ -119,17 +119,17 @@ Jira-backed work carries canonical jiraIssueKey and normally enables post-merge 
 
 `merge_automation.complete_post_merge_jira` runs through the trusted Jira boundary only after verified merge/already-merged. Target precedence is explicit configured key, canonical jiraIssueKey, validated workflow/publish context, then a strict exact-key PR-metadata fallback — never fuzzy summary search or transitioning every mentioned key. An explicit transition ID must be available; an explicit name matches exactly (case-insensitive); automatic selection requires exactly one transition to Jira's done category. Missing required fields block. Already-done is a successful no-op, and a required failure prevents automation success with a Jira-sourced reason.
 
-The trusted GitHub issue Activity applies configured Done actions — closing, adding `status: done`, removing `status: code-review` — and confirms the result, since PR closing keywords do not prove labels were applied. Repeated updates against a closed issue are idempotent.
+The trusted GitHub issue Activity applies configured Done actions — closing, adding `status: done`, removing `status: code-review` — and confirms the result, since PR closing keywords do not prove labels were applied. A retry observes an accepted close before issuing another request, so repeated updates are idempotent.
 
 For Jira PR work whose PR output is optional, explicit structured confirmation that the issue is already implemented can invoke the same completion boundary without a PR. An ambiguous no-diff result causes no tracker mutation and explains why.
 
 ### 5.2 Output
 
-Summaries record the selected issue and identity source, transitions/actions, outcome, failure reason, and artifact refs, without large tracker payloads or credentials. The full result also keeps target, cycles, resolver child IDs, last head, blockers, and publication disposition. Terminal statuses are merged, already_merged, review_clean (admitted fix-only only), review_complete (admitted review-only only; proves fresh current-head review, not a clean gate or merge), blocked, failed, expired, and canceled.
+Summaries record the selected issue and identity source, transitions/actions, outcome, failure reason, and artifact refs, without large tracker payloads or credentials. The full result also keeps target, cycles, resolver child IDs, last head, blockers, and publication disposition. Terminal statuses are merged, already_merged, review_clean, review_complete (fresh current-head review, not a clean gate or merge), blocked, failed, expired, and canceled.
 
 ## 6. Lifecycle
 
-States: initializing, awaiting_external, executing, finalizing, completed, failed, canceled.
+The parent stays `awaiting_external`; MergeAutomation's own `mm_state` is `waiting` or `executing` until it records a terminal status.
 
 For merge and fix-only, the loop loads admitted context, evaluates readiness, waits by signal or bounded timer, starts one deterministically identified resolver child, validates its disposition and evidence, then completes required effects or returns to the gate. Child acceptance or process exit is not completion of the PR objective.
 
@@ -179,7 +179,7 @@ Unavailable evidence is distinct from absence: a refusal becomes terminal only w
 
 The portable snapshot reclassifies the refreshed inventory after completion or refusal and fails closed after three refreshes if it keeps changing. A proven refusal settles only the selected cycle as `failed`, recording comment ID, time, and class in `requestFailure`; failed reads, policy denial, and mismatched identity never masquerade as a refusal, and failed, superseded, or stale cycles cannot be reopened.
 
-Once the head has a completed review, review-only finishes even with findings; merge and fix-only also need no remaining blockers. Completion never triggers another request for the same head.
+After a completed review, merge and fix-only also need no remaining blockers. Completion never triggers another request for the same head.
 
 ### 7.3 No-progress and termination
 
@@ -195,7 +195,7 @@ For merge and fix-only, readiness reads PR/head, checks, review and optional Jir
 
 Confirmed failures and conflicts admit repair; a conflict can admit repair even with absent CI because GitHub cannot run conflicting PRs. The repaired head still needs CI and review. Without a conflict, absent CI keeps waiting. Repeated confirmed absence consumes `maxConsecutiveNoProgressCycles`; exhaustion reports `review_loop_no_progress` with a CI-trigger diagnostic. New head or reported CI resets it. Advisory-only status with no required contexts is clean; gate and Skill share `head_ci_reported`.
 
-With the review loop enabled, active nonsecurity CI can admit the resolver to request a fresh head-bound review before the aggregate appears. This overlaps feedback, not merge authorization: missing, failed, canceled or unfinished required checks still block completion. Pending requests retain ownership; completed reviews admit one findings pass. Unavailable or ambiguous CI evidence cannot enable this path. Observation-scoped replay patches preserve recorded decisions and adopt new behavior on fresh polls.
+With the review loop enabled, active nonsecurity CI can admit the resolver to request a fresh head-bound review before the aggregate appears. This overlaps feedback, not merge authorization: missing, failed, canceled or unfinished required checks still block completion. Pending requests retain ownership; completed reviews admit one findings pass. Unavailable or ambiguous CI evidence cannot enable this path.
 
 GitHub/Jira signals, bounded reconciliation and Continue-As-New preserve progress; unbounded polling never substitutes for evidence. Gate results contain status, current head, typed blockers, and readyToLaunchResolver; they never claim merge authorization or serve as input for a different PR.
 
@@ -235,7 +235,7 @@ Repeated `request_review` and `reenter_gate` signatures consume `maxConsecutiveN
 
 A reenter_gate result is a durable handoff, not proof of merge. It carries completionDisposition gated_continuation and a normalized gatedContinuation; the gate waits until the Skill-authored notBefore (or fallbackPollSeconds without timing) and does not extend the review-grace deadline. Such a child shows as **Handed off** in the workflow list and detail while its Temporal execution remains completed; failed or canceled runs never get that label. Only the synthetic PR_RESOLVER_REENTER_GATE terminal-contract failure can be cleared by an authorized handoff; provider, auth, rate-limit, infrastructure, timeout, cancellation, and stale or malformed evidence failures remain failures.
 
-A request_review `gated-continuation/v2` names only the provider, exact head, Step Execution reference, and progress signature. The parent validates owner workflow/run/type, actual child workflow/run, executionRef, reason, timing, provider, and head against authoritative results, with the publication artifact bound to the same attempt through artifact provenance. Adapters preserve qualified gate-owned continuation, including recorded next_step values such as run_fix_comments_skill, run_fix_ci_skill, run_fix_merge_conflicts_skill, retry_finalize_after_backoff, and wait_for_ci_and_retry_finalize, but never infer a gate owner from a nonzero exit alone. Long waits emit bounded progress so healthy waiting is not mistaken for a stuck process.
+A request_review `gated-continuation/v2` names only the provider, exact head, Step Execution reference, and progress signature. The parent validates owner workflow/run/type, actual child workflow/run, executionRef, reason, timing, provider, and head against authoritative results, with the publication artifact bound to the same attempt through artifact provenance. Adapters preserve qualified gate-owned continuation, including the recorded `next_step` values allowlisted in [`managed_agent_adapter.py`](../../moonmind/workflows/adapters/managed_agent_adapter.py), but never infer a gate owner from a nonzero exit alone. Long waits emit bounded progress so healthy waiting is not mistaken for a stuck process.
 
 ### 9.2 Ungated resolver runs
 
@@ -245,13 +245,11 @@ The mergeGate owner names the actual MergeAutomation parent, not the root UserWo
 
 A resolver push requires fresh external evidence for the new head when configured; the Skill reports the handoff and MergeAutomation returns to awaiting_external before another attempt. Lost or incomplete results are reconciled against the admitted PR and artifacts before repeating effects. Independently verified already-merged state can satisfy the merge fact subject to remaining evidence and tracker gates. Head advancement can count as progress for a qualified re-entry, but a valid manual_review or failed disposition stays terminal even if the head changed, and a new head cannot upgrade failed compute, validate stale evidence, or authorize a duplicate merge.
 
-For resolver modes, the gate schedules the Skill but does not decide the PR may merge; the resolved bundle is the sole semantic implementation. Before any resolver launches, the gate may adopt the latest head through a fresh authorized readiness observation; after launch, changes go through the resolver disposition and re-entry contract. Scope, repository/PR identity, finish authority, and policy stay pinned. Review-only keeps its admitted head and blocks if it changes.
+Before any resolver launches, the gate may adopt the latest head through a fresh authorized readiness observation; after launch, changes go through the resolver disposition and re-entry contract. Scope, repository/PR identity, finish authority, and policy stay pinned. Review-only keeps its admitted head and blocks if it changes.
 
 ## 11. Dependencies, Outcomes, Cancellation, and Continue-As-New
 
-The original parent workflowId is the dependency target and does not complete until its requested automation outcome is satisfied; a dependency edge carries no publication policy. Review-clean satisfies a fix-only objective but does not put code on the base, and review-complete proves neither a clean PR nor code availability, so a dependent batch needing predecessor code requires verified merge or another declared handoff.
-
-Merge finish succeeds on merged/already-merged with required post-merge effects; fix-only on validated review-clean without merge or post-merge mutation; review-only on current-head, request-bound review_complete without resolver or publication effects. Blocked, failed, and expired fail the parent; canceled cancels it. A push or PR URL never releases a prerequisite.
+The original parent workflowId is the dependency target and does not complete until its requested automation outcome is satisfied; a dependency edge carries no publication policy. Review-clean satisfies a fix-only objective but does not put code on the base, and review-complete proves neither a clean PR nor code availability, so a dependent batch needing predecessor code requires verified merge or another declared handoff. Parent outcomes follow [section 2](#2-strategy-summary); a push or PR URL never releases a prerequisite.
 
 Parent cancellation propagates to MergeAutomation and its in-flight resolver through child-workflow controls. Accepted cancellation is not proof of teardown or rollback of a performed push or merge, and required saved work and remote evidence are preserved under admitted authority; explicit None never gets a recovery-push exception.
 
@@ -267,10 +265,6 @@ Parent detail shows automation status, PR link, blockers, head, cycle, resolver 
 
 There is one publishing control. PR with merge automation is a single compound selection, and Auto may resolve to it with a concrete explanation. Advanced review/wait/Jira settings specialize that behavior without a second enable flag or per-step override, and unsupported selections are corrected before launch.
 
-The `pr-review-resolve` preset (Fix and Review Loop) targets an existing PR through the workflow's repository context with one PR locator; trusted resolution supplies head, base, and URL and rejects ambiguity. Auto uses the existing-PR protocol: local None for the coordinator, Skill-owned Auto for resolver children. The review loop defaults to provider codex. "Merge when ready" is off by default (`fix_only`); on maps to `merge`. Advanced options expose merge method (default squash), resolver repair budget (default 5), review-cycle budget, and expiry, and explicit harness, model, effort, and Provider Profile selections survive compilation. `review_only` (default false) selects review-only with publication None and a required fresh reviewer; the form explains it requests review and reports completion without changing source, publishing, merging, or completing trackers. With review_only false, the form explains that fixes are pushed in both finish choices and merge is optional.
+The `pr-review-resolve` preset (Fix and Review Loop) targets an existing PR through the workflow's repository context with one PR locator; trusted resolution supplies head, base, and URL and rejects ambiguity. The review loop defaults to provider codex. "Finish with pr-resolver" is off by default (`fix_only`); on maps to `merge`. Advanced options expose merge method (default squash), resolver repair budget (default 5), review-cycle budget, and expiry, and explicit harness, model, effort, and Provider Profile selections survive compilation. `review_only` (default false) selects review-only with publication None and a required fresh reviewer; the form explains it requests review and reports completion without changing source, publishing, merging, or completing trackers. With review_only false, the form explains that fixes are pushed in both finish choices and merge is optional.
 
 The `batch-pr-resolver` Skill adopts this preset with Codex review and merge finish by default. An explicit batch `reviewProvider: none` disables fresh review requests. Its coordinator owns durable CI/provider waits: a resolver pass returns execution-bound `reenter_gate` evidence and releases its agent slot while Temporal waits. Standalone portable runs keep their bounded foreground retry loop.
-
-## 14. Rejected Alternatives
-
-Fixed-delay follow-up, a separate dependency target, a second native resolver, direct semantic execution inside the gate, and two publish selectors are all rejected. The child-workflow substrate and one compiled scope provide durability and portability without leaking internal roles into authoring.

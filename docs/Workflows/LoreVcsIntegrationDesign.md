@@ -1,6 +1,5 @@
 # Lore VCS Integration — System / Feature Design View
 
-**Status:** Proposed  
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
 **Audience:** MoonMind contributors, workflow and runtime authors, integration authors, security reviewers, operators, and repository administrators  

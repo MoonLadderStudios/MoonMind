@@ -2,15 +2,13 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Architecture View  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Preset/catalog, workflow compiler, API, and dashboard contributors  
 **Authority:** Preset catalog, task-input composition, expansion/default metadata, nested provenance, and their integration with the shared publication compiler. Workflow Publishing owns publication semantics and Input Schema Guidance owns binding keys.  
 **Owning Surface:** Preset authoring/catalog and backend expansion boundary  
 **Related Implementation:** `api_service/data/presets/`, `.agents/skills/_shared/batch_workflows.py`, and existing preset expansion services.
 
-This document describes the schema-driven composition layer for reusable workflows. Presets collect task-specific inputs, expand into executable steps, and preserve provenance. Repository, branch, and publication are single workflow-level choices, not repeated preset inputs.
+This document describes the schema-driven composition layer for reusable workflows. Presets collect task-specific inputs, expand into executable steps, and preserve provenance.
 
 **Related Docs:** [Workflow Publishing](WorkflowPublishing.md), [Create Page](../UI/CreatePage.md), [Input Schema Guidance](../Steps/InputSchemaGuidance.md), [Step Types](../Steps/StepTypes.md), [Skill System](../Steps/SkillSystem.md), [Jira Integration](../Steps/JiraIntegration.md), [Workflow Architecture](WorkflowArchitecture.md), [Workflow Editing System](WorkflowEditingSystem.md), [Settings System](../Security/SettingsSystem.md).
 
@@ -32,9 +30,9 @@ The system preserves these properties:
 
 Presets do not replace Skills, require per-preset React forms, grant execution rights, or create a second publishing engine. Their expanded steps pass the normal policy, runtime, repository, and publication boundaries.
 
-Presets and server-held favorites/recents belong to the instance. Local and remote operator routes use shared instance admission through local transport or the deployment's approved ingress, after guarded data conversion completes. See [Operator and machine access](../Security/AuthenticationContracts.md). Admission does not partition the catalog by person. Machine execution principals remain execution authority, not catalog owners. Successful expansion records instance recency; concurrent favorite and recent writes use the existing transactional upserts.
+Presets and server-held favorites/recents belong to the instance ([Single-User Application Design](../SingleUserApplicationDesign.md#presets-and-preferences)). [Operator admission](../Security/AuthenticationContracts.md) does not partition the catalog by person, and machine execution principals are execution authority, not catalog owners. Successful expansion records instance recency through the existing transactional upserts.
 
-Trusted issue loaders persist the complete GitHub or Jira brief as a linked JSON artifact before returning to the workflow. The artifact carries portable assessment fields (`issue_provider`, `issue_ref`, `issue_url`, `title`, `description`, `acceptance_criteria`, `labels`, `preset_brief`, `constraints`, `source_resolution`, `trusted_source`, `truncated`, `truncated_fields`) alongside provider and claim handoff fields. Native text is retained exactly, including whitespace, and Jira's structured description is kept in `jiraIssue.description` beside its text rendering. `source_resolution` records missing mandatory source fields; absent optional enrichment does not make the source incomplete. Completeness and truncation describe the native read before prompt compaction.
+Trusted issue loaders persist the complete GitHub or Jira brief as a linked JSON artifact before returning to the workflow. The artifact carries the portable assessment fields built in [`story_output_tools.py`](../../moonmind/workflows/temporal/story_output_tools.py) alongside provider and claim handoff fields. Native text is retained exactly, including whitespace, and Jira's structured description is kept in `jiraIssue.description` beside its text rendering. `source_resolution` records missing mandatory source fields; absent optional enrichment does not make the source incomplete. Completeness and truncation describe the native read before prompt compaction.
 
 `briefArtifactRef` carries that source into attachment-capable assessment, implementation, remediation, and verification workspaces, which receive the exact JSON under `.moonmind/attachments/` with an opaque filename. Reading it fulfills the assessment source requirement. Direct managed Codex sessions keep their prepared-context path because their session adapter rejects raw input refs. Inline context may be shortened for prompt limits while the full attachment remains authoritative, and agent-generated copies do not replace it. Loader authority comes from the dispatched native tool identity, not from an agent's `trustedSource` field, so an agent cannot claim to be a trusted loader. Artifact storage failure stops the handoff before assessment. Freeform textarea/Markdown inputs and whole-value string bindings preserve source spacing and string values such as `false`; boolean settings keep their boolean type.
 
@@ -93,28 +91,13 @@ expansion:
         jira_issue_url: "{{ inputs.jira_issue.url }}"
 ```
 
-Presets expose stable identity, descriptions, input contracts, deterministic expansion and provenance. Within the instance, a slug selects one stable preset ID, not a personal/global partition or semantic version selector. Content digests identify the resolved definition. Favorites and recents are instance preferences, never admission authority.
+Presets expose stable identity, descriptions, input contracts, deterministic expansion and provenance. Within the instance, a slug selects one stable preset ID, not a personal/global partition or semantic version selector. Content digests identify the resolved definition.
 
-New presets declare releaseStatus explicitly (draft by default); publication is not inferred from human scope. The guarded single-user conversion preserves IDs, provenance, retained versions and snapshots, resolves only actual slug collisions, and merges eligible preferences by preset identity using latest recency. A certified production cutover from the predecessor artifact-recovery revision can establish instance provenance for ownerless global presets without a scope reference; ambiguous personal or unknown-owner data still refuses conversion. Schedules already have no runtime human owner, so an absent owner requires no prior conversion receipt. Non-null human references still undergo attribution checks. Unconverted legacy rows remain hidden until conversion completes; saved-schedule readiness identifies that blocker separately from a deleted preset.
+New presets default to `releaseStatus: draft`; publication is not inferred from human scope. The guarded [single-user conversion](../SingleUserApplicationDesign.md#data-preservation-within-an-eligible-upgrade) preserves preset IDs, versions, and snapshots, resolves only actual slug collisions, and merges preferences by preset identity. Under a certified instance cutover, only ownerless global presets saved by the predecessor operator admission inherit instance provenance; ambiguous personal or unknown-owner data refuses conversion. Unconverted legacy rows stay hidden until conversion completes, and saved-schedule readiness reports that blocker separately from a deleted preset.
 
 Startup synchronization refreshes only deployment-owned rows with recorded seed provenance and no creator. A colliding operator preset or an unmarked retained row is preserved; changing the seed directory does not prevent refresh. Existing review status and soft deletion remain operator choices. Legacy-seed cleanup uses the same ownership boundary, and catalog refresh does not rewrite already-expanded execution snapshots.
 
-API responses may use camelCase while storage uses snake_case. Mapping is lossless. Presets, Skills, and Tools share one normalized input model such as:
-
-```json
-{
-  "id": "jira-orchestrate",
-  "kind": "preset",
-  "label": "Jira Orchestrate",
-  "inputSchema": {},
-  "uiSchema": {},
-  "defaults": {},
-  "contractDigest": "sha256:...",
-  "capabilities": {"apply": true, "submitTimeExpansion": true}
-}
-```
-
-Publication-role/default and context-binding metadata are included in the normalized definition and its digest. They do not become independently editable browser configuration.
+Presets, Skills, and Tools share one normalized input model (`inputSchema`, `uiSchema`, `defaults`, and a contract digest); API camelCase maps losslessly to stored snake_case. Publication-role/default and context-binding metadata are included in the normalized definition and its digest. They do not become independently editable browser configuration.
 
 ## Input Schema Strategy
 
@@ -130,7 +113,7 @@ ui_schema:
     widget: jira.issue-picker
 ```
 
-A new preset does not need a per-preset React branch such as `if (preset.id === "jira-orchestrate") return <JiraOrchestrateSpecialForm />`. The reusable widget registry may include text, textarea/markdown, number, checkbox, select, multi-select, structured JSON, Jira/GitHub issue pickers, repository/branch pickers, profile/model pickers, and file-reference pickers. The existence of a widget does not authorize adding a duplicate workflow-level selection to every preset.
+A new preset needs no per-preset React branch. The reusable widget registry may include text, textarea/markdown, number, checkbox, select, multi-select, structured JSON, Jira/GitHub issue pickers, repository/branch pickers, profile/model pickers, and file-reference pickers. The existence of a widget does not authorize adding a duplicate workflow-level selection to every preset.
 
 ## Context-Bound Inputs
 
@@ -196,11 +179,11 @@ The durable minimum is the issue key. Optional enrichment is fetched/validated t
 
 [GitHub Project Implement](GitHubProjectConsumer.md) supplies ordered project candidates to this same selector and lifecycle, with its own explicit all-author default.
 
-**Candidate eligibility.** Search results only discover candidates; each is revalidated through the shared lifecycle eligibility decision. Available means no MoonMind status label. A Recovery-needed issue is a continuation candidate only with sufficient stopped-writer, prior-work, retry, and policy evidence. In-progress, code-review, needs-attention, closed, mixed/unknown states, unresolved active comments, and unsafe handoffs are excluded. Safe recoveries are preferred under a bounded fair policy so one difficult issue cannot starve new work. The scan covers at most five pages of 100 candidates, excludes pull requests, and records what it examined. Missing or exhausted evidence stops before implementation or issue mutation with distinct no-eligible-candidate, incomplete-evidence, cooldown/hold, permission, and GitHub-unavailable outcomes. The preset does not silently widen the query, treat a rate-limited scan as empty, or launch a fresh attempt to escape exhausted retry history.
+**Candidate eligibility.** Search results only discover candidates; each is revalidated through the shared [lifecycle eligibility decision](GitHubIssueStatusStateMachineDesign.md#51-candidate-eligibility). Safe recoveries get bounded fair preference so one difficult issue cannot starve new work. The scan covers at most five pages of 100 candidates, excludes pull requests, and records what it examined. Missing or exhausted evidence stops before implementation or issue mutation with distinct no-eligible-candidate, incomplete-evidence, cooldown/hold, permission, and GitHub-unavailable outcomes. The preset does not silently widen the query, treat a rate-limited scan as empty, or launch a fresh attempt to escape exhausted retry history.
 
 Declared dependencies carry an explicit scope. **Blocked from starting** means no useful implementation can begin, so the candidate is not selected. **Blocked from completing** means implementation can proceed but final acceptance or closure waits. `Depends on`, `Blocked by`, `Integration prerequisites:`, `Child issues` / `Sub-issues` lists, and GitHub tracking-list children are start-blocking. `Completion depends on` is completion-blocking, because that is what the declaration says: an issue whose body states that its *completion* depends on other issues can still receive the independently useful work it also describes, while `github.check_issue_blockers` still reports `blocked` and names the open dependency. Open completion dependencies travel with the brief as `completionDependencies`.
 
-Explicit `Depends on`, `Blocked by`, `Completion depends on`, and `Integration prerequisites:` sentences contribute dependency evidence. Short references, qualified references, issue URLs, and inclusive numeric ranges are resolved through the selected repository's authorized access, with at most 100 declared prerequisites per candidate. The scan shares a 100-request prerequisite-lookup budget and reuses validated repeated identities. Exhaustion requests an explicit issue or narrower search. Confirmation uses fresh prerequisite reads with its own 100-request budget and re-fetches current issue detail to reject a lifecycle state added between search and brief loading; the later implementation preflight also checks current state. A `status: todo` label is not required for availability and is not added or removed by lifecycle transitions. Issues with older lifecycle labels are assessed and repaired through the `github_issue.assess_legacy` / `github_issue.plan_legacy_repair` activities onto the same lifecycle policy; see [GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md).
+Explicit `Depends on`, `Blocked by`, `Completion depends on`, and `Integration prerequisites:` sentences contribute dependency evidence. Short references, qualified references, issue URLs, and inclusive numeric ranges are resolved through the selected repository's authorized access, with at most 100 declared prerequisites per candidate. The scan shares a 100-request prerequisite-lookup budget and reuses validated repeated identities. Exhaustion requests an explicit issue or narrower search. Confirmation uses fresh prerequisite reads with its own 100-request budget and re-fetches current issue detail to reject a lifecycle state added between search and brief loading; the later implementation preflight also checks current state. Older lifecycle labels are repaired onto the same policy through [GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md).
 
 Child issue lists declare prerequisites through the same lookup, recognized two ways. A `Child issues` or `Sub-issues` heading declares every entry in its section. Elsewhere, GitHub's tracking-list rendering is the declaration: a checkbox entry whose leading content is an issue reference, such as `- [ ] #7 Split reliability tests`, is a tracked child under any heading, because epic bodies name that section differently every time and the parser does not enumerate heading wording. A heading that names its section as context (`related`, `superseded`, `see also`, `non-goals`, `out of scope`) keeps its references contextual, and a checkbox entry that does not lead with an issue reference is prose, so acceptance checklists declare nothing. Markdown section nesting applies, and fenced code, indented code, and HTML comments do not declare children. Spaced ranges require an explicit `#` endpoint (`#7 — #9`), so `#7 — 2FA support` cannot invent a range. GitHub issue state, not the checkbox, decides: an open child blocks the parent and unverifiable child state stops admission. An issue labelled `epic` also declares a child with each top-level paragraph sentence that leads with an issue reference, because epics assign work to owning issues in prose as well as lists; an open epic named that way is a peer program rather than a child, so epics that name each other cannot block each other. Ordinary issues use the same prose shape to divide scope with siblings, so it stays contextual for them. This keeps an unfinished parent epic from being selected automatically while its work belongs to open child issues; explicit selection is protected by the same implementation preflight.
 
@@ -323,7 +306,7 @@ annotations:
     targetStyle: base-colon-hash
 ```
 
-Catalog expansion preserves the declaration in the admitted plan snapshot with the frozen `presetTitle`/`presetSlug`. The preset title is the base label; once an issue is accepted the workflow renders `<base>: #<number>`, and it leaves the base unchanged while selection is pending or no issue is selected. Explicit user titles (including same-text renames) are protected, eligibility is evaluated at the mutation point with a revision guard, and duplicate results are idempotent. `github-issue-search-and-implement` is the preset that opts in.
+Catalog expansion preserves the declaration in the admitted plan snapshot with the frozen `presetTitle`/`presetSlug`. The preset title is the base label; once an issue is accepted the workflow renders `<base>: #<number>`, and it leaves the base unchanged while selection is pending or no issue is selected. Explicit user titles (including same-text renames) are protected, eligibility is evaluated at the mutation point with a revision guard, and duplicate results are idempotent. `github-issue-search-and-implement` and `github-project-implement` opt in.
 
 ## Built-in Batch and Resolver Contracts
 
@@ -415,7 +398,7 @@ Widget names are allowlisted, markdown is sanitized, expressions use the safe in
 
 Persist authored task inputs, selected definition evidence, context/policy intent, expanded-step provenance, and derived target/effect contracts in existing workflow artifacts. Definition evidence is immutable for admitted runs. A preset update changes its content digest, not the old run. A new draft may review and adopt the change; a retry or child cannot silently do so.
 
-Versioned reconstruction distinguishes equal historical passthrough values, conflicting copies, coordinator-local None, old Skill-owned Auto, and mixed per-step policies. Equal proven copies can collapse; ambiguous intent requires review. Supported historical replay retains original bytes and semantics. New authoring has no permanent override aliases.
+Historical passthrough copies, coordinator-local None, old Skill-owned Auto, and mixed per-step policies follow [Workflow Publishing's historical contracts](WorkflowPublishing.md#12-historical-contracts); new authoring has no permanent override aliases.
 
 ## Conformance
 

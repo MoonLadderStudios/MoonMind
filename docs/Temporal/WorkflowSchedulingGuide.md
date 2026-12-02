@@ -1,8 +1,6 @@
 # Workflow Scheduling Guide
 
-**Status:** Active
 **Owner:** MoonMind Platform
-**Last Updated:** 2026-03-30
 **Audience:** Backend developers, UI developers, operators
 
 ## 1. Purpose

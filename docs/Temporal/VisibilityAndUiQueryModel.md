@@ -1,8 +1,6 @@
 # Temporal Visibility and UI Query Model
 
-Status: Active design guidance
 Owners: MoonMind Platform
-Last updated: 2026-06-30
 
 This document defines MoonMind's Temporal Visibility query model and the custom Search Attribute budget we use for workflow-list, dashboard, and operational views.
 

@@ -1,9 +1,7 @@
 # Omnigent Semantic Telemetry, Operator Session Timeline, and Stuck-State Reconciliation
 
-Status: Implemented
 Document Class: System / Feature Design View
 Owners: MoonMind Platform
-Last updated: 2026-08-19
 
 ## Related docs
 

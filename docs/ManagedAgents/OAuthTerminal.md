@@ -1,10 +1,7 @@
 # OAuth Terminal and Managed Session Auth Volumes
 
 **Document Class:** Module Contract Specification
-**Replaces:** `docs/ManagedAgents/TmateArchitecture.md`
-**Status:** Desired state, Codex CLI and Claude Code session target
 **Owners:** MoonMind Engineering
-**Last updated:** 2026-05-04
 
 Related:
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](./CodexCliManagedSessions.md)

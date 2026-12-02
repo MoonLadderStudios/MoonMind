@@ -1,8 +1,6 @@
 # TypeScript System
 
-Status: **Active**
 Owners: MoonMind Engineering
-Last Updated: 2026-04-03
 Related: `README.md`, `api_service/static/workflow_console/`, `docs/Workflows/WorkflowArchitecture.md`
 
 ---

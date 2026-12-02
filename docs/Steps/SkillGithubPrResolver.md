@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-10-09\
 **Audience:** Workflow/runtime authors, dashboard and API contributors, and operators  
 **Authority:** MoonMind authoring, target binding, runtime handoff, and result integration for PR Resolver. Resolver decisions and procedures belong to the immutable portable Skill bundle, not this integration document.  
 **Owning Surface:** PR Resolver admission and ordinary Skill execution/result boundaries  

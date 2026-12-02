@@ -1,7 +1,5 @@
 # Omnigent Policy Authority
 
-**Status:** Canonical desired state
-
 MoonMind owns Omnigent policy authority. A stable identity has immutable,
 normalized, digest-addressed versions. Runs bind the exact identity, version,
 digest, validation result, and compiled snapshot ref; later lifecycle changes

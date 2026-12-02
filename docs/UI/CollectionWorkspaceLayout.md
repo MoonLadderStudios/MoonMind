@@ -1,8 +1,6 @@
 # Collection Workspace Layout
 
-Status: **Target Architecture**
 Owners: MoonMind Engineering
-Last updated: 2026-07-10
 Canonical for: reusable collection sidebars, workspace geometry, and the shared Workflow/Recurring entity-detail frame
 
 This document defines durable desired state.

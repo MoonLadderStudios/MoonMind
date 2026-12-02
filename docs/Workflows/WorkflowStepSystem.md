@@ -1,8 +1,6 @@
 # Workflow Steps System
 
-Status: Active  
-Owners: MoonMind Engineering  
-Last Updated: 2026-04-04
+Owners: MoonMind Engineering
 
 ## 1. Purpose
 

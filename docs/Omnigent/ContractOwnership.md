@@ -1,9 +1,7 @@
 # Omnigent Contract Ownership Map
 
 **Document Class:** Module ownership map
-**Status:** Current
 **Owners:** MoonMind Platform
-**Last updated:** 2026-10-14
 **Authority:** Maps every `docs/Omnigent/` path and known duplicated section to
 its one surviving owner. Owners hold the contract; all other docs point.
 

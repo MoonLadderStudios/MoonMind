@@ -1,14 +1,10 @@
 # Temporal Chat Instruction Contract
 
 **Document Class:** Canonical declarative  
-**Status:** Deferred optional extension  
 **Owner:** MoonMind Platform  
-**Last updated:** 2026-08-07  
 **Audience:** backend, workflow authors, managed-runtime, integrations
 
-**Authority:** This document reserves the Temporal boundary for a possible future explicit Workflow-steering action. It does not apply to ordinary native Omnigent chat messages. The primary Chat product contract is `docs/UI/WorkflowChatPanel.md`.
-
-**Implementation tracking:** Rollout tasks and tactical sequencing belong under `docs/tmp/`, issues, pull requests, or local-only handoffs. No workflow-loop changes are required until the capability is explicitly promoted.
+**Authority:** This document reserves the Temporal boundary for a possible future explicit Workflow-steering action. It does not apply to ordinary native Omnigent chat messages. The primary Chat product contract is `docs/UI/WorkflowChatPanel.md`. No workflow-loop changes are required until the capability is explicitly promoted.
 
 ## 1. Purpose
 

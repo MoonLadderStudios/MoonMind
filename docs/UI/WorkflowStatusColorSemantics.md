@@ -1,7 +1,5 @@
 # Workflow Status Color Semantics
-Status: Active  
-Owners: MoonMind Engineering  
-Last updated: 2026-06-29
+Owners: MoonMind Engineering
 
 Canonical for: execution status pill color semantics, Workflows List status color grouping, workflow-detail status color grouping, status-aware shimmer hue, and shared dashboard execution-status color rationale.
 
