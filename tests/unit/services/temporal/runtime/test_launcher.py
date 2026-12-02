@@ -353,30 +353,153 @@ async def test_default_repository_readiness_requires_deployment_client_policy(tm
 
 
 @pytest.mark.asyncio
-async def test_default_repository_readiness_rejects_observed_client_policy_mismatch(
+async def test_default_repository_readiness_does_not_compare_git_client_identity(
     tmp_path,
 ):
+    """Git is the worker's own client, so a recorded version is not a contract."""
+
     store = ManagedRunStore(tmp_path / "managed_runs")
     launcher = ManagedRuntimeLauncher(
         store,
         repository_client_policy=RepositoryClientPolicy(
             pinnedVersion="2.46.0",
             toolBundleRef="repository-client:git-system",
-            executableSha256="sha256:expected",
+            executableSha256="sha256:recorded",
         ),
     )
-    launcher._observe_git_client = AsyncMock(
-        return_value=RepositoryClientEvidence(
-            toolBundleRef="repository-client:git-system",
-            clientVersion="2.47.0",
-            executableSha256="sha256:observed",
-        )
+    observed = RepositoryClientEvidence(
+        toolBundleRef="repository-client:git-system",
+        clientVersion="2.47.0",
     )
+    launcher._observe_git_client = AsyncMock(return_value=observed)
+    launcher._observe_git_remote_tip = AsyncMock(return_value="abcdef0123456789")
 
-    with pytest.raises(RepositoryContractError, match="REPOSITORY_CLIENT_MISMATCH"):
-        await launcher._ensure_repository_ready_for_launch(
+    with patch(
+        "moonmind.auth.github_credentials.resolve_github_credential",
+        AsyncMock(return_value=ResolvedGitHubCredential(token="test-token")),
+    ):
+        resolved = await launcher._ensure_repository_ready_for_launch(
             _repository_readiness_request(publish_mode="none"), None
         )
+
+    assert resolved.client_evidence == observed
+
+
+@pytest.fixture
+def _git_launch_spies(monkeypatch):
+    """Record any hash or read of the git executable during a launch."""
+
+    git_executable = shutil.which("git")
+    assert git_executable, "these launch tests need git on PATH"
+    git_paths = {Path(git_executable), Path(git_executable).resolve()}
+    hashes: list[object] = []
+    git_reads: list[Path] = []
+
+    class _RecordingHashlib:
+        def __getattr__(self, name):
+            return getattr(hashlib, name)
+
+        @staticmethod
+        def sha256(*args, **kwargs):
+            hashes.append(args)
+            return hashlib.sha256(*args, **kwargs)
+
+    real_read_bytes = Path.read_bytes
+
+    def _recording_read_bytes(self):
+        if self in git_paths or self.resolve() in git_paths:
+            git_reads.append(self)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.runtime.launcher.hashlib", _RecordingHashlib()
+    )
+    monkeypatch.setattr(Path, "read_bytes", _recording_read_bytes)
+    return hashes, git_reads
+
+
+@pytest.mark.asyncio
+async def test_launch_readiness_with_git_present_does_not_hash_git(
+    tmp_path, monkeypatch, _git_launch_spies
+):
+    """The launch's own git probe proves git runs without hashing it."""
+
+    from moonmind.workflows.temporal.runtime.launcher import (
+        resolve_deployment_git_client_policy,
+    )
+
+    hashes, git_reads = _git_launch_spies
+    monkeypatch.setenv("GITHUB_TOKEN", "fixture-local-readiness")
+    launcher = ManagedRuntimeLauncher(
+        ManagedRunStore(tmp_path / "managed_runs"),
+        repository_client_policy=resolve_deployment_git_client_policy(),
+    )
+    launcher._observe_git_remote_tip = AsyncMock(return_value="abcdef0123456789")
+    request = _repository_readiness_request(publish_mode="none")
+
+    # The same sequence launch() runs: one selection read, then readiness.
+    selected = await launcher._select_request_github_access(request)
+    resolved = await launcher._repository_readiness_boundary(request, None, selected)
+
+    installed = subprocess.run(
+        ["git", "--version"], check=True, capture_output=True, text=True
+    ).stdout
+    assert resolved is not None
+    assert installed.strip() == f"git version {resolved.client_evidence.client_version}"
+    assert resolved.client_evidence.executable_sha256 is None
+    assert hashes == []
+    assert git_reads == []
+
+
+def _fake_git_bin(tmp_path: Path, script: str | None) -> Path:
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    if script is not None:
+        git = bin_dir / "git"
+        git.write_text(script)
+        git.chmod(0o755)
+    return bin_dir
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("script", "diagnostic"),
+    [
+        (None, "Git executable is unavailable"),
+        (
+            "#!/bin/sh\necho 'fatal: broken git install' >&2\nexit 3\n",
+            "git --version exited 3: fatal: broken git install",
+        ),
+        # No interpreter line and not a binary: exec fails with ENOEXEC.
+        ("not an executable format\n", "could not run"),
+    ],
+    ids=["missing", "nonzero-exit", "exec-error"],
+)
+async def test_launch_fails_with_git_diagnostic_when_git_is_missing_or_broken(
+    tmp_path, monkeypatch, script, diagnostic
+):
+    monkeypatch.setenv("MOONMIND_AGENT_RUNTIME_STORE", str(tmp_path))
+    # A resolvable credential lets the launch reach its git readiness check.
+    monkeypatch.setenv("GITHUB_TOKEN", "fixture-local-readiness")
+    monkeypatch.setenv("PATH", str(_fake_git_bin(tmp_path, script)))
+    launcher = ManagedRuntimeLauncher(
+        ManagedRunStore(tmp_path / "managed_runs"),
+        repository_client_policy=RepositoryClientPolicy(
+            pinnedVersion="2.46.0",
+            toolBundleRef="repository-client:git-system",
+        ),
+    )
+
+    with pytest.raises(RepositoryContractError) as raised:
+        await launcher.launch(
+            run_id="git-not-ready",
+            request=_repository_readiness_request(publish_mode="none"),
+            profile=_make_profile(command_template=["echo", "hello"]),
+        )
+
+    assert raised.value.code == "REPOSITORY_CLIENT_UNAVAILABLE"
+    assert diagnostic in str(raised.value)
+    assert not (tmp_path / "workspaces").exists()
 
 
 @pytest.mark.asyncio

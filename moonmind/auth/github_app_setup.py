@@ -619,11 +619,10 @@ async def _read_recorded_connection(
 
 
 def _deployment_git_client_policy() -> dict[str, Any]:
-    """Pin the deployment's observed Git client instead of placeholders.
+    """Record the deployment's observed Git version instead of placeholders.
 
-    Enrollment records the installer host's real ``git --version`` and
-    executable digest so ``validate_connection_and_client`` admits the
-    connection on normal runtimes instead of failing placeholder evidence.
+    Git readiness never compares this record (it checks that git is present
+    and runs), so it is informational and carries no executable digest.
     """
 
     from moonmind.workflows.temporal.runtime.launcher import (

@@ -17,6 +17,7 @@ not helper isolation:
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -693,7 +694,7 @@ def test_enrollment_persists_issuance_scope_across_reload(tmp_path: Path) -> Non
 
 
 def test_enrollment_records_deployment_git_client_policy(tmp_path: Path) -> None:
-    """Enrolled connections pin the observed client, not placeholders (P1-0701)."""
+    """Enrolled connections record the observed Git version, not placeholders."""
 
     from moonmind.auth.github_app_setup import GitHubAppSetupService
 
@@ -717,12 +718,14 @@ def test_enrollment_records_deployment_git_client_policy(tmp_path: Path) -> None
                     actor_ref="principal:alice",
                 )
                 assert saved.client_policy.tool_bundle_ref == "repository-client:git-system"
-                digest = saved.client_policy.executable_sha256
-                assert digest.startswith("sha256:")
-                raw_digest = digest.removeprefix("sha256:")
-                assert len(raw_digest) == 64 and all(
-                    ch in "0123456789abcdef" for ch in raw_digest
+                installed = subprocess.run(
+                    ["git", "--version"], check=True, capture_output=True, text=True
+                ).stdout
+                assert installed.strip() == (
+                    f"git version {saved.client_policy.pinned_version}"
                 )
+                # Git readiness compares nothing, so enrollment hashes nothing.
+                assert saved.client_policy.executable_sha256 is None
 
     asyncio.run(_run())
 
