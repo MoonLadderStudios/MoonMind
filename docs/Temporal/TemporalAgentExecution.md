@@ -241,10 +241,7 @@ Serialized payload form (legacy accepted): `{ id, skill: { name }, inputs: {...}
 | `agent_runtime.publish_artifacts` | agent_runtime | `mm.activity.agent_runtime` | Publish agent run outputs |
 | `agent_runtime.cancel` | agent_runtime | `mm.activity.agent_runtime` | Cancel managed/external agent run |
 | `integration.resolve_adapter_metadata`| workflow | `mm.workflow` | Single-hop adapter validation and resolution |
-| `sandbox.run_command` | sandbox | `mm.activity.sandbox` | Shell command execution |
-| `sandbox.checkout_repo` | sandbox | `mm.activity.sandbox` | Git repo checkout |
-| `sandbox.apply_patch` | sandbox | `mm.activity.sandbox` | Patch application |
-| `sandbox.run_tests` | sandbox | `mm.activity.sandbox` | Test runner |
+| `workspace.*` | sandbox | `mm.activity.sandbox` | Workspace checkpoints, restore and git-effect classification |
 | `artifact.*` | artifacts | `mm.activity.artifacts` | Artifact CRUD |
 | `integration.omnigent.execute` | agent_runtime | `mm.activity.agent_runtime` | Omnigent agent execution |
 | `integration.openclaw.execute` | integrations | `mm.activity.integrations` | OpenClaw gateway execution |
@@ -255,7 +252,7 @@ Serialized payload form (legacy accepted): `{ id, skill: { name }, inputs: {...}
 |-------|------------|--------------|---------|
 | `workflow` | `mm.workflow` | workflow orchestration | Lightweight, no side effects |
 | `llm` | `mm.activity.llm` | LLM calls, plan generation | Rate-limited by provider |
-| `sandbox` | `mm.activity.sandbox` | Shell exec, git, builds | CPU/memory heavy |
+| `sandbox` | `mm.activity.sandbox` | Workspace git checkpoints, sandbox-capability tools | CPU/memory heavy |
 | `agent_runtime` | `mm.activity.agent_runtime` | Managed runtime supervision, provider profiles | Provider rate-limited |
 | `artifacts` | `mm.activity.artifacts` | Artifact storage IO | IO-bound |
 | `integrations` | `mm.activity.integrations` | External providers, webhooks | Rate-limited |

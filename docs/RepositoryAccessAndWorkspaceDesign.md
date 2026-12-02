@@ -75,7 +75,7 @@ An execution requesting immediate publication is not silently converted to save-
 | `checkpoint` | Authorized checkpoint ref and restore contract; separate from provider-session reattachment. |
 | `existing_workspace` | Server-issued locator and ownership grant; advanced, never a raw server path. |
 
-Existing-workspace materialization checks the recorded owner workflow and step before claiming it or advancing its generation. Cross-workflow reuse needs a server-signed grant even when the source kind is omitted; unsigned historical grants resume only within their owner's workflow. For `sandbox.checkout_repo`, a `file://` URL is a local source that must resolve beneath the workspace root, so URI encoding cannot reach other worker filesystems.
+Existing-workspace materialization checks the recorded owner workflow and step before claiming it or advancing its generation. Cross-workflow reuse needs a server-signed grant even when the source kind is omitted; unsigned historical grants resume only within their owner's workflow.
 
 A saved-work retry retains its admitted local-source snapshot from the verified predecessor checkpoint for the same workflow and logical step, even when the provider pool selects a different account. Account rotation resolves the new account’s model and configuration without reopening the original source directory.
 

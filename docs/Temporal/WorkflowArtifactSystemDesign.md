@@ -130,11 +130,7 @@ An artifact containing large operational details that must not be placed in work
  - `artifact.create`
  - `artifact.read`
  - `artifact.write_complete`
- - `artifact.list_for_execution`
- - `artifact.compute_preview`
  - `artifact.link`
- - `artifact.pin`
- - `artifact.unpin`
  - `artifact.lifecycle_sweep`
 
 ## 5.2 High-level flows
@@ -699,9 +695,7 @@ Strategy:
 3. default UI to preview when policy requires it
 4. restrict raw access when sensitivity demands it
 
-Representative activity:
-
-* `artifact.compute_preview(artifact_ref, policy)`
+The artifact service writes previews when artifacts complete.
 
 ## 13.4 Content scanning
 

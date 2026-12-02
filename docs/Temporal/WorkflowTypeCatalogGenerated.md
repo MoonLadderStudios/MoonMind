@@ -129,15 +129,11 @@ with deterministic workflow code, not Temporal Local Activities.
 | `agent_skill.query_on_demand` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_skill.request_on_demand` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_skill.resolve` | `agent_runtime` | `mm.activity.agent_runtime` |
-| `artifact.compute_preview` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.create` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.lifecycle_sweep` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.link` | `artifacts` | `mm.activity.artifacts` |
-| `artifact.list_for_execution` | `artifacts` | `mm.activity.artifacts` |
-| `artifact.pin` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.publish_report_bundle` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.read` | `artifacts` | `mm.activity.artifacts` |
-| `artifact.unpin` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.write_complete` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.mark_running` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal` | `artifacts` | `mm.activity.artifacts` |
@@ -173,8 +169,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `integration.omnigent.profile_bound_execute` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `integration.openclaw.execute` | `integrations` | `mm.activity.integrations` |
 | `integration.resolve_adapter_metadata` | `workflow` | `mm.workflow.user.v2` |
-| `memory.apply_policy` | `integrations` | `mm.activity.integrations` |
-| `memory.evaluate_proposals` | `integrations` | `mm.activity.integrations` |
 | `merge_automation.complete_post_merge_github` | `integrations` | `mm.activity.integrations` |
 | `merge_automation.complete_post_merge_jira` | `integrations` | `mm.activity.integrations` |
 | `merge_automation.evaluate_readiness` | `integrations` | `mm.activity.integrations` |
@@ -266,10 +260,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `repo.create_pr` | `integrations` | `mm.activity.integrations` |
 | `repo.sync_pr_unverified_criteria` | `integrations` | `mm.activity.integrations` |
 | `resilience.compile_policy` | `artifacts` | `mm.activity.artifacts` |
-| `sandbox.apply_patch` | `sandbox` | `mm.activity.sandbox` |
-| `sandbox.checkout_repo` | `sandbox` | `mm.activity.sandbox` |
-| `sandbox.run_command` | `sandbox` | `mm.activity.sandbox` |
-| `sandbox.run_tests` | `sandbox` | `mm.activity.sandbox` |
 | `step.review` | `llm` | `mm.activity.llm` |
 | `step_checkpoint.create` | `artifacts` | `mm.activity.artifacts` |
 | `step_checkpoint.create_v2` | `artifacts` | `mm.activity.artifacts` |

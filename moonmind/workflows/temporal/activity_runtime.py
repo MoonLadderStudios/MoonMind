@@ -13,7 +13,6 @@ import inspect
 import json
 import os
 import re
-import shlex
 import shutil
 import smtplib
 import ssl
@@ -42,7 +41,6 @@ from typing import (
     TypeVar,
     get_type_hints,
 )
-from urllib.parse import unquote, urlsplit
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -599,14 +597,12 @@ _MANAGED_SESSION_TELEMETRY_KEYS: tuple[str, ...] = (
     "turnId",
 )
 
-HeartbeatCallback = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 PlanGenerator = Callable[
     [Any, Mapping[str, Any], ToolRegistrySnapshot | None],
     Mapping[str, Any] | PlanDefinition | Awaitable[Mapping[str, Any] | PlanDefinition],
 ]
 SessionContractT = TypeVar("SessionContractT", bound=BaseModel)
 _PLACEHOLDER_DIGEST_FRAGMENT = "sha256:dummy"
-_GITHUB_REPOSITORY_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def build_git_push_with_lease_args(
@@ -943,27 +939,6 @@ class PlanGenerateActivityResult:
     plan_ref: ArtifactRef
 
 @dataclass(frozen=True, slots=True)
-class SandboxCommandResult:
-    """Structured result from ``sandbox.run_command``."""
-
-    exit_code: int
-    command: tuple[str, ...]
-    duration_ms: int
-    stdout_tail: str
-    stderr_tail: str
-    diagnostics_ref: ArtifactRef | None
-
-@dataclass(frozen=True, slots=True)
-class _SandboxFileSnapshotEntry:
-    """Compact file state used to detect sandbox write-policy violations."""
-
-    mode: int
-    size: int
-    mtime_ns: int
-    digest: str
-    backup_path: Path | None = None
-
-@dataclass(frozen=True, slots=True)
 class TemporalActivityBinding:
     """Resolved runtime binding of one activity type to a handler."""
 
@@ -987,11 +962,7 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
     ),
     "resilience.compile_policy": ("artifacts", "resilience_compile_policy"),
     "execution.notify_completion": ("agent_runtime", "execution_notify_completion"),
-    "artifact.list_for_execution": ("artifacts", "artifact_list_for_execution"),
-    "artifact.compute_preview": ("artifacts", "artifact_compute_preview"),
     "artifact.link": ("artifacts", "artifact_link"),
-    "artifact.pin": ("artifacts", "artifact_pin"),
-    "artifact.unpin": ("artifacts", "artifact_unpin"),
     "artifact.lifecycle_sweep": ("artifacts", "artifact_lifecycle_sweep"),
     "step_checkpoint.create": ("artifacts", "step_checkpoint_create"),
     "step_checkpoint.create_v2": ("artifacts", "step_checkpoint_create"),
@@ -1002,10 +973,6 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
     "mm.tool.execute": ("skills", "mm_tool_execute"),
     "release.reconcile": ("skills", "release_reconcile"),
     "mm.skill.execute": ("skills", "mm_skill_execute"),
-    "sandbox.checkout_repo": ("sandbox", "sandbox_checkout_repo"),
-    "sandbox.apply_patch": ("sandbox", "sandbox_apply_patch"),
-    "sandbox.run_command": ("sandbox", "sandbox_run_command"),
-    "sandbox.run_tests": ("sandbox", "sandbox_run_tests"),
     "workspace.capture_checkpoint": ("sandbox", "workspace_capture_checkpoint"),
     "workspace.apply_checkpoint": ("sandbox", "workspace_apply_policy"),
     "agent_runtime.capture_workspace_checkpoint": (
@@ -1187,8 +1154,6 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "artifacts",
         "pr_resolver_write_terminal_result",
     ),
-    "memory.evaluate_proposals": ("integrations", "memory_evaluate_proposals"),
-    "memory.apply_policy": ("integrations", "memory_apply_policy"),
     "agent_runtime.build_launch_context": (
         "agent_runtime",
         "agent_runtime_build_launch_context",
@@ -1765,10 +1730,6 @@ async def _write_json_artifact(
     )
     return build_artifact_ref(completed)
 
-def _tail_text(payload: bytes, *, max_chars: int = 512) -> str:
-    text = payload.decode("utf-8", errors="replace")
-    return text[-max_chars:]
-
 def _iter_requested_registry_tools(
     parameters: Mapping[str, Any] | None,
 ) -> tuple[str, ...]:
@@ -2108,17 +2069,6 @@ def _validate_agent_runtime_cancel_input(payload: Any) -> AgentRuntimeCancelInpu
         raise TemporalActivityRuntimeError(
             f"agent_runtime.cancel payload is invalid: {exc}"
         ) from exc
-
-async def _maybe_call_heartbeat(
-    callback: HeartbeatCallback | None,
-    payload: Mapping[str, Any],
-) -> None:
-    if callback is None:
-        return
-    result = callback(payload)
-    if inspect.isawaitable(result):
-        await result
-
 
 def _retained_launch_images() -> tuple[str, ...]:
     """Images the current configuration launches, kept through pruning.
@@ -2855,7 +2805,7 @@ def _scrub_temporal_failure_text(
 
 
 class TemporalSandboxActivities:
-    """Implementation helper for ``sandbox.run_command``."""
+    """Sandbox-fleet handlers that save, restore and inspect step workspaces."""
 
     def __init__(
         self,
@@ -4054,596 +4004,6 @@ class TemporalSandboxActivities:
             raise TemporalActivityRuntimeError("workspace locator does not resolve to an existing workspace")
         return workspace
 
-    def _normalize_allowed_file_paths(
-        self,
-        cwd: Path,
-        allowed_file_paths: Sequence[str | Path] | None,
-    ) -> frozenset[str] | None:
-        if allowed_file_paths is None:
-            return None
-        if isinstance(allowed_file_paths, (str, bytes, bytearray)) or not isinstance(
-            allowed_file_paths,
-            Sequence,
-        ):
-            raise TemporalActivityRuntimeError(
-                "sandbox file allowlist must be a list of relative file paths"
-            )
-
-        allowed: set[str] = set()
-        for raw_path in allowed_file_paths:
-            if not isinstance(raw_path, (str, Path)):
-                raise TemporalActivityRuntimeError(
-                    "sandbox file allowlist entries must be relative file paths"
-                )
-            raw_text = str(raw_path).strip()
-            if not raw_text:
-                raise TemporalActivityRuntimeError(
-                    "sandbox file allowlist entries must not be empty"
-                )
-            candidate = Path(raw_text)
-            if candidate.is_absolute():
-                raise TemporalActivityRuntimeError(
-                    "sandbox file allowlist entries must be relative file paths"
-                )
-            resolved = (cwd / candidate).resolve()
-            if not resolved.is_relative_to(cwd):
-                raise TemporalActivityRuntimeError(
-                    "sandbox file allowlist entries must stay within the workspace"
-                )
-            allowed.add(resolved.relative_to(cwd).as_posix())
-        return frozenset(allowed)
-
-    def _sandbox_path_is_allowed(
-        self,
-        rel_path: str,
-        allowed_paths: frozenset[str],
-    ) -> bool:
-        return any(
-            rel_path == allowed_path or rel_path.startswith(f"{allowed_path}/")
-            for allowed_path in allowed_paths
-        )
-
-    def _sandbox_file_snapshot(
-        self,
-        cwd: Path,
-        *,
-        backup_root: Path | None = None,
-        allowed_paths: frozenset[str] | None = None,
-    ) -> dict[str, _SandboxFileSnapshotEntry]:
-        snapshot: dict[str, _SandboxFileSnapshotEntry] = {}
-        for path in cwd.rglob("*"):
-            try:
-                info = path.lstat()
-            except OSError:
-                continue
-            if stat.S_ISDIR(info.st_mode):
-                continue
-            rel_path = path.relative_to(cwd).as_posix()
-            if stat.S_ISREG(info.st_mode):
-                try:
-                    digest = self._sandbox_file_digest(path)
-                except OSError:
-                    continue
-            elif stat.S_ISLNK(info.st_mode):
-                try:
-                    digest = hashlib.sha256(
-                        os.readlink(path).encode("utf-8")
-                    ).hexdigest()
-                except OSError:
-                    continue
-            else:
-                digest = hashlib.sha256(str(info.st_rdev).encode("utf-8")).hexdigest()
-            backup_path: Path | None = None
-            if (
-                backup_root is not None
-                and allowed_paths is not None
-                and not self._sandbox_path_is_allowed(rel_path, allowed_paths)
-            ):
-                backup_path = backup_root / rel_path
-                backup_path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    shutil.copy2(path, backup_path, follow_symlinks=False)
-                except OSError:
-                    backup_path = None
-            snapshot[rel_path] = _SandboxFileSnapshotEntry(
-                mode=int(info.st_mode),
-                size=int(info.st_size),
-                mtime_ns=int(info.st_mtime_ns),
-                digest=digest,
-                backup_path=backup_path,
-            )
-        return snapshot
-
-    def _sandbox_file_digest(self, path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as file:
-            for chunk in iter(lambda: file.read(65536), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
-    def _changed_sandbox_files(
-        self,
-        before: Mapping[str, _SandboxFileSnapshotEntry],
-        after: Mapping[str, _SandboxFileSnapshotEntry],
-    ) -> set[str]:
-        changed: set[str] = set()
-        for rel_path, before_entry in before.items():
-            after_entry = after.get(rel_path)
-            if after_entry is None or (
-                after_entry.mode,
-                after_entry.size,
-                after_entry.mtime_ns,
-                after_entry.digest,
-            ) != (
-                before_entry.mode,
-                before_entry.size,
-                before_entry.mtime_ns,
-                before_entry.digest,
-            ):
-                changed.add(rel_path)
-        for rel_path in after:
-            if rel_path not in before:
-                changed.add(rel_path)
-        return changed
-
-    def _disallowed_sandbox_file_changes(
-        self,
-        *,
-        changed_paths: Iterable[str],
-        allowed_paths: frozenset[str] | None,
-    ) -> list[str]:
-        if allowed_paths is None:
-            return []
-        disallowed = sorted(
-            rel_path
-            for rel_path in set(changed_paths)
-            if not self._sandbox_path_is_allowed(rel_path, allowed_paths)
-        )
-        return disallowed
-
-    def _reject_disallowed_file_changes(
-        self,
-        disallowed_paths: Sequence[str],
-    ) -> None:
-        disallowed = list(disallowed_paths)
-        if not disallowed:
-            return
-        preview = ", ".join(disallowed[:10])
-        extra = "" if len(disallowed) <= 10 else f", ... ({len(disallowed)} total)"
-        raise TemporalActivityRuntimeError(
-            "sandbox command modified files outside the allowlist: "
-            f"{preview}{extra}"
-        )
-
-    def _restore_disallowed_sandbox_changes(
-        self,
-        cwd: Path,
-        *,
-        disallowed_paths: Iterable[str],
-        before: Mapping[str, _SandboxFileSnapshotEntry],
-    ) -> None:
-        for rel_path in sorted(
-            set(disallowed_paths),
-            key=lambda value: value.count("/"),
-            reverse=True,
-        ):
-            target = cwd / rel_path
-            before_entry = before.get(rel_path)
-            try:
-                if target.is_dir() and not target.is_symlink():
-                    shutil.rmtree(target)
-                else:
-                    target.unlink(missing_ok=True)
-            except OSError:
-                continue
-            if before_entry is None or before_entry.backup_path is None:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                shutil.copy2(before_entry.backup_path, target, follow_symlinks=False)
-            except OSError:
-                continue
-
-    def _resolve_checkout_source(self, repo_ref: str | Path) -> tuple[str, str | Path]:
-        normalized = str(repo_ref).strip()
-        if not normalized:
-            raise TemporalActivityRuntimeError("sandbox.checkout_repo repo_ref is required")
-
-        if normalized.startswith("file://"):
-            parsed = urlsplit(normalized)
-            if parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment:
-                raise TemporalActivityRuntimeError(
-                    "sandbox.checkout_repo file sources must be local paths under workspace_root"
-                )
-            source = Path(unquote(parsed.path)).resolve()
-            if not source.is_relative_to(self._workspace_root):
-                raise TemporalActivityRuntimeError(
-                    "sandbox.checkout_repo local sources must be under workspace_root"
-                )
-            # Keep Git clone/revision behavior for valid file URLs. URI syntax
-            # is transport, not permission to read an arbitrary worker path.
-            return ("remote", source.as_uri())
-        if normalized.startswith(("http://", "https://", "git@")):
-            return ("remote", normalized)
-        if _GITHUB_REPOSITORY_SLUG_PATTERN.fullmatch(normalized):
-            return ("remote", f"https://github.com/{normalized}.git")
-
-        source = Path(normalized).expanduser().resolve()
-        if not source.exists() or not source.is_dir():
-            raise TemporalActivityRuntimeError(
-                f"unsupported sandbox repo_ref '{repo_ref}'"
-            )
-        if not source.is_relative_to(self._workspace_root):
-            raise TemporalActivityRuntimeError(
-                "sandbox.checkout_repo local sources must be under workspace_root"
-            )
-        return ("local", source)
-
-    async def sandbox_checkout_repo(
-        self,
-        *,
-        repo_ref: str | Path,
-        idempotency_key: str,
-        checkout_revision: str | None = None,
-    ) -> str:
-        source_kind, source = self._resolve_checkout_source(repo_ref)
-
-        workspace_id = hashlib.sha256(
-            f"{source_kind}:{source}:{checkout_revision or ''}:{idempotency_key}".encode(
-                "utf-8"
-            )
-        ).hexdigest()[:16]
-        workspace = (self._workspace_root / "temporal_sandbox" / workspace_id).resolve()
-        workspace.parent.mkdir(parents=True, exist_ok=True)
-        if workspace.exists():
-            return str(workspace)
-
-        if source_kind == "local":
-            shutil.copytree(Path(source), workspace)
-            return str(workspace)
-
-        clone_result = await self.sandbox_run_command(
-            {
-                "workspace_ref": str(workspace.parent),
-                "cmd": ["git", "clone", str(source), str(workspace)],
-                "timeout_seconds": 600,
-            }
-        )
-        if clone_result.exit_code != 0:
-            raise TemporalActivityRuntimeError(
-                "sandbox.checkout_repo failed to clone repository: "
-                f"{clone_result.stderr_tail or clone_result.stdout_tail}"
-            )
-
-        if checkout_revision:
-            checkout_result = await self.sandbox_run_command(
-                {
-                    "workspace_ref": str(workspace),
-                    "cmd": ["git", "checkout", checkout_revision],
-                    "timeout_seconds": 120,
-                }
-            )
-            if checkout_result.exit_code != 0:
-                raise TemporalActivityRuntimeError(
-                    "sandbox.checkout_repo failed to checkout revision "
-                    f"'{checkout_revision}': "
-                    f"{checkout_result.stderr_tail or checkout_result.stdout_tail}"
-                )
-
-        if not workspace.exists():
-            raise TemporalActivityRuntimeError(
-                "sandbox.checkout_repo did not create a workspace directory"
-            )
-        return str(workspace)
-
-    async def sandbox_apply_patch(
-        self,
-        *,
-        workspace_ref: str | Path,
-        patch_ref: ArtifactRef | str,
-        principal: str,
-        allowed_file_paths: Sequence[str | Path] | None = None,
-        strip: int = 0,
-        timeout_seconds: float | None = None,
-        heartbeat: HeartbeatCallback | None = None,
-    ) -> str:
-        if self._artifact_service is None:
-            raise TemporalActivityRuntimeError(
-                "sandbox.apply_patch requires artifact storage"
-            )
-
-        cwd = self._resolve_workspace(workspace_ref, must_exist=True)
-
-        _artifact, patch_payload = await self._artifact_service.read(
-            artifact_id=_artifact_id_from_ref(patch_ref),
-            access=ArtifactAccessContext.for_activity(principal="system"),
-        )
-        await _maybe_call_heartbeat(
-            heartbeat, {"phase": "patch.read", "bytes": len(patch_payload)}
-        )
-
-        with tempfile.NamedTemporaryFile(delete=False) as patch_file:
-            patch_file.write(patch_payload)
-            patch_path = Path(patch_file.name)
-
-        command: tuple[str, ...]
-        if shutil.which("patch"):
-            command = ("patch", f"-p{int(strip)}", "-i", str(patch_path))
-        elif shutil.which("git"):
-            command = ("git", "apply", str(patch_path))
-        else:
-            patch_path.unlink(missing_ok=True)
-            raise TemporalActivityRuntimeError(
-                "sandbox.apply_patch requires either 'patch' or 'git' in PATH"
-            )
-
-        try:
-            result = await self.sandbox_run_command(
-                {
-                    "workspace_ref": str(cwd),
-                    "cmd": list(command),
-                    "principal": principal,
-                    "allowed_file_paths": list(allowed_file_paths)
-                    if allowed_file_paths is not None
-                    else None,
-                    "timeout_seconds": timeout_seconds,
-                },
-                heartbeat=heartbeat,
-            )
-        finally:
-            patch_path.unlink(missing_ok=True)
-
-        if result.exit_code != 0:
-            raise TemporalActivityRuntimeError(
-                f"sandbox.apply_patch failed with exit code {result.exit_code}"
-            )
-        return str(cwd)
-
-    async def sandbox_run_command(
-        self,
-        request: Mapping[str, Any] | None = None,
-        /,
-        *,
-        workspace_ref: str | Path | None = None,
-        cmd: str | Sequence[str] | None = None,
-        principal: str | None = None,
-        env: Mapping[str, str | None] | None = None,
-        execution_ref: ExecutionRef | dict[str, Any] | None = None,
-        allowed_file_paths: Sequence[str | Path] | None = None,
-        timeout_seconds: float | None = None,
-        heartbeat: HeartbeatCallback | None = None,
-    ) -> SandboxCommandResult:
-        request_payload = _coerce_activity_request(
-            request, activity_type="sandbox.run_command"
-        )
-        if request_payload:
-            if workspace_ref is None:
-                workspace_ref = request_payload.get("workspace_ref")
-            if cmd is None:
-                cmd = request_payload.get("cmd") or request_payload.get("command")
-            if principal is None:
-                principal = request_payload.get("principal")
-            if env is None:
-                env = request_payload.get("env")
-            if execution_ref is None:
-                execution_ref = request_payload.get("execution_ref")
-            if allowed_file_paths is None:
-                allowed_file_paths = request_payload.get("allowed_file_paths")
-            if timeout_seconds is None:
-                timeout_seconds = request_payload.get("timeout_seconds")
-
-        if workspace_ref is None:
-            sandbox_root = (self._workspace_root / "temporal_sandbox").resolve()
-            sandbox_root.mkdir(parents=True, exist_ok=True)
-            workspace_ref = tempfile.mkdtemp(prefix="run-command-", dir=sandbox_root)
-
-        cwd = self._resolve_workspace(workspace_ref, must_exist=True)
-        if cmd is None:
-            raise TemporalActivityRuntimeError("sandbox command must not be empty")
-
-        if isinstance(cmd, str):
-            command = tuple(shlex.split(cmd))
-        else:
-            command = tuple(str(part) for part in cmd)
-        if not command:
-            raise TemporalActivityRuntimeError("sandbox command must not be empty")
-
-        normalized_allowed_file_paths = self._normalize_allowed_file_paths(
-            cwd,
-            allowed_file_paths,
-        )
-        backup_dir: tempfile.TemporaryDirectory[str] | None = None
-        backup_root: Path | None = None
-        if normalized_allowed_file_paths is not None:
-            backup_dir = tempfile.TemporaryDirectory(prefix="sandbox-allowlist-")
-            backup_root = Path(backup_dir.name)
-        try:
-            before_files = (
-                self._sandbox_file_snapshot(
-                    cwd,
-                    backup_root=backup_root,
-                    allowed_paths=normalized_allowed_file_paths,
-                )
-                if normalized_allowed_file_paths is not None
-                else None
-            )
-        except Exception:
-            if backup_dir is not None:
-                backup_dir.cleanup()
-            raise
-
-        merged_env = os.environ.copy()
-        if env:
-            for key, value in env.items():
-                env_key = str(key)
-                if value is None:
-                    merged_env.pop(env_key, None)
-                    continue
-                merged_env[env_key] = str(value)
-
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=str(cwd),
-            env=merged_env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            stdin=asyncio.subprocess.DEVNULL,
-        )
-        started = time.monotonic()
-        stdout_buffer = bytearray()
-        stderr_buffer = bytearray()
-
-        async def _drain(
-            stream: asyncio.StreamReader | None,
-            *,
-            target: bytearray,
-            stream_name: str,
-        ) -> None:
-            if stream is None:
-                return
-            while True:
-                chunk = await stream.read(4096)
-                if not chunk:
-                    return
-                target.extend(chunk)
-                await _maybe_call_heartbeat(
-                    heartbeat,
-                    {
-                        "phase": "running",
-                        "stream": stream_name,
-                        "bytes": len(target),
-                    },
-                )
-
-        stdout_task = asyncio.create_task(
-            _drain(process.stdout, target=stdout_buffer, stream_name="stdout")
-        )
-        stderr_task = asyncio.create_task(
-            _drain(process.stderr, target=stderr_buffer, stream_name="stderr")
-        )
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(stdout_task, stderr_task, process.wait()),
-                timeout=timeout_seconds,
-            )
-        except asyncio.TimeoutError as exc:
-            process.kill()
-            await process.wait()
-            raise TemporalActivityRuntimeError(
-                f"sandbox command timed out after {timeout_seconds} seconds"
-            ) from exc
-
-        duration_ms = int((time.monotonic() - started) * 1000)
-        combined = (
-            f"$ {self._redactor.scrub(shlex.join(command))}\n"
-            + self._redactor.scrub(stdout_buffer.decode("utf-8", errors="replace"))
-            + self._redactor.scrub(stderr_buffer.decode("utf-8", errors="replace"))
-        ).encode("utf-8")
-
-        diagnostics_ref: ArtifactRef | None = None
-        if self._artifact_service is not None and principal is not None:
-            artifact, _upload = await self._artifact_service.create(
-                principal=principal,
-                content_type="text/plain",
-                link=execution_ref,
-                metadata_json={
-                    "name": "sandbox_command.log",
-                    "producer": "activity:sandbox.run_command",
-                    "labels": ["sandbox", "logs"],
-                },
-            )
-            completed = await self._artifact_service.write_complete(
-                artifact_id=artifact.artifact_id,
-                principal=principal,
-                payload=combined,
-                content_type="text/plain",
-            )
-            diagnostics_ref = build_artifact_ref(completed)
-
-        if before_files is not None:
-            after_files = self._sandbox_file_snapshot(cwd)
-            changed_paths = self._changed_sandbox_files(before_files, after_files)
-            disallowed_paths = self._disallowed_sandbox_file_changes(
-                changed_paths=changed_paths,
-                allowed_paths=normalized_allowed_file_paths,
-            )
-            if disallowed_paths:
-                self._restore_disallowed_sandbox_changes(
-                    cwd,
-                    disallowed_paths=disallowed_paths,
-                    before=before_files,
-                )
-            if backup_dir is not None:
-                backup_dir.cleanup()
-            self._reject_disallowed_file_changes(disallowed_paths)
-        elif backup_dir is not None:
-            backup_dir.cleanup()
-
-        return SandboxCommandResult(
-            exit_code=int(process.returncode or 0),
-            command=command,
-            duration_ms=duration_ms,
-            stdout_tail=_tail_text(stdout_buffer),
-            stderr_tail=_tail_text(stderr_buffer),
-            diagnostics_ref=diagnostics_ref,
-        )
-
-    async def sandbox_run_tests(
-        self,
-        *,
-        workspace_ref: str | Path,
-        parameters: Mapping[str, Any] | None = None,
-        principal: str,
-        execution_ref: ExecutionRef | dict[str, Any] | None = None,
-        timeout_seconds: float | None = None,
-        heartbeat: HeartbeatCallback | None = None,
-    ) -> ArtifactRef:
-        if self._artifact_service is None:
-            raise TemporalActivityRuntimeError(
-                "sandbox.run_tests requires artifact storage"
-            )
-
-        params = dict(parameters or {})
-        command = params.get("cmd") or params.get("command")
-        if command is None:
-            workspace = Path(workspace_ref).resolve()
-            default_script = workspace / "tools" / "test_unit.sh"
-            if default_script.exists():
-                command = ("bash", str(default_script))
-            else:
-                raise TemporalActivityRuntimeError(
-                    "sandbox.run_tests requires parameters.cmd or tools/test_unit.sh"
-                )
-
-        result = await self.sandbox_run_command(
-            {
-                "workspace_ref": str(workspace_ref),
-                "cmd": command,
-                "principal": principal,
-                "execution_ref": execution_ref,
-                "timeout_seconds": timeout_seconds,
-            },
-            heartbeat=heartbeat,
-        )
-        return await _write_json_artifact(
-            self._artifact_service,
-            principal=principal,
-            payload={
-                "exit_code": result.exit_code,
-                "command": list(result.command),
-                "duration_ms": result.duration_ms,
-                "stdout_tail": result.stdout_tail,
-                "stderr_tail": result.stderr_tail,
-                "diagnostics_ref": _artifact_locator(result.diagnostics_ref),
-            },
-            execution_ref=execution_ref,
-            metadata_json={
-                "name": "sandbox_test_report.json",
-                "producer": "activity:sandbox.run_tests",
-                "labels": ["sandbox", "tests", "report"],
-            },
-        )
-
 _SAVED_WORK_PUBLICATION_PRINCIPAL = "service:saved_work_publication"
 _SAVED_CANDIDATE_PATH_SAMPLE = 50
 
@@ -5359,54 +4719,6 @@ class TemporalIntegrationActivities:
             ),
         )
         return evidence.model_dump(by_alias=True, mode="json", exclude_none=True)
-
-    async def memory_evaluate_proposals(
-        self,
-        *,
-        proposal_refs: list[str],
-        source: dict[str, Any],
-        terminal_disposition: str | None,
-        publication_gate: dict[str, Any] | None,
-        requested_target: str,
-        policy_decision: str | None = None,
-        reason: str | None = None,
-        evidence_refs: list[str] | None = None,
-    ) -> dict[str, Any]:
-        from moonmind.memory.services import evaluate_memory_proposals
-
-        return evaluate_memory_proposals(
-            proposal_refs=proposal_refs,
-            source=source,
-            terminal_disposition=terminal_disposition,
-            publication_gate=publication_gate,
-            requested_target=requested_target,
-            policy_decision=policy_decision,
-            reason=reason,
-            evidence_refs=evidence_refs,
-        )
-
-    async def memory_apply_policy(
-        self,
-        *,
-        proposal_ref: str,
-        decision_ref: str,
-        source: dict[str, Any],
-        target: str,
-        decision: str,
-        result_ref: str | None = None,
-        gate_status: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        from moonmind.memory.services import apply_memory_policy
-
-        return apply_memory_policy(
-            proposal_ref=proposal_ref,
-            decision_ref=decision_ref,
-            source=source,
-            target=target,
-            decision=decision,
-            result_ref=result_ref,
-            gate_status=gate_status,
-        )
 
     async def repo_create_pr(self, payload, /, **kwargs):
         from moonmind.workflows.temporal.activities.repo_activities import (
@@ -18197,9 +17509,7 @@ def build_activity_bindings(
 
 __all__ = [
     "ArtifactCreateActivityResult",
-    "HeartbeatCallback",
     "PlanGenerateActivityResult",
-    "SandboxCommandResult",
     "build_activity_execution_context",
     "build_activity_invocation_envelope",
     "build_compact_activity_result",

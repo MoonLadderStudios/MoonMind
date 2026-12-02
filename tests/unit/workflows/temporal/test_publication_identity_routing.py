@@ -96,7 +96,7 @@ class IdentityRoutingRoot:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("admitted", [False, True])
 @pytest.mark.parametrize("merge_lane", [False, True])
-@pytest.mark.parametrize("activity_type", ["agent_runtime.fetch_result", "sandbox.checkout_repo"])
+@pytest.mark.parametrize("activity_type", ["agent_runtime.fetch_result", "workspace.capture_checkpoint"])
 async def test_unversioned_old_pollers_cannot_consume_admitted_publication(
     tmp_path, monkeypatch, admitted, merge_lane, activity_type,
 ):

@@ -22,7 +22,7 @@ def test_temporal_activity_topology_contract_uses_canonical_v1_queue_set() -> No
         for route in (
             catalog.resolve_activity("artifact.create"),
             catalog.resolve_activity("plan.generate"),
-            catalog.resolve_activity("sandbox.checkout_repo"),
+            catalog.resolve_activity("workspace.capture_checkpoint"),
             catalog.resolve_activity("integration.openclaw.execute"),
         )
     }

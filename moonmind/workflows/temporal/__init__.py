@@ -30,7 +30,6 @@ from moonmind.workflows.temporal.activity_catalog import (
 from moonmind.workflows.temporal.activity_runtime import (
     ArtifactCreateActivityResult,
     PlanGenerateActivityResult,
-    SandboxCommandResult,
     TemporalActivityBinding,
     TemporalActivityRuntimeError,
     TemporalIntegrationActivities,
@@ -168,7 +167,6 @@ __all__ = [
     "SANDBOX_FLEET",
     "SANDBOX_TASK_QUEUE",
     "S3TemporalArtifactStore",
-    "SandboxCommandResult",
     "TemporalActivityBinding",
     "TemporalActivityCatalog",
     "TemporalActivityCatalogError",
