@@ -1284,7 +1284,6 @@ async def _qualify_native_pin(journey, request, monkeypatch, pin):
         ManagedRunStore(journey.worker_root / "managed_runs"),
         repository_client_policy=RepositoryClientPolicy(
             pinnedVersion=observed.client_version, toolBundleRef=observed.tool_bundle_ref,
-            executableSha256=observed.executable_sha256,
         ),
     )
     assert not launcher._request_workspace_needs_github_https_auth(request, None)

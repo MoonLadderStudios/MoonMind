@@ -163,7 +163,71 @@ def test_provider_publish_skill_tool_capabilities_are_additive() -> None:
     ]
 
 
-def test_policy_and_observed_client_must_match_before_mutation() -> None:
+def _lore_connection(**client_policy: object) -> RepositoryConnection:
+    return RepositoryConnection.model_validate(
+        {
+            "schemaVersion": "moonmind.repository-connection.v1",
+            "id": "repository-connection:tactics",
+            "provider": "lore",
+            "displayName": "Tactics Lore",
+            "endpointRef": "lore-endpoint:tactics",
+            "allowedOperations": ["read", "write"],
+            "clientPolicy": {
+                "pinnedVersion": "1.2.3",
+                "compatibleServerVersions": ["2026.08"],
+                "toolBundleRef": "tool-bundle:lore-1.2.3",
+                "executableSha256": "sha256:lore",
+                **client_policy,
+            },
+            "credential": {
+                "source": "secret_ref",
+                "credentialRef": {"provider": "env", "key": "LORE_TOKEN"},
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        {"clientVersion": "1.2.4"},
+        {"executableSha256": "sha256:other"},
+        {"toolBundleRef": "tool-bundle:lore-1.2.4"},
+        {"serverVersion": "2026.09"},
+    ],
+)
+def test_lore_policy_and_observed_client_must_match_before_mutation(
+    observed: dict[str, str],
+) -> None:
+    target = compile_repository_target(
+        {
+            "provider": "lore",
+            "connectionRef": "repository-connection:tactics",
+            "repository": {"name": "Tactics"},
+            "branch": {"name": "main"},
+        }
+    )
+    evidence = RepositoryClientEvidence.model_validate(
+        {
+            "toolBundleRef": "tool-bundle:lore-1.2.3",
+            "clientVersion": "1.2.3",
+            "executableSha256": "sha256:lore",
+            "serverVersion": "2026.08",
+            **observed,
+        }
+    )
+    with pytest.raises(RepositoryContractError, match="REPOSITORY_CLIENT_MISMATCH"):
+        validate_connection_and_client(
+            target, _lore_connection(), evidence, operation="write"
+        )
+
+
+def test_lore_connection_requires_a_pinned_executable_digest() -> None:
+    with pytest.raises(ValueError, match="executableSha256"):
+        _lore_connection(executableSha256=None)
+
+
+def test_git_client_identity_is_not_compared_with_the_recorded_policy() -> None:
     target = compile_repository_target(
         {
             "provider": "git",
@@ -173,14 +237,10 @@ def test_policy_and_observed_client_must_match_before_mutation() -> None:
     )
     connection = reconcile_default_git_connection(client_policy=_policy())
     evidence = RepositoryClientEvidence(
-        toolBundleRef="tool-bundle:git-2.46",
-        clientVersion="wrong",
-        executableSha256="sha256:git",
+        toolBundleRef="repository-client:git-system",
+        clientVersion="2.47.0",
     )
-    with pytest.raises(RepositoryContractError, match="REPOSITORY_CLIENT_MISMATCH"):
-        validate_connection_and_client(
-            target, connection, evidence, operation="write"
-        )
+    validate_connection_and_client(target, connection, evidence, operation="write")
 
 
 @pytest.mark.asyncio
