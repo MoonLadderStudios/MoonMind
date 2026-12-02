@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from moonmind.workflows.temporal import github_issue_finalization as fin
+from moonmind.workflows.temporal import github_issue_lifecycle as lifecycle
 from moonmind.workflows.temporal.activities import github_issue_finalization_activities as acts
 
 
@@ -164,8 +165,12 @@ def test_disposition_code_review_only_with_gates() -> None:
 
 
 def test_partial_pr_alone_never_code_review() -> None:
-    assert fin.partial_pr_justifies_code_review(gates_satisfied=False, pr_url_verified=True)["allowed"] is False
-    assert fin.partial_pr_justifies_code_review(gates_satisfied=True, pr_url_verified=False)["allowed"] is False
+    for evidence in (
+        {"gates_satisfied": False, "pr_url_verified": True},
+        {"gates_satisfied": True, "pr_url_verified": False},
+    ):
+        choice = fin.choose_disposition(evidence)
+        assert choice["disposition"] != fin.DISPOSITION_CODE_REVIEW
 
 
 def test_disposition_closed_and_needs_attention() -> None:
@@ -234,23 +239,18 @@ def test_full_plan_available_no_work() -> None:
     assert plan.disposition == "to_available"
 
 
-# -- Req 5: objective vs execution ---------------------------------------------
-
-
-def test_verified_objective_never_rebought_on_reporting_failure() -> None:
-    result = fin.separate_objective_from_execution(
-        execution_outcome="failed", objective_verified=True, auxiliary_failures=["publication"]
-    )
-    assert result["rebuyImplementation"] is False
-    assert result["auxiliaryFailures"] == ["publication"]
-
-
-def test_unverified_objective_keeps_requirements_open() -> None:
-    result = fin.separate_objective_from_execution(execution_outcome="failed", objective_verified=False)
-    assert result["rebuyImplementation"] is True
-
-
 # -- Req 6: unfinalized / pending-sync / successor ------------------------------
+
+
+def _abandons(
+    intended_from_settled: str, *, labels: tuple[str, ...] = (), state: str = "open"
+) -> bool:
+    """Whether a retried finalizer stops after rereading the shared issue state."""
+    abandon, _reason = lifecycle.should_abandon_retry(
+        intended_from_settled=intended_from_settled,
+        observed=lifecycle.interpret_issue({"state": state, "labels": list(labels)}),
+    )
+    return abandon
 
 
 @pytest.mark.parametrize("trigger", ["abrupt_termination", "disconnected_device", "unknown_mutation"])
@@ -270,18 +270,15 @@ def test_abrupt_triggers_are_potentially_unfinalized(trigger: str) -> None:
 def test_pending_sync_recorded_and_successor_respected() -> None:
     pending = fin.record_pending_sync(reason="GitHub outage")
     assert pending["pendingSync"] is True and pending["workspaceRetained"] is True
-    abandon = fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="recovery_needed")
-    assert abandon["abandon"] is True
-    hold = fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="needs_attention")
-    assert hold["abandon"] is True
-    same = fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="in_progress")
-    assert same["abandon"] is False
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_RECOVERY_NEEDED,)) is True
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_NEEDS_ATTENTION,)) is True
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_IN_PROGRESS,)) is False
 
 
 def test_replayed_finalizer_respects_hold_and_history() -> None:
     # A late finalizer observing a hold or successor abandons new mutations.
-    assert fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="needs_attention")["abandon"] is True
-    assert fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="closed")["abandon"] is True
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_NEEDS_ATTENTION,)) is True
+    assert _abandons("in_progress", state="closed") is True
 
 
 # -- Req 7: completion routing ---------------------------------------------------
@@ -633,12 +630,6 @@ async def test_failure_stage_after_merge_closed_without_rebuy(monkeypatch) -> No
     assert service.comments and "pull/7" in service.comments[0]["body"]
     assert "Released:" in service.comments[0]["body"]
     assert result["workspaceRetained"] is False
-    # Objective satisfaction is never re-bought because reporting ran late:
-    # the execution outcome stays failed while the objective stays verified.
-    separation = fin.separate_objective_from_execution(
-        execution_outcome="failed", objective_verified=True, auxiliary_failures=["publication"]
-    )
-    assert separation["rebuyImplementation"] is False
 
 
 @pytest.mark.asyncio
@@ -887,16 +878,9 @@ def test_replayed_finalizer_respects_closed_successor_and_hold() -> None:
     # A late finalizer that rereads shared state and observes a closed issue
     # or a needs-attention hold abandons new mutations instead of
     # overwriting the successor's status.
-    assert fin.should_abandon_for_successor(intended_from_settled="code_review", observed_settled="closed")["abandon"] is True
-    assert fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="needs_attention")["abandon"] is True
-    assert fin.should_abandon_for_successor(intended_from_settled="in_progress", observed_settled="in_progress")["abandon"] is False
-    # Unknown auxiliary failure kinds are reported, not merged into the
-    # primary outcome or treated as release evidence.
-    separated = fin.separate_objective_from_execution(
-        execution_outcome="failed", objective_verified=False, auxiliary_failures=["some_future_kind"]
-    )
-    assert separated["unknownAuxiliaryKinds"] == ["some_future_kind"]
-    assert separated["rebuyImplementation"] is True
+    assert _abandons("code_review", state="closed") is True
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_NEEDS_ATTENTION,)) is True
+    assert _abandons("in_progress", labels=(lifecycle.STATUS_IN_PROGRESS,)) is False
 
 
 # -- Codex review remediation (PR #4244 follow-up) -------------------------------

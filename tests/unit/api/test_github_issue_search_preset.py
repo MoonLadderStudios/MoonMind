@@ -28,16 +28,31 @@ from moonmind.workflows.temporal.story_output_tools import (
     register_story_output_tool_handlers,
 )
 from moonmind.workflows.temporal.github_issue_search import (
+    PREREQUISITE_SCOPE_COMPLETION,
+    PREREQUISITE_SCOPE_START,
     PrerequisiteLookup,
+    _declared_dependencies,
     check_prerequisites,
-    declared_completion_dependencies,
-    declared_prerequisites,
 )
 from moonmind.workflows.temporal.workflows.run import MoonMindRunWorkflow
 from tests.support.issue_claims import issue_claim_store  # noqa: F401
 
 REPOSITORY = "MoonLadderStudios/MoonMind"
 PRESET = "github-issue-search-and-implement"
+
+
+def declared_prerequisites(body, repository, *, parent_epic=False):
+    """Start-blocking references the parser behind ``check_prerequisites`` reads."""
+    scopes = _declared_dependencies(body, repository, parent_epic=parent_epic).scopes
+    return [key for key, scope in scopes.items() if scope == PREREQUISITE_SCOPE_START]
+
+
+def declared_completion_dependencies(body, repository):
+    """Completion-gating references the same parser reads."""
+    scopes = _declared_dependencies(body, repository).scopes
+    return [
+        key for key, scope in scopes.items() if scope == PREREQUISITE_SCOPE_COMPLETION
+    ]
 
 
 def issue(number=4025, **overrides):

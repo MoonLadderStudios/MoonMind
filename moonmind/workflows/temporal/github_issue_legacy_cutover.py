@@ -115,7 +115,7 @@ CALLER_INVENTORY: tuple[dict[str, str], ...] = (
     {"area": "seeded preset: orchestrate", "path": "api_service/data/presets/github-issue-orchestrate.yaml", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
     {"area": "seeded preset: breakdown-implement", "path": "api_service/data/presets/github-issue-breakdown-implement.yaml", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
     {"area": "seeded preset: breakdown-orchestrate", "path": "api_service/data/presets/github-issue-breakdown-orchestrate.yaml", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
-    {"area": "recurring schedule: reconciliation", "path": "moonmind/workflows/temporal/github_issue_reconciliation.py:DEFAULT_RECONCILIATION_CRON", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
+    {"area": "recurring schedule: reconciliation", "path": "moonmind/workflows/temporal/client.py:ensure_github_issue_reconcile_schedule", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
     {"area": "explicit issue path: implement", "path": "api_service/data/presets/github-issue-implement.yaml:explicit-issue", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
     {"area": "PR handoff boundary", "path": "moonmind/workflows/temporal/github_issue_continuation.py:route_continuation", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},
     {"area": "runtime publication guard", "path": "moonmind/workflows/temporal/github_issue_continuation.py:check_publication_scope", "role": "contract", "survivingPolicy": SURVIVING_POLICY_OWNER},

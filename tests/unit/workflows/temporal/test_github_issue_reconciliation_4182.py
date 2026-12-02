@@ -21,10 +21,7 @@ import pytest
 from moonmind.workflows.temporal import github_issue_reconciliation as recon
 from moonmind.workflows.temporal import github_issue_lifecycle as lifecycle
 from moonmind.workflows.temporal.activities import github_issue_reconciliation_activities as acts
-from moonmind.workflows.temporal.github_issue_attempt import (
-    AttemptHandoff,
-    render_attempt_comment,
-)
+from tests.support.retained_attempt_comments import retained_attempt_comment
 
 REPO = "o/r"
 ATTEMPT_ID = "att_" + "a" * 24
@@ -72,9 +69,7 @@ def _handoff_body(**overrides: Any) -> str:
         "next_action": "continue-review",
     }
     base.update(overrides)
-    body, error = render_attempt_comment(AttemptHandoff(**base))
-    assert not error, error
-    return body
+    return retained_attempt_comment(**base)
 
 
 class FakeGitHubService:
@@ -535,15 +530,6 @@ async def test_rate_limited_issue_read_defers_with_uncertainty(tmp_path) -> None
 
 
 # -- Acceptance: default deployment schedules bounded reconciliation ----------
-
-
-def test_default_maintenance_path_is_supported_not_hidden_or_paused() -> None:
-    schedule = recon.default_reconciliation_schedule()
-    assert schedule["workflowType"] == "MoonMind.GitHubIssueReconcile"
-    assert schedule["activityType"] == "github_issue.reconcile_handoffs"
-    assert schedule["enabled"] is True
-    assert schedule["paused"] is False
-    assert schedule["overlapMode"] == "skip"
 
 
 def test_production_boundary_wires_workflow_activity_and_registry() -> None:

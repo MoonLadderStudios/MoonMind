@@ -19,7 +19,7 @@ from typing import Any
 from moonmind.workflows.temporal import github_issue_attempt as attempt
 from moonmind.workflows.temporal import github_issue_lifecycle as lifecycle
 from moonmind.workflows.temporal import github_issue_legacy_cutover as cutover
-from moonmind.workflows.temporal.github_issue_attempt import AttemptHandoff, render_attempt_comment
+from tests.support.retained_attempt_comments import retained_attempt_comment
 
 REPO = "o/r"
 ISSUE = 11
@@ -41,9 +41,7 @@ def _handoff_body(**overrides: Any) -> str:
         "next_action": "continue-implementation",
     }
     base.update(overrides)
-    body, error = render_attempt_comment(AttemptHandoff(**base))
-    assert not error, error
-    return body
+    return retained_attempt_comment(**base)
 
 
 def _assess(**overrides: Any) -> cutover.LegacyAssessment:

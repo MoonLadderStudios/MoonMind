@@ -153,10 +153,6 @@ MAX_COMMENT_CHARS = 6000
 MAX_LIST_ITEMS = 20
 MAX_TEXT_FIELD_CHARS = 1000
 
-#: Progress reports coalesce within this window instead of emitting on
-#: every runtime poll. Activity timestamps support observation only.
-PROGRESS_COALESCE_SECONDS = 300.0
-
 #: Default retry policy lineage version. Unknown policy versions fail
 #: closed: missing or incompatible lineage blocks automatic recovery.
 RETRY_POLICY_VERSION = 1
@@ -1054,44 +1050,6 @@ def reconcile_uncertain_creation(
     )
 
 
-def detect_conflicting_copies(comments: Sequence[Mapping[str, Any]], attempt_id: str) -> bool:
-    """Return True when same-ID copies disagree (attention, not timestamp)."""
-    matches = find_attempt_comments(comments, attempt_id)
-    if len(matches) < 2:
-        return False
-    return len({_comment_content_hash(str(item.get("body"))) for item in matches}) > 1
-
-
-def should_coalesce_progress(
-    *, last_update_epoch: float, now_epoch: float, force: bool = False
-) -> bool:
-    """Return True when a progress update should be coalesced (rate-bounded)."""
-    if force:
-        return False
-    try:
-        gap = float(now_epoch) - float(last_update_epoch)
-    except (TypeError, ValueError):
-        return False
-    return gap < PROGRESS_COALESCE_SECONDS
-
-
-def check_cross_attempt_overwrite(*, target_attempt_id: str, writer_attempt_id: str) -> AttemptValidation:
-    """Deny a writer that targets another attempt's comment."""
-    if _string(target_attempt_id) != _string(writer_attempt_id):
-        return AttemptValidation(
-            valid=False,
-            reason_code="cross_attempt_overwrite_denied",
-            summary="Deployments never overwrite another attempt's comment to become the current owner.",
-            attempt_id=_string(writer_attempt_id),
-        )
-    return AttemptValidation(
-        valid=True,
-        reason_code="same_attempt",
-        summary="Writer owns the target attempt comment.",
-        attempt_id=_string(writer_attempt_id),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Portable retry history (this issue owns the calculation)
 # ---------------------------------------------------------------------------
@@ -1457,88 +1415,6 @@ def compute_effective_retry(
     )
 
 
-def internal_retry_within_attempt(handoff: AttemptHandoff, *, increment: int = 1) -> AttemptHandoff:
-    """Record an internal retry inside the controlling attempt (no new id)."""
-    from dataclasses import replace as _replace
-
-    return _replace(
-        handoff, internal_retry_count=handoff.internal_retry_count + max(0, int(increment))
-    )
-
-
-# ---------------------------------------------------------------------------
-# Proposed vs completed release
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class ReleaseDecision:
-    """Whether a terminal handoff is proposed or observably released."""
-
-    released: bool
-    reason_code: str
-    summary: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"released": self.released, "reasonCode": self.reason_code, "summary": self.summary}
-
-
-def confirm_release(
-    handoff: AttemptHandoff,
-    *,
-    mutations_resolved: bool,
-    preservation_verified_or_absent: bool,
-    label_outcome_observed: bool,
-) -> ReleaseDecision:
-    """Distinguish a proposed release from a completed release.
-
-    ``released`` requires confirmed stopped writers, resolved mutations,
-    verified preservation (or explicit no-work evidence), and the observed
-    label outcome. Anything less stays a proposed disposition.
-    """
-    if not handoff.writers_stopped:
-        return ReleaseDecision(
-            released=False,
-            reason_code="writers_running",
-            summary="Release is proposed: writers have not confirmed stop.",
-        )
-    if not mutations_resolved:
-        return ReleaseDecision(
-            released=False,
-            reason_code="mutations_pending",
-            summary="Release is proposed: pending shared mutations are unresolved.",
-        )
-    if not preservation_verified_or_absent:
-        return ReleaseDecision(
-            released=False,
-            reason_code="preservation_unverified",
-            summary="Release is proposed: preservation or no-work evidence is unverified.",
-        )
-    if not label_outcome_observed:
-        return ReleaseDecision(
-            released=False,
-            reason_code="label_outcome_unobserved",
-            summary="Release is proposed: the intended label transition was not observed.",
-        )
-    return ReleaseDecision(
-        released=True,
-        reason_code="released",
-        summary="Attempt is released: stop, mutations, preservation, and label outcome are confirmed.",
-    )
-
-
-def is_terminal_activity(activity: str) -> bool:
-    """Return True for terminal attempt activities."""
-    return normalize_activity(activity) in {ATTEMPT_ACTIVITY_RELEASED, ATTEMPT_ACTIVITY_ATTENTION}
-
-
-def should_resume_after_reconnect(handoff: AttemptHandoff) -> tuple[bool, str]:
-    """Terminal attempts never resume publication/cleanup on reconnect."""
-    if is_terminal_activity(handoff.activity):
-        return False, "Terminal attempts do not resume publication or cleanup merely because their device reconnects."
-    return True, ""
-
-
 # ---------------------------------------------------------------------------
 # Cross-device reconstruction from GitHub alone
 # ---------------------------------------------------------------------------
@@ -1727,28 +1603,21 @@ __all__ = [
     "HANDOFF_CODE_FENCE",
     "HANDOFF_MARKER_PREFIX",
     "MAX_COMMENT_CHARS",
-    "PROGRESS_COALESCE_SECONDS",
     "RETRY_POLICY_VERSION",
     "AttemptHandoff",
     "AttemptValidation",
     "CreationReconciliation",
     "ParsedAttempt",
     "Reconstruction",
-    "ReleaseDecision",
     "RetryDecision",
     "activity_for_lifecycle_mode",
     "build_attempt_handoff",
     "build_retry_reset_handoff",
-    "check_cross_attempt_overwrite",
     "compute_effective_retry",
-    "confirm_release",
     "default_installation_id_file",
-    "detect_conflicting_copies",
     "find_attempt_comments",
     "get_or_create_installation_id",
-    "internal_retry_within_attempt",
     "is_retry_reset",
-    "is_terminal_activity",
     "new_attempt_id",
     "normalize_activity",
     "parse_attempt_comment",
@@ -1758,8 +1627,6 @@ __all__ = [
     "redacted_error_summary",
     "render_attempt_comment",
     "resolve_installation_id",
-    "should_coalesce_progress",
-    "should_resume_after_reconnect",
     "stable_attempt_marker",
     "validate_attempt_handoff",
 ]

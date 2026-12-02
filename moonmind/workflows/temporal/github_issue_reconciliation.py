@@ -55,8 +55,8 @@ Contract summary:
 This module reuses (never duplicates) the portable semantics owned
 elsewhere: lifecycle interpretation and targeted label mutations in
 ``github_issue_lifecycle``, writer/mutation/preservation gates in
-``github_issue_finalization``, and attempt identity/metadata in
-``github_issue_attempt``.
+``github_issue_finalization``, and attempt metadata in
+``github_issue_attempts`` (current) and ``github_issue_attempt`` (retained).
 """
 
 from __future__ import annotations
@@ -80,23 +80,6 @@ MAX_SCAN_ISSUES = 100
 MAX_SCAN_API_REQUESTS = 100
 #: Maximum comments read per issue for attempt-handoff evidence.
 MAX_COMMENTS_PER_ISSUE = 100
-#: Maximum reconciler observation comments posted per issue per run.
-#: Coalescing normally keeps this at zero or one; the bound is a failsafe.
-MAX_RECONCILER_COMMENTS_PER_ISSUE = 1
-#: Maximum incident (needs-attention) comments posted per issue per run.
-MAX_INCIDENTS_PER_ISSUE_PER_RUN = 1
-#: Backoff schedule (seconds) between GitHub retries on rate-limit/outage.
-RETRY_BACKOFF_SECONDS: tuple[int, ...] = (5, 15, 60)
-#: Maximum mutation retries per issue after a re-read (re-read, then retry
-#: once; a second failure defers to the next run with pending evidence).
-MAX_MUTATION_RETRIES_PER_ISSUE = 1
-
-#: Default periodic maintenance cadence (UTC cron). Every five minutes, with skip-on-
-#: overlap so duplicate observations stay bounded without a global lock.
-DEFAULT_RECONCILIATION_CRON = "*/5 * * * *"
-DEFAULT_RECONCILIATION_TIMEZONE = "UTC"
-DEFAULT_RECONCILIATION_OVERLAP_MODE = "skip"
-DEFAULT_RECONCILIATION_CATCHUP_MODE = "last"
 
 #: Machine marker prefix for reconciler observation comments. Reconciler
 #: comments carry their own marker (never an attempt marker) and reference
@@ -115,16 +98,6 @@ ACTION_ATTENTION = "surface_attention"
 ACTION_NO_ACTION = "no_action"
 ACTION_DEFERRED_UNKNOWN = "deferred_unknown"
 ACTION_ABANDONED = "abandoned_obsolete"
-
-ACTIONS = frozenset(
-    {
-        ACTION_COMPLETE,
-        ACTION_ATTENTION,
-        ACTION_NO_ACTION,
-        ACTION_DEFERRED_UNKNOWN,
-        ACTION_ABANDONED,
-    }
-)
 
 #: Scan-result states (Req 6: explicit partial/unknown, never false clean).
 SCAN_COMPLETE = "complete"
@@ -168,11 +141,6 @@ SCAN_IN_SCOPE_SETTLED = frozenset(
         "blocked_open_done",
     }
 )
-
-
-def is_scan_in_scope(settled: str) -> bool:
-    """Return True when *settled* belongs to the reconciliation scan scope."""
-    return _string(settled).lower().replace("-", "_") in SCAN_IN_SCOPE_SETTLED
 
 
 def classify_issue_for_scan(issue: Mapping[str, Any]) -> dict[str, Any]:
@@ -1169,62 +1137,9 @@ def merge_scan_results(
     }
 
 
-def admission_context_from_scan(scan: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Build the shared-admission gate context from one reconciler scan.
-
-    Activity boundaries thread this mapping into the candidate
-    ``attempt_context`` consumed by ``github_issue_lifecycle``,
-    ``github_issue_search``, and ``story_output_tools``: a partial/unknown
-    scan (``admissionAllowed: False``) then blocks Search, Implement, and
-    continuation admission until the next successful reconciliation run.
-    A complete scan returns an explicitly allowing context.
-    """
-    allowed = bool((scan or {}).get("admissionAllowed")) if isinstance(scan, Mapping) else False
-    # An absent scan is not a clean repository: fail closed.
-    return {"reconciliationAdmissionAllowed": allowed}
-
-
-def reconciliation_blocks_admission(scan: Mapping[str, Any] | None) -> bool:
-    """Return True when *scan* must stop new admission/shared mutations."""
-    if not isinstance(scan, Mapping):
-        return True
-    return not bool(scan.get("admissionAllowed"))
-
-
 # ---------------------------------------------------------------------------
-# Req 7: supported default maintenance path + actionable readiness
+# Req 7: actionable readiness
 # ---------------------------------------------------------------------------
-
-
-def default_reconciliation_schedule() -> dict[str, Any]:
-    """Return the supported default maintenance schedule descriptor.
-
-    Registered through the existing Temporal scheduling/readiness
-    mechanisms (the ``MoonMind.GitHubIssueReconcile`` workflow type and
-    the ``github_issue.reconcile_handoffs`` activity binding) via
-    ``TemporalClient.ensure_github_issue_reconcile_schedule``. Routine
-    correctness does not depend on a hidden enable flag: the descriptor
-    is enabled and unpaused by default, with explicit overlap/skip and
-    bounded catchup so duplicate observations stay bounded.
-    """
-    return {
-        "scheduleId": "mm-operational:github-issue-reconcile",
-        "workflowIdBase": "mm-operational:github-issue-reconcile",
-        "workflowType": "MoonMind.GitHubIssueReconcile",
-        "activityType": "github_issue.reconcile_handoffs",
-        "cron": DEFAULT_RECONCILIATION_CRON,
-        "timezone": DEFAULT_RECONCILIATION_TIMEZONE,
-        "overlapMode": DEFAULT_RECONCILIATION_OVERLAP_MODE,
-        "catchupMode": DEFAULT_RECONCILIATION_CATCHUP_MODE,
-        "enabled": True,
-        "paused": False,
-        "ensureMethod": "ensure_github_issue_reconcile_schedule",
-        "summary": (
-            "Default five-minute bounded reconciliation through the existing "
-            "Temporal workflow/activity boundary; no hidden enable flag and "
-            "no permanently paused schedule."
-        ),
-    }
 
 
 def check_reconciliation_readiness(
@@ -1324,27 +1239,17 @@ __all__ = [
     "MAX_SCAN_ISSUES",
     "MAX_SCAN_API_REQUESTS",
     "MAX_COMMENTS_PER_ISSUE",
-    "MAX_RECONCILER_COMMENTS_PER_ISSUE",
-    "MAX_INCIDENTS_PER_ISSUE_PER_RUN",
-    "RETRY_BACKOFF_SECONDS",
-    "MAX_MUTATION_RETRIES_PER_ISSUE",
-    "DEFAULT_RECONCILIATION_CRON",
-    "DEFAULT_RECONCILIATION_TIMEZONE",
-    "DEFAULT_RECONCILIATION_OVERLAP_MODE",
-    "DEFAULT_RECONCILIATION_CATCHUP_MODE",
     "RECONCILER_MARKER_PREFIX",
     "ACTION_COMPLETE",
     "ACTION_ATTENTION",
     "ACTION_NO_ACTION",
     "ACTION_DEFERRED_UNKNOWN",
     "ACTION_ABANDONED",
-    "ACTIONS",
     "SCAN_COMPLETE",
     "SCAN_PARTIAL",
     "SCAN_UNKNOWN",
     "SCAN_IN_SCOPE_SETTLED",
     "ReconciliationDecision",
-    "is_scan_in_scope",
     "classify_issue_for_scan",
     "classify_evidence_source",
     "decide_issue_reconciliation",
@@ -1359,9 +1264,6 @@ __all__ = [
     "drop_pending_effect",
     "pending_effects_for_issue",
     "merge_scan_results",
-    "admission_context_from_scan",
-    "reconciliation_blocks_admission",
-    "default_reconciliation_schedule",
     "check_reconciliation_readiness",
     "build_reconciliation_diagnostics",
 ]
