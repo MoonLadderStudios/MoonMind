@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import errno
+import fcntl
 import json
 import os
 import re
@@ -521,7 +523,7 @@ class ManagedRuntimeWorkspaceJanitor:
                 delete_budget_exhausted=0,
                 errors=errors,
             )
-        with _JanitorLock(config.lock_path, stale_after=config.grace):
+        with _JanitorLock(config.lock_path):
             return self._run_enabled_pass()
 
     def _run_enabled_pass(self) -> ManagedRuntimeCleanupResult:
@@ -1823,35 +1825,58 @@ class ManagedRuntimeWorkspaceJanitor:
 
 
 class _JanitorLock:
-    def __init__(self, path: Path, *, stale_after: timedelta) -> None:
+    """Kernel lock held for one cleanup pass.
+
+    ``flock`` releases when its holder exits, so a hard-killed worker never
+    blocks the next pass. The holder unlinks the file before releasing it, so a
+    contender that locked an unlinked inode retries on the file now at the path.
+    """
+
+    _ATTEMPTS = 5
+
+    def __init__(self, path: Path) -> None:
         self._path = path
-        self._stale_after = stale_after
         self._fd: int | None = None
 
     def __enter__(self) -> "_JanitorLock":
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self._fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            age = datetime.now(tz=UTC) - datetime.fromtimestamp(
-                self._path.stat().st_mtime, tz=UTC
-            )
-            if age < self._stale_after:
-                raise
-            self._path.unlink()
-            self._fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(self._fd, str(os.getpid()).encode("ascii"))
-        return self
+        for _ in range(self._ATTEMPTS):
+            fd = os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                break
+            if _names_open_file(self._path, fd):
+                self._fd = fd
+                return self
+            os.close(fd)
+        raise BlockingIOError(
+            errno.EWOULDBLOCK,
+            "managed-runtime janitor lock is held by another cleanup pass",
+            str(self._path),
+        )
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        if self._fd is None:
+            return
         try:
             self._path.unlink()
         except FileNotFoundError:
             # Another cleanup path already removed the lock; exit remains successful.
             pass
+        finally:
+            os.close(self._fd)
+            self._fd = None
+
+
+def _names_open_file(path: Path, fd: int) -> bool:
+    try:
+        current = path.stat()
+    except FileNotFoundError:
+        return False
+    opened = os.fstat(fd)
+    return (current.st_dev, current.st_ino) == (opened.st_dev, opened.st_ino)
 
 
 def cleanup_managed_runtime_files(

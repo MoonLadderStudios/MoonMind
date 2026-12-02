@@ -6485,6 +6485,25 @@ async def test_agent_runtime_cleanup_managed_runtime_files_returns_observability
 
 
 @pytest.mark.asyncio
+async def test_activity_returns_disabled_structured_result(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED", "0")
+    run_store = ManagedRunStore(tmp_path / "managed_runs")
+    session_store = ManagedSessionStore(tmp_path / "managed_sessions")
+    activities = TemporalAgentRuntimeActivities(
+        run_store=run_store,
+        session_store=session_store,
+        client_adapter=object(),
+    )
+
+    result = await activities.agent_runtime_cleanup_managed_runtime_files({})
+
+    assert result["disabled"] is True
+    assert result["dryRun"] is False
+
+
+@pytest.mark.asyncio
 async def test_agent_runtime_reclaims_docker_storage_through_controller_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
