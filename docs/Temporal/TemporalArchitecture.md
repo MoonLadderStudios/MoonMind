@@ -64,8 +64,8 @@ Continue-As-New bounds history.
 MoonMind adds domain contracts above Temporal: Workflow / Run product
 vocabulary, the Plan and Step Ledger, Tool / Skill / Preset execution
 contracts, artifact and report presentation, Agent Adapter contracts, Provider
-Profile and SecretRef policies, Managed Session continuity, Runner Profile and
-workload-container policies, and dashboard read models.
+Profile and SecretRef policies, Managed Session continuity, Container Job
+policies, and dashboard read models.
 
 MoonMind does not introduce a second durable orchestration substrate for
 Temporal-managed work.
@@ -478,7 +478,7 @@ MoonMind distinguishes three concepts:
 
 - A **true agent run** is owned by `MoonMind.AgentRun`, represents one durable agent execution step, and may be managed by MoonMind or delegated to an external provider.
 - A **managed session** is owned by `MoonMind.AgentSession` and provides workflow-scoped runtime continuity, session epoch tracking, turn/control handling, and continuity artifacts. The live session plane is Codex-backed.
-- A **workload container** is launched through a tool/workload Activity and runner profile and returns ordinary tool results and artifacts. It is not a managed session unless the workload is itself a true agent runtime.
+- A **workload container** is launched as a Container Job, run by the `container_job.*` Activities, and returns ordinary job results and artifacts. It is not a managed session unless the workload is itself a true agent runtime.
 
 `clear_session` creates a new continuity epoch with explicit reset evidence.
 Session continuity is artifact-backed rather than container-local, workload

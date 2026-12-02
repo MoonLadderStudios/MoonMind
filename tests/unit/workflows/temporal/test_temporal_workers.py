@@ -421,7 +421,8 @@ def test_agent_runtime_topology_exposes_docker_workload_capability():
     )
 
     assert "docker_workload" in topology.capabilities
-    assert "workload.run" in topology.activity_types
+    assert "container_job.submit" in topology.activity_types
+    assert "workload.run" not in topology.activity_types
     assert "oauth_session.start_auth_runner" in topology.activity_types
     assert "oauth_session.verify_volume" in topology.activity_types
 
@@ -438,7 +439,7 @@ def test_deployment_topology_exposes_deployment_control_capability():
     assert "deployment_control" in topology.capabilities
     assert "docker_admin" in topology.capabilities
     assert "mm.tool.execute" in topology.activity_types
-    assert "workload.run" not in topology.activity_types
+    assert "container_job.submit" not in topology.activity_types
 
 def test_build_worker_activity_bindings_only_registers_selected_fleet(tmp_path: Path):
     async def _run() -> None:
@@ -517,7 +518,7 @@ def test_build_worker_activity_bindings_registers_mm_skill_execute_on_sandbox_fl
 
     asyncio.run(_run())
 
-def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_fleet(
+def test_build_worker_activity_bindings_registers_container_jobs_on_agent_runtime_fleet(
     tmp_path: Path,
 ):
     async def _run() -> None:
@@ -539,8 +540,10 @@ def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_
                 agent_skills_activities=AgentSkillsActivities(),
             )
 
-            workload_bindings = [
-                binding for binding in bindings if binding.activity_type == "workload.run"
+            container_job_bindings = [
+                binding
+                for binding in bindings
+                if binding.activity_type == "container_job.submit"
             ]
             reconcile_bindings = [
                 binding
@@ -557,12 +560,17 @@ def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_
                 for binding in bindings
                 if binding.activity_type == "oauth_session.start_auth_runner"
             ]
-            assert len(workload_bindings) == 1
+            assert len(container_job_bindings) == 1
+            assert not [
+                binding
+                for binding in bindings
+                if binding.activity_type == "workload.run"
+            ]
             assert len(reconcile_bindings) == 1
             assert len(cleanup_bindings) == 1
             assert len(oauth_runner_bindings) == 1
             assert (
-                workload_bindings[0].task_queue
+                container_job_bindings[0].task_queue
                 == settings.temporal.activity_agent_runtime_task_queue
             )
             assert (

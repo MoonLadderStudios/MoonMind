@@ -189,7 +189,7 @@ from moonmind.workflows.temporal.runtime.workspace_locators import (
     ManagedRunRecordStore,
     resolve_managed_workspace_locator,
 )
-from moonmind.workloads.docker_launcher import structured_container_security_args
+from moonmind.workloads.container_security import structured_container_security_args
 from moonmind.workloads.gpu import (
     GpuLaunchFailureReason,
     gpu_device_request_args,

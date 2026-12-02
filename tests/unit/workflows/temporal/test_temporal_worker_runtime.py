@@ -3402,18 +3402,42 @@ def test_build_agent_runtime_deps_uses_artifacts_env_without_double_nesting(
         supervisor,
         _launcher,
         _session_controller,
-        workload_registry,
-        workload_launcher,
         _session_store,
     ) = _build_agent_runtime_deps()
 
     assert store.store_root == tmp_path / "managed_runs"
     assert supervisor._log_streamer._storage._root == artifacts_root
-    assert workload_registry.workspace_root == tmp_path
-    assert "unreal-5_3-linux" in workload_registry.profile_ids
-    assert workload_launcher is not None
     assert artifacts_root.is_dir()
     assert not (artifacts_root / "artifacts").exists()
+
+
+def test_build_agent_runtime_deps_starts_without_repository_config_files(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Worker startup must not read a bundled workload profile file (#5536)."""
+
+    monkeypatch.setenv("MOONMIND_AGENT_RUNTIME_STORE", str(tmp_path))
+    monkeypatch.setenv("MOONMIND_AGENT_RUNTIME_ARTIFACTS", str(tmp_path / "artifacts"))
+    # Relocate the module into an empty tree so no repository config file
+    # sits where a startup lookup relative to the source would find it.
+    monkeypatch.setattr(
+        worker_runtime,
+        "__file__",
+        str(tmp_path / "image" / "moonmind" / "workflows" / "temporal" / "w.py"),
+    )
+
+    (
+        store,
+        _supervisor,
+        launcher,
+        session_controller,
+        session_store,
+    ) = _build_agent_runtime_deps()
+
+    assert store.store_root == tmp_path / "managed_runs"
+    assert launcher is not None
+    assert session_controller is not None
+    assert session_store is not None
 
 
 def test_build_agent_runtime_deps_wires_production_lore_readiness_adapter(
@@ -3445,8 +3469,6 @@ def test_build_agent_runtime_deps_uses_canonical_control_plane_network(
         _supervisor,
         _launcher,
         session_controller,
-        _workload_registry,
-        _workload_launcher,
         _session_store,
     ) = _build_agent_runtime_deps()
 
@@ -4664,16 +4686,12 @@ async def test_build_runtime_activities_injects_concrete_handlers(
     session_controller.reap_orphan_session_containers = AsyncMock(
         return_value=MagicMock()
     )
-    workload_registry = MagicMock()
-    workload_launcher = MagicMock()
     session_store = MagicMock()
     mock_build_deps.return_value = (
         run_store,
         run_supervisor,
         run_launcher,
         session_controller,
-        workload_registry,
-        workload_launcher,
         session_store,
     )
     @asynccontextmanager
@@ -4777,16 +4795,12 @@ async def test_build_runtime_activities_reconciles_managed_sessions_only_on_agen
     session_controller.reap_orphan_session_containers = AsyncMock(
         return_value=MagicMock()
     )
-    workload_registry = MagicMock()
-    workload_launcher = MagicMock()
     session_store = MagicMock()
     mock_build_deps.return_value = (
         run_store,
         run_supervisor,
         run_launcher,
         session_controller,
-        workload_registry,
-        workload_launcher,
         session_store,
     )
 
@@ -4823,7 +4837,6 @@ async def test_build_runtime_activities_reconciles_managed_sessions_only_on_agen
             new=attest_mock,
         ),
     ):
-        mock_settings.workflow.workflow_docker_mode = "profiles"
         mock_backend_cls.return_value.check_readiness = AsyncMock()
         resources, handlers = await _build_runtime_activities(topology)
 
@@ -4863,9 +4876,6 @@ async def test_build_runtime_activities_reconciles_managed_sessions_only_on_agen
         run_launcher=run_launcher,
         session_controller=session_controller,
         session_store=session_store,
-        workload_registry=workload_registry,
-        workload_launcher=workload_launcher,
-        workflow_docker_mode="profiles",
         raw_docker_cli_enabled=False,
         container_job_backend=ANY,
     )
@@ -4956,7 +4966,7 @@ async def test_build_runtime_activities_registers_deployment_tool_only_on_deploy
 @patch("moonmind.workflows.temporal.worker_runtime.TemporalSkillActivities")
 @patch("moonmind.workflows.temporal.worker_runtime.TemporalSandboxActivities")
 @patch("moonmind.workflows.temporal.worker_runtime.TemporalIntegrationActivities")
-async def test_build_runtime_activities_registers_unrestricted_mode(
+async def test_build_runtime_activities_shares_agent_runtime_session_factory(
     mock_integration_activities_cls,
     mock_sandbox_activities_cls,
     mock_skill_activities_cls,
@@ -4975,19 +4985,14 @@ async def test_build_runtime_activities_registers_unrestricted_mode(
     run_launcher = MagicMock()
     session_controller = MagicMock()
     session_controller.reconcile = AsyncMock(return_value=[])
-    workload_registry = MagicMock()
-    workload_launcher = MagicMock()
     session_store = MagicMock()
     mock_build_deps.return_value = (
         run_store,
         run_supervisor,
         run_launcher,
         session_controller,
-        workload_registry,
-        workload_launcher,
         session_store,
     )
-    mock_settings.workflow.workflow_docker_mode = "unrestricted"
 
     @asynccontextmanager
     async def _fake_session_context():
@@ -5017,10 +5022,11 @@ async def test_build_runtime_activities_registers_unrestricted_mode(
         resources, _handlers = await _build_runtime_activities(topology)
 
     mock_agent_runtime_activities_cls.assert_called_once()
-    assert mock_agent_runtime_activities_cls.call_args.kwargs["workflow_docker_mode"] == "unrestricted"
+    assert (
+        "workflow_docker_mode" not in mock_agent_runtime_activities_cls.call_args.kwargs
+    )
     assert mock_agent_runtime_activities_cls.call_args.kwargs["session_factory"] is not None
     assert mock_review_activities_cls.call_args.kwargs["session_factory"] is mock_agent_runtime_activities_cls.call_args.kwargs["session_factory"]
-    # Legacy workload handlers are not registered on the agent-facing dispatcher.
     await resources.aclose()
 
 

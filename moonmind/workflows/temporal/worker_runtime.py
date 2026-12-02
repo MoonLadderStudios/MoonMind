@@ -2418,26 +2418,6 @@ def _publish_mode_agent_instructions(publish_mode: object) -> str:
     )
 
 
-def _csv_env_tuple(value: str | None) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    return tuple(
-        dict.fromkeys(part.strip() for part in value.split(",") if part.strip())
-    )
-
-
-def _positive_int_env(name: str) -> int | None:
-    import os
-
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return None
-    value = int(raw)
-    if value < 1:
-        raise RuntimeError(f"{name} must be a positive integer")
-    return value
-
-
 def _container_job_evidence_content_type(name: str) -> str:
     """Pick a stable media type for a container-job evidence artifact name."""
 
@@ -2963,8 +2943,6 @@ def _build_agent_runtime_deps(
     ManagedRunSupervisor,
     ManagedRuntimeLauncher,
     DockerCodexManagedSessionController,
-    Any,
-    Any,
     ManagedSessionStore,
 ]:
     """Build shared runtime dependencies for the ``agent_runtime`` fleet."""
@@ -2973,11 +2951,6 @@ def _build_agent_runtime_deps(
 
     from moonmind.repositories.lore_runtime import (
         build_lore_repository_adapter_from_environment,
-    )
-    from moonmind.workloads import (
-        DockerWorkloadConcurrencyLimiter,
-        DockerWorkloadLauncher,
-        RunnerProfileRegistry,
     )
 
     class LocalRuntimeArtifactStorage:
@@ -3078,45 +3051,11 @@ def _build_agent_runtime_deps(
         docker_host=docker_host,
         owner_workflow_status_resolver=_owner_workflow_status_resolver,
     )
-    workload_registry_path = os.environ.get("MOONMIND_WORKLOAD_PROFILE_REGISTRY", "")
-    allowed_image_registries = _csv_env_tuple(
-        os.environ.get("MOONMIND_WORKLOAD_ALLOWED_IMAGE_REGISTRIES")
-    )
-    if workload_registry_path.strip():
-        workload_registry = RunnerProfileRegistry.load_file(
-            workload_registry_path,
-            workspace_root=workspace_root,
-            allowed_image_registries=allowed_image_registries or None,
-        )
-    else:
-        default_workload_registry = (
-            Path(__file__).resolve().parents[3]
-            / "config"
-            / "workloads"
-            / "default-runner-profiles.yaml"
-        )
-        workload_registry = RunnerProfileRegistry.load_file(
-            default_workload_registry,
-            workspace_root=workspace_root,
-            allowed_image_registries=allowed_image_registries or None,
-        )
-    workload_fleet_limit = _positive_int_env(
-        "MOONMIND_DOCKER_WORKLOAD_FLEET_CONCURRENCY"
-    )
-    workload_launcher = DockerWorkloadLauncher(
-        docker_binary=os.environ.get("MOONMIND_DOCKER_BINARY", "docker"),
-        docker_host=docker_host,
-        concurrency_limiter=DockerWorkloadConcurrencyLimiter(
-            fleet_limit=workload_fleet_limit
-        ),
-    )
     return (
         store,
         supervisor,
         launcher,
         session_controller,
-        workload_registry,
-        workload_launcher,
         session_store,
     )
 
@@ -3240,8 +3179,6 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
         run_supervisor = None
         run_launcher = None
         session_controller = None
-        workload_registry = None
-        workload_launcher = None
         session_store = None
         agent_runtime_activities = None
         if topology.fleet == AGENT_RUNTIME_FLEET:
@@ -3252,8 +3189,6 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
                 run_supervisor,
                 run_launcher,
                 session_controller,
-                workload_registry,
-                workload_launcher,
                 session_store,
             ) = _build_agent_runtime_deps(artifact_service=artifact_service)
             reconciled = await run_supervisor.reconcile()
@@ -3367,9 +3302,6 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
                 run_launcher=run_launcher,
                 session_controller=session_controller,
                 session_store=session_store,
-                workload_registry=workload_registry,
-                workload_launcher=workload_launcher,
-                workflow_docker_mode=settings.workflow.workflow_docker_mode,
                 raw_docker_cli_enabled=container_backend_settings.raw_cli_enabled,
                 container_job_backend=container_job_backend,
             )

@@ -119,7 +119,6 @@ from moonmind.schemas.temporal_models import (
     WorkspacePolicyApplyResult,
     build_step_execution_id,
 )
-from moonmind.schemas.workload_models import WorkloadResult, parse_workload_request
 from moonmind.schemas.workspace_locator_models import (
     WORKSPACE_AUTHORITY_MISMATCH,
     WORKSPACE_IDENTITY_MISMATCH,
@@ -150,7 +149,6 @@ from moonmind.utils.workspace_paths import (
     open_directory,
     read_regular_file,
 )
-from moonmind.workflow_docker_mode import normalize_workflow_docker_mode
 from moonmind.workflows.adapters.managed_agent_adapter import (
     ManagedAgentAdapter,
     ManagedProfileLaunchContext,
@@ -189,25 +187,6 @@ from moonmind.workflows.temporal.runtime.workspace_locators import (
     resolve_sandbox_workspace_locator,
 )
 
-# Replay-only vocabulary for the retained ``workload.run`` Activity. These
-# names are absent from new executable-tool discovery and dispatch.
-_LEGACY_CONTAINER_START_HELPER_TOOL = "container.start_helper"
-_LEGACY_CONTAINER_STOP_HELPER_TOOL = "container.stop_helper"
-
-
-def _legacy_workload_tool_allowed(tool_name: str, workflow_docker_mode: str) -> bool:
-    mode = normalize_workflow_docker_mode(workflow_docker_mode)
-    curated = {
-        "container.run_workload",
-        _LEGACY_CONTAINER_START_HELPER_TOOL,
-        _LEGACY_CONTAINER_STOP_HELPER_TOOL,
-        "moonmind.integration_ci",
-        "unreal.run_tests",
-    }
-    return mode != "disabled" and (
-        tool_name in curated
-        or (mode == "unrestricted" and tool_name == "container.run_container")
-    )
 from moonmind.core.artifacts import canonical_artifact_ref, temporal_artifact_id
 from moonmind.schemas.managed_session_models import (
     CodexManagedSessionArtifactsPublication,
@@ -868,20 +847,6 @@ class ArtifactParentAuthorityUnavailable(TemporalActivityRuntimeError):
     """Let the existing publication Activity retry unavailable ancestry."""
 
 
-def _docker_workflows_disabled_failure() -> temporal_exceptions.ApplicationError:
-    return temporal_exceptions.ApplicationError(
-        "policy_denied: docker_workflows_disabled",
-        type="docker_workflows_disabled",
-        non_retryable=True,
-    )
-
-def _docker_workflow_mode_forbidden_failure(*, workflow_docker_mode: str, tool_name: str) -> temporal_exceptions.ApplicationError:
-    return temporal_exceptions.ApplicationError(
-        f"policy_denied: docker_workflow_mode_forbidden ({tool_name} requires unrestricted; current mode={workflow_docker_mode})",
-        type="docker_workflow_mode_forbidden",
-        non_retryable=True,
-    )
-
 CODEX_TRANSIENT_TURN_ERROR_TYPE = "CodexTransientTurnError"
 CODEX_PERMANENT_TURN_ERROR_TYPE = "CodexPermanentTurnError"
 CODEX_EMPTY_ASSISTANT_FAILURE_CAUSE = "app_server_protocol_empty_turn"
@@ -1303,7 +1268,6 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "agent_runtime_evaluate_terminal_evidence",
     ),
     "agent_runtime.cancel": ("agent_runtime", "agent_runtime_cancel"),
-    "workload.run": ("agent_runtime", "workload_run"),
     **{
         f"container_job.{name}": ("agent_runtime", f"container_job_{name}")
         for name in (
@@ -5701,10 +5665,7 @@ class TemporalAgentRuntimeActivities:
         run_launcher: "ManagedRuntimeLauncher | None" = None,
         session_controller: ManagedSessionController | None = None,
         session_store: "ManagedSessionStore | None" = None,
-        workload_launcher: Any | None = None,
-        workload_registry: Any | None = None,
         container_job_backend: Any | None = None,
-        workflow_docker_mode: str = "profiles",
         raw_docker_cli_enabled: bool = False,
         client_adapter: Any = None,
         omnigent_stuck_state_service: Any = None,
@@ -5717,10 +5678,7 @@ class TemporalAgentRuntimeActivities:
         self._run_launcher = run_launcher
         self._session_controller = session_controller
         self._session_store = session_store
-        self._workload_launcher = workload_launcher
-        self._workload_registry = workload_registry
         self._container_job_backend = container_job_backend
-        self._workflow_docker_mode = normalize_workflow_docker_mode(workflow_docker_mode)
         self._raw_docker_cli_enabled = bool(raw_docker_cli_enabled)
         self._workspace_root = Path(
             workspace_root or settings.workflow.workspace_root
@@ -8227,47 +8185,6 @@ class TemporalAgentRuntimeActivities:
         task.add_done_callback(self._supervision_tasks.discard)
 
         return response
-
-    async def workload_run(
-        self,
-        payload: Mapping[str, Any],
-        /,
-    ) -> dict[str, Any]:
-        """Run one validated Docker workload on the agent_runtime fleet."""
-
-        workflow_mode = self._workflow_docker_mode
-        if workflow_mode == "disabled":
-            raise _docker_workflows_disabled_failure()
-        if self._workload_registry is None or self._workload_launcher is None:
-            raise TemporalActivityRuntimeError(
-                "workload registry and launcher are required for workload.run"
-            )
-        request_payload = dict(payload.get("request", payload))
-        reason = str(request_payload.pop("reason", "") or "bounded_window_complete")
-        if request_payload.get("toolName") == _LEGACY_CONTAINER_STOP_HELPER_TOOL:
-            request_payload.setdefault("command", ["stop"])
-        request = parse_workload_request(request_payload)
-        if not _legacy_workload_tool_allowed(request.tool_name, workflow_mode):
-            raise _docker_workflow_mode_forbidden_failure(
-                workflow_docker_mode=workflow_mode,
-                tool_name=request.tool_name,
-            )
-        validated = self._workload_registry.validate_request(
-            request,
-            workflow_docker_mode=workflow_mode,
-        )
-        if request.tool_name == _LEGACY_CONTAINER_START_HELPER_TOOL:
-            result = await self._workload_launcher.start_helper(validated)
-        elif request.tool_name == _LEGACY_CONTAINER_STOP_HELPER_TOOL:
-            result = await self._workload_launcher.stop_helper(
-                validated,
-                reason=reason,
-            )
-        else:
-            result = await self._workload_launcher.run(validated)
-        if not isinstance(result, WorkloadResult):
-            result = WorkloadResult.model_validate(result)
-        return result.model_dump(mode="json", by_alias=True)
 
     async def container_job_assessment_readiness(
         self, payload: Mapping[str, Any], /

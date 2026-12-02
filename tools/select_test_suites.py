@@ -424,7 +424,7 @@ OMNIGENT_CONTRACT_EXACT = {
     # container-job execution-path coverage.
     "moonmind/workflows/temporal/container_job_backend.py",
     "moonmind/workflows/temporal/runtime/managed_session_controller.py",
-    "moonmind/workloads/docker_launcher.py",
+    "moonmind/workloads/container_security.py",
     "moonmind/schemas/workload_models.py",
     # Omnigent Temporal activities and workflows.
     "moonmind/workflows/temporal/activities/omnigent_activities.py",

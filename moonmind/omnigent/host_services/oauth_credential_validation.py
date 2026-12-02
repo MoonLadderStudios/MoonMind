@@ -35,7 +35,7 @@ from moonmind.schemas.agent_runtime_models import (
     OmnigentOAuthHostBinding,
 )
 from moonmind.workflows.temporal.runtime.command_runner import run_runtime_command
-from moonmind.workloads.docker_launcher import structured_container_security_args
+from moonmind.workloads.container_security import structured_container_security_args
 
 logger = logging.getLogger(__name__)
 
