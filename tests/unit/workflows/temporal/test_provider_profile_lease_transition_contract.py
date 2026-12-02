@@ -296,7 +296,7 @@ async def test_a_concurrent_caller_never_joins_an_uncommitted_reservation() -> N
         "temporalio.workflow.wait_condition", new=_immediate_wait_condition
     ):
         first = asyncio.create_task(
-            wf.acquire_slot(
+            wf.acquire_slot_v2(
                 {"requester_workflow_id": "agent-run-1", "runtime_id": "opencode"}
             )
         )
@@ -307,7 +307,7 @@ async def test_a_concurrent_caller_never_joins_an_uncommitted_reservation() -> N
         assert wf._profile_id_for_lease("agent-run-1") == PROFILE_ID
 
         second = asyncio.create_task(
-            wf.acquire_slot(
+            wf.acquire_slot_v2(
                 {"requester_workflow_id": "agent-run-1", "runtime_id": "opencode"}
             )
         )
@@ -344,7 +344,7 @@ async def test_a_rolled_back_reservation_is_not_left_marked_pending() -> None:
 
     with _patched(ledger):
         with pytest.raises(exceptions.ApplicationError) as excinfo:
-            await wf.acquire_slot(
+            await wf.acquire_slot_v2(
                 {"requester_workflow_id": "agent-run-1", "runtime_id": "opencode"}
             )
 

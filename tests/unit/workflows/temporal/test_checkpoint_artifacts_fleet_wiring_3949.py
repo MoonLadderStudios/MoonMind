@@ -291,7 +291,12 @@ def test_idempotent_capture_checkpoint_keys_and_service_ownership():
 def test_failed_handoff_never_authors_a_second_mutator():
     source = WORKFLOW_SRC.read_text()
     assert "if terminal_handoff_started:\n                raise" in source
-    assert "terminal_evidence_blocked" in source
+    # A rejected terminal write records only the rejection receipt.
+    persist_terminal = source.split("async def _persist_terminal(")[1].split(
+        "async def _persist_cancellation_terminal"
+    )[0]
+    assert "except Exception:" in persist_terminal
+    assert "checkpoint_branch.turn.persist_terminal_rejection" in persist_terminal
 
 
 # --- 5. Permission boundary and saturation ----------------------------------

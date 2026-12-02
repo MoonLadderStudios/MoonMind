@@ -245,7 +245,7 @@ async def test_confirmed_cleanup_does_not_regrant_before_owner_release_finishes(
             wf._unresolved_releases.pop("same-owner", None)
             assert wf._lease_grant_is_pending("same-owner")
             if admission == "direct":
-                acquire_task = asyncio.create_task(wf.acquire_slot(request))
+                acquire_task = asyncio.create_task(wf.acquire_slot_v2(request))
                 await asyncio.wait_for(acquisition_waiting.wait(), 5)
                 assert not acquire_task.done()
             else:
@@ -302,7 +302,7 @@ async def test_old_release_cannot_block_newer_grant_on_another_profile() -> None
             }
         )
         wf._remove_lease_from_db.assert_not_awaited()
-        result = await wf.acquire_slot(
+        result = await wf.acquire_slot_v2(
             {
                 "requester_workflow_id": "same-owner",
                 "runtime_id": "codex_cli",
