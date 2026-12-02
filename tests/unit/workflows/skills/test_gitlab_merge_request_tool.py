@@ -38,7 +38,7 @@ from moonmind.workflows.skills.plan_validation import (
     PlanValidationError,
     validate_plan_payload,
 )
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.skills.tool_definitions import default_registry_tool_payload
 from moonmind.workflows.skills.tool_plan_contracts import parse_tool_definition
 from moonmind.workflows.skills.tool_registry import (
@@ -244,7 +244,7 @@ async def _dispatch(
     ``attempt`` runs the activity itself as that Temporal retry attempt.
     """
 
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     register_gitlab_merge_request_tool_handler(dispatcher, tool=tool)
     _parameters, snapshot = _snapshot(inputs)
     activities = TemporalSkillActivities(
@@ -345,7 +345,7 @@ def test_admitted_plan_accepts_reads_and_note_and_rejects_unsupported_operations
 
 
 def test_worker_dispatcher_registers_the_trusted_handler():
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     register_gitlab_merge_request_tool_handler(dispatcher)
 
     assert dispatcher.registered_skill_handler(skill_name=TOOL_NAME) is not None

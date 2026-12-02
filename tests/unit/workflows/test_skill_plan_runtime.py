@@ -12,26 +12,25 @@ from moonmind.workflows.skills.artifact_store import (
     FileArtifactStore,
     InMemoryArtifactStore,
 )
-from moonmind.workflows.skills.plan_executor import create_validated_interpreter
 from moonmind.workflows.skills.plan_validation import (
     PlanValidationError,
     validate_plan_payload,
 )
-from moonmind.workflows.skills.skill_dispatcher import (
-    SkillActivityDispatcher,
-    SkillDispatchError,
-    execute_skill_activity,
+from moonmind.workflows.skills.tool_dispatcher import (
+    ToolActivityDispatcher,
+    ToolDispatchError,
+    execute_tool_activity,
     plan_validate_activity,
 )
-from moonmind.workflows.skills.skill_plan_contracts import (
-    SkillResult,
+from moonmind.workflows.skills.tool_plan_contracts import (
+    ToolResult,
     parse_plan_definition,
 )
-from moonmind.workflows.skills.skill_registry import (
+from moonmind.workflows.skills.tool_registry import (
+    ToolRegistryError,
     create_registry_snapshot,
-    parse_skill_registry,
+    parse_tool_registry,
 )
-from moonmind.workflows.skills.tool_registry import ToolRegistryError
 
 def _registry_payload() -> dict:
     return {
@@ -158,7 +157,7 @@ def _plan_payload(
     }
 
 def _snapshot(store: InMemoryArtifactStore):
-    skills = parse_skill_registry(_registry_payload())
+    skills = parse_tool_registry(_registry_payload())
     return create_registry_snapshot(skills=skills, artifact_store=store)
 
 def test_artifact_store_is_content_addressed_and_immutable():
@@ -195,7 +194,7 @@ def test_parse_skill_registry_rejects_tool_definition_version_field():
     payload["skills"][0]["version"] = "1.0.0"
 
     with pytest.raises(ToolRegistryError, match="ToolDefinition.version"):
-        parse_skill_registry(payload)
+        parse_tool_registry(payload)
 
 def test_parse_skill_registry_rejects_duplicate_tool_names():
     payload = _registry_payload()
@@ -204,7 +203,7 @@ def test_parse_skill_registry_rejects_duplicate_tool_names():
     payload["skills"].append(duplicate)
 
     with pytest.raises(ToolRegistryError, match="Duplicate tool definition"):
-        parse_skill_registry(payload)
+        parse_tool_registry(payload)
 
 def test_registry_snapshot_indexes_tools_by_name_only():
     store = InMemoryArtifactStore()
@@ -385,13 +384,13 @@ def test_plan_validate_activity_persists_validated_plan_artifact():
 def test_skill_dispatcher_routes_mm_skill_execute_and_activity_handlers():
     store = InMemoryArtifactStore()
     snapshot = _snapshot(store)
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
 
     seen_inputs = {}
 
     def mm_handler(inputs, _context):
         seen_inputs.update(inputs)
-        return SkillResult(
+        return ToolResult(
             status="COMPLETED",
             outputs={"test_report_artifact": "art:sha256:feed"},
             progress={"percent": 100},
@@ -399,7 +398,7 @@ def test_skill_dispatcher_routes_mm_skill_execute_and_activity_handlers():
 
     def sandbox_handler(invocation, _context):
         assert invocation.skill_name == "repo.apply_patch"
-        return SkillResult(
+        return ToolResult(
             status="COMPLETED",
             outputs={"files_changed": 1},
             progress={"percent": 100},
@@ -413,7 +412,7 @@ def test_skill_dispatcher_routes_mm_skill_execute_and_activity_handlers():
     )
 
     result_a = asyncio.run(
-        execute_skill_activity(
+        execute_tool_activity(
             invocation_payload={
                 "id": "n1",
                 "skill": {"name": "repo.run_tests", "version": "1.0.0"},
@@ -424,7 +423,7 @@ def test_skill_dispatcher_routes_mm_skill_execute_and_activity_handlers():
         )
     )
     result_b = asyncio.run(
-        execute_skill_activity(
+        execute_tool_activity(
             invocation_payload={
                 "id": "n2",
                 "skill": {"name": "repo.apply_patch"},
@@ -445,18 +444,18 @@ def test_skill_dispatcher_routes_mm_skill_execute_and_activity_handlers():
 def test_skill_dispatcher_accepts_tool_payload_alias():
     store = InMemoryArtifactStore()
     snapshot = _snapshot(store)
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
 
     dispatcher.register_skill(
         skill_name="repo.run_tests",
-        handler=lambda inputs, _context: SkillResult(
+        handler=lambda inputs, _context: ToolResult(
             status="COMPLETED",
             outputs={"test_report_artifact": inputs["repo_ref"]},
         ),
     )
 
     result = asyncio.run(
-        execute_skill_activity(
+        execute_tool_activity(
             invocation_payload={
                 "id": "n1",
                 "tool": {
@@ -477,9 +476,9 @@ def test_skill_dispatcher_accepts_tool_payload_alias():
 def test_skill_dispatcher_rejects_missing_handlers():
     store = InMemoryArtifactStore()
     snapshot = _snapshot(store)
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
 
-    with pytest.raises(SkillDispatchError, match="No mm.skill.execute handler"):
+    with pytest.raises(ToolDispatchError, match="No mm.skill.execute handler"):
         asyncio.run(
             dispatcher.execute(
                 invocation=parse_plan_definition(
@@ -496,7 +495,7 @@ def test_skill_dispatcher_rejects_missing_handlers():
 def test_skill_dispatcher_uses_default_handler_when_specific_handler_missing():
     store = InMemoryArtifactStore()
     snapshot = _snapshot(store)
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     invocation = parse_plan_definition(
         _plan_payload(
             snapshot_digest=snapshot.digest,
@@ -505,7 +504,7 @@ def test_skill_dispatcher_uses_default_handler_when_specific_handler_missing():
     ).nodes[0]
 
     dispatcher.register_default_skill_handler(
-        handler=lambda inputs, _context: SkillResult(
+        handler=lambda inputs, _context: ToolResult(
             status="COMPLETED",
             outputs={"echo_repo": inputs.get("repo_ref")},
         )
@@ -521,107 +520,6 @@ def test_skill_dispatcher_uses_default_handler_when_specific_handler_missing():
 
     assert result.status == "COMPLETED"
     assert result.outputs["echo_repo"] == "git:org/repo#branch"
-
-def test_plan_executor_fail_fast_skips_dependents():
-    store = InMemoryArtifactStore()
-    snapshot = _snapshot(store)
-    plan = parse_plan_definition(
-        _plan_payload(
-            snapshot_digest=snapshot.digest, snapshot_ref=snapshot.artifact_ref
-        )
-    )
-
-    async def executor(invocation):
-        if invocation.id == "n1":
-            return SkillResult(status="FAILED", outputs={}, progress={"percent": 100})
-        raise AssertionError("Dependent node should not execute under fail-fast")
-
-    summary = asyncio.run(
-        create_validated_interpreter(
-            plan=plan,
-            registry_snapshot=snapshot,
-            executor=executor,
-            artifact_store=store,
-            write_progress_artifact=True,
-        ).run()
-    )
-
-    assert summary.status == "FAILED"
-    assert "n2" in summary.skipped
-    assert summary.progress_artifact_ref is not None
-
-def test_plan_executor_continue_executes_independent_nodes():
-    store = InMemoryArtifactStore()
-    snapshot = _snapshot(store)
-    plan_payload = _plan_payload(
-        snapshot_digest=snapshot.digest,
-        snapshot_ref=snapshot.artifact_ref,
-        failure_mode="CONTINUE",
-    )
-    # Remove dependency edge and reference so n2 is independent.
-    plan_payload["edges"] = []
-    plan_payload["nodes"][1]["inputs"]["patch_artifact"] = "art:sha256:feed"
-    plan = parse_plan_definition(plan_payload)
-
-    async def executor(invocation):
-        if invocation.id == "n1":
-            return SkillResult(status="FAILED", outputs={}, progress={"percent": 100})
-        return SkillResult(
-            status="COMPLETED",
-            outputs={"files_changed": 2},
-            progress={"percent": 100},
-        )
-
-    summary = asyncio.run(
-        create_validated_interpreter(
-            plan=plan,
-            registry_snapshot=snapshot,
-            executor=executor,
-            artifact_store=store,
-            write_progress_artifact=False,
-        ).run()
-    )
-
-    assert summary.status == "PARTIAL"
-    assert "n2" in summary.results
-
-def test_plan_executor_fail_fast_records_cancelled_in_flight_nodes():
-    store = InMemoryArtifactStore()
-    snapshot = _snapshot(store)
-    plan_payload = _plan_payload(
-        snapshot_digest=snapshot.digest,
-        snapshot_ref=snapshot.artifact_ref,
-        failure_mode="FAIL_FAST",
-    )
-    plan_payload["edges"] = []
-    plan_payload["nodes"][1]["inputs"]["patch_artifact"] = "art:sha256:feed"
-    plan = parse_plan_definition(plan_payload)
-
-    async def executor(invocation):
-        if invocation.id == "n1":
-            await asyncio.sleep(0)
-            return SkillResult(status="FAILED", outputs={}, progress={"percent": 100})
-        await asyncio.sleep(0.5)  # reduced: needs to be in-flight when n1 fails; cancel happens near-instantly
-        return SkillResult(
-            status="COMPLETED",
-            outputs={"files_changed": 2},
-            progress={"percent": 100},
-        )
-
-    summary = asyncio.run(
-        create_validated_interpreter(
-            plan=plan,
-            registry_snapshot=snapshot,
-            executor=executor,
-            artifact_store=store,
-            write_progress_artifact=False,
-        ).run()
-    )
-
-    assert summary.status == "FAILED"
-    assert "n2" in summary.failures
-    assert summary.failures["n2"].error_code == "CANCELLED"
-
 
 @pytest.mark.parametrize("agent_index", [0, 1])
 def test_validate_mixed_plan_keeps_agent_runtime_out_of_tool_registry(agent_index):

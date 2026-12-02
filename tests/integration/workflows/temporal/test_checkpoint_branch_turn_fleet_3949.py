@@ -58,7 +58,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunResult,
 )
 from moonmind.workflows import get_temporal_artifact_repository
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.temporal.activity_catalog import (
     ARTIFACTS_FLEET,
     ARTIFACTS_TASK_QUEUE,
@@ -184,7 +184,7 @@ def _production_artifacts_fleet_activities(tmp_path, artifact_service) -> list:
         artifact_activities=TemporalArtifactActivities(artifact_service),
         plan_activities=TemporalPlanActivities(artifact_service=artifact_service),
         skill_activities=TemporalSkillActivities(
-            dispatcher=SkillActivityDispatcher(), artifact_service=artifact_service
+            dispatcher=ToolActivityDispatcher(), artifact_service=artifact_service
         ),
         sandbox_activities=TemporalSandboxActivities(
             artifact_service=artifact_service,

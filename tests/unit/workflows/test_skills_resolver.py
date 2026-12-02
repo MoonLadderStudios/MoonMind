@@ -1,4 +1,4 @@
-"""Unit tests for run-scoped skills selection resolution."""
+"""Unit tests for skill name validation and local mirror resolution."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import pytest
 from moonmind.workflows.skills.resolver import (
     SkillResolutionError,
     list_available_skill_names,
-    resolve_run_skill_selection,
+    resolve_skill_markdown_path,
+    validate_skill_name,
 )
 
 @pytest.fixture
@@ -40,80 +41,12 @@ def skills_mirror(tmp_path, monkeypatch):
     )
     return mirror, legacy
 
-def test_resolve_run_skill_selection_global_default_discovers_local_skills(
-    skills_mirror, monkeypatch
-):
-    mirror, legacy = skills_mirror
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
-        "auto",
-        raising=False,
-    )
-
-    resolved = resolve_run_skill_selection(run_id="run-1b", context={})
-
-    assert resolved.selection_source == "global_default"
-    assert [skill.skill_name for skill in resolved.skills] == [
-        "auto",
-        "docs-lint",
-        "legacy",
-    ]
-    assert resolved.skills[0].source_uri == (mirror / "auto").resolve().as_uri()
-    assert resolved.skills[1].source_uri == (mirror / "docs-lint").resolve().as_uri()
-    assert resolved.skills[2].source_uri == (legacy / "legacy").resolve().as_uri()
-
-def test_resolve_run_skill_selection_prefers_job_override(skills_mirror):
-    resolved = resolve_run_skill_selection(
-        run_id="run-2",
-        context={
-            "skill_selection": ["docs-lint"],
-            "queue_skill_selection": ["speckit"],
-            "skill_sources": {"docs-lint": "file:///tmp/custom/docs-lint"},
-        },
-    )
-
-    assert resolved.selection_source == "job_override"
-    assert [skill.skill_name for skill in resolved.skills] == ["docs-lint"]
-    assert resolved.skills[0].source_uri == "file:///tmp/custom/docs-lint"
-
-def test_resolve_run_skill_selection_rejects_duplicates(skills_mirror):
-    with pytest.raises(SkillResolutionError, match="Duplicate skill name"):
-        resolve_run_skill_selection(
-            run_id="run-3",
-            context={"skill_selection": ["docs-lint", "docs-lint"]},
-        )
-
 @pytest.mark.parametrize("skill_name", ["../evil", "a/b", "a\\b", "..", "bad name"])
-def test_resolve_run_skill_selection_rejects_unsafe_names(skills_mirror, skill_name):
+def test_validate_skill_name_rejects_unsafe_names(skill_name):
     with pytest.raises(SkillResolutionError, match="Invalid skill name"):
-        resolve_run_skill_selection(
-            run_id="run-invalid",
-            context={"skill_selection": [skill_name]},
-        )
+        validate_skill_name(skill_name)
 
-def test_resolve_run_skill_selection_rejects_versioned_inputs(skills_mirror):
-    with pytest.raises(SkillResolutionError, match="semantic versions"):
-        resolve_run_skill_selection(
-            run_id="run-versioned",
-            context={"skill_selection": ["docs-lint:1.2.0"]},
-        )
-
-    with pytest.raises(SkillResolutionError, match="semantic version fields"):
-        resolve_run_skill_selection(
-            run_id="run-version-field",
-            context={"skill_selection": [{"name": "docs-lint", "version": "1.2.0"}]},
-        )
-
-def test_resolve_run_skill_selection_falls_back_to_legacy_root(skills_mirror):
-    _, legacy = skills_mirror
-    resolved = resolve_run_skill_selection(
-        run_id="run-4",
-        context={"skill_selection": ["legacy"]},
-    )
-
-    assert resolved.skills[0].source_uri == (legacy / "legacy").resolve().as_uri()
-
-def test_resolve_run_skill_selection_resolves_jira_issue_updater_repo_skill(
+def test_resolve_skill_markdown_path_resolves_jira_issue_updater_repo_skill(
     monkeypatch,
 ):
     repo_root = Path(__file__).resolve().parents[3]
@@ -139,34 +72,9 @@ def test_resolve_run_skill_selection_resolves_jira_issue_updater_repo_skill(
         raising=False,
     )
 
-    resolved = resolve_run_skill_selection(
-        run_id="run-jira-updater",
-        context={"skill_selection": ["jira-issue-updater"]},
-    )
-
-    assert resolved.skills[0].skill_name == "jira-issue-updater"
-    assert resolved.skills[0].source_uri == active_skill.resolve().as_uri()
-
-def test_resolve_run_skill_selection_requires_source(monkeypatch, tmp_path):
-    empty_root = tmp_path / "empty"
-    empty_root.mkdir(parents=True)
-
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skills_local_mirror_root",
-        str(empty_root),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skills_legacy_mirror_root",
-        str(empty_root),
-        raising=False,
-    )
-
-    with pytest.raises(SkillResolutionError, match="No source URI resolved"):
-        resolve_run_skill_selection(
-            run_id="run-5",
-            context={"skill_selection": ["missing"]},
-        )
+    assert resolve_skill_markdown_path("jira-issue-updater") == (
+        active_skill / "SKILL.md"
+    ).resolve()
 
 def test_list_available_skill_names_discovers_local_roots(
     skills_mirror, monkeypatch

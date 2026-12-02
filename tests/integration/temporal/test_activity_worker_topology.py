@@ -14,8 +14,8 @@ from temporalio.testing import ActivityEnvironment
 
 from api_service.db.models import Base
 from moonmind.workflows.agent_skills.agent_skills_activities import AgentSkillsActivities
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
-from moonmind.workflows.skills.skill_plan_contracts import SkillResult
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
+from moonmind.workflows.skills.tool_plan_contracts import ToolResult
 from moonmind.workflows.temporal import (
     AGENT_RUNTIME_FLEET,
     ARTIFACTS_FLEET,
@@ -123,10 +123,10 @@ async def test_activity_worker_topology_routes_one_activity_per_family(
                 store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
             )
             catalog = build_default_activity_catalog()
-            dispatcher = SkillActivityDispatcher()
+            dispatcher = ToolActivityDispatcher()
             dispatcher.register_skill(
                 skill_name="repo.run_tests",
-                handler=lambda inputs, _context: SkillResult(
+                handler=lambda inputs, _context: ToolResult(
                     status="COMPLETED",
                     outputs={"repo_ref": inputs["repo_ref"]},
                 ),

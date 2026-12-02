@@ -27,7 +27,7 @@ def _load_in_memory_artifact_store():
 
     The canonical import executes the full ``moonmind.workflows`` package
     ``__init__`` (temporal/boto hatred); in environments without those
-    optional heavy dependencies, load the real ``skill_plan_contracts`` and
+    optional heavy dependencies, load the real ``tool_plan_contracts`` and
     ``artifact_store`` source files under a stub parent package so the
     production artifact code itself is still what the test exercises.
     """

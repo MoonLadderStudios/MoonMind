@@ -14,7 +14,7 @@ from moonmind.workflows.skills.workspace_links import (
 )
 
 
-def test_ensure_shared_skill_links_points_both_adapters_to_same_path(tmp_path):
+def test_ensure_shared_skill_links_projects_only_agents_adapter(tmp_path):
     run_root = tmp_path / "runs" / "run-1"
     skills_active = run_root / "skills_active"
     skill_dir = skills_active / "speckit"
@@ -28,9 +28,9 @@ def test_ensure_shared_skill_links_points_both_adapters_to_same_path(tmp_path):
     )
 
     assert links.agents_skills_path.is_symlink()
-    assert links.gemini_skills_path.is_symlink()
     assert links.agents_skills_path.resolve() == skills_active.resolve()
-    assert links.gemini_skills_path.resolve() == skills_active.resolve()
+    assert not (run_root / ".gemini").exists()
+    assert not hasattr(links, "gemini_skills_path")
     validate_shared_skill_links(links)
 
 def test_ensure_shared_skill_links_rejects_existing_non_symlink(tmp_path):
@@ -42,27 +42,6 @@ def test_ensure_shared_skill_links_rejects_existing_non_symlink(tmp_path):
 
     with pytest.raises(SkillWorkspaceError, match="non-symlink"):
         ensure_shared_skill_links(run_root=run_root, skills_active_path=skills_active)
-
-def test_ensure_shared_skill_links_can_treat_gemini_link_as_optional(tmp_path):
-    run_root = tmp_path / "runs" / "run-optional-gemini"
-    skills_active = run_root / "skills_active"
-    skills_active.mkdir(parents=True)
-
-    links = ensure_shared_skill_links(
-        run_root=run_root,
-        skills_active_path=skills_active,
-        require_gemini_link=False,
-    )
-
-    assert links.agents_skills_path.is_symlink()
-    assert links.agents_skills_path.resolve() == skills_active.resolve()
-    assert not links.gemini_skills_path.is_symlink()
-    assert links.gemini_skills_available is False
-    assert links.gemini_skills_status == "skipped"
-    assert links.gemini_skills_error is None
-    assert not (run_root / ".gemini").exists()
-    validate_shared_skill_links(links, require_gemini_link=False)
-
 
 def test_ensure_shared_skill_links_chowns_created_links(
     monkeypatch: pytest.MonkeyPatch,
@@ -116,10 +95,8 @@ def test_ensure_shared_skill_links_chowns_created_links(
         owner_gid=1000,
     )
 
-    assert links.agents_skills_path in lchowned_links
-    assert links.gemini_skills_path in lchowned_links
-    assert links.agents_skills_path.parent in chowned_dirs
-    assert links.gemini_skills_path.parent in chowned_dirs
+    assert lchowned_links == [links.agents_skills_path]
+    assert chowned_dirs == [links.agents_skills_path.parent]
 
 
 def test_ensure_shared_skill_links_chowns_reused_link_parents(
@@ -130,11 +107,8 @@ def test_ensure_shared_skill_links_chowns_reused_link_parents(
     skills_active = run_root / "skills_active"
     skills_active.mkdir(parents=True)
     agents = run_root / ".agents" / "skills"
-    gemini = run_root / ".gemini" / "skills"
     agents.parent.mkdir(parents=True)
-    gemini.parent.mkdir(parents=True)
     agents.symlink_to(skills_active)
-    gemini.symlink_to(skills_active)
     chowned_dirs: list[Path] = []
 
     def _fake_fchown(fd, uid, gid):
@@ -184,9 +158,7 @@ def test_ensure_shared_skill_links_chowns_reused_link_parents(
     )
 
     assert links.agents_skills_status == "reused"
-    assert links.gemini_skills_status == "reused"
-    assert links.agents_skills_path.parent in chowned_dirs
-    assert links.gemini_skills_path.parent in chowned_dirs
+    assert chowned_dirs == [links.agents_skills_path.parent]
 
 
 def test_ensure_shared_skill_links_replaces_stale_owned_agents_symlink(tmp_path):
@@ -222,10 +194,6 @@ def test_validate_shared_skill_links_detects_target_drift(tmp_path):
 
     other_target = run_root / "other"
     other_target.mkdir(parents=True)
-
-    gemini = run_root / ".gemini" / "skills"
-    gemini.parent.mkdir(parents=True)
-    gemini.symlink_to(Path("../skills_active"))
 
     links = ensure_shared_skill_links(
         run_root=run_root, skills_active_path=skills_active
@@ -400,19 +368,31 @@ def test_dirty_workspace_preserved_on_conflicting_alias(tmp_path):
     assert dirty.read_text(encoding="utf-8") == "cumulative work\n"
 
 
-@pytest.mark.parametrize("adapter", [".agents", ".gemini"])
 def test_skill_projection_rejects_symlinked_parent_without_modifying_target(
-    tmp_path, adapter
+    tmp_path,
 ):
     workspace = tmp_path / "workspace"
     active = workspace / "skills_active"
     active.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
-    (workspace / adapter).symlink_to(outside, target_is_directory=True)
+    (workspace / ".agents").symlink_to(outside, target_is_directory=True)
     with pytest.raises(SkillWorkspaceError):
         ensure_shared_skill_links(run_root=workspace, skills_active_path=active)
     assert not (outside / "skills").is_symlink()
+
+
+def test_skill_projection_never_writes_through_gemini_parent(tmp_path):
+    workspace = tmp_path / "workspace"
+    active = workspace / "skills_active"
+    active.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (workspace / ".gemini").symlink_to(outside, target_is_directory=True)
+
+    ensure_shared_skill_links(run_root=workspace, skills_active_path=active)
+
+    assert list(outside.iterdir()) == []
 
 
 def test_skill_cleanup_preserves_links_outside_workspace(tmp_path):

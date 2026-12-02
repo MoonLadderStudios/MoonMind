@@ -1341,11 +1341,6 @@ def parse_tool_definition(payload: Mapping[str, Any]) -> ToolDefinition:
         ops_runtime=ops_runtime,
     )
 
-# Backward-compatible aliases — existing consumers can keep importing Skill*
-SkillPolicyTimeouts = ToolPolicyTimeouts
-SkillPolicyRetries = ToolPolicyRetries
-SkillPolicies = ToolPolicies
-
 __all__ = [
     "ARTIFACT_REF_PREFIX",
     "REGISTRY_DIGEST_PREFIX",
@@ -1379,9 +1374,6 @@ __all__ = [
     "ToolPolicies",
     "ToolPolicyRetries",
     "ToolPolicyTimeouts",
-    "SkillPolicies",
-    "SkillPolicyRetries",
-    "SkillPolicyTimeouts",
     "ToolResult",
     "parse_plan_definition",
     "parse_tool_definition",
