@@ -118,10 +118,9 @@ secret remains available to its other consumers.
 ## Recovery and verification
 
 Restoring `settings_overrides` without the referenced `managed_secrets` can
-leave a broken binding. `scan_broken_references(session)` from
-`api_service.services.settings_backup` reports missing or disabled references;
-the catalog remains readable and surfaces `secret_ref_unresolved` diagnostics.
-See the [backup/recovery contract tests](../../tests/integration/api/test_settings_backup_recovery_contract.py).
+leave a broken binding. The catalog remains readable and reports the affected
+setting with an `unresolved_secret_ref` diagnostic; see
+[Settings System backup and recovery](./SettingsSystem.md#23-backup-and-recovery).
 
 The [local-first API smoke test](../../tests/integration/api/test_settings_local_first_smoke.py)
 exercises steps 1–5 against a fresh SQLite database and the real

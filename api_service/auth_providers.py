@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_service.db.base import get_async_session
 from api_service.operator_admission import require_operator
-from moonmind.auth import AuthProviderManager, EnvAuthProvider, ProfileAuthProvider
 from moonmind.security.operator_admission import (
     STREAM_REVALIDATION_SECONDS,
     OperatorAdmission,
@@ -120,9 +119,3 @@ async def get_artifact_access(
         admission,
         recovery=get_operator_recovery_principal(request) == "operator",
     )
-
-
-async def get_auth_manager(
-    db: AsyncSession = Depends(get_async_session),
-) -> AuthProviderManager:
-    return AuthProviderManager(ProfileAuthProvider(db), EnvAuthProvider())

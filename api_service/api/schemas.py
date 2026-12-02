@@ -589,57 +589,6 @@ class SecretUsageResponse(BaseModel):
     usages: list[SecretUsageItemResponse] = Field(default_factory=list)
     diagnostics: list[SecretUsageDiagnosticResponse] = Field(default_factory=list)
 
-class AgentSkillSummaryResponse(BaseModel):
-    """List item representing current agent skill content evidence."""
-    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
-
-    slug: str
-    title: str
-    description: Optional[str] = None
-    author: Optional[str] = None
-    format: Optional[Literal["markdown", "bundle"]] = None
-    artifact_ref: Optional[str] = Field(None, alias="artifactRef")
-    content_digest: Optional[str] = Field(None, alias="contentDigest")
-    updated_at: Optional[datetime] = Field(None, alias="updatedAt")
-
-class AgentSkillCreateRequest(BaseModel):
-    """Request payload for creating a new agent skill definition."""
-    model_config = ConfigDict(populate_by_name=True)
-
-    slug: str
-    title: str
-    description: Optional[str] = None
-    author: Optional[str] = None
-
-class AgentSkillContentUpdateRequest(BaseModel):
-    """Request payload for updating current content on an agent skill."""
-    model_config = ConfigDict(populate_by_name=True)
-
-    format: Optional[Literal["markdown", "bundle"]] = Field("markdown")
-    content: str = Field(..., description="The raw skill content to store")
-
-class SkillSetEntryResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
-
-    skill_slug: str = Field(..., alias="skillSlug")
-
-class SkillSetSummaryResponse(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
-
-    slug: str
-    title: str
-    description: Optional[str] = None
-
-class SkillSetDetailResponse(SkillSetSummaryResponse):
-    entries: list[SkillSetEntryResponse] = Field(default_factory=list)
-
-class SkillSetCreateRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    slug: str
-    title: str
-    description: Optional[str] = None
-
 __all__ = [
     "ApiKeyStatus",
     "PresetAppliedMetadataSchema",
@@ -664,11 +613,4 @@ __all__ = [
     "SecretUsageItemResponse",
     "SecretUsageDiagnosticResponse",
     "SecretUsageResponse",
-    "AgentSkillSummaryResponse",
-    "AgentSkillCreateRequest",
-    "AgentSkillContentUpdateRequest",
-    "SkillSetEntryResponse",
-    "SkillSetSummaryResponse",
-    "SkillSetDetailResponse",
-    "SkillSetCreateRequest",
 ]

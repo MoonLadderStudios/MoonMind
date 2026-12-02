@@ -1,19 +1,17 @@
 """Mounted operator-boundary enforcement (#4347).
 
 Exercises the real admission code (never a mock user override) across
-HTTP queries and mutations, artifact previews/downloads, SSE, and
-WebSocket first connection/reconnect through the actually mounted
-routers. Also pins the main-app wiring so the boundary ships on the
+HTTP queries and mutations, artifact previews/downloads, and SSE through
+the actually mounted routers. Also pins the main-app wiring so the boundary ships on the
 advertised app, not only in a test harness.
 """
 
 from __future__ import annotations
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.helpers.operator_boundary import ADMITTED_WORK, router, ws_router
+from tests.helpers.operator_boundary import ADMITTED_WORK, router
 
 
 def _remote_env(monkeypatch):
@@ -33,7 +31,6 @@ def _local_env(monkeypatch):
 def _app() -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    app.include_router(ws_router, prefix="/ws/v1/operator")
     return app
 
 
@@ -44,7 +41,7 @@ def _admit_headers() -> dict:
 def test_main_app_mounts_operator_boundary():
     """Production app exposes the shared primitive, not the demo stack.
 
-    The demonstration routers (status/control/artifacts/events/console)
+    The demonstration routers (status/control/artifacts/events)
     are test scaffolding mounted explicitly in _app() below. Production
     must not mount a parallel /operator/* API before the real workflow,
     artifact, stream, and chat consumers migrate through the one shared
@@ -63,9 +60,6 @@ def test_main_app_mounts_operator_boundary():
     assert callable(oa.resolve_operator_admission)
     # Demonstration routers remain available as test scaffolding.
     assert router.prefix == "/api/v1/operator"
-    assert {getattr(route, "path", "") for route in ws_router.routes} == {
-        "/console"
-    }
 
 
 def test_http_query_and_mutation_use_real_admission(monkeypatch):
@@ -109,38 +103,6 @@ def test_sse_uses_real_admission(monkeypatch):
         assert "tick 0" in ok.text
 
 
-def test_websocket_first_connection_and_reconnect(monkeypatch):
-    _remote_env(monkeypatch)
-    with TestClient(_app()) as client:
-        with client.websocket_connect(
-            "/ws/v1/operator/console", headers={"x-moonmind-user": "alice-stable-id"}
-        ) as ws:
-            ws.send_text("hello")
-            assert ws.receive_text() == "echo via trusted_ingress: hello"
-        # Reconnect is admitted again through the same boundary.
-        with client.websocket_connect(
-            "/ws/v1/operator/console", headers={"x-moonmind-user": "alice-stable-id"}
-        ) as ws:
-            ws.send_text("close")
-            try:
-                ws.receive_text()
-            except Exception:
-                # The server closes with code 1000 after "close"; the client
-                # raises on the closed socket, which is the expected outcome.
-                pass
-
-
-def test_websocket_query_token_never_admits(monkeypatch):
-    """Credentials do not travel in URLs: a query token alone is denied."""
-    _remote_env(monkeypatch)
-    with TestClient(_app()) as client:
-        with pytest.raises(Exception):
-            with client.websocket_connect(
-                "/ws/v1/operator/console?token=alice-stable-id"
-            ):
-                pass
-
-
 def test_forged_and_hostile_requests_denied(monkeypatch):
     _remote_env(monkeypatch)
     with TestClient(_app()) as client:
@@ -180,11 +142,5 @@ def test_revocation_denies_reconnect_while_admitted_work_continues(monkeypatch):
         monkeypatch.delenv("MOONMIND_TRUSTED_INGRESS", raising=False)
         denied = client.get("/api/v1/operator/status", headers=_admit_headers())
         assert denied.status_code == 503
-        with pytest.raises(Exception):
-            with client.websocket_connect(
-                "/ws/v1/operator/console",
-                headers={"x-moonmind-user": "alice-stable-id"},
-            ):
-                pass
         # Durable admitted work is unaffected by losing browser admission.
         assert work_id in ADMITTED_WORK

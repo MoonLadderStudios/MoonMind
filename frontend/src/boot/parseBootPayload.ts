@@ -1,15 +1,20 @@
 import { z } from "zod";
 
+/** Exactly what the server renders into the boot element. */
 export const BootPayloadSchema = z.object({
   page: z.string(),
   apiBase: z.string().default("/api"),
-  features: z.record(z.string(), z.boolean()).optional(),
-  initialData: z.unknown().optional(),
 });
 
-export type BootPayload = z.infer<typeof BootPayloadSchema>;
+export type ServerBootPayload = z.infer<typeof BootPayloadSchema>;
 
-export function parseBootPayload(elementId = "moonmind-ui-boot"): BootPayload {
+/** Page props: the server boot plus the route data the dashboard shell adds. */
+export type BootPayload = ServerBootPayload & {
+  features?: Record<string, boolean>;
+  initialData?: unknown;
+};
+
+export function parseBootPayload(elementId = "moonmind-ui-boot"): ServerBootPayload {
   const el = document.getElementById(elementId);
   if (!el) {
     throw new Error(`Boot element #${elementId} not found`);

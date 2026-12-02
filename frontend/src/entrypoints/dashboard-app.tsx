@@ -32,9 +32,7 @@ import {
   type RocketIconHandle,
 } from 'lucide-animated';
 
-import type { BootPayload } from '../boot/parseBootPayload';
-import { validatePageBoot } from '../boot/pageBootSchemas';
-import { DashboardErrorState } from '../components/DashboardErrorState';
+import type { BootPayload, ServerBootPayload } from '../boot/parseBootPayload';
 import { DashboardRouteErrorBoundary } from '../components/DashboardRouteErrorBoundary';
 import { DashboardSystemMenu } from '../components/DashboardSystemMenu';
 import { PageHeader } from '../components/dashboard/PageHeader';
@@ -321,21 +319,6 @@ function UnknownPage({ page }: { page: string }) {
   );
 }
 
-function ConfigurationErrorPage({ page, message }: { page: string; message: string }) {
-  return (
-    <DashboardErrorState
-      title="Dashboard configuration error"
-      description={
-        <>
-          The <code>{page}</code> page received invalid boot data and cannot be displayed. Please
-          reload, and contact support if the problem persists.
-        </>
-      }
-      detail={message}
-    />
-  );
-}
-
 function LazyPageView({
   page,
   payload,
@@ -382,11 +365,6 @@ function PageContent({
 }) {
   if (!isSupportedPage(payload.page)) {
     return <UnknownPage page={payload.page} />;
-  }
-
-  const validation = validatePageBoot(payload.page, payload);
-  if (!validation.ok) {
-    return <ConfigurationErrorPage page={payload.page} message={validation.message} />;
   }
 
   return (
@@ -875,7 +853,7 @@ function RoutedDashboardPage({
   uiInfo,
   isUiInfoPending,
 }: {
-  payload: BootPayload;
+  payload: ServerBootPayload;
   uiInfo: DashboardUiInfo | null;
   isUiInfoPending: boolean;
 }) {
@@ -1524,7 +1502,7 @@ function useRouteScrollReset(): void {
   }, [location.key, location.pathname, location.hash, navigationType]);
 }
 
-function DashboardRouter({ payload }: { payload: BootPayload }) {
+function DashboardRouter({ payload }: { payload: ServerBootPayload }) {
   const uiInfoQuery = useDashboardUiInfo();
   const uiInfo = uiInfoQuery.data ?? null;
   const routedDashboardPage = (
@@ -1600,7 +1578,7 @@ function DashboardRouter({ payload }: { payload: BootPayload }) {
   );
 }
 
-export function DashboardApp({ payload }: { payload: BootPayload }) {
+export function DashboardApp({ payload }: { payload: ServerBootPayload }) {
   return (
     <BrowserRouter>
       <DashboardRouter payload={payload} />

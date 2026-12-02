@@ -377,13 +377,11 @@ def test_section22_13_secret_validation_returns_redacted_diagnostics():
 
 def test_section22_14_provider_profile_materialization_not_in_settings_overrides():
     """§22.14 — provider profile materialization never stores resolved plaintext in settings rows."""
-    from api_service.services.settings_backup import SettingsBackupOverrideRecord
+    from api_service.db.models import SettingsOverride
 
-    fields = set(SettingsBackupOverrideRecord.model_fields.keys())
-    leaks = fields & {"ciphertext", "plaintext", "resolved_value"}
-    assert not leaks, (
-        f"Settings backup override record exposes resolved/plaintext fields: {leaks}"
-    )
+    columns = set(SettingsOverride.__table__.columns.keys())
+    leaks = columns & {"ciphertext", "plaintext", "resolved_value"}
+    assert not leaks, f"settings_overrides stores resolved/plaintext columns: {leaks}"
 
 
 # ===========================================================================
@@ -551,17 +549,13 @@ def test_section29_12_catalog_changes_are_testable_and_intentional():
 
 def test_section26_backend_component_split_is_reflected_in_modules():
     """§26 — suggested backend component split is present in code structure."""
-    from api_service.services import settings_backup, settings_catalog
-    from api_service.services import settings_change_publisher, settings_migrations
+    from api_service.services import settings_catalog, settings_change_publisher
 
     expected_symbols: Iterable[tuple[object, str]] = (
         (settings_catalog, "SettingsRegistry"),
         (settings_catalog, "SettingsCatalogBuilder"),
         (settings_catalog, "SettingsCatalogService"),
         (settings_change_publisher, "SettingsChangePublisher"),
-        (settings_migrations, "SettingsMigrationOrchestrator"),
-        (settings_backup, "export_settings_backup"),
-        (settings_backup, "scan_broken_references"),
     )
     missing = [
         f"{module.__name__}.{name}"

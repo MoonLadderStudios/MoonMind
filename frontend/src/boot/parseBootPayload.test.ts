@@ -3,11 +3,15 @@ import { describe, it, expect } from 'vitest';
 import { BootPayloadSchema } from './parseBootPayload';
 
 describe('parseBootPayload', () => {
-  it('validates a basic payload correctly', () => {
-    const valid = { page: 'test' };
-    const result = BootPayloadSchema.parse(valid);
-    expect(result.page).toBe('test');
-    expect(result.apiBase).toBe('/api'); // Default
+  it('parses the payload the server renders', () => {
+    expect(BootPayloadSchema.parse({ page: 'dashboard', apiBase: '/api' })).toEqual({
+      page: 'dashboard',
+      apiBase: '/api',
+    });
+  });
+
+  it('defaults apiBase', () => {
+    expect(BootPayloadSchema.parse({ page: 'test' }).apiBase).toBe('/api');
   });
 
   it('fails to parse without a page', () => {

@@ -141,43 +141,6 @@ def mutable_json_dict() -> JSON:
     return MutableDict.as_mutable(_json_variant())
 
 
-class IdentityMigrationRun(Base):
-    """Durable ledger for the idempotent operator identity migration (#4119).
-
-    One row per preflight digest. A rerun with the same digest resumes or
-    replays the recorded result instead of duplicating work; a concurrent
-    apply against an ``in_progress`` row fails closed with an actionable
-    conflict. ``result_json`` carries only sanitized per-row dispositions
-    (UUIDs, issuers, issue codes) — never password hashes, tokens, or raw
-    identity exports.
-    """
-
-    __tablename__ = "identity_migration_runs"
-    __table_args__ = (
-        UniqueConstraint(
-            "preflight_digest", name="uq_identity_migration_runs_digest"
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    preflight_digest: Mapped[str] = mapped_column(String(128), nullable=False)
-    status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="in_progress", server_default="in_progress"
-    )
-    result_json: Mapped[dict[str, Any]] = mapped_column(
-        mutable_json_dict(), nullable=False, default=dict
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=func.now(),
-        onupdate=func.now(),
-    )
-
-
 class RecurringWorkflowScheduleType(str, enum.Enum):
     """Supported recurring definition schedule kinds."""
 
@@ -1563,8 +1526,6 @@ __all__ = [
     "AgentSkillSourceKind",
     "AgentSkillFormat",
     "AgentSkillDefinition",
-    "SkillSet",
-    "SkillSetEntry",
     "RepositoryConnectionRecord",
     "RepositoryConnectionAssignment",
     "RepositoryRouteDefault",
@@ -4698,64 +4659,6 @@ class AgentSkillDefinition(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
-
-
-class SkillSet(Base):
-    """A collection of selected skills for task context grouping."""
-
-    __tablename__ = "skill_sets"
-    __table_args__ = (Index("ix_skill_sets_slug", "slug", unique=True),)
-
-    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    slug: Mapped[str] = mapped_column(String(255), nullable=False)
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=func.now(),
-        onupdate=func.now(),
-    )
-
-    entries: Mapped[list["SkillSetEntry"]] = relationship(
-        "SkillSetEntry",
-        back_populates="skill_set",
-        cascade="all, delete-orphan",
-    )
-
-
-class SkillSetEntry(Base):
-    """Membership rule explicitly including an agent skill block within a SkillSet."""
-
-    __tablename__ = "skill_set_entries"
-    __table_args__ = (
-        UniqueConstraint("skill_set_id", "skill_id", name="uq_skill_set_entry"),
-        Index("ix_skill_set_entries_set", "skill_set_id"),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    skill_set_id: Mapped[UUID] = mapped_column(
-        Uuid, ForeignKey("skill_sets.id", ondelete="CASCADE"), nullable=False
-    )
-    skill_id: Mapped[UUID] = mapped_column(
-        Uuid,
-        ForeignKey("agent_skill_definitions.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-    skill_set: Mapped[SkillSet] = relationship("SkillSet", back_populates="entries")
-    skill: Mapped[AgentSkillDefinition] = relationship("AgentSkillDefinition")
-
-    @property
-    def skill_slug(self) -> str:
-        """Return the slug of the associated skill."""
-        return self.skill.slug
 
 
 def _default_container_job_auxiliary_outcome() -> dict[str, str]:

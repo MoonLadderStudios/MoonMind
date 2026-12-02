@@ -12,10 +12,7 @@ import { decodeWorkflowIdFromPath } from '../lib/workflowDetailRoutes';
 
 // Create and Detail are separate chunks, fetched only when their route renders,
 // so the list route does not download them.
-const WorkflowDetailEntrypoint = lazy(() => import('./workflow-detail'));
-const WorkflowDetailPage = lazy(async () => ({
-  default: (await import('./workflow-detail')).WorkflowDetailPage,
-}));
+const WorkflowDetailPage = lazy(() => import('./workflow-detail'));
 const WorkflowStartPage = lazy(() => import('./workflow-start'));
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
@@ -134,7 +131,7 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
   if (!isDesktop || !workspaceShellEnabled) {
     return (
       <Suspense fallback={<DetailLoading />}>
-        <WorkflowDetailEntrypoint payload={payload} />
+        <WorkflowDetailPage payload={payload} />
       </Suspense>
     );
   }

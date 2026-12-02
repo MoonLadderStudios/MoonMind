@@ -231,19 +231,22 @@ async def test_deployment_skill_content_preserves_action_requirements_to_request
     from contextlib import asynccontextmanager
     from unittest.mock import MagicMock
 
-    from api_service.services.agent_skills_service import AgentSkillsService
     from moonmind.services.skill_resolution import DeploymentSkillLoader
-    from tests.unit.api.test_agent_skills_service import template_db
+    from tests.helpers.agent_skills import save_deployment_skill
+    from tests.unit.workflows.temporal.test_saved_work_retention_4017 import (
+        temporal_db,
+    )
 
     artifacts = AsyncMock()
     artifact = SimpleNamespace(artifact_id="action-artifact")
     artifacts.create.return_value = (artifact, None)
     artifacts.write_complete.return_value = artifact
-    async with template_db(tmp_path) as sessions, sessions() as session:
-        service = AgentSkillsService(session=session, artifact_service=artifacts)
-        await service.create_skill(slug="deployment-action", title="Action")
-        saved = await service.update_skill_content(
-            skill_slug="deployment-action",
+    async with temporal_db(tmp_path) as sessions, sessions() as session:
+        saved = await save_deployment_skill(
+            session,
+            artifacts,
+            slug="deployment-action",
+            title="Action",
             content="""---
 name: deployment-action
 metadata:

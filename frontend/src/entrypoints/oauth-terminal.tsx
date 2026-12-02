@@ -8,10 +8,6 @@ import type { BootPayload } from '../boot/parseBootPayload';
 import { useDocumentTitle } from '../components/dashboard/PageHeader';
 import { formatStatusLabel } from '../utils/formatters';
 
-type OAuthTerminalInitialData = {
-  sessionId?: string;
-};
-
 type AttachResponse = {
   session_id: string;
   terminal_session_id: string;
@@ -146,11 +142,7 @@ async function readTextFromClipboard(): Promise<string> {
   }
 }
 
-function readSessionId(payload: BootPayload): string {
-  const initialData = payload.initialData as OAuthTerminalInitialData | undefined;
-  if (initialData?.sessionId) {
-    return initialData.sessionId;
-  }
+function readSessionId(): string {
   return new URLSearchParams(window.location.search).get('session_id') ?? '';
 }
 
@@ -240,9 +232,9 @@ function notifyProviderProfileRefresh(session: OAuthSessionResponse): void {
   dispatchProviderProfileStorageEvent(value);
 }
 
-export function OAuthTerminalPage({ payload }: { payload: BootPayload }) {
+export function OAuthTerminalPage(_props: { payload: BootPayload }) {
   useDocumentTitle('Provider Login Terminal');
-  const sessionId = useMemo(() => readSessionId(payload), [payload]);
+  const sessionId = useMemo(readSessionId, []);
   const [status, setStatus] = useState('Preparing terminal');
   const [session, setSession] = useState<OAuthSessionResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);

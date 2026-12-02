@@ -9,7 +9,7 @@ remain independent authorities.
 ## Operator admission
 
 `moonmind/security/operator_admission.py` owns transport and ingress validation.
-`api_service/operator_admission.py` adapts it to HTTP and WebSocket requests.
+`api_service/operator_admission.py` adapts it to HTTP requests.
 Shared product routers use `api_service/auth_providers.py`; admission also requires
 certified completion of the guarded data conversion. An incomplete conversion
 returns `503 conversion_required`, and an unreadable completion returns
@@ -53,8 +53,9 @@ provider OAuth remains available through provider-profile/session APIs.
 
 ## Streams and durable work
 
-HTTP, artifact access, SSE, native chat, WebSocket handshakes and reconnects use
-the same operator boundary. URL credentials are ignored. Stream admission is
+HTTP, artifact access, SSE and native chat use the same operator boundary. A
+terminal WebSocket opens with a single-use attach token issued by an admitted
+HTTP request. URL credentials never grant operator admission. Stream admission is
 rechecked or expires within five minutes, including busy and idle live-log and
 bridge event streams. A new request obtains a fresh ingress assertion.
 Local revalidation detects configuration changes and does not pretend
