@@ -1,8 +1,6 @@
-import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
 from collections.abc import Callable
 from typing import Any, Mapping, Optional
 
@@ -32,47 +30,6 @@ _RESERVED_LOG_RECORD_FIELDS = {
     "process",
     "taskName",
 }
-
-class StructuredLogFormatter(logging.Formatter):
-    """JSON formatter that preserves extra fields for log aggregation."""
-
-    def __init__(
-        self,
-        *,
-        include_timestamp: bool = True,
-        include_module: bool = True,
-        default_fields: Optional[Mapping[str, Any]] = None,
-    ) -> None:
-        super().__init__()
-        self._include_timestamp = include_timestamp
-        self._include_module = include_module
-        self._default_fields = dict(default_fields or {})
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            **self._default_fields,
-            "level": record.levelname,
-            "message": record.getMessage(),
-        }
-
-        if self._include_timestamp:
-            payload["timestamp"] = datetime.fromtimestamp(
-                record.created, tz=timezone.utc
-            ).isoformat()
-
-        if self._include_module:
-            payload["logger"] = record.name
-
-        extras: dict[str, Any] = {}
-        for key, value in record.__dict__.items():
-            if key in _RESERVED_LOG_RECORD_FIELDS:
-                continue
-            extras[key] = value
-
-        if extras:
-            payload["extra"] = extras
-
-        return json.dumps(payload, default=str)
 
 def _first_env_text(*names: str) -> str:
     for name in names:

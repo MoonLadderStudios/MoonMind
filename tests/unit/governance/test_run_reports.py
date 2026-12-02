@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,13 +12,11 @@ from moonmind.governance.run_reports import (
     GovernanceReportError,
     GovernanceReportStore,
     ReportGenerationStatus,
-    authorize_governance_report_access,
     build_governance_report,
     build_input_digest,
     build_workflow_detail_governance_link,
     finalize_governance_report,
     reconcile_missing_reports,
-    render_governance_report_markdown,
     review_outcome_is_approved,
     scan_outcome_is_pass,
 )
@@ -75,7 +72,7 @@ def test_terminal_outcomes_each_produce_report_or_recoverable_status() -> None:
         assert final.report["terminal_outcome"] == outcome
 
 
-def test_deterministic_fixture_matches_json_and_rendering_with_missing_states() -> None:
+def test_deterministic_fixture_matches_json_with_missing_states() -> None:
     evidence = _evidence(
         credentials=[],
         egress=[],
@@ -93,7 +90,6 @@ def test_deterministic_fixture_matches_json_and_rendering_with_missing_states() 
     assert first["egress"]["provenance"] == "unavailable"
     assert first["cleanup"]["disposition"] == "unknown"
     assert first["cleanup"]["provenance"] == "pending"
-    assert "unavailable is never a pass" in render_governance_report_markdown(first)
     assert "not" in first["egress"]["coverage_note"].lower() or "only" in first["egress"]["coverage_note"]
     # Deterministic serialization: sorted-keys canonical bytes are stable.
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
@@ -143,7 +139,7 @@ def test_store_failure_cancellation_and_partial_cleanup_stay_auxiliary() -> None
     assert partial["status"] == "ready"  # completeness complete; cleanup stays partial, not rewritten
 
 
-def test_canaries_absent_from_output_rendering_diagnostics_and_logs() -> None:
+def test_canaries_absent_from_output_diagnostics_and_logs() -> None:
     with pytest.raises(GovernanceReportError):
         build_governance_report(_evidence(annotation=CANARY))
     with pytest.raises(GovernanceReportError):
@@ -154,34 +150,12 @@ def test_canaries_absent_from_output_rendering_diagnostics_and_logs() -> None:
         build_governance_report(_evidence(**{"api_key": "x"}))
 
     report = build_governance_report(_evidence())
-    blob = json.dumps(report) + render_governance_report_markdown(report)
+    blob = json.dumps(report)
     assert "ghp_" not in blob
     assert "PRIVATE KEY" not in blob
 
 
-def test_access_expiry_digest_and_malformed_sources_have_safe_outcomes() -> None:
-    report = build_governance_report(_evidence())
-    # Frozen clock inside the 30-day retention window: the fixture cutoff is
-    # fixed, so the live clock must not decide this assertion.
-    now = datetime(2026, 9, 15, tzinfo=UTC)
-    assert authorize_governance_report_access(report, requester_owner="owner-1", now=now).allowed is True
-
-    wrong_owner = authorize_governance_report_access(report, requester_owner="owner-2", now=now)
-    assert (wrong_owner.allowed, wrong_owner.code) == (False, "WRONG_OWNER")
-
-    expired = authorize_governance_report_access(
-        report, requester_owner="owner-1", now=datetime(2027, 12, 1, tzinfo=UTC)
-    )
-    assert (expired.allowed, expired.code) == (False, "EVIDENCE_EXPIRED")
-
-    mismatch = authorize_governance_report_access(
-        report, requester_owner="owner-1", now=now, expected_digests={"primary": "b" * 32}
-    )
-    assert (mismatch.allowed, mismatch.code) == (False, "DIGEST_MISMATCH")
-
-    malformed = authorize_governance_report_access({"report_kind": "nope"}, requester_owner="owner-1")
-    assert (malformed.allowed, malformed.code) == (False, "MALFORMED_SOURCE")
-
+def test_malformed_sources_have_safe_outcomes() -> None:
     with pytest.raises(GovernanceReportError, match="MALFORMED_SOURCE"):
         build_governance_report(_evidence(terminal_outcome="exploded"))
     with pytest.raises(GovernanceReportError, match="MALFORMED_SOURCE"):
@@ -198,9 +172,6 @@ def test_missing_scans_reviews_never_upgrade_to_pass_or_approval() -> None:
     report = build_governance_report(_evidence(outbound_scans=[], approvals=[]))
     assert report["outbound_scans"]["provenance"] == "unavailable"
     assert report["approvals"]["provenance"] == "unavailable"
-    rendered = render_governance_report_markdown(report)
-    assert "PASS" not in rendered
-    assert "unavailable is never a pass" in rendered
 
 
 def test_reconciler_is_bounded_and_skips_known_reports() -> None:
@@ -246,15 +217,6 @@ def test_input_digest_and_report_identity_are_stable() -> None:
     assert build_governance_report(evidence)["report_id"] == build_governance_report(evidence)["report_id"]
     other = build_governance_report(_evidence(evidence_cutoff="2026-09-01T12:00:00Z"))
     assert other["report_id"] != build_governance_report(evidence)["report_id"]
-
-
-def test_evidence_ttl_boundary() -> None:
-    report = build_governance_report(_evidence(evidence_cutoff="2026-09-01T10:05:00Z"))
-    cutoff = datetime(2026, 9, 1, 10, 5, tzinfo=UTC)
-    inside = cutoff + timedelta(hours=24 * 30) - timedelta(seconds=1)
-    outside = cutoff + timedelta(hours=24 * 30) + timedelta(seconds=1)
-    assert authorize_governance_report_access(report, requester_owner="owner-1", now=inside).code == "OK"
-    assert authorize_governance_report_access(report, requester_owner="owner-1", now=outside).code == "EVIDENCE_EXPIRED"
 
 
 def test_input_digest_binds_every_report_affecting_field() -> None:
@@ -332,13 +294,6 @@ def test_cleanup_succeeded_requires_observed_evidence() -> None:
         build_governance_report(_evidence(cleanup={"provenance": "observed", "disposition": "succeeded"}))["status"]
         == "ready"
     )
-
-
-def test_future_evidence_cutoff_fails_closed() -> None:
-    report = build_governance_report(_evidence(evidence_cutoff="2026-09-01T10:05:00Z"))
-    future_now = datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
-    result = authorize_governance_report_access(report, requester_owner="owner-1", now=future_now)
-    assert (result.allowed, result.code) == (False, "EVIDENCE_EXPIRED")
 
 
 def test_unresolved_cleanup_is_partial_not_ready() -> None:

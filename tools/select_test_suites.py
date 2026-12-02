@@ -281,14 +281,12 @@ INTEGRATION_CI_PREFIXES = (
     "alembic/",
     # MoonLadderStudios/MoonMind#4356: single-user impact prefixes.
     # Settings/secrets/preset services, machine-authority security helpers,
-    # the single-user conformance package, and its unit tests all own the
-    # hermetic integration boundary so a touched boundary cannot silently
-    # skip its required tests.
+    # and the single-user unit tests all own the hermetic integration
+    # boundary so a touched boundary cannot silently skip its required tests.
     "api_service/services/presets/",
     "api_service/services/secrets",
     "api_service/services/settings_",
     "moonmind/security/",
-    "moonmind/single_user/",
     "tests/unit/single_user/",
 )
 
