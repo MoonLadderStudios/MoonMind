@@ -1,8 +1,6 @@
 # Temporal Signals System
 
-Status: **Design Draft**
 Owners: MoonMind Engineering
-Last Updated: 2026-03-27
 
 > [!NOTE]
 > This document defines the desired-state Temporal Signals System for MoonMind.
@@ -689,5 +687,4 @@ The Temporal Signals System is in its desired state when all of the following ar
 - acknowledged execution edits are handled through Updates,
 - callback ingestion, workflow coordination, and singleton manager signaling all use compact, explicit payloads,
 - dedupe and replay compatibility rules are enforced for signal families that can repeat,
-- signal-driven state transitions remain visible through search attributes, memo, and execution projections,
-- tmp implementation-tracking material can eventually be removed without losing the stable contract.
+- signal-driven state transitions remain visible through search attributes, memo, and execution projections.

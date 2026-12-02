@@ -250,7 +250,7 @@ from moonmind.workflows.skills.approval_policy import (
     review_gate_verdict_made_progress,
     terminal_disposition_for_gate_stop,
 )
-from moonmind.workflows.skills.skill_plan_contracts import parse_plan_definition
+from moonmind.workflows.skills.tool_plan_contracts import parse_plan_definition
 from moonmind.workflows.skills.tool_definitions import (
     validate_machine_tool_authority,
     validate_tool_dispatch_authority,
@@ -17678,8 +17678,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
     def _extract_observed_cost(outputs: Mapping[str, Any]) -> dict[str, Any]:
         """Extract observed token/cost values from agent result outputs.
 
-        Searches the result outputs and any ``turnMetadata`` for the canonical
-        token/cost key names (mirrors ``ModelCostEstimate.to_metadata``). Returns
+        Searches the result outputs and any ``turnMetadata`` for token/cost
+        key names (canonical camelCase forms and their aliases). Returns
         an empty mapping when the runtime did not report usage -- observed cost is
         only ever populated ``where available``.
         """

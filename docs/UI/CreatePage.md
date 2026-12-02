@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Current
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-11-27
 **Audience:** Dashboard, workflow authoring, schema-form, and API contributors  
 **Authority:** Create-page information architecture, single-context presentation, schema-driven task inputs, preview/error behavior, and submission/reconstruction UX. Backend providing contracts remain authoritative for execution and policy.  
 **Owning Surface:** Shared /workflows/new authoring form and its catalog/compiler consumers  

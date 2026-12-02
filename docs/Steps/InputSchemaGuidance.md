@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering (Workflow Platform + UI)  
-**Updated:** 2026-09-06  
 **Audience:** Skill, Preset, Tool, API, and schema-form contributors  
 **Authority:** Optional input-schema semantics, authoritative context-binding keys, input origin, and validation/portability rules shared by selectable step options.  
 **Owning Surface:** Shared capability input normalization and context-binding boundary  

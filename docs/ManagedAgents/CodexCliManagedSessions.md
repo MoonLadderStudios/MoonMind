@@ -1,9 +1,7 @@
 # Codex CLI Managed Sessions
 
 **Document Class:** Module Contract Specification
-Status: Desired state  
 Owners: MoonMind Platform  
-Last updated: 2026-08-10
 Related:
 
 - [`docs/Temporal/ManagedAndExternalAgentExecutionModel.md`](../Temporal/ManagedAndExternalAgentExecutionModel.md)

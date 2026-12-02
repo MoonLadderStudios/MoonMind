@@ -2,9 +2,7 @@
 
 **Related design documents:** [ProviderProfiles.md](./ProviderProfiles.md), [SecretsSystem.md](./SecretsSystem.md), [ManagedAndExternalAgentExecutionModel.md](../Temporal/ManagedAndExternalAgentExecutionModel.md), [SettingsPage.md](../UI/SettingsPage.md), [Provider Profile Tier Settings](../UI/ProviderProfileModelEffortTierSettings.md), [Workflow Model Selection](../UI/WorkflowModelSelection.md)
 
-Status: **Implemented Tier/Custom authoring and resolution contract; profile scalar-data retirement remains transition work.**
 Owners: MoonMind Engineering
-Last Updated: 2026-11-06
 
 > [!NOTE]
 > A tier is a profile-local policy entry that maps a small integer such as `1`, `2`, or `3` to a runtime-specific model and optional effort level. Presets and workflow steps retain tier references. The backend resolves the final model and effort at submit or launch time.
@@ -124,17 +122,6 @@ effective_effort: xhigh
 
 Historical launch values are not current authoring policy and must not be mistaken for Custom intent when reconstructing a draft.
 
-### 4.6 Model family and update mode
-
-A family tier names a machine-readable `family` (for example `opus`) and a `model_mode`:
-
-- `automatic` follows the newest eligible release of that family for the selected profile. New admissions pick up a new release once the profile's catalog reports it.
-- `pinned` keeps the saved `model` until the operator chooses "Use latest automatically". Pinning the version that is already current still records a pin.
-
-Example: a profile's Opus tier currently resolves to `claude-opus-5-5`. The operator selects `claude-opus-5`, which pins the tier. When Opus 6 ships, the tier still runs `claude-opus-5`. An untouched automatic Opus tier on another profile moves to Opus 6 for new admissions.
-
-Changing only effort, the label, the default tier, or unrelated settings never changes the model mode. Labels never route. A catalog failure does not change intent, and a pin is durable intent, not a guarantee that the provider keeps offering that version.
-
 ### 4.5 Custom selection
 
 Custom is the user-facing replacement for separate hard-override controls. It bypasses tier selection and preserves the complete displayed pair:
@@ -150,6 +137,17 @@ There is no active `modelTier` in this payload. `custom` is a UI selection value
 Selecting Custom directly leaves Model and Effort unchanged. Editing only Model preserves Effort, and editing only Effort preserves Model. Matching a tier's current values does not automatically switch Custom back to a numbered tier.
 
 A blank Custom field means runtime default, not profile default tier or workflow inheritance. Both fields are authored, including explicit nulls when blank. This distinction must survive normalization and persistence as described in §7.2.
+
+### 4.6 Model family and update mode
+
+A family tier names a machine-readable `family` (for example `opus`) and a `model_mode`:
+
+- `automatic` follows the newest eligible release of that family for the selected profile. New admissions pick up a new release once the profile's catalog reports it.
+- `pinned` keeps the saved `model` until the operator chooses "Use latest automatically". Pinning the version that is already current still records a pin.
+
+Example: a profile's Opus tier currently resolves to `claude-opus-5-5`. The operator selects `claude-opus-5`, which pins the tier. When Opus 6 ships, the tier still runs `claude-opus-5`. An untouched automatic Opus tier on another profile moves to Opus 6 for new admissions.
+
+Changing only effort, the label, the default tier, or unrelated settings never changes the model mode. Labels never route. A catalog failure does not change intent, and a pin is durable intent, not a guarantee that the provider keeps offering that version.
 
 ---
 
@@ -355,7 +353,7 @@ runtime:
     effort: xhigh
 ```
 
-A mismatch causes authoritative re-resolution and an observable diagnostic, not a new rejection gate. Do not implement the superseded strict-preview proposal or require matching profile versions to launch. Profile versions may still protect actual concurrent profile writes.
+A mismatch causes authoritative re-resolution and an observable diagnostic, not a rejection gate; launch never requires matching profile versions. Profile versions may still protect actual concurrent profile writes.
 
 A preview is derived data, not evidence of a user edit. It must not switch a numbered selection to Custom, pin runtime defaults, or overwrite a Custom draft after an asynchronous response.
 
@@ -500,7 +498,7 @@ Convert a genuinely pre-tier profile's legacy default model/effort into one cano
 
 Every creation path (seeding, API, OAuth enrollment) gives new first-party OpenAI/Codex and Anthropic/Claude Code profiles the family template. Startup upgrades a seeded first-party profile only while its policy is exactly the seed's single Runtime default tier with no legacy defaults, so restarts are no-ops. Customized arrays, explicit legacy values, credentials, enablement, accounts, and the default profile are untouched; the editor's `Use automatic family defaults` adopts the template only on request.
 
-Obsolete profile default fields and callers go with the tier-only persistence work in [Provider Profile Tier Settings §15.2](../UI/ProviderProfileModelEffortTierSettings.md#152-tier-only-persistence); [Provider Profiles §5.5](./ProviderProfiles.md#55-default-model-ownership) and [Codex CLI via OpenRouter §7](../ManagedAgents/CodexCliOpenRouter.md#7-provider-profile-shape) share this contract. Do not keep denormalized mirrors or rebuild missing tiers from them in the frontend.
+The backend still exposes scalar `default_model` and `default_effort`, but they are not authored policy; [Provider Profile Tier Settings §13.2](../UI/ProviderProfileModelEffortTierSettings.md#152-tier-only-persistence), [Provider Profiles §5.5](./ProviderProfiles.md#55-default-model-ownership) and [Codex CLI via OpenRouter §7](../ManagedAgents/CodexCliOpenRouter.md#7-provider-profile-shape) share this tier-only contract. The frontend never derives them or rebuilds missing tiers from them.
 
 This profile-data conversion is distinct from preserving legacy strict workflow requests under §9.4. Historical execution values and active work must survive both transitions.
 
@@ -546,7 +544,7 @@ Items report requested/effective tiers, model, effort, fallback reason, and sour
 
 ### 13.4 Runtime intent
 
-Use §7.2's mutually exclusive shapes for new workflow and step authoring. Preserve omitted versus explicitly null Custom fields through validation, scheduling, preset expansion, edit/rerun, and runtime parameter construction. Untouched saved legacy mixed fields retain their original meaning. New authoring omits fallback settings, and the submission boundary rejects newly authored strict intent. Existing saved strict policy remains readable and honored through the trusted unchanged-save/replay paths in §9.4 until its documented removal boundary.
+Use §7.2's mutually exclusive shapes for new workflow and step authoring. Preserve omitted versus explicitly null Custom fields through validation, scheduling, preset expansion, edit/rerun, and runtime parameter construction. Untouched saved legacy mixed fields retain their original meaning, and strict intent follows §9.4.
 
 ---
 
@@ -614,60 +612,15 @@ Recheck selected profile existence, required launch readiness, valid tier policy
 
 ## 16. Implementation and Transition
 
-Workflow and step forms share `ModelSelectionFields` and the pure transitions in `modelSelection.ts`, and only author a numbered tier or complete nullable pair after an explicit selection edit. Backend normalization, inheritance, preset expansion, recurring targets, preview, Omnigent planning, and launch carry the same field presence. The public submission validator rejects new strict intent; trusted recurrence, recovery, exact reruns, and history readers still honor accepted strict requests until their saved consumers drain.
+Workflow and step forms share `ModelSelectionFields` and the pure transitions in `modelSelection.ts`, and only author a numbered tier or complete nullable pair after an explicit selection edit. Backend normalization, inheritance, preset expansion, recurring targets, preview, Omnigent planning, and launch carry the same field presence.
 
-Family policy lives in `moonmind/provider_profiles/` (`model_tiers.py`, `model_families.py`, `catalog_observations.py`); `model_resolver.py` alone turns automatic tiers into concrete models.
+Family policy lives in `moonmind/provider_profiles/` (`model_tiers.py`, `model_families.py`, `catalog_observations.py`); `moonmind/workflows/executions/model_resolver.py` alone turns automatic tiers into concrete models.
 
-The Run and AgentRun workflows use the `run-model-selection-presence-4636-v1` and `agent-run-model-selection-presence-4636-v1` patches for nullable request and update behavior. Historical attempts are not rewritten.
-
----
-
-## 17. Acceptance Tests
-
-### Provider Profile validation and migration
-
-- Reject zero tiers and invalid default indexes.
-- Accept null model/effort runtime-default tiers.
-- Reject credential-bearing tier data.
-- Backfill only genuinely pre-tier profiles and preserve already-authored policy on repeat execution.
-- Fresh first-party profiles have four automatic family tiers, default Tier 2, and `medium`; untouched seeds upgrade once and customized profiles do not.
-- Preserve actual historical run values while removing scalar default mirrors.
-
-### Resolution
-
-- Omitted selection uses workflow inheritance and then the profile default; requested Tier 2 resolves to `model_tiers[1]`; Tier 3 on a two-tier profile clamps to Tier 2 with both values recorded.
-- An automatic Opus tier advances from 5.5 to 6 for new admissions; tiers pinned to 5 or to 5.5 do not; admitted work keeps its resolution.
-- An unavailable family is refused without substitution while other tiers stay usable.
-- Trusted saved strict requests still reject an unavailable tier; new strict authoring, raw legacy copies, and forged provenance are rejected.
-- Saved Tier 2 plus an effort-only override follows a later Tier 2 model change until an explicit selection edit replaces it.
-- Custom uses the complete authored pair; null Custom and null tier fields use runtime defaults without profile-tier, scalar-default, or parent-field leakage.
-- A step-level selection is never defeated or refilled by inherited workflow fields.
-
-### Frontend/backend contract and launch
-
-- Every §8.2 responsibility holds, including previews of a non-1 default tier, Custom transitions, and delayed responses that never overwrite edits.
-- Save/reload, preset expansion, edit/rerun, recurring submission, and launch parameter construction preserve all selection shapes and explicit nulls.
-- Preview mismatch records a diagnostic rather than adding a launch gate.
-- Runtime adapters preserve exact `not_supported` and `metadata_only` effort-application values.
-- Existing execution history and active work are not rewritten.
-
-Use focused unit/interaction tests plus credential-free integration and browser journeys through production components. Broader suites run in CI. Do not test documentation wording or require manual approval to complete implementation.
+The Run and AgentRun workflows use the `run-model-selection-presence-4636-v1` and `agent-run-model-selection-presence-4636-v1` patches for nullable request and update behavior, so retained histories replay unchanged. Historical attempts are not rewritten.
 
 ---
 
-## 18. Settled Decisions and Scope Boundaries
-
-- Tier fallback is removed from all workflow-authoring UI, not moved to Advanced.
-- New tier requests use the existing backend clamp without authoring a policy setting.
-- Newly authored strict intent is rejected at the submission cutoff; existing trusted strict requests are retained until their consumers drain or migrate without silently weakening intent.
-- Tier-based schedules follow current profile policy. No snapshot feature is added.
-- Profile scalar default mirrors are not a permanent alternative to tier policy.
-- Settings owns ordered tier editing and structural-change warnings. This workflow-selector change does not redesign that editor.
-- Cost annotations remain metadata. No quota, billing, provider failover, or capacity subsystem is added.
-
----
-
-## 19. Decision Summary
+## 17. Decision Summary
 
 Provider Profiles own model/effort tiers, including automatic or pinned family tiers. Workflow authoring offers configured tier numbers and Custom in one Tier dropdown. Model and Effort show the selected tier's values and remain editable. A user edit enters Custom while preserving the pair, and direct Custom selection leaves both fields unchanged.
 

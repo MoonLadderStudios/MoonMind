@@ -1,9 +1,7 @@
 # Omnigent Module Architecture
 
 **Document Class:** Canonical declarative
-**Status:** Current
 **Owners:** MoonMind Platform
-**Last updated:** 2026-08-29
 **Authority:** The dependency and ownership map for the implemented Omnigent packages, the boundaries CI enforces, and the bounded exemptions that remain.
 
 ## Related documents
@@ -21,14 +19,11 @@
 This document describes the packages that exist today, who owns which decision,
 and which direction dependencies are allowed to point. It is enforced, not
 aspirational: `tests/unit/omnigent/test_module_architecture.py` parses the
-repository and fails when a rule below is violated, and
-`moonmind/omnigent/legacy_retirement.py` owns the exemptions and the legacy
-admission table they are tied to.
+repository and fails when a rule below is violated; §5 owns the exemptions.
 
-The target harness-platform semantics — catalog trust, Agent Profiles, Host
-Classes, capability negotiation, plan compilation — remain owned by
-`OmnigentHarnessPlatformDesign.md`. This document owns only module ownership and
-dependency direction.
+Harness-platform semantics (catalog trust, Agent Profiles, Host Classes,
+capability negotiation, plan compilation) are owned by
+`OmnigentHarnessPlatformDesign.md`.
 
 ## 2. Package map
 
@@ -59,37 +54,33 @@ dependency direction.
 | `api_service/api/routers/omnigent_bridge_composition.py` | Which concrete store, transport, facade, and credential profile backs a bridge route | Composition |
 | `moonmind/omnigent/conformance.py`, `exact_artifact_conformance.py`, `workflow_chat_acceptance.py`, `control_plane/timeline.py` | Conformance, acceptance, and timeline evidence | Evidence |
 | `tools/omnigent_faultlab/` | Fault-injection corpus, reference model, and invariants for the reconciler | Evidence (test-facing) |
+| `moonmind/omnigent/legacy_retirement.py`, `session_supervisor_rollback.py` | Legacy admission table, rollback authority | Governance |
 
-GitHub projection readiness separates local credential delivery from remote
-repository access. The preflight owner's token lookup
-discards the token inside the host, and one repository query per execution
-environment checks the requested identity and, when required, write permission.
-Generic hosts check the host, runner, and OpenCode shell when applicable.
-Account-status and duplicate permission queries are not launch prerequisites.
-Repository-free tool projections attest only local credential availability.
+GitHub projection readiness (`mounted_tool_preflight.py`) separates local
+credential delivery from remote repository access. The token lookup discards
+the token inside the host, and one repository query per execution environment
+(host, runner, and OpenCode shell when applicable) checks the requested
+identity and, when required, write permission. Account-status and duplicate
+permission queries are not launch prerequisites; repository-free tool
+projections attest only local credential availability.
 
-Transient transport failures and HTTP 5xx responses receive up to four attempts
-on the same host and credential, with bounded backoff. A rate-limited probe
-reads the reset from the response headers of one REST and one GraphQL request
+Transient transport failures and HTTP 5xx responses get up to four attempts with
+bounded backoff on the same host and credential. A rate-limited probe reads
+the reset from the response headers of one REST and one GraphQL request
 (GitHub's `/rate_limit` endpoint can report an untouched budget while requests
 are rejected) and waits in place once: for `Retry-After` when present,
 otherwise for the exhausted resource's reset (at most 15 minutes; one minute
-when neither is reported). Authentication,
-authorization, identity, and permission failures fail closed. Cancellation
-propagates. Generic-host failures preserve redacted attempt evidence and the
-original diagnostic even if artifact storage is unavailable. A rejected
-credential, identity, or permission reports a host capability failure instead
-of directing credential rematerialization. A transport failure or rate limit
-that outlasts in-place recovery reports
-`OMNIGENT_EXTERNAL_SERVICE_UNAVAILABLE` with `retry_step_execution`: no session
-exists yet, so the parent's existing bounded step retry starts a fresh Step
+when neither is reported). Authentication, authorization, identity, and
+permission failures fail closed as a host capability failure rather than
+directing credential rematerialization; cancellation propagates, and redacted
+attempt evidence and the original diagnostic survive an artifact-storage
+outage. A transport failure or rate limit that outlasts in-place recovery
+reports `OMNIGENT_EXTERNAL_SERVICE_UNAVAILABLE` with `retry_step_execution`: no
+session exists yet, so the parent's bounded step retry starts a fresh Step
 Execution instead of failing the workflow. `OMNIGENT_CREDENTIAL_MATERIALIZATION_FAILED`
-(`retry_materialization`, for example any timed-out materialization Docker step;
+(`retry_materialization`, for example a timed-out materialization Docker step;
 a host image pull resumes from the layers already pulled) gets the same bounded
-retry. Hermetic coverage
-lives in `test_mounted_tool_preflight.py` and the full handoff regression in
-`test_generic_platform_production_services.py`.
-| `moonmind/omnigent/legacy_retirement.py`, `session_supervisor_rollback.py` | Legacy admission table, rollback authority | Governance |
+retry.
 
 ## 3. Allowed dependency direction
 
@@ -108,8 +99,8 @@ pure contracts.
 
 Additional enforced rules:
 
-- Container and process authority (`docker`, `subprocess`) exists only in
-  `host_services/`, `bootstrap/qualification.py`, and `production.py`.
+- Importing `docker` or `subprocess` is limited to `host_services/`,
+  `bootstrap/qualification.py`, and `production.py`.
 - Environment variables and deployment settings are read at the
   composition/infrastructure boundary. Pure, application, persistence, UI, and
   evidence modules receive them as data.
@@ -118,17 +109,15 @@ Additional enforced rules:
   persistence, UI, or evidence modules.
 - Routers perform no Docker, provider, credential-materialization, or
   lifecycle-coordination work. A route handler may *name* a store, facade, or
-  host-auth type — annotations, dependency signatures, and the error vocabulary
-  it maps to HTTP are route contract — but may not construct one, open a
-  database session, or resolve a credential. Selecting the backing
-  implementation is composition and lives in
-  `api_service/api/routers/omnigent_bridge_composition.py`, the one router-layer
+  host-auth type (annotations, dependency signatures, and its HTTP error
+  mapping are route contract) but may not construct one, open a database
+  session, or resolve a credential. Selecting the backing implementation is
+  composition, so `omnigent_bridge_composition.py` is the one router-layer
   module excluded from the route-handler rules.
-- Container authority is a raw `docker`/`docker-compose` argument vector as much
-  as it is a Docker SDK import. Assembling one is owned by `host_services/`,
-  `bootstrap/`, `credential_materializers.py`,
-  `opencode_runtime_validation.py`, and `production.py`; every other Omnigent
-  module needs a bounded exemption that names its retirement path.
+- A raw `docker`/`docker-compose` argument vector is container authority too;
+  only `host_services/`, `bootstrap/`, `credential_materializers.py`,
+  `opencode_runtime_validation.py`, and `production.py` assemble one, and any
+  other Omnigent module needs a bounded exemption naming its retirement path.
 - Deterministic session/turn identity has one owner,
   `control_plane/identities.py`.
 - Production modules never import test doubles or acceptance fixtures.
@@ -167,26 +156,30 @@ cannot drift apart, without a second implementation to pair against.
 | Secret resolution | `secret_resolution.py::SecretResolver` | root resolver chain | Conformance |
 
 The generic workspace port uses the remediation owner and canonical checkpoint
-restore service. It validates the controller head, execution identity and
-admitted Profile/launch snapshot before transferring or restoring its
-attempt-owned workspace. Preparation retries preserve candidate
-edits; interrupted transfers reconcile their recorded intent. New Git save
-handoffs use the canonical checkpoint to restore HEAD, index and worktree,
-including deletions, after local workspace loss. They carry the admitted
-repository identity so self-contained saves retain Enterprise remotes without
-acquiring source credentials. Recorded archive handoffs retain their additive
-interpretation. Restored directories and contents transfer to the
-selected runtime UID. An existing candidate without admission
-proof is preserved with an explicit uncertainty error. The port uses the scoped
-Temporal artifact adapter; model and repository credentials remain separate.
+restore service through the scoped Temporal artifact adapter; model and
+repository credentials remain separate. It validates the controller head,
+execution identity and admitted Profile/launch snapshot before transferring or
+restoring its attempt-owned workspace. Preparation retries preserve candidate
+edits, interrupted transfers reconcile their recorded intent, and an existing
+candidate without admission proof is preserved with an explicit uncertainty
+error. Restored directories and contents transfer to the selected runtime UID.
+New Git save handoffs use the canonical checkpoint to restore HEAD, index and
+worktree, including deletions, after local workspace loss, and carry the
+admitted repository identity so self-contained saves retain Enterprise remotes
+without acquiring source credentials. Recorded archive handoffs retain their
+additive interpretation.
+
 Canonical GitHub sources use the selected account's shared plan when the
 controller supports repository-to-save handoffs. Trusted GitHub Enterprise HTTPS
-sources also support read-only handoffs through an explicitly selected connection
-and verified repository assignment, including source-dependent cold restoration.
-They do not admit publication or collaboration operations. Explicit anonymous HTTPS
-sources use that same plan and workspace owner with an exact, case-sensitive
-remote identity and a read-only access snapshot, never a repository credential.
-Clone and cold restore isolate ambient credentials and disable redirects.
+sources also support read-only handoffs, including source-dependent cold
+restoration, through an explicitly selected connection and verified repository
+assignment, but admit no publication or collaboration operations. Explicit
+anonymous HTTPS sources use that same plan and workspace owner with an exact,
+case-sensitive remote identity and a read-only access snapshot, never a
+repository credential. Clone and cold restore isolate ambient credentials and
+disable redirects. SSH and other authenticated non-GitHub sources retain their
+native owner until an equivalent source-access handoff exists.
+
 An explicit local Git path can use a committed-source handoff when the existing
 workspace owner proves it is a distinct, completed shared workspace in the same
 Workflow Execution, with a terminal step manifest, cleaned runtime/host and no
@@ -194,36 +187,37 @@ active workspace claim. The authored source and selected pool fence are checked
 before reading files. An explicit branch is exported with full ancestry and
 selected local/tracking refs, not dirty or untracked files, remote URLs, helpers
 or publication authority. A default-connection read can attach a new literal
-target branch at the selected tip or at an explicitly pinned ancestor, without
-moving the source refs. An existing target branch or nondefault connection
-stays native for these handoffs. A full commit pin without a target branch
-checks out detached. Unsafe layouts, tags,
-submodules, external filters, unsupported configuration and arbitrary
-worker-local paths retain the native owner before a source receipt is accepted.
-The lease holds a non-executable compiler candidate while the source owner
-exports. The first durable receipt freezes the source; response-loss retries
-reuse it without rereading the original directory. Finalization binds that
-receipt to the already resolved Profile, Skills and policy. Initial restoration
-and later self-contained saves survive both source and predecessor loss; deleted
-refs are not resurrected. Accepted shared work never falls back to a mutable
-local path. SSH and other authenticated non-GitHub sources retain their native
-owner until an equivalent source-access handoff exists. A separate versioned
-controller capability also admits a typed full Git commit SHA with publication
-mode `none`; abbreviated or unsupported revisions retain their existing owner.
-The shared owner verifies the requested commit before first readiness and binds
-it into immutable workspace intent and readiness identity. Transient pin fetches
-resume only after the trusted clone/configuration phase completes; partial
-imports are rebuilt in private staging within the existing retry budget. A controller save
-retains the original pin as provenance, but restores its own verified HEAD,
-index and worktree instead of resetting later work to the initial commit.
-The workspace-source owner preserves repository, connection, access mode and
-branch intent when a controller save replaces the initial checkout; authored
-source conflicts remain errors. Older parents retain native dispatch. Fresh preparation selects the authored
-target branch through the existing volume owner; redelivery preserves later
-branches and edits. New sandbox saves restore their captured branch and history,
-including detached HEAD; retained manifests keep their prior restore behavior.
-Explicit checkpoint-branch creation and interrupted redelivery retain the admitted target. Each
-helper mounts only its admitted subtree, preserving sibling isolation.
+target branch at the selected tip or at an explicitly pinned ancestor without
+moving the source refs; an existing target branch or nondefault connection stays
+native, and a full commit pin without a target branch checks out detached.
+Unsafe layouts, tags, submodules, external filters, unsupported configuration
+and arbitrary worker-local paths retain the native owner before a source receipt
+is accepted. The lease holds a non-executable compiler candidate while the
+source owner exports. The first durable receipt freezes the source:
+response-loss retries reuse it without rereading the original directory, and
+finalization binds it to the already resolved Profile, Skills and policy.
+Initial restoration and later self-contained saves survive both source and
+predecessor loss; deleted refs are not resurrected, and accepted shared work
+never falls back to a mutable local path.
+
+A separate versioned controller capability admits a typed full Git commit SHA
+with publication mode `none`; abbreviated or unsupported revisions retain their
+existing owner. The shared owner verifies the requested commit before first
+readiness and binds it into immutable workspace intent and readiness identity.
+Transient pin fetches resume only after the trusted clone/configuration phase
+completes; partial imports are rebuilt in private staging within the existing
+retry budget. A controller save retains the original pin as provenance but
+restores its own verified HEAD, index and worktree instead of resetting later
+work to the initial commit. The workspace-source owner preserves repository,
+connection, access mode and branch intent when a controller save replaces the
+initial checkout; authored source conflicts remain errors, and older parents
+retain native dispatch. Fresh preparation selects the authored target branch
+through the existing volume owner; redelivery preserves later branches and
+edits. New sandbox saves restore their captured branch and history, including
+detached HEAD, while retained manifests keep their prior restore behavior.
+Explicit checkpoint-branch creation and interrupted redelivery retain the
+admitted target. Each helper mounts only its admitted subtree, preserving
+sibling isolation.
 
 The stable runtime binding store and legacy harness binding store currently
 share a table and binding-ID prefix, but not a serialized authority schema.
@@ -235,24 +229,20 @@ and the positive Temporal-owner-closed gate remain mandatory. This separation
 is needed until the legacy producer and its retained records are retired.
 
 The stable runtime binding store recomputes its snapshot digest from the
-persisted row. The shared contract fixture is SQLite, which returns
-`DateTime(timezone=True)` columns as naive datetimes, so that digest can only be
-reproduced against PostgreSQL; the DB implementation is therefore
-conformance-checked here and behavior-verified against a real PostgreSQL
-deployment.
+persisted row. The shared SQLite contract fixture returns
+`DateTime(timezone=True)` columns as naive datetimes, so only PostgreSQL
+reproduces that digest; the DB implementation is conformance-checked here and
+behavior-verified against PostgreSQL.
 
-The ledger host release port declares one typed `stop_host` capability. The
-contract suite fails if it gains another capability, reopens `**kwargs`, or
-loses its deployed adapter. `OmnigentHostReclamationPorts` declares the
-janitor's *dependency set* over inventory and release; a contract asserts it
-adds no capability of its own.
+The ledger host release port is one typed `stop_host` capability, and
+`OmnigentHostReclamationPorts` only groups the janitor's inventory and release
+dependencies; contract tests keep both from gaining capabilities.
 
 ## 5. Retained duplicate architecture and its retirement owners
 
-Whether new work may still select a retained legacy path, and which legacy path
-each enforced-boundary exemption shelters, is owned in code by
-`moonmind/omnigent/legacy_retirement.py`. CI fails when the repository grows a
-legacy surface that no row classifies.
+`legacy_retirement.py` decides whether new work may still select a retained
+legacy path and which path each boundary exemption shelters. CI fails when the
+repository grows a legacy surface that no row classifies.
 
 - `RETIREMENT_INVENTORY` holds one row per retained legacy path that a
   new-admission boundary can select or that an architecture exemption names.
@@ -262,16 +252,12 @@ legacy surface that no row classifies.
   condition. A row that still admits new work also names the shared
   lifecycle operation that would serve its consumer and the concrete outcome
   that operation still lacks, so a path stays live for a named gap, not its
-  age. Direct Codex/Claude launch, the managed-runtime launcher, the direct
-  Codex AgentSession, the legacy image variables and the native UI chat
-  projection each have a row.
+  age. §5.3 lists the current rows.
 - `ARCHITECTURE_BOUNDARY_EXCEPTIONS` holds the boundary exemptions and names the
   row each one shelters.
 - `moonmind/omnigent/retirement_surfaces.py` derives the legacy surfaces the
-  repository actually contains — non-generic realizers, direct managed runtime
-  strategies, provider-specific startup scripts, duplicate Compose services and
-  profiles, and non-canonical image variables — from code and deployment
-  configuration rather than a hand-maintained list.
+  repository actually contains from code and deployment configuration rather
+  than a hand-maintained list.
 
 ### 5.1 Retirement classes
 
@@ -281,7 +267,7 @@ legacy surface that no row classifies.
 | `new_admission_disabled` | No new plan may select it; recorded work continues. |
 
 Plan compilation (`harness_platform/planner.py:compile_execution_plan`) and runtime
-selection (`cutover.py:select_runtime` via `new_work_runtime.py`) consult the class
+selection (`cutover.py:select_runtime` via `moonmind/workflows/executions/new_work_runtime.py`) consult the class
 before admitting, so a trusted planner default, an alternate API client's
 explicit selection, a schedule, and a preset are all held to the same
 code-owned state. Disabling new admission never affects execution,
@@ -326,6 +312,12 @@ deletion removes its row in the same change rather than leaving a stale entry.
 Direct Codex/Claude and AgentSession adapters retain recorded work, opaque
 serialized plans, native extension inputs/direct targets, Profiles without exact shared
 translation, and native context or options without an equivalent plan handoff.
+Throughout the shared handoffs below, recorded plans, receipts and literal values
+keep their original interpretation, bytes and materializer identity; parents
+without a handoff keep native dispatch and their recorded commands; replay
+patches preserve older histories' request payloads; and a setting, source or
+option without an equivalent projection keeps its native adapter.
+
 Codex/Claude pool steps resolve their account at dispatch through the existing
 Profile Manager, then bind that account's immutable plan to the same fenced slot.
 Preparation retries reuse the plan, recorded Skill manifest and selected account's
@@ -334,8 +326,7 @@ Profile edits cannot change that evidence; ordinary explicit metadata keeps its
 existing precedence over tier defaults. Codex same-epoch successors carry the selected
 account, durable context and verified saved workspace through the parent,
 including Continue-As-New. Restoring a verified saved workspace on a continuation
-or parent-owned retry replaces its inherited scratch source; replay preserves
-older recorded requests. Old parents without this handoff keep native dispatch.
+or parent-owned retry replaces its inherited scratch source.
 After a drained shared turn reports provider cooldown, new parents restart the
 logical step through its existing retry owner and remaining budget. The parent
 verifies and adopts the child's scoped
@@ -346,48 +337,45 @@ diagnostics. A selected Profile that cannot restore this save reports the missin
 capability instead of starting from different inputs. A replacement grant for
 that same logical step and account recovers its Profile configuration through the
 canonical checkpoint's verified plan; fresh steps and different selected accounts
-admit current settings. A replay patch preserves older request payloads.
+admit current settings.
+
 Fresh native steps with equivalent configuration use this same fenced handoff
 after fixed, implicit or pool account selection, without rewriting their stored
-submission. Older parents without the handoff retain their recorded commands.
-Supported tier publication and repository-capability defaults retain native
+submission. Supported tier publication and repository-capability defaults retain native
 explicit-parameter precedence in the plan's recorded tier resolution. Same-step,
 same-account recovery preserves supplied and absent defaults without consulting
 current tiers. Older plans can recover settings from their retained source grant;
 missing or conflicting evidence stops recovery instead of guessing. Repository
 work-branch parameters retain authoring metadata in that handoff; physical
 checkout branches come from the workspace specification on both paths.
-Invalid repository metadata and untranslated native context/workspaces,
-environment overrides and other tier options retain their adapter.
+Invalid repository metadata keeps its adapter.
 An admitted shared context cannot fall back to a fresh direct session when a
 later Profile edit introduces unsupported settings; the step reports that gap.
 Fixed step accounts, harnesses and distinct model/effort pairs have
 their own immutable plans compiled by the same admission owner, including commit-message
-tier defaults with explicit step parameters taking precedence. Successors retain
-those admitted launch selections; fresh scheduled occurrences resolve current defaults.
+tier defaults with explicit step parameters taking precedence. These plans are
+linked through the existing artifact owner; successors retain those admitted
+launch selections, while fresh scheduled occurrences resolve current defaults.
 Both shared publication paths use the admitted commit message only for new commits,
 leaving existing commits and verified publication retries intact. Blank messages keep
 the default subject without changing the original task instruction. Explicit admitted
 PR bases stay separate from checkout/candidate identity; accepted candidates retain
 their recorded base and reject conflicting overrides. Older handoffs without a recorded
-base keep checkout-based reconciliation. Branch-only publication is unchanged.
-Model-only steps retain their existing readmission drift checks and cannot adopt
+base keep checkout-based reconciliation. Model-only steps retain their existing readmission drift checks and cannot adopt
 new launch defaults during recovery.
-Repository-authority changes and other untranslated native options keep their adapter. These plans are linked
-through the existing artifact owner and carried across successor attempts.
+
 An explicit root rollout target constrains the root plan; independent steps
 validate their own targets against their selected Profiles.
 The immutable root plan binds each complete step handoff by digest and retains
 its verified artifact inputs for saved schedules. Admission, planning and
-continuation reject a replaced or missing handoff. Retained plans
-without this field preserve their original bytes and plan identities.
+continuation reject a replaced or missing handoff.
 Frozen successors retain each step's saved Profile and provider configuration
 snapshots. Exact reruns inherit their admitted artifact grants before Temporal
 can start.
 Generated remediation, verification and evidence retries inherit their controller's
-admitted step plan; a replay patch preserves older histories' recorded requests.
+admitted step plan.
 Schedule admission shares ordinary submission's step ID defaults and aliases.
-Fresh scheduled occurrences resolve current step configuration; their cache
+A fresh scheduled occurrence's configuration cache
 tracks Profile tiers, resolved configuration versions and selected policy authority,
 excluding generated plan refs.
 Replacing a root without specialized steps explicitly clears prior handoffs.
@@ -398,25 +386,25 @@ Fresh serialized canonical agent workflows use the same product admission compil
 their title, failure policy and accepted retry identity survive translation.
 Raw deferred step-account matching and tool-only boundary validation remain intact.
 Replaced defaults never select ambient credentials.
+
 OAuth-home delivery attaches the enrollment-owned volume. Codex/Claude nonsecret
 shell settings use the existing project-value guard and admitted configuration
 artifact for OAuth and API-key Profiles, retaining exact literal values.
 Newly admitted OAuth and API-key environment templates, including single-provider
 Codex Responses configurations, carry only workspace
 and runtime support-directory context, rendered through the shared Profile template renderer
-after the attempt's native workspace path is known. Recorded literal values keep
-their original interpretation. Native executable wrappers restore values after child environment filtering
+after the attempt's native workspace path is known. Native executable wrappers restore values after child environment filtering
 without overriding private HOME or editing the enrolled home. Codex OAuth
 preferences and nonsecret files authored for a run-support or enrolled HOME use
 the same artifact and renderer in the native owner's private app-server HOME.
 Selected inherited instruction links become private files; untouched entries stay
 visible. Environment templates referencing those files bind to that private HOME
-at native launch; generic support paths and recorded literals retain their meaning.
-Custom Responses API-key Profiles also bind canonical environment references to
-admitted nonsecret files inside the declared Codex HOME at native launch. These
-private templates are validated both in frozen configuration and by the portable
+at native launch; generic support paths retain their meaning.
+API-key Codex private-HOME files and references are described in
+[Agent Profiles](./AgentProfiles.md). These private templates are validated both in frozen configuration and by the portable
 launcher. Undeclared files, mixed private/generic references and ambiguous paths
 with dot segments or repeated separators retain the direct route.
+
 Claude preferences and instruction files, including literal `output-styles/*.md`
 paired with `settings.json.outputStyle`, use the frozen configuration and private
 renderer. OAuth delivery projects those files read-only without modifying enrolled
@@ -440,15 +428,15 @@ Scoped rules are limited to Read, Edit and Bash. Scoped Write/Glob/Grep rules
 remain native rather than assuming their CLI matching semantics are equivalent.
 Permission grants, ask/default modes, MCP rules, unseeded merges and JSON appends
 remain with their existing owner; this projection grants no tools or credentials.
+
 Claude OAuth profiles may select a dedicated nonhidden
 `/home/app/<name>-auth` enrollment mount. The admitted Profile snapshot binds its
 volume, target and generation; provisioning re-fences generation without replacing
 those coordinates from an edited Profile. Host selectors follow the exact writable
 attachment, token refresh stays in the enrollment volume, and cleanup detaches it.
 Qualified preferences use read-only overlays beneath that selected mount and may
-compose with the private process HOME described below. Overlapping mounts and
-unqualified files retain their native route. Historical canonical receipts keep
-their original delivery. Codex OAuth profiles may also select a dedicated
+compose with the private process HOME described below; overlapping mounts and
+unqualified files retain their native route. Codex OAuth profiles may also select a dedicated
 `/home/app/<name>-auth` enrollment with the same frozen volume/generation ownership.
 Qualified `config.toml` preferences apply only to the native private session home;
 credential source selection and hidden-default reads use the admitted mount.
@@ -461,6 +449,7 @@ preserve those bytes across retries and cold replacements; templates retain thei
 order. Other seed paths and dynamic destinations remain native. Private-home
 projection installs seeds as raw data, rejects sibling links, and never edits
 enrollment state. Older workers reject the explicit capture requirement.
+
 Claude OAuth and API-key profiles can also declare an attempt-private process `HOME`
 under the runtime support directory with literal, nonsecret top-level Markdown
 files. The frozen projection initializes that home before runner startup; session
@@ -472,41 +461,30 @@ capability and caller authority gate new admission; parser/restore
 probes and session snapshot roundtrips reject runtimes that cannot preserve this
 field before any task turn is dispatched. New native work retains its route when
 the server lacks support; already-shared work never switches lifecycle owners.
-`tools/test_omnigent_process_home.py` exercises the generated entrypoint and the
-actual pinned Omnigent OS helper and native wrapper without a browser or provider
-call; `--api-key` covers separate private HOME and Claude configuration directories.
+`tools/test_omnigent_process_home.py` exercises this projection against the
+pinned Omnigent helpers without a browser or provider call.
 Credential, hook, cache and history paths cannot be replaced. Native
-model/provider/tool authority and enrollment remain intact. Protected settings,
-uncarried tool/auth configuration and other HOME choices retain their adapter
-until an equivalent handoff exists.
-Recorded plans retain their original materializer identity.
-Codex runs only on the shared realizer. Recorded `codex-profile-bound@1` plans
-and profiled requests without a plan fail closed with a typed
-`OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE` result. The legacy session supervisor
-launches no host but still stops hosts it recorded. Credential maintenance
-validates OAuth homes through the credential-only validator in
-`host_services/oauth_credential_validation.py` and reclaims ledger hosts
-through `host_services/legacy_host_containers.py`.
+model/provider/tool authority and enrollment remain intact.
+
+Codex runs only on the shared realizer; the retired `codex-profile-bound@1`
+realizer fails closed ([Codex support](./CodexSupportAndCutover.md)). The
+legacy session supervisor launches no host but still stops hosts it recorded.
 API-key Codex and Claude Profiles that translate exactly, including MiniMax's
 declared Claude environment bundle and Codex Responses file configuration, run
 on the shared lifecycle with their endpoint, model pins and non-secret tuning.
 New plans reference a verified artifact containing those settings per credential
 slot, so queued starts and frozen successors keep their admitted configuration
 after a Profile edit. Refused successor cleanup preserves the original artifact.
-Fresh scheduled occurrences resolve current settings without changing recorded
-step selections.
 Secret values still resolve
-after acquisition under the existing credential-generation fence. Older plans
-without this snapshot retain their recorded interpretation.
+after acquisition under the existing credential-generation fence.
+
 Codex reasoning summaries, verbosity, context and compaction limits, personality,
 developer instructions, project-instruction discovery, history preferences and the
 tool-output token budget reach its private session config for OAuth and API-key
 Profiles. The token budget affects returned context, not which tools are allowed.
-Native Codex validates and normalizes these values. An explicit
+An explicit
 `web_search = "disabled"` also stays frozen in that config; enabling search modes
-remain on the native route until their tool behavior is qualified. API-key Codex Profiles can carry preferences
-without declaring another provider and add nonsecret files within their private
-HOME, including global instructions. Their declared key and endpoint stay selected.
+remain on the native route until their tool behavior is qualified.
 Codex model-default suppression is frozen with the selected Profile: omitted
 models and an explicitly repeated Profile default delegate to the native harness,
 while different explicit models and selected tiers keep their pins. The exact
@@ -521,21 +499,12 @@ process restart. An interrupted append stops visibly until step recovery provisi
 a fresh home, preserving the original credential and history owners. Native Profile aliases translate explicit model overrides once during shared
 compilation, using the same lookup as direct launch. Resolved defaults and tiers
 keep their selected model.
-Tool/authentication and launch settings
-without an equivalent projection retain their native route.
-Explicit same-epoch Codex context reuse forks durable native history through
-the shared lifecycle while keeping each attempt's resources and cleanup fenced.
 Credential maintenance drains
 a Profile's generic hosts through the generic host janitor before mutating its
 OAuth home. The durable consumer inventory is checked first, so Profiles without
 generic consumers do not require an execution plane for credential maintenance.
 Each live row's `missingOutcome` names its concrete remaining consumer; the Codex/Claude CLIs and Node stay in
 the application image until those rows are deleted.
-
-Shared executions render leading commands through the selected harness after
-Skill and repository context is prepared. Native Claude receives the command
-first; harnesses without command transport receive the complete authored text
-as literal input. Retries reuse the recorded prepared-message artifact.
 
 One enforced-boundary exemption is owned by a row above: `omnigent_catalog.py`'s
 in-handler readiness projection reading the materializer descriptor registry
@@ -555,14 +524,12 @@ shipped template default, or a value the release controller rendered into
 
 The generic host-image aliases and `OMNIGENT_OPENCODE_HOST_IMAGE_REF` are in
 their deprecation window and still honored; the Pi alias is not deprecated.
-Names nothing reads any more (`MINIO_ENDPOINT`, `MINIO_BUCKET`,
-`MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `TEMPORAL_ARTIFACTS_ROOT`, the user
-Workflow cutover paths, `MEMORY_LONG_TERM`, and the retired rollout controls
-for publication recovery, control-stop continuation and Live Logs) fail startup
-for one release, since ignoring a credential alias would silently fall back to a
-default and a kept shadow or canary setting would silently go live. Each
-retired control's previous default still counts as omitted, in any spelling
-settings parsed as that boolean (`0`, `off` and `no` for false).
+Names nothing reads any more (the MinIO and artifact-root aliases, user
+Workflow cutover paths, `MEMORY_LONG_TERM`, and retired rollout controls) fail
+startup for one release, since ignoring a credential alias would silently fall
+back to a default and a kept shadow or canary setting would silently go live.
+A retired control's previous default, in any spelling settings parse as that
+boolean, still counts as omitted.
 
 ## 6. Adding an approved harness
 

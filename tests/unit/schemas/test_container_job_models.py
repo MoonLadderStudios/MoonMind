@@ -22,7 +22,6 @@ from moonmind.schemas.container_job_models import (
     ImageObservation,
     MAX_ARTIFACT_PAGE_ENTRIES,
     MAX_LOG_PAGE_ENTRIES,
-    ResolvedContainerLaunchPlan,
     ResourceLimits,
     TerminalOutcome,
     ensure_temporal_safe,
@@ -402,12 +401,6 @@ def test_every_history_facing_contract_enforces_temporal_limit(monkeypatch) -> N
     monkeypatch.setattr("moonmind.schemas.container_job_models.MAX_TEMPORAL_PAYLOAD_BYTES", 100)
     with pytest.raises(ValidationError, match="payload must serialize"):
         ContainerJobStatus(jobId=JOB_ID, state="running", backendRef="b" * 80, updatedAt=NOW)
-    with pytest.raises(ValidationError, match="payload must serialize"):
-        ResolvedContainerLaunchPlan(
-            jobId=JOB_ID, backendKind="docker", backendRef="local",
-            resolvedWorkspaceRef="workspace://" + "x" * 80,
-            spec=payload()["spec"],
-        )
     with pytest.raises(ValidationError, match="payload must serialize"):
         ContainerJobCancelResult(jobId=JOB_ID, state="canceling", accepted=True)
 

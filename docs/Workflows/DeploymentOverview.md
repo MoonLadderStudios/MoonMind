@@ -1,7 +1,6 @@
 # Deployment Overview (read-only conversational)
 
 **Document Class:** Canonical declarative
-**Status:** Accepted target
 **Owner:** MoonMind Dashboard / Platform
 **Audience:** dashboard, backend, workflow authors
 

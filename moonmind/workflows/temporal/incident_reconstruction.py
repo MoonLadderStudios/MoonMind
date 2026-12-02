@@ -36,8 +36,8 @@ from moonmind.schemas.resilience_policy_models import ResiliencePolicyRef
 from moonmind.schemas.temporal_models import FailedRunRecoveryManifestModel
 from moonmind.workflows.provider_failures import sanitized_summary_for_class
 
-# Observed-cost key aliases accepted from agent result outputs. The canonical
-# forms mirror ``ModelCostEstimate.to_metadata`` (moonmind/billing/costs.py).
+# Observed-cost key aliases accepted from agent result outputs. The first,
+# camelCase alias of each group is the canonical form.
 _OBSERVED_TOKEN_KEYS = {
     "input_tokens": ("inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
     "output_tokens": (

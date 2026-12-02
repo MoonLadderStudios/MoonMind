@@ -1,6 +1,6 @@
 # Tool and Plan Execution
 
-**Status:** Implemented execution owners, with supported paths verified at their actual boundaries. The detailed contract is [Execution Tool and Plan Contracts](SkillAndPlanContracts.md); instruction bundles belong to the [Skill System](../Steps/SkillSystem.md).
+The detailed contract is [Execution Tool and Plan Contracts](SkillAndPlanContracts.md); instruction bundles belong to the [Skill System](../Steps/SkillSystem.md).
 
 MoonMind is a single-operator application. A plan coordinates ordinary deterministic operations and agent work through the same Step Execution ledger. It does not need a second dispatcher, a tool-specific scheduler, or human roles.
 
@@ -19,7 +19,7 @@ MoonMind is a single-operator application. A plan coordinates ordinary determini
 
 An explicit authored `type: tool` Step becomes a plan node with the retained wire discriminator `tool.type: skill`. The name selects a server-owned executable definition and registered handler. It is not an instruction Skill and does not start an AgentRun. An agent Step instead becomes `tool.type: agent_runtime` and uses the existing agent lifecycle.
 
-The Python `SkillDefinition`, `SkillResult`, `SkillFailure`, and related aliases remain compatibility exports of the Tool contracts. They do not create another capability registry or change serialized historical records.
+The Python contracts use only the `Tool*` names in `tool_plan_contracts.py`; the serialized `tool.type: skill` discriminator is unchanged, so historical records still parse.
 
 ## A supported deterministic operation
 

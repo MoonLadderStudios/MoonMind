@@ -10,9 +10,9 @@ from moonmind.workflows.codex_session_timeouts import (
     SEND_TURN_ACTIVITY_SCHEDULE_TO_CLOSE_SECONDS,
     SEND_TURN_ACTIVITY_START_TO_CLOSE_SECONDS,
 )
-from moonmind.workflows.skills.skill_plan_contracts import (
-    SkillDefinition,
-    SkillPolicies,
+from moonmind.workflows.skills.tool_plan_contracts import (
+    ToolDefinition,
+    ToolPolicies,
 )
 from moonmind.workflows.temporal.hard_switch_cutover import (
     resolve_user_workflow_start_contract,
@@ -317,7 +317,7 @@ class TemporalActivityCatalog:
             heartbeat_required=entry.heartbeat_required,
         )
 
-    def resolve_skill(self, definition: SkillDefinition) -> TemporalActivityRoute:
+    def resolve_skill(self, definition: ToolDefinition) -> TemporalActivityRoute:
         activity_type = definition.executor.activity_type
         if activity_type not in {"mm.skill.execute", "mm.tool.execute"}:
             route = self.resolve_activity(activity_type)
@@ -1540,17 +1540,6 @@ def build_default_activity_catalog(
             heartbeat_required=True,
         ),
         TemporalActivityDefinition(
-            # Durable histories may still contain this pre-cutover activity type.
-            # The handler rejects it non-retryably and never creates a sidecar.
-            activity_type="agent_runtime.ensure_docker_sidecar",
-            family="agent_runtime",
-            capability_class="agent_runtime",
-            task_queue=cfg.activity_agent_runtime_task_queue,
-            fleet=AGENT_RUNTIME_FLEET,
-            timeouts=TemporalActivityTimeouts(60, 180),
-            retries=_activity_retries(max_attempts=1, max_interval_seconds=60),
-        ),
-        TemporalActivityDefinition(
             activity_type="agent_runtime.terminate_session",
             family="agent_runtime",
             capability_class="agent_runtime",
@@ -2045,7 +2034,7 @@ def skill_policy_as_route(
     task_queue: str,
     fleet: str,
     capability_class: str,
-    policies: SkillPolicies,
+    policies: ToolPolicies,
     heartbeat_required: bool = False,
     heartbeat_timeout_seconds: int | None = None,
     max_interval_seconds: int = 300,

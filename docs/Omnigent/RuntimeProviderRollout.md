@@ -1,9 +1,7 @@
 # Agent Backend Selection and Rollout Controls
 
-**Status:** Implemented controls; simplification follows the backend strategy  
 **Document Class:** Module Contract Specification  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-10-16  
 **Authority:** Selection and rollout controls in `moonmind/omnigent/runtime_provider_rollout.py`; not a permanent promotion platform
 
 ## Related documents

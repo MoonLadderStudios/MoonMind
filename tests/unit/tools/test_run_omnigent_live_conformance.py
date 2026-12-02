@@ -18,15 +18,6 @@ def _module():
     return module
 
 
-def _matrix_fixtures():
-    path = Path(__file__).parents[1] / "omnigent" / "test_remediation_matrix.py"
-    spec = importlib.util.spec_from_file_location("remediation_matrix_fixtures", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _catalog_bootstrap(module):
     return {
         "schemaVersion": module.CATALOG_BOOTSTRAP_EVIDENCE_VERSION,
@@ -100,6 +91,29 @@ def test_removed_static_host_mode_is_not_offered(monkeypatch, capsys):
         module.main()
     assert exc.value.code == 2
     assert "invalid choice: 'static'" in capsys.readouterr().err
+
+
+def test_retired_remediation_release_mode_is_not_offered(monkeypatch, capsys):
+    module = _module()
+    assert "remediation" not in module.LIVE_CASES
+    assert not hasattr(module.LiveRunner, "remediation")
+    monkeypatch.setattr(
+        module.sys,
+        "argv",
+        [
+            "run_omnigent_live_conformance.py",
+            "--mode",
+            "remediation",
+            "--server-image",
+            "example/server@sha256:" + "1" * 64,
+            "--host-image",
+            "example/host@sha256:" + "2" * 64,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+    assert "invalid choice: 'remediation'" in capsys.readouterr().err
 
 
 def test_stock_executes_every_route_and_derives_evidence(tmp_path, monkeypatch):
@@ -346,165 +360,6 @@ def test_browser_rejects_missing_authority_or_fallback_claim(tmp_path, monkeypat
         assert "authority chain" in str(exc) or "fallback" in str(exc)
     else:
         raise AssertionError("incomplete browser acceptance evidence was accepted")
-
-
-@pytest.mark.parametrize("browser_host_mode", ["on_demand_docker", "static_compose"])
-def test_remediation_derives_every_catalog_row_from_observed_records(
-    tmp_path, monkeypatch, browser_host_mode
-):
-    module = _module()
-    fixtures = _matrix_fixtures()
-    runner = module.LiveRunner(
-        output_dir=tmp_path,
-        env={
-            "MOONMIND_OMNIGENT_LAUNCH_POLICY_VERSION": "launch-policy/v1",
-            "MOONMIND_OMNIGENT_AGENT_PROFILE_VERSION": "agent-profile/v1",
-            "MOONMIND_OMNIGENT_REMEDIATION_POLICY_VERSION": "remediation-policy/v1",
-        },
-    )
-    images = {
-        "server": "example/server@sha256:" + "1" * 64,
-        "host": "example/host@sha256:" + "2" * 64,
-    }
-
-    def action(scenario, name, **inputs):
-        if scenario == "browser-setup":
-            identity = fixtures._identity(name)
-            return {
-                "targetWorkflowId": identity["targetWorkflowId"],
-                "targetRunId": identity["targetRunId"],
-                "evidenceRefs": [f"artifact://setup/{name}"],
-            }
-        entry = fixtures._observed_row(name)
-        records = []
-        for manifest_record in entry["evidenceManifest"]:
-            payload = fixtures._source_payload(entry, manifest_record["type"])
-            path = tmp_path / manifest_record["ref"]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            raw = json.dumps(payload, sort_keys=True).encode()
-            path.write_bytes(raw)
-            records.append({
-                "type": manifest_record["type"],
-                "ref": path.resolve().as_uri(),
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "_resolved": payload,
-                "_sizeBytes": len(raw),
-            })
-        ref_by_type = {record["type"]: record["ref"] for record in records}
-        for record in records:
-            lineage = record["_resolved"].get("lineage")
-            if isinstance(lineage, dict):
-                for field, owner in fixtures.REMEDIATION_LINEAGE_REF_RECORD_TYPES.items():
-                    lineage[field] = ref_by_type[owner]
-                raw = json.dumps(record["_resolved"], sort_keys=True).encode()
-                Path(record["ref"].removeprefix("file://")).write_bytes(raw)
-                record["sha256"] = hashlib.sha256(raw).hexdigest()
-                record["_sizeBytes"] = len(raw)
-        return {
-            "_sourceRecords": records,
-            "evidenceRefs": [f"artifact://row/{name}"],
-        }
-
-    def browser(row_id, **kwargs):
-        identity = fixtures._identity(row_id)
-        denied = row_id == "remediation.autonomous.rollout-gate-closed"
-        return {
-            "schemaVersion": "moonmind.operator-remediation-browser-observation/v1",
-            "row": row_id,
-            "selected": {"hostMode": browser_host_mode},
-            "workflowId": None if denied else identity["remediationWorkflowId"],
-            "targetWorkflowId": identity["targetWorkflowId"],
-            "targetRunId": identity["targetRunId"],
-            **{
-                assertion: assertion != "normalCreateRequest" or not denied
-                for assertion in module.REQUIRED_UI_JOURNEY_ASSERTIONS
-            },
-            **{
-                marker: False
-                for marker in module.PROHIBITED_UI_JOURNEY_MARKERS
-            },
-            "admissionRejected": denied,
-            "admissionReason": "autonomous_rollout_gate" if denied else None,
-        }
-
-    monkeypatch.setattr(runner, "action", action)
-    monkeypatch.setattr(runner, "browser_observation", browser)
-    def scan(**kwargs):
-        result = {
-            channel: {
-                "status": "passed",
-                "evidenceRef": "",
-                "sha256": "",
-                "schemaVersion": "moonmind.retained-evidence-secret-scan/v1",
-                "contentType": "application/json",
-                "sizeBytes": 0,
-                "generatedAt": "2026-08-13T00:00:00+00:00",
-            }
-            for channel in module.REQUIRED_REMEDIATION_RETAINED_CHANNELS
-        }
-        for channel, item in result.items():
-            path = tmp_path / "secret-scans" / f"{channel}.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            raw = json.dumps({
-                "schemaVersion": item["schemaVersion"],
-                "generatedAt": item["generatedAt"],
-                "channel": channel,
-                "status": "passed",
-                "secretFindings": 0,
-                "prohibitedAuthorityFindings": 0,
-            }, sort_keys=True).encode()
-            path.write_bytes(raw)
-            item["evidenceRef"] = path.resolve().as_uri()
-            item["sha256"] = hashlib.sha256(raw).hexdigest()
-            item["sizeBytes"] = len(raw)
-        return result
-
-    monkeypatch.setattr(runner, "scan", scan)
-    monkeypatch.setattr(runner, "scenario", lambda *args, **kwargs: None)
-
-    if browser_host_mode != "on_demand_docker":
-        # A browser that still selects the removed static host mode cannot
-        # qualify a row its on-demand host evidence describes.
-        with pytest.raises(
-            module.ConformanceContractError,
-            match="browser and host evidence disagree",
-        ):
-            runner.remediation(images)
-        return
-    runner.remediation(images)
-
-    summary = json.loads((tmp_path / "remediation-evidence.json").read_text())
-    assert summary["issue"] == "MoonLadderStudios/MoonMind#3626"
-    assert set(summary["rows"]) == {
-        row.row_id for row in module.REMEDIATION_ROW_CATALOG
-    }
-    assert len(summary["artifactRefs"]) == len(
-        module.REQUIRED_REMEDIATION_EVIDENCE_KINDS
-    )
-
-
-def test_remediation_rejects_observation_for_a_different_browser_workflow() -> None:
-    module = _module()
-
-    with pytest.raises(
-        module.ConformanceContractError,
-        match="browser-created remediation workflow",
-    ):
-        module._validate_remediation_browser_lineage(
-            row_id="remediation.branch.corrected-instruction-repair",
-            browser_observation={
-                "workflowId": "remediation-from-browser",
-                "targetWorkflowId": "target-1",
-                "targetRunId": "run-1",
-            },
-            lineage={
-                "targetWorkflowId": "target-1",
-                "targetRunId": "run-1",
-                "remediationWorkflowId": "unrelated-remediation",
-            },
-            target_workflow_id="target-1",
-            target_run_id="run-1",
-        )
 
 
 def test_cumulative_journey_requires_destroyed_source_and_distinct_attempts(
@@ -850,7 +705,7 @@ def test_all_mode_reports_workflow_chat_and_scans_after_cleanup_and_report(
 
     for mode in module.LIVE_CASES:
         method_name = mode
-        if mode in {"stock", "remediation"}:
+        if mode == "stock":
             monkeypatch.setattr(
                 module.LiveRunner,
                 method_name,

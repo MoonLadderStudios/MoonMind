@@ -1,28 +1,20 @@
-"""Manifest registry migration gate — MR4 coverage (#4191).
+"""Manifest registry drain gate and registry-removal guards (#4191).
 
-Parent: MoonLadderStudios/MoonMind#4187. This module covers the MR4
-preservation/disposition/verification core that sibling #4192 MR5's
-unconditional drop migration does not enforce:
-
-- caller-backed disposition completeness (REQ-1),
-- retired-writer absence and the execution-time drop refusal (REQ-6, ACC-5),
-- migration-chain self-containment and ancestry (REQ-4, ACC-2),
-- shared enum/type decoding and historical reads for both entry contracts
-  (REQ-5, ACC-3, ACC-4),
-- irreversible boundary with supported/unsupported rollback paths (REQ-8, ACC-7),
-- artifact retention authority independence (REQ-7, ACC-6),
-- sanitized evidence supply without production mutation (REQ-9, ACC-8).
+Covers the execution-time drop refusal that Alembic revisions
+``376_drop_manifest_registry_4192`` and ``381_manifest_drain_audit_4191``
+import, migration ancestry and self-contained imports, shared enum/type
+decoding and historical reads for both entry contracts, and artifact
+retention authority independent of the registry.
 
 Hermetic boundary: these tests run against SQLite/helper logic and the
 stdlib gate module. Real supported PostgreSQL migration coverage stays
 deployment-owned and is explicitly distinguished here (see
-``test_postgres_coverage_is_deployment_owned``); required CI runs this
-suite via the existing impact selector.
+``test_postgres_coverage_is_deployment_owned_not_sqlite``); required CI runs
+this suite via the existing impact selector.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -30,23 +22,9 @@ import pytest
 from moonmind.gates.manifest_registry_migration_4191 import (
     DRAIN_APPROVAL_ENV_VAR,
     DRAIN_APPROVAL_VALUE,
-    DROP_CHILD_REVISION,
-    DROP_PARENT_REVISION,
     DROP_REVISION,
-    ISSUE_REF,
-    MANIFEST_REGISTRY_MIGRATION_CONTRACT,
-    MANIFEST_TABLE,
-    MANIFEST_TABLE_COLUMNS,
-    build_sanitized_supply_package,
-    check_disposition_complete,
-    check_migration_text_self_contained,
-    downgrade_refusal_message,
-    find_live_writers,
     is_drain_approved,
-    registry_disposition_table,
-    render_operator_procedure,
     require_registry_drop_approval,
-    stable_disposition_digest,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -60,83 +38,14 @@ INITIAL_MIGRATION = (
 
 
 # ---------------------------------------------------------------------------
-# REQ-1: caller-backed disposition table.
+# Forward migration ancestry and self-contained imports.
 # ---------------------------------------------------------------------------
-
-
-def test_disposition_covers_every_registry_column_with_owner() -> None:
-    table = registry_disposition_table()
-    assert check_disposition_complete(table) == []
-    dedicated = {f"manifest.{column}" for column in MANIFEST_TABLE_COLUMNS}
-    names = {row.name for row in table}
-    assert dedicated <= names
-    for row in table:
-        assert row.owner.strip(), f"missing owner: {row.name}"
-        assert row.caller.strip(), f"missing caller: {row.name}"
-
-
-def test_disposition_retains_shared_fields_for_generic_reads() -> None:
-    by_name = {row.name: row for row in registry_disposition_table()}
-    for shared in (
-        "temporal_executions.manifest_ref",
-        "temporal_execution_sources.manifest_ref",
-        "TemporalWorkflowType.MANIFEST_INGEST",
-        "WORKFLOW_ENTRY_BY_TYPE[MANIFEST_INGEST]",
-        "manifest status lineage fallback",
-    ):
-        assert by_name[shared].disposition == "retain_readonly", shared
-
-
-def test_disposition_digest_is_stable_for_evidence_refs() -> None:
-    assert stable_disposition_digest() == stable_disposition_digest()
-    assert len(stable_disposition_digest()) == 64
-
-
-# ---------------------------------------------------------------------------
-# REQ-6, ACC-5: retired writers stay absent.
-# ---------------------------------------------------------------------------
-
-
-def test_live_writer_markers_are_detected() -> None:
-    assert find_live_writers(["api_service/services/manifests_service.py"]) == (
-        "api_service/services/manifests_service.py",
-    )
-
-
-def test_retired_writers_are_absent_from_this_checkout() -> None:
-    present = [
-        str(path.relative_to(REPO_ROOT)).replace("\\", "/")
-        for path in (
-            REPO_ROOT / "api_service/services/manifests_service.py",
-            REPO_ROOT / "api_service/services/manifest_sync_service.py",
-            REPO_ROOT / "api_service/api/routers/manifests.py",
-        )
-        if path.exists()
-    ]
-    assert find_live_writers(present) == ()
-
-
-# ---------------------------------------------------------------------------
-# REQ-4, ACC-2: forward migration, ancestry, self-contained chain.
-# ---------------------------------------------------------------------------
-
-
-def test_drop_migration_chain_is_self_contained() -> None:
-    drop_text = DROP_MIGRATION.read_text(encoding="utf-8")
-    initial_text = INITIAL_MIGRATION.read_text(encoding="utf-8")
-    assert check_migration_text_self_contained(
-        drop_migration_text=drop_text, initial_migration_text=initial_text
-    ) == []
-    assert f'revision: str = "{DROP_REVISION}"' in drop_text
-    assert f'down_revision.*=.*"{DROP_PARENT_REVISION}"' in drop_text or (
-        DROP_PARENT_REVISION in drop_text
-    )
 
 
 def test_drop_migration_ancestry_is_intact() -> None:
     follow_up = (
         REPO_ROOT
-        / f"api_service/migrations/versions/{DROP_CHILD_REVISION}.py"
+        / "api_service/migrations/versions/377_repository_connections_4005.py"
     )
     assert follow_up.exists()
     child_text = follow_up.read_text(encoding="utf-8")
@@ -216,74 +125,17 @@ def test_registry_drop_cascades_into_no_shared_evidence() -> None:
         "profile",
     ):
         assert protected not in "\n".join(ddl_statements).lower(), protected
-    assert MANIFEST_TABLE in drop_text
 
 
 # ---------------------------------------------------------------------------
-# REQ-8, ACC-7: irreversible boundary, supported vs unsupported rollback.
+# PostgreSQL coverage ownership and CI selection.
 # ---------------------------------------------------------------------------
-
-
-def test_downgrade_fails_closed_with_restore_direction() -> None:
-    drop_text = DROP_MIGRATION.read_text(encoding="utf-8")
-    assert "raise RuntimeError" in drop_text
-    message = downgrade_refusal_message()
-    assert DROP_REVISION in message
-    assert "protected" in message
-    assert "forward repair" in message
-
-
-def test_operator_procedure_defines_supported_and_unsupported_paths() -> None:
-    procedure = render_operator_procedure()
-    assert "matching compatible release" in procedure
-    assert "without touching newer work" in procedure or "newer work" in procedure
-    assert "pg_dump" in procedure or "psql" in procedure
-    assert "Temporal history" in procedure
-
-
-# ---------------------------------------------------------------------------
-# REQ-9, ACC-8: sanitized evidence, PG distinguished, CI selection.
-# ---------------------------------------------------------------------------
-
-
-def test_sanitized_evidence_supply_contract() -> None:
-    assert ISSUE_REF == "MoonLadderStudios/MoonMind#4191"
-    assert MANIFEST_REGISTRY_MIGRATION_CONTRACT == (
-        "manifest-registry-migration-4191-v1"
-    )
-
-
-def test_sanitized_supply_package_is_durable_and_secret_free() -> None:
-    """Pin the REQ-9 handoff: stable identity, no content, no I/O.
-
-    The package the owning workflow publishes to #4189/integration gate
-    must be reproducible (stable digest), complete (ancestry + approval
-    switch + procedure), and sanitized (no YAML bytes, state payloads,
-    or credentials). Building it must not touch a database or network.
-    """
-    package = build_sanitized_supply_package()
-    assert package["contract"] == MANIFEST_REGISTRY_MIGRATION_CONTRACT
-    assert package["issue"] == ISSUE_REF
-    assert package["disposition_digest"] == stable_disposition_digest()
-    assert package["disposition_rows"] == len(registry_disposition_table())
-    assert package["drop_revision"] == DROP_REVISION
-    assert package["drop_parent_revision"] == DROP_PARENT_REVISION
-    assert package["drop_child_revision"] == DROP_CHILD_REVISION
-    assert package["drain_approval_env_var"] == DRAIN_APPROVAL_ENV_VAR
-    assert "pg_dump" in package["operator_procedure"]
-    # Sanitized: procedure + identity metadata only; no registry content,
-    # state payloads, or credential values travel in the handoff.
-    text = json.dumps(package, sort_keys=True)
-    assert "nodes:" not in text
-    assert "state_json" not in text
-    assert "ghp_" not in text
-    assert "BEGIN PRIVATE KEY" not in text
 
 
 def test_postgres_coverage_is_deployment_owned_not_sqlite() -> None:
     """Hermetic SQLite/helper tests do not certify the production upgrade.
 
-    The logic above (digests, drain refusal, chain ancestry)
+    The logic in this module (drain refusal, chain ancestry)
     runs in required CI; the real supported PostgreSQL migration — fresh
     ``alembic upgrade head`` plus populated old-database upgrade with
     authorized generic historical reads — is deployment-owned evidence for
@@ -390,10 +242,9 @@ def test_registry_drop_refusal_names_a_shipped_preservation_path(
     with pytest.raises(RuntimeError) as refusal:
         require_registry_drop_approval(manifest_row_count=row_count, approved=approved)
     message = str(refusal.value)
-    for text in (message, render_operator_procedure()):
-        assert "tools/" not in text
-        assert "pg_dump" in text
-        assert DRAIN_APPROVAL_ENV_VAR in text
+    assert "tools/" not in message
+    assert "pg_dump" in message
+    assert DRAIN_APPROVAL_ENV_VAR in message
 
 
 def test_drain_approval_env_parsing() -> None:

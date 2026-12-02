@@ -1,9 +1,7 @@
 # Omnigent Execution Configurations
 
-Status: **Current**  
 Document Class: System / Feature Design View
-Owners: MoonMind Engineering  
-Last updated: 2026-10-16
+Owners: MoonMind Engineering
 
 ## Purpose and identities
 

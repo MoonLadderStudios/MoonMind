@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Workflow, runtime, integration, and admission contributors and operators  
 **Authority:** requiredCapabilities declaration, derivation, normalization, readiness checks, provenance, and failure semantics. Capability requirements do not grant repository or publication authority.  
 **Owning Surface:** Shared execution requirement compiler and pre-launch readiness boundary  

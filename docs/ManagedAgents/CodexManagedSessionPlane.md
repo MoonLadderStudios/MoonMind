@@ -1,8 +1,6 @@
 # Codex Managed Session Plane
 
-Status: Desired state
 Owners: MoonMind Platform
-Last updated: 2026-08-04
 Related:
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](./CodexCliManagedSessions.md)
 - [`docs/ManagedAgents/DockerBackendService.md`](./DockerBackendService.md)
@@ -11,10 +9,9 @@ Related:
 ## Purpose
 
 This document preserves the canonical Codex managed session plane entrypoint used
-by managed-agent architecture references for the Codex binding. The shared
-managed session plane also has a Claude Code binding described in
-[`ClaudeCodeManagedSessions.md`](./ClaudeCodeManagedSessions.md). The detailed Codex CLI session
-contract lives in [`CodexCliManagedSessions.md`](./CodexCliManagedSessions.md).
+by managed-agent architecture references for the Codex binding, the only runtime
+the shared managed session plane admits. The detailed Codex CLI session contract
+lives in [`CodexCliManagedSessions.md`](./CodexCliManagedSessions.md).
 
 The Codex managed session plane is the workflow-scoped managed runtime environment
 for Codex continuity. It owns the session container, thread and turn lifecycle,

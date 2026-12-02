@@ -1,7 +1,5 @@
 # Dashboard Design System
-Status: Active  
-Owners: MoonMind Engineering  
-Last updated: 2026-07-10
+Owners: MoonMind Engineering
 
 ## 1. Purpose
 
@@ -654,7 +652,6 @@ Rules:
 Tailwind must scan all dashboard sources that can contain utility classes, including:
 
 - `api_service/templates/react_dashboard.html`
-- `api_service/templates/_navigation.html`
 - `frontend/src/**/*.{js,jsx,ts,tsx}`
 
 This remains necessary because dashboard CSS is built from source before Vite output exists.

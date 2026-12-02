@@ -17,7 +17,7 @@ from moonmind.config.settings import TemporalSettings, settings
 from moonmind.workflows.agent_skills.agent_skills_activities import (
     AgentSkillsActivities,
 )
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.temporal import (
     AGENT_RUNTIME_FLEET,
     ARTIFACTS_FLEET,
@@ -452,7 +452,7 @@ def test_build_worker_activity_bindings_only_registers_selected_fleet(tmp_path: 
                 artifact_activities=TemporalArtifactActivities(service),
                 plan_activities=TemporalPlanActivities(artifact_service=service),
                 skill_activities=TemporalSkillActivities(
-                    dispatcher=SkillActivityDispatcher()
+                    dispatcher=ToolActivityDispatcher()
                 ),
                 sandbox_activities=TemporalSandboxActivities(artifact_service=service),
                 integration_activities=TemporalIntegrationActivities(
@@ -492,7 +492,7 @@ def test_build_worker_activity_bindings_registers_mm_skill_execute_on_sandbox_fl
                 artifact_activities=TemporalArtifactActivities(service),
                 plan_activities=TemporalPlanActivities(artifact_service=service),
                 skill_activities=TemporalSkillActivities(
-                    dispatcher=SkillActivityDispatcher()
+                    dispatcher=ToolActivityDispatcher()
                 ),
                 sandbox_activities=TemporalSandboxActivities(artifact_service=service),
                 integration_activities=TemporalIntegrationActivities(
@@ -529,7 +529,7 @@ def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_
                 artifact_activities=TemporalArtifactActivities(service),
                 plan_activities=TemporalPlanActivities(artifact_service=service),
                 skill_activities=TemporalSkillActivities(
-                    dispatcher=SkillActivityDispatcher()
+                    dispatcher=ToolActivityDispatcher()
                 ),
                 sandbox_activities=TemporalSandboxActivities(artifact_service=service),
                 integration_activities=TemporalIntegrationActivities(
@@ -577,6 +577,11 @@ def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_
                 oauth_runner_bindings[0].task_queue
                 == settings.temporal.activity_agent_runtime_task_queue
             )
+            # No workflow ever scheduled the Docker sidecar activity, so the
+            # worker must not register a path that launches privileged sidecars.
+            assert "agent_runtime.ensure_docker_sidecar" not in {
+                binding.activity_type for binding in bindings
+            }
         finally:
             await session.close()
             await engine.dispose()

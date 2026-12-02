@@ -1,10 +1,8 @@
 # Execution Tool and Plan Contracts
 
-**Status:** Active contracts and specialized execution paths, with remaining general tool-plan integration tracked separately. This document is not evidence that every declared tool can execute through every product entrypoint.  
-**Updated:** 2026-10-07
 **Authority:** Executable tool and plan semantics under [AGENTS.md](../../AGENTS.md). Instruction Skills remain owned by the [Skill System](../Steps/SkillSystem.md).
 
-Retained payloads keep their original meaning.
+Retained payloads keep their original meaning. Specialized execution paths implement these contracts, but general tool-plan integration does not cover every product entrypoint, so a declared tool is not evidence that every entrypoint can execute it.
 
 ## 1) Document boundary and Purpose
 

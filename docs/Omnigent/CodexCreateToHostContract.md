@@ -12,9 +12,7 @@ Workflow Detail reports session reattach and workspace restore independently and
 explains when only one plane has sufficient recovery evidence.
 
 **Document Class:** Canonical declarative  
-**Status:** Accepted  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-07-22  
 **Authority:** Codex selection and Workflow Create compilation on Omnigent
 
 ## 1. Product identity and authority

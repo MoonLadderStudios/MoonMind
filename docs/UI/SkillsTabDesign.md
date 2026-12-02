@@ -1,11 +1,7 @@
 # Dashboard Skills Tab Design Document
 
-Status: Adopted
 Owners: MoonMind Engineering
-Last Updated: 2026-07-11
 Canonical for: Skills workspace layout, shared sidebar adaptation, skill list/detail behavior, and create-skill presentation
-
-**Implementation tracking:** Rollout and backlog notes live under `docs/tmp/` or in gitignored local-only handoffs (for example `artifacts/`), not as migration checklists in canonical `docs/`.
 
 ## 1. Purpose
 

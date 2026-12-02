@@ -442,7 +442,7 @@ Family distinctions that matter beyond the table:
 
 ### Managed-runtime compatibility and recovery
 
-`agent_runtime.ensure_docker_sidecar` remains registered for pre-cutover, already-authorized histories. The [managed session controller](../../moonmind/workflows/temporal/runtime/managed_session_controller.py) checks the durable session identity and recorded sidecar capability before completing that work; it can start or create the legacy sidecar for an eligible history. This compatibility path is not authority to grant sidecars to new sessions, and its registration is not evidence that old consumers have drained.
+No activity creates or starts a Docker sidecar, and managed sessions never receive a Docker endpoint; repository container work runs as container jobs. The [managed session controller](../../moonmind/workflows/temporal/runtime/managed_session_controller.py) keeps only removal of sidecar containers and volumes left by pre-cutover sessions, with the removal condition in [Managed Runtime Cleanup](../ManagedAgents/ManagedRuntimeCleanup.md#62-pre-cutover-managed-session-docker-sidecar-volumes).
 
 `agent_runtime.capture_workspace_checkpoint` accepts only a typed managed-runtime
 locator, resolves it through the managed run store, and supports Codex CLI
@@ -549,7 +549,7 @@ Rules:
 
 These are capability design boundaries, not a claim of deployed credential isolation. The actual Compose permission boundary and compatibility exceptions are described in [section 5.1](#51-workflow-fleet-exception-rule).
 
-- sandbox workers do not hold provider API keys by default
+- sandbox workers mount no provider auth volume and get no Compose-declared provider key, because `sandbox.run_command` passes its environment to repository commands; keys an operator puts in `.env` still reach them through `env_file`
 - integration workers do not run arbitrary shell commands
 - artifact workers do not need sandbox execution privileges
 - agent runtime workers have stronger execution privileges but a narrower responsibility set

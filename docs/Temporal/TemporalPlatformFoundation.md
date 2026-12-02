@@ -2,8 +2,6 @@
 
 **Project:** MoonMind
 **Doc type:** System architecture / platform foundation
-**Status:** Draft (implementation-oriented)
-**Last updated:** 2026-03-30
 
 ---
 

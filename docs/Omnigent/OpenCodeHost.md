@@ -1,9 +1,7 @@
 # OpenCode Host and Shared Omnigent Runtime Image
 
-**Status:** Current
 **Document Class:** System / Operator Guide  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-09-04
 **Authority:** OpenCode runtime contract on the shared MoonMind Omnigent host image
 
 ## Related documents
@@ -19,23 +17,20 @@
 
 ## Advance organizer
 
-**One sentence:** OpenCode, Codex, and Claude Code use the shared MoonMind Omnigent image with separate Host Classes and credential authority.
-
-**One paragraph:** The image derives from an immutable stock Omnigent host and installs the newest vendor CLIs that host's Omnigent supports at build time. Each Host Class, Provider Profile, materializer, and exact-host attestation authorizes only its selected runtime. Credentials remain strictly isolated. A shared image does not share OAuth homes, API keys, materializers, Host Classes, or support evidence.
+OpenCode, Codex, and Claude Code use the shared MoonMind Omnigent image with separate Host Classes and credential authority. Each Host Class, Provider Profile, materializer, and exact-host attestation authorizes only its selected runtime; a shared image does not share OAuth homes, API keys, materializers, Host Classes, or support evidence.
 
 ## 1. Supported runtime
 
 ### Current supported implementation
 
-The repository integrates released Omnigent v0.22.0. Images install the newest
-OpenCode release its native harness accepts (2.0.x for v0.22.0), so a new
-Omnigent base that widens that range moves OpenCode forward on its own.
-New images use the v2 native harness. Previously admitted immutable v1 hosts
-retain their own catalog helper based on the observed runtime, never as a
-fallback after a v2 failure. This compatibility path can retire when no v1
-host/session remains resumable. The existing staged
-`auth.json` format remains an import input for the isolated v2 credential
-store; do not rewrite or delete the original credential source.
+Images install the newest OpenCode release the base's Omnigent native harness
+accepts (2.0.x for Omnigent v0.22.0), so a base that widens that range moves
+OpenCode forward on its own. New images use the v2 native harness. Previously
+admitted immutable v1 hosts retain their own catalog helper, chosen from the
+observed runtime and never as a fallback after a v2 failure; that path can
+retire when no v1 host or session remains resumable. The staged `auth.json`
+format remains an import input for the isolated v2 credential store, and the
+original credential source is never rewritten or deleted.
 
 OpenCode currently uses:
 
@@ -47,28 +42,15 @@ opencode-native
 + ghcr.io/moonladderstudios/omnigent-host-moonmind@sha256:<digest>
 ```
 
-The image derives from the same immutable Omnigent host base as the stock host and adds the OpenCode CLI at image-build time. No workflow installs OpenCode dynamically.
-
-Conceptually:
-
-```dockerfile
-FROM ghcr.io/omnigent-ai/omnigent-host@sha256:<base-digest>
-# <release>: the newest OpenCode the base's Omnigent accepts, fully published.
-RUN npm install -g --no-audit --no-fund '@opencode/cli@<release>'
-RUN opencode --version
-# Warm the OpenCode plugin SDK closure and prove it resolves offline.
-RUN npm install --cache /opt/moonmind/opencode-npm-cache '@opencode/plugin@<release>' \
-    && npm install --cache /opt/moonmind/opencode-npm-cache --offline '@opencode/plugin@<release>'
-```
-
 ### Shared-image implementation
 
-The shared image, its publication, and its deployment configuration are owned
-by [`SharedHostImage.md`](./SharedHostImage.md) §1, which also describes how
-vendor CLI releases are chosen. OpenCode-specific rules that remain here: no workflow
-installs OpenCode dynamically, and the warm plugin-SDK cache contract in §4
-below. No Host Class launches the deprecated `OMNIGENT_OPENCODE_HOST_IMAGE_REF`
-(§13).
+The shared image, its publication, its deployment configuration, and how
+vendor CLI releases are chosen are owned by
+[`SharedHostImage.md`](./SharedHostImage.md) §1 (the build itself is
+`services/omnigent/moonmind-host/Dockerfile`). OpenCode-specific rules that
+remain here: no workflow installs OpenCode dynamically, and the warm
+plugin-SDK cache contract in §4. No Host Class launches the deprecated
+`OMNIGENT_OPENCODE_HOST_IMAGE_REF` (§13).
 
 ## 2. Governing image rules
 
@@ -179,13 +161,10 @@ plugins use `@opencode/plugin`. The image warms that SDK closure and the
 release smoke explicitly installs it offline into a fresh plugin directory,
 starts an authenticated v2 server, and waits for the plugin's setup marker and
 active `/api/plugin` status. A listening port, 401/404, or `/api/info` response
-alone does not qualify the image.
+alone does not qualify the image. No workflow downloads dependencies from the
+registry to overcome a missing image cache.
 
-The original v1 cold-install timeout replay remains historical evidence;
-its expected contract now names the v2 SDK. No workflow downloads dependencies
-from the registry to overcome a missing image cache.
-
-The contract is therefore split across the image and the MoonMind entrypoint:
+The contract is split across the image and the MoonMind entrypoint:
 
 ```text
 image build:   npm install --cache /opt/moonmind/opencode-npm-cache  (warm)
@@ -234,16 +213,13 @@ WAF blocks, rate limits and transport failures leave verification unavailable,
 not falsely valid or permanently invalid. The exact-host catalog observation
 reuses the isolated probe without repeating enrollment's credential verdict.
 
-Publish both architectures through the default shared-image workflow and verify
-that no temporary base override still selects a pre-v2 image. Retain normal
-readiness and offline-plugin gates. Publication requires OpenCode v2; bootstrap
-selects the functional v1 or v2 plugin smoke from the actual immutable image's
-CLI version, so retained v1 images can still recover without bypassing the
-offline gate. Remove that branch only after retained v1 hosts are drained. After deployment, a genuine existing
-provider-profile session must verify successful model use, policy approval,
-streaming and cleanup. An offline smoke pass alone is not that acceptance.
-Original credential materializations and recorded prior sessions remain intact;
-the per-session v2 database is separate from the source authentication file.
+Publication requires OpenCode v2. Bootstrap selects the v1 or v2 plugin smoke
+from the actual immutable image's CLI version, so retained v1 images still
+recover through the offline gate. An offline smoke pass does not prove that a
+live provider-profile session can use its model, policy approval, streaming,
+and cleanup. The per-session v2 database is separate from the source
+authentication file, so original credential materializations and recorded
+sessions stay intact.
 
 ## 5. Credential materializer: `opencode-auth-json@1`
 
@@ -310,13 +286,10 @@ conformance must prove, for the selected materializer class:
 - the selected materializer is `opencode-auth-json@1` (keyed route) or
   `none@1` (credentialless `opencode-zen-free` route)
 - only `opencode-native` is admitted by the selected Host Class
-- ambient `OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT`, `OPENCODE_CONFIG`,
-  `OPENCODE_CONFIG_CONTENT`, `OPENAI_API_KEY`, and `ANTHROPIC_API_KEY` are
-  absent from the credentialless `none@1` runtime; `OPENCODE_API_KEY` may only
-  configure the separate keyed `opencode-go` profile and never rescues the
-  credentialless attempt
-- the credentialless route requires no `auth.json` attachment; its startup
-  does not depend on an `auth.json` mount
+- the ambient credentials listed in §5 are absent from the credentialless
+  `none@1` runtime, which also needs no `auth.json` attachment;
+  `OPENCODE_API_KEY` configures only the separate keyed `opencode-go` profile
+  and never rescues the credentialless attempt
 
 The presence of the other binaries is not a support or authorization signal.
 
@@ -384,24 +357,16 @@ The rule is declared on every start, not only when the row is first written.
 Startup seeding states `opencode-zen-free` as the runtime-default preference
 whenever the profile is not operator-disabled, and
 `normalize_runtime_default_profile` settles the single-default invariant from
-there. A deployment whose persisted rows still assign the default elsewhere —
-including one upgraded from the release where a configured `OPENCODE_API_KEY`
-transferred it to `opencode-go-default` — returns the default to the Zen profile
-on its next restart.
+there, so persisted rows that assign the default elsewhere without an operator
+selection return it to the Zen profile on the next restart.
 
 An explicit default selection is durable because it is persisted, not inferred.
 The Settings `make_default` action and an explicit `isDefault` create or update
 record `defaultSelectedByOperator` on the chosen profile, and the automatic
 preference above never overrules a launchable profile that carries it. The
-marker moves with the default: whichever profile loses runtime-default authority
-also loses the marker, so at most one profile per runtime carries an operator
-claim.
-
-Deployments upgrading to this behavior are cut over once. The migration that
-adds `defaultSelectedByOperator` backfills every existing row to `false`,
-because releases before it recorded nothing that distinguishes an operator
-selection from the automatic transfer. An operator who wants a different
-`opencode` profile to hold the default re-selects it once after the upgrade.
+marker moves with the default, so at most one profile per runtime carries an
+operator claim. Rows written before the marker existed carry `false`, because
+nothing then distinguished an operator selection from an automatic transfer.
 
 Every launch surface derives OpenCode eligibility from the runtime/provider
 capability, not from the presence of a secret reference, so a credentialless
@@ -496,17 +461,12 @@ marketplace, and no new consent subsystem exist:
   Saturated capacity stays on `omnigent_capacity_wait` /
   `profile_capacity_unavailable` as a wait state.
 
-Explicit scope: no trusted pricing feed has a production source yet, so
-production admission never fabricates a zero price. Pricing-axis evaluation
-and multi-candidate approved-set ranking (`rank_approved_candidates`) run
-hermetically against inline fixtures until that feed exists; production
-admission is the single-route blocked check above. Likewise
-`build_live_qualification_record` defines the bounded, non-sensitive live
-record shape (exact model/image/runtime/materializer, evidence references,
-request bounds, blocked/unexecuted cases) for an explicitly authorized,
-budgeted qualification run; no live inference is claimed by hermetic tests.
-No extra mandatory free-model UI controls are added: the existing
-Runtime/Profile surfaces carry the reason.
+No trusted pricing feed has a production source, so production admission never
+fabricates a zero price and is the single-route check above. Pricing-axis
+evaluation and multi-candidate ranking (`rank_approved_candidates`) and the
+bounded live-qualification record (`build_live_qualification_record`) in
+`moonmind/omnigent/bootstrap/free_model_eligibility.py` are exercised only
+hermetically; they claim no live inference.
 
 ## 9. Revalidation and freshness
 
@@ -550,16 +510,9 @@ substitute a model or account.
 
 Revalidation attempts are bounded per image and credential generation. Failure to acquire the maintenance lease does not spend a provider probe attempt because no probe occurred.
 
-One refresh is single-flight on a **versioned evidence identity**: the probe
-contract version, the profile, the pinned host image digest, the credential
-generation, the materializer ref, the provider route, and the selected model.
-Two maintainers that would produce interchangeable evidence derive the same
-identity and collapse onto one probe; anything the launch boundary compares
-differently is a different identity that is always allowed to run. The identity
-is recorded on the lease itself, so a second request that reuses an owner ID
-under a different identity or purpose fails closed rather than inheriting
-authority the manager never granted. See
-`docs/Security/ProviderProfiles.md` section 11.8.
+One refresh is single-flight on a versioned evidence identity, so maintainers
+that would produce interchangeable evidence share one probe; the lease rules are
+owned by [Provider Profiles §9.4](../Security/ProviderProfiles.md#94-fairness-and-validation-identity).
 
 A probe that completes after the state it assumed has moved on is not
 committed. Evidence is written only when it names the image the pass ran
@@ -671,10 +624,11 @@ as Compose.
 Mutable image and tag coordinates are resolution inputs only. Launch authority
 is always the resolved digest, and explicit pins are never silently replaced.
 
-The deployment resolver probes `omnigent --version` in both immutable images
-and records each build identity separately. A release-number difference alone
-does not quarantine an otherwise qualified host. The host's
-`moonmind.omnigent.build_digest` label records host provenance. The resolver runs
+Server and host version and build-label observation, including the optional
+`OMNIGENT_BUILD_DIGEST` host pin, is owned by
+[`SharedHostImage.md`](./SharedHostImage.md#server-compatibility-and-deployment-readiness);
+a release-number difference alone does not quarantine an otherwise qualified
+host. The resolver also runs
 `services/omnigent/moonmind-host/verify-warm-plugin-cache.sh` against the exact
 selected OpenCode image, proving plugin-enabled server startup with networking
 disabled. Missing or incomplete caches, failed startup, and probe timeouts
@@ -704,34 +658,17 @@ explicit `OMNIGENT_SHARED_HOST_IMAGE_REF`) receives its own verdict,
 `sharedHostOpencodeCompatibility`, because `omnigent-opencode@2` launches it;
 only a ready verdict for that exact server/host pair admits the class.
 
-`OMNIGENT_BUILD_DIGEST` optionally pins the host build label. Server catalog and plan provenance always use the resolved server image digest; the host pin never masks a server version change. Each selected host image retains its own observed build label and executable version.
-
 ## 14. Image release and compatibility
 
-The shared release contract requires:
-
-- resolve an immutable Omnigent base image
-- build `linux/amd64` and `linux/arm64` variants where supported
-- verify `omnigent --version`
-- verify `codex --version`
-- verify `claude --version`
-- verify `opencode --version`
-- verify `opencode serve` becomes ready with the network disabled from the warmed plugin SDK npm cache
-- verify the expected harness catalog and implementation identities
-- record each vendor runtime independently
-- generate provenance and SBOM data
-- publish a neutral manifest tag and digest
-
-The shared and dedicated host image release workflows run on recurring
-schedules against the current upstream host base. They publish new image
-digests when that base changes, even if upstream published the server and host
-at different times. The host build label records the base digest. The deployed
-server and host tags are resolved independently; a new image becomes launch
-authority after its bootstrap checks pass. A failed new image leaves the
-previous admitted host available. An explicit deployment image pin remains in
-place until the operator changes it. An ordinary MoonMind update advances
-changed mutable server and host inputs through the deployment controller,
-including the API and worker consumers of those refs.
+Release publication is owned by
+[`SharedHostImage.md`](./SharedHostImage.md#publication). For OpenCode, every
+release build must show plugin-enabled `opencode serve` becoming ready from the
+warm plugin SDK cache with networking disabled before the manifest publishes.
+Deployed server and host tags resolve independently; a new image becomes launch
+authority only after its bootstrap checks pass, so a failed new image leaves the
+previously admitted host available. An ordinary MoonMind update advances changed
+mutable server and host inputs, including the API and worker consumers of those
+refs, through the deployment controller.
 
 ## 15. Qualification and support
 
@@ -820,14 +757,4 @@ This document does not authorize:
 
 ## 18. Strategic rule
 
-OpenCode remains the first concrete generic-host proof. It is not the final architecture boundary.
-
-The implementation should be generalized so that the normal differences between OpenCode, Codex, and Claude Code are limited to:
-
-- runtime-pack registration
-- credential materialization
-- exact runtime and authentication probes
-- truthful capability normalization
-- combination-specific support evidence
-
-Everything else should converge on the shared generic Omnigent host and control plane.
+OpenCode is a generic-host harness, not a special case: its differences from Codex and Claude Code belong in runtime-pack registration, credential materialization, exact runtime and authentication probes, capability normalization, and combination-specific support evidence. Adding a harness is data, not lifecycle code ([Omnigent Module Architecture §6](./OmnigentModuleArchitecture.md#6-adding-an-approved-harness)).

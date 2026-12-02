@@ -33,11 +33,11 @@ from api_service.services.checkpoint_branch_turn_execution import (
 )
 from moonmind.schemas.agent_runtime_models import AgentRunResult, ManagedRunRecord
 from moonmind.workflows.skills.artifact_store import InMemoryArtifactStore
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
-from moonmind.workflows.skills.skill_plan_contracts import SkillResult
-from moonmind.workflows.skills.skill_registry import (
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
+from moonmind.workflows.skills.tool_plan_contracts import ToolResult
+from moonmind.workflows.skills.tool_registry import (
     create_registry_snapshot,
-    parse_skill_registry,
+    parse_tool_registry,
 )
 from moonmind.workflows.temporal.activity_runtime import (
     ArtifactParentAuthorityUnavailable,
@@ -172,11 +172,11 @@ async def test_loader_brief_read_uses_trusted_verifier_parent(
     )
     async with artifacts() as session:
         service = TemporalArtifactService(TemporalArtifactRepository(session))
-        dispatcher = SkillActivityDispatcher()
+        dispatcher = ToolActivityDispatcher()
         tool_name = GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME
         dispatcher.register_skill(
             skill_name=tool_name,
-            handler=lambda inputs, context: SkillResult(
+            handler=lambda inputs, context: ToolResult(
                 status="COMPLETED",
                 outputs={
                     "artifactPath": "artifacts/issue-brief.json",
@@ -186,7 +186,7 @@ async def test_loader_brief_read_uses_trusted_verifier_parent(
             ),
         )
         snapshot = create_registry_snapshot(
-            skills=parse_skill_registry(
+            skills=parse_tool_registry(
                 {"skills": [_default_registry_skill_payload(name=tool_name)]}
             ),
             artifact_store=InMemoryArtifactStore(),

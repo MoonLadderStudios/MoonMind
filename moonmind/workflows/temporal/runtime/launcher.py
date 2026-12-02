@@ -236,7 +236,11 @@ _SECRET_LIKE_PATTERN = re.compile(
 
 
 def resolve_deployment_git_client_policy() -> RepositoryClientPolicy:
-    """Pin the worker deployment's Git client independently of launch evidence."""
+    """Record the worker deployment's Git version for its Git connections.
+
+    The record is not a contract: Git readiness checks only that git is
+    present and runs, so nothing here hashes the executable.
+    """
 
     executable = shutil.which("git")
     if not executable:
@@ -244,24 +248,28 @@ def resolve_deployment_git_client_policy() -> RepositoryClientPolicy:
             "REPOSITORY_CLIENT_UNAVAILABLE",
             "the Git executable is unavailable during worker reconciliation",
         )
-    executable_path = Path(executable).resolve()
-    completed = subprocess.run(
-        (str(executable_path), "--version"),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        completed = subprocess.run(
+            (executable, "--version"),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise RepositoryContractError(
+            "REPOSITORY_CLIENT_UNAVAILABLE",
+            f"git at {executable} could not run during worker reconciliation: "
+            f"{_compact_string(exc)}",
+        ) from exc
     version = completed.stdout.strip().removeprefix("git version ").strip()
     if completed.returncode != 0 or not version:
         raise RepositoryContractError(
             "REPOSITORY_CLIENT_UNAVAILABLE",
             "the worker could not reconcile its deployment Git client policy",
         )
-    digest = hashlib.sha256(executable_path.read_bytes()).hexdigest()
     return RepositoryClientPolicy(
         pinnedVersion=version,
         toolBundleRef="repository-client:git-system",
-        executableSha256=f"sha256:{digest}",
     )
 
 
@@ -398,21 +406,28 @@ class ManagedRuntimeLauncher:
         )
 
     async def _observe_git_client(self) -> RepositoryClientEvidence:
+        """Prove git is present and runs; this probe is the Git readiness check."""
+
         executable = shutil.which("git")
         if not executable:
             raise RepositoryContractError(
                 "REPOSITORY_CLIENT_UNAVAILABLE",
                 "the Git executable is unavailable at the runtime launch boundary",
             )
-        executable_path = Path(executable).resolve()
-        digest = hashlib.sha256(executable_path.read_bytes()).hexdigest()
-        returncode, stdout_text, stderr_text = await self._run_command(
-            str(executable_path), "--version"
-        )
-        if returncode != 0:
+        try:
+            returncode, stdout_text, stderr_text = await self._run_command(
+                executable, "--version"
+            )
+        except OSError as exc:
             raise RepositoryContractError(
                 "REPOSITORY_CLIENT_UNAVAILABLE",
-                (stderr_text or stdout_text or "git --version failed").strip(),
+                f"git at {executable} could not run: {_compact_string(exc)}",
+            ) from exc
+        if returncode != 0:
+            detail = _compact_string(stderr_text or stdout_text) or "no output"
+            raise RepositoryContractError(
+                "REPOSITORY_CLIENT_UNAVAILABLE",
+                f"git --version exited {returncode}: {detail}",
             )
         version_text = stdout_text.strip()
         version = version_text.removeprefix("git version ").strip()
@@ -424,7 +439,6 @@ class ManagedRuntimeLauncher:
         return RepositoryClientEvidence(
             toolBundleRef="repository-client:git-system",
             clientVersion=version,
-            executableSha256=f"sha256:{digest}",
         )
 
     async def _observe_git_remote_tip(
@@ -510,15 +524,8 @@ class ManagedRuntimeLauncher:
         )
 
         def git_ready(context: Mapping[str, Any]) -> bool:
-            selected = context["target"]
-            client = context["clientEvidence"]
-            return (
-                selected.provider == "git"
-                and client.tool_bundle_ref == connection.client_policy.tool_bundle_ref
-                and client.client_version == connection.client_policy.pinned_version
-                and client.executable_sha256
-                == connection.client_policy.executable_sha256
-            )
+            # ``_observe_git_client`` already proved git is present and runs.
+            return context["target"].provider == "git"
 
         def operation_ready(operation_name: str) -> Callable[[Mapping[str, Any]], bool]:
             return lambda context: (

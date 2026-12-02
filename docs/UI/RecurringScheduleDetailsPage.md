@@ -1,8 +1,6 @@
 # Recurring Schedule Details Page
 
-**Status:** Active
 **Owner:** MoonMind Engineering
-**Last Updated:** 2026-11-25
 **Audience:** UI developers, backend developers, operators
 
 ## 1. Purpose

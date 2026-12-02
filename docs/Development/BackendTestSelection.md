@@ -4,9 +4,9 @@
 
 Keep pull request feedback useful and fast without silently losing coverage. Run the inexpensive safety net for backend changes, select specialized suites at the boundaries affected, and select broader coverage when classification is uncertain. Here, fail-open means **run more tests**, never accept failed or missing required execution.
 
-The executable owners are `tools/select_test_suites.py`, `tests/conftest.py`, `tools/verify_test_shard_ownership.py`, and `.github/workflows/pytest-unit-tests.yml`. This document describes their responsibilities and the intended verification policy. Proposed optimizations are not proof of implemented behavior.
+The executable owners are `tools/select_test_suites.py`, `tests/conftest.py`, `tools/verify_test_shard_ownership.py`, and `.github/workflows/pytest-unit-tests.yml`. This document describes their responsibilities and the verification policy.
 
-Follow [AGENTS.md](../../AGENTS.md): targeted local tests support development and diagnosis. GitHub Actions owns broader regression, integration, and browser verification. A broad local run is not a prerequisite to opening or updating an authorized PR.
+Per [AGENTS.md](../../AGENTS.md), targeted local tests support development and diagnosis, while GitHub Actions owns broader regression, integration, and browser verification.
 
 ## Test Categories
 
@@ -86,7 +86,7 @@ Native `strategy.fail-fast` is enabled outside scheduled diagnostics. It can can
 
 Fast rows retain their suite-specific xdist execution. Unit-fast and Temporal use per-file distribution, while API/component uses per-test distribution. Reliability runs serial pytest within each isolated runner, using its own Compose project, network, database, Temporal, and object-store state. Do not combine matrix fan-out with a new unbounded inner worker pool or shared mutable fixture stack.
 
-The workflow initializes only submodules a selected job needs. In the reviewed implementation, unit-fast initializes MoonSpec and Omnigent fixtures and API/component initializes Omnigent. Do not assume that only the projection job needs a submodule, or initialize every submodule for every row.
+The workflow initializes only submodules a selected job needs: unit-fast initializes MoonSpec and Omnigent fixtures and API/component initializes Omnigent, so the projection job is not the only submodule consumer.
 
 ### Selective Ownership Preflight
 
@@ -129,27 +129,20 @@ evidence summary reports the termination as a cooperative deadline stop
 (124), a hard kill (137), an ordinary pytest exit, or unavailable when the
 native step bound, cancellation or runner loss stopped the step first.
 
-Unit-fast and API/component keep six minutes outside their 20/12-minute test
-steps for setup and reporting. The full unit corpus can reach fifteen
-minutes while still completing tests; API/component can exceed seven without failures.
-The normal summary and upload steps each have a 2-minute cap. Temporal keeps
-eight minutes for setup and reporting around its 12-minute test step: the full
-corpus can exceed seven minutes while passing on slower runners.
-Reliability 20-minute jobs also cover Compose
-pull/up (~1-2 minutes), their 12-minute test step, and bounded diagnostics/
-cleanup. Job deadlines remain hard ceilings: slow setup or multiple exhausted
-failure-diagnostic caps can prevent final uploads. The reliability bound
-reflects measured load: its heaviest duration-balanced partition holds ~500s of tests plus
-collection/shutdown overhead, so it must not receive a shorter aspirational
-cutoff. A justified individual slow test can use the installed
-pytest-timeout per-test marker as a documented exception; global defaults
+Job bounds leave six to eight minutes around each test step for setup,
+2-minute summary/upload steps and, for reliability, Compose pull/up and bounded
+cleanup. Passing full corpora can approach those steps on slower runners (unit
+about fifteen minutes, API/component and Temporal over seven), and the heaviest
+reliability partition holds ~500s of tests plus overhead, so the bounds are not
+aspirational cutoffs to shorten. Job deadlines are hard ceilings: slow setup or
+exhausted diagnostic caps can prevent final uploads. A justified slow test uses
+the pytest-timeout per-test marker as a documented exception; global defaults
 are never raised to fit the table.
 
 Use the installed pytest timeout mechanism for stuck tests and native Actions step/job bounds for the outer process. Keep an existing shell deadline only where it provides a distinct useful bound. A cooperative session timeout and a diagnostic stack dump do not replace a hard process bound. No additional timeout framework, test retry loop, watchdog, or cancellation service is needed.
 
 Pytest fail-fast (`--maxfail=1` on ordinary runs, omitted on schedules so
-diagnostic collection continues) stops one invocation. Native matrix fail-fast stops its siblings. The bounds above are the implemented
-behavior, not tuning proposals.
+diagnostic collection continues) stops one invocation. Native matrix fail-fast stops its siblings.
 
 ### Reliability Sharding
 
@@ -177,11 +170,7 @@ The importer rejects incomplete/mixed identities, failed shards, duplicate nodes
 
 ### Reliability Docker Fixture Layers
 
-The Compose dependency file uses pinned registry images, and the reliability corpus does not build case-specific images.
-
-If a surviving test adds an expensive build, inspect actual cold/warm build output and separate build cost from routing waits and startup. Prefer native layer caching; add only a small immutable dependency fixture if a material remaining cost is demonstrated.
-
-Mutable release records, images under test, containers, volumes, queues, and workspaces remain case/shard-owned. A cached base must not make an intentionally removed case image appear restored. Cold execution must remain correct, and cleanup must not remove another case's resources or use global Docker prune. The existing integration/exact-artifact build caches remain separate from this measurement question.
+The reliability Compose dependency file uses registry images, and the corpus builds no case-specific images. Mutable release records, images under test, containers, volumes, queues, and workspaces remain case/shard-owned. A cached base must not make an intentionally removed case image appear restored. Cold execution must remain correct, and cleanup must not remove another case's resources or use global Docker prune.
 
 ### Logs And Diagnostic Evidence
 
@@ -197,9 +186,9 @@ Validate interruption with a real disposable subprocess through the production r
 
 ### Reproducible Before/After Comparison
 
-Use existing CI evidence before commissioning another run. Compare equivalent selected coverage and runner resources, distinguish cold/warm setup and queue delay, and report both longest-row latency and summed runner execution. A failed/canceled partial corpus is not equivalent to a complete passing run.
+Use existing CI evidence before commissioning another run. Compare complete passing runs with equivalent selected coverage on clean hosted runners, distinguishing queue delay, cold/warm caches, build/export/acquisition, collection, tests and cleanup, and report both longest-row latency and summed runner execution. Keep measured samples separate from estimates and overlapping gains, and do not count shifted pull time as savings. A failed/canceled partial corpus is not equivalent to a complete passing run.
 
-If the change removes an authorized obsolete capability, identify the retired work and the retained replacement outcomes. Do not advertise that as equivalent coverage of the deleted mechanism. Do not require a new monitoring service, exact timing baseline, or performance gate to make a small improvement. An evidence-backed no-change disposition is valid when an optimization would add more complexity than benefit.
+Retiring an authorized obsolete capability is not equivalent coverage of the deleted mechanism; name the retired work and the retained replacement outcomes. A small improvement needs no monitoring service, timing baseline, or performance gate, and an evidence-backed no-change disposition is valid when an optimization would add more complexity than benefit.
 
 ### Hermetic Integration CI Selection
 
@@ -209,7 +198,7 @@ The executable dependency map narrows only audited lane-local inputs: ordinary i
 
 Unknown/full changes, dependencies, Docker/Compose, shared boot/runtime/auth/config and migration boundaries conservatively retain all four. Generated OpenAPI, its generators, shared client transport and native-chat/Omnigent contracts retain cross-layer coverage. Frontend paths are not blanket exclusions. Reliability journeys keep their separate owner.
 
-- Single-user impact: settings/secrets/preset routers and services, frontend transport, worker binding, machine-authority helpers, the credential-conversion services (`api_service/services/profile_secret_migration.py`, `api_service/services/single_user_conversion.py`), and the single-user test packages (`moonmind/single_user/`, `tests/unit/single_user/`).
+- Single-user impact: settings/secrets/preset routers and services, frontend transport, worker binding, machine-authority helpers, the credential-conversion services (`api_service/services/profile_secret_migration.py`, `api_service/services/single_user_conversion.py`), and the single-user test package (`tests/unit/single_user/`).
 - Existing Compose journeys exercise fresh installation, account-era upgrade and controller Operations through the API and built dashboard, without a seeded person or live provider credential. The eligible upgrade requires publication; PostgreSQL separately covers protected refusal. Workspace settings, global presets, schedules and executions retain their data through instance consumers without no-op plugins. Unsupported personal data refuses unchanged. Presets retain explicit inputs across restart and upgrade. Controller checks cover submission, errors/logs, reconnect after API replacement and retry without a Docker daemon. Failed or unobserved checks fail their lane.
 - Fresh and upgraded candidates also admit immediate scratch work with deployment-default selections. A test-only worker controls external provider catalog observation and execution: an exact-host probe advertises one fixed supported model, while normal host attestation and model-membership checks remain intact. The worker opens the real admitted Omnigent session and runs deterministic report computation in its actual host. Production owners persist compute, archive the workspace and finalize/clean the host. The operator API downloads and verifies the generated report, then the helper removes only that verified saved workspace and downloads again. This proves composed application integration, not native model-turn execution or external free-model availability. Lost-acknowledgment redelivery must retain one execution and consistent compute evidence.
 - Each deployment uses a disposable worktree, project-specific runtime volumes/networks and scoped teardown. `tools/single_user_journey_provider.py` selects fresh/upgrade CI; the cutover helper selects upgrade only; shared runner, API checker and browser changes select all three journey rows.
@@ -254,14 +243,13 @@ time-skipping server stays on v1.40.0 because 1.41.0 never delivers workflow
 updates to the worker; return it to the SDK default once a newer release does. Cached-startup coverage disables download egress.
 Neither mechanism fixes the test behind the original worker failure.
 
-Deployment and both disposable Compose test stacks pin the same multi-platform MinIO community
-image from `ghcr.io/coollabsio/minio` by release and digest. The original
-`quay.io/minio/minio` image is no longer publicly pullable. The replacement is
-[built from upstream MinIO source](https://github.com/coollabsio/minio); it retains
-the S3 protocol and root-credential environment interface exercised by artifact
-integration tests. The default first-run journey exercises that same image through
-the deployment Compose file. Existing deployment volume names and mounts remain
-unchanged; upgrading the image must preserve stored artifact bytes.
+Deployment and both disposable Compose test stacks run the same artifact S3
+server (`TEMPORAL_ARTIFACT_S3_IMAGE`, default `pgsty/silo:latest`), so artifact
+integration tests and the default first-run journey exercise the installed
+server's S3 and root-credential interface. The test stack's `artifact-source`
+service pins a MinIO community image only as a disposable storage-cutover
+source; the controller's [storage cutover](../Steps/DockerComposeUpdateSystem.md#106-recreate-services)
+must preserve stored artifact bytes.
 
 ### Omnigent Conformance Selection
 
@@ -338,6 +326,4 @@ SQLite optimization shares only a closed, empty schema file; each test copies it
 
 Before pytest, the owning job records its interpreter, resolved packages, runtime inputs, declaration hashes and arguments. Reuse requires exact agreement with that manifest and current dependency declarations. It trusts the same-run producer; installed-image qualification still executes against its candidate. PID ownership protects nested probes. Receipts retain exact nodes, subtest outcomes, phases, collection time and workers; Vitest retains assertions. Hosted timing artifacts distinguish queue, runner usage and step costs, with unfinished or unavailable observations explicit.
 
-The dependency-input archive keys platform, resolved bases and dependency/tool inputs, verifies the restored image label, and owns runtime caching. Cache misses read common release layers. Source/README edits do not reinstall dependencies, and cache hits still run tests. PR app/recovery builds read release caches; first automatic main attempts own recovery-cache export. Release builds own platform layer caches and omit package-manager mount export. Actions artifact digests bind owner logs.
-
-Compare complete passing runs on clean hosted runners, distinguishing cold/warm caches, build/export/acquisition, collection, tests and cleanup. Keep measured samples separate from estimates and overlapping gains. Do not count shifted pull time as savings or use global Docker prune: fresh/upgrade/recovery samples own their resources and preserve their historical saved-data checks. Required `ci-required` and migration result linkages remain enforced.
+The dependency-input archive keys platform, resolved bases and dependency/tool inputs, verifies the restored image label, and owns runtime caching. Cache misses read common release layers. Source/README edits do not reinstall dependencies, and cache hits still run tests. PR app/recovery builds read release caches; first automatic main attempts own recovery-cache export. Release builds own platform layer caches and omit package-manager mount export. Actions artifact digests bind owner logs. Timing comparisons follow [Reproducible Before/After Comparison](#reproducible-beforeafter-comparison).

@@ -1,9 +1,7 @@
 # Upstream Duplication Audit
 
 **Document Class:** Canonical declarative
-**Status:** Current
 **Owners:** MoonMind Platform
-**Last updated:** 2026-09-08
 **Authority:** Caller-backed ownership audit of suspected MoonMind/Omnigent
 duplication: which side owns each mutation or decision, and what must be
 proven before anything is removed.

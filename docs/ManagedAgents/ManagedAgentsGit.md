@@ -1,10 +1,6 @@
 # Managed Agent Git Authentication (Fast Path for Workflows)
 
-**Implementation tracking:** Rollout and backlog notes live under `docs/tmp/` or in gitignored local-only handoffs (for example `artifacts/`), not as migration checklists in canonical `docs/`.
-
-Status: Proposed 
 Owners: MoonMind Engineering 
-Last Updated: 2026-03-14
 
 ## 1. Purpose
 

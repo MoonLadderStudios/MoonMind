@@ -1,8 +1,6 @@
 # Workflow Execution Product Model
 
-**Status:** Normative  
 **Owner:** MoonMind Platform  
-**Last updated:** 2026-08-07  
 **Audience:** operators, integrators, backend, dashboard, workflow authors
 
 MoonMind work is represented as Temporal-backed Workflow Executions. MoonMind does not define a separate product entity named Task. The word Task is reserved for Temporal internals and explicitly qualified external systems. A logical Step may have one or more Step Executions; retries are low-level operations inside a Step Execution.

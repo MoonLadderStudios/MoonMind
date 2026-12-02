@@ -1,7 +1,5 @@
 # Temporal Production Routing Policy
 
-**Implementation tracking:** Rollout and backlog notes live under `docs/tmp/` or in gitignored local-only handoffs (for example `artifacts/`), not as migration checklists in canonical `docs/`.
-
 ## Purpose
 This document defines how backend routing is handled across the `queue`, `system`, and `temporal` execution sources.
 

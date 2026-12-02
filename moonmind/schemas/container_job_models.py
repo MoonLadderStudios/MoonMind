@@ -1264,18 +1264,6 @@ class ContainerJobCancelResult(TemporalContractModel):
     _valid_job_id = field_validator("job_id")(_validate_job_id)
 
 
-class ResolvedContainerLaunchPlan(TemporalContractModel):
-    """Trusted-worker-only plan; backendRef is selected by deployment code."""
-    contract_version: Literal["v1"] = Field("v1", alias="contractVersion")
-    job_id: str = Field(alias="jobId")
-    backend_kind: str = Field(alias="backendKind", max_length=64)
-    backend_ref: str = Field(alias="backendRef", max_length=255)
-    resolved_workspace_ref: str = Field(alias="resolvedWorkspaceRef", max_length=1024)
-    spec: ContainerJobSpec
-
-    _valid_job_id = field_validator("job_id")(_validate_job_id)
-
-
 class ContainerJobWorkflowInput(TemporalContractModel):
     """Compact input for the versioned ``MoonMind.ContainerJob`` workflow."""
 

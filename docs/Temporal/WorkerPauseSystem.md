@@ -1,8 +1,6 @@
 # System Pause and Control Confirmations
 
-Status: **Normative contract**
 Owners: **MoonMind Engineering**
-Last Updated: **2026-09-05**
 
 ## Authority and scope
 

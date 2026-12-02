@@ -4,9 +4,7 @@ Adapter enforcement consumes the deterministic snapshot defined by
 [Omnigent Policy Authority](PolicyAuthority.md).
 
 **Document Class:** Canonical declarative  
-**Status:** Current  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-10-02  
 **Authority:** Canonical MoonMind contract for Omnigent agent identity, bridge execution, and on-demand Codex host orchestration
 
 Implementation progress belongs in the roadmap, issues, and pull requests. This document defines the durable desired state and the compatibility rules that implementations must preserve.

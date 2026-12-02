@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-08
 **Audience:** Workflow lifecycle, API, orchestration, and dashboard contributors  
 **Authority:** Inter-UserWorkflow dependency declaration, successful-completion waiting, signaling, bypass, and durable outcome semantics. Publication inheritance and code-transfer proof remain with their providing owners.  
 **Owning Surface:** Workflow dependency admission and durable wait/notification boundary  

@@ -1,8 +1,6 @@
 ---
 doc_type: ModuleContractSpecification
-status: active
 owner: reliability
-last_reviewed: 2026-07-10
 ---
 
 # Codex Conformance Canary

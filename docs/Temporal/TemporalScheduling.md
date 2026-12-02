@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative
 **Viewpoint:** Module Architecture View
-**Status:** Draft
 **Owner:** MoonMind Platform
-**Updated:** 2026-09-13
 **Audience:** Backend developers, UI developers, operators
 **Authority:** Temporal-native timing mechanisms, recurring-definition reconciliation, occurrence input pinning, and scheduling lifecycle boundaries. Workflow Publishing owns publication resolution and scope inheritance.
 **Owning Surface:** RecurringWorkflowDefinition, RecurringWorkflowsService, and Temporal scheduling adapter

@@ -667,7 +667,7 @@ def test_markdown_renamed_away_still_selects_unit_fast() -> None:
         "docker-compose.yaml",
         # The production API command installed as the image CMD.
         "api_service/entrypoint.sh",
-        "api_service/docker/moonmind-docker-wrapper.sh",
+        "api_service/docker/cache_temporal_test_server.py",
         # The exact-artifact gate implementation itself.
         "moonmind/omnigent/exact_artifact_conformance.py",
         "tools/omnigent_exact_artifact_probe.py",

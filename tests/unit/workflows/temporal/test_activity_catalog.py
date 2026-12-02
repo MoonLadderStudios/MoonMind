@@ -6,7 +6,7 @@ import pytest
 from temporalio import activity
 
 from moonmind.config.settings import TemporalSettings
-from moonmind.workflows.skills.skill_plan_contracts import parse_skill_definition
+from moonmind.workflows.skills.tool_plan_contracts import parse_tool_definition
 from moonmind.workflows.temporal.activity_catalog import (
     ARTIFACTS_FLEET,
     ARTIFACTS_TASK_QUEUE,
@@ -40,7 +40,7 @@ def _skill_definition(
     schedule_to_close_seconds: int = 300,
     binding_reason: str | None = None,
 ) -> object:
-    return parse_skill_definition(
+    return parse_tool_definition(
         {
             "name": "test.skill",
             "description": "Test skill",

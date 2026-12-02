@@ -111,7 +111,7 @@ class DockerLab:
     async def runner(self, args):
         self.calls.append(tuple(args))
         process = await asyncio.create_subprocess_exec(
-            "/usr/libexec/moonmind/docker-real",
+            "/usr/bin/docker",
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -971,7 +971,7 @@ async def test_native_docker_captured_ca_observation_profile(docker_lab):
         settings=settings,
         # This is the same disposable daemon socket mounted by the dedicated
         # driver. Exercise the production adapter, including native binary cp.
-        docker_binary="/usr/libexec/moonmind/docker-real",
+        docker_binary="/usr/bin/docker",
         docker_host="unix:///var/run/docker.sock",
         evidence_publisher=publish,
     )
@@ -1073,7 +1073,7 @@ async def test_native_docker_production_runner_preserves_archive_authority(docke
     )
     backend = DockerContainerJobBackend(
         workspace_root=lab.root,
-        docker_binary="/usr/libexec/moonmind/docker-real",
+        docker_binary="/usr/bin/docker",
         docker_host="unix:///var/run/docker.sock",
     )
     # Do not inject the raw fixture runner: use exactly the default production

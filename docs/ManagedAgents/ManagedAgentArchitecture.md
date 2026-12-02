@@ -1,10 +1,8 @@
 # Managed Agent Architecture
 
 **Document Class:** Module Architecture View
-- **Status:** Current
 - **Audience:** Contributors, operators, runtime authors, and integration authors
 - **Purpose:** Subsystem architecture entrypoint for MoonMind's direct managed runtimes and managed sessions
-- **Last updated:** 2026-10-16
 
 **Related:**
 
@@ -12,7 +10,6 @@
 - [`docs/ManagedAgents/SharedManagedAgentAbstractions.md`](./SharedManagedAgentAbstractions.md)
 - [`docs/ManagedAgents/CodexManagedSessionPlane.md`](./CodexManagedSessionPlane.md)
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](./CodexCliManagedSessions.md)
-- [`docs/ManagedAgents/ClaudeCodeManagedSessions.md`](./ClaudeCodeManagedSessions.md)
 - [`docs/Observability/LiveLogs.md`](../Observability/LiveLogs.md)
 - [`docs/ManagedAgents/DockerBackendService.md`](./DockerBackendService.md)
 - [`docs/ManagedAgents/OAuthTerminal.md`](./OAuthTerminal.md)
@@ -425,7 +422,6 @@ Omnigent-hosted agents call the same Docker Backend Service tools.
 - `SharedManagedAgentAbstractions.md`: runtime-neutral session contracts.
 - `CodexManagedSessionPlane.md`: Codex session-plane architecture.
 - `CodexCliManagedSessions.md`: detailed Codex CLI protocol and identity.
-- `ClaudeCodeManagedSessions.md`: Claude managed-runtime/session direction.
 - `LiveLogs.md`: session-aware observability.
 - `OAuthTerminal.md`: interactive authentication transport.
 - `DockerBackendService.md`: container jobs, Docker backend, workspace mounts,

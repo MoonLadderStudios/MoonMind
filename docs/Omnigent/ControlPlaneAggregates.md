@@ -1,9 +1,7 @@
 # Omnigent Control-Plane Aggregates
 
-Status: Proposed design
 Document Class: System / Feature Design View
 Owners: MoonMind Platform
-Last updated: 2026-08-18
 
 ## Related docs
 

@@ -1,6 +1,5 @@
 # Lore VCS Integration — System / Feature Design View
 
-**Status:** Proposed  
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
 **Audience:** MoonMind contributors, workflow and runtime authors, integration authors, security reviewers, operators, and repository administrators  
@@ -129,12 +128,12 @@ New submissions use only the top-level contract. Recorded histories that predate
 
 ### 3.3 Repository connections and the default Git path
 
-A `RepositoryConnection` (`moonmind.repository-connection.v1`), distinct from an LLM Provider Profile, carries a provider (`git` or `lore`), endpoint and trust-bundle refs, repository and operation allowlists (`read`, `write`, `branch_write`, `lock`, `review_request`, `merge_request`), a pinned client policy (version, compatible server versions, tool-bundle ref, executable SHA-256), and a credential source. Git uses `github_resolver` or `secret_ref`; Lore uses `secret_ref` or `trusted_network_development`, plus an optional review-only GitHub `projection` and optional `mergeCoordinator`.
+A `RepositoryConnection` (`moonmind.repository-connection.v1`), distinct from an LLM Provider Profile, carries a provider (`git` or `lore`), endpoint and trust-bundle refs, repository and operation allowlists (`read`, `write`, `branch_write`, `lock`, `review_request`, `merge_request`), a client policy (version, tool-bundle ref, and for Lore compatible server versions and executable SHA-256), and a credential source. Git uses `github_resolver` or `secret_ref`; Lore uses `secret_ref` or `trusted_network_development`, plus an optional review-only GitHub `projection` and optional `mergeCoordinator`.
 
 - `credentialRef` appears exactly for `secret_ref` and is the Secrets System's typed `SecretRef`. The record holds no token, key, cookie, header, or absolute runtime path.
 - `trusted_network_development` is eligible only under explicit development policy; reachability never makes it production-ready.
 - Allowlists are checked before workspace preparation and again before mutation.
-- The client policy is the expected value and the tool-bundle manifest is observed evidence; `latest` is never a durable identity, and a mismatch fails closed (`LORE_CLIENT_UNAVAILABLE`) without updating the connection.
+- Lore's client policy is the expected value and the tool-bundle manifest is observed evidence; `latest` is never a durable identity, and a mismatch fails closed (`LORE_CLIENT_UNAVAILABLE`) without updating the connection. A Git policy only records the worker's own client, so Git readiness just checks that git runs.
 
 #### Seeded default Git connection
 
@@ -163,7 +162,7 @@ A GitHub UI draft may omit `connectionRef`; the compiler inserts the default bef
 
 ### 3.5 Resolved repository identity
 
-`ResolvedRepositoryTarget` (`moonmind.repository-target.v1`) records provider, connection, repository (`id`, `name`), base branch, optional work branch and its origin, prepared revision and branch, remote-tip expectation, client evidence (bundle ref, version, executable digest, server version), and any review-only projection.
+`ResolvedRepositoryTarget` (`moonmind.repository-target.v1`) records provider, connection, repository (`id`, `name`), base branch, optional work branch and its origin, prepared revision and branch, remote-tip expectation, client evidence (bundle ref, version, and for Lore executable digest and server version), and any review-only projection.
 
 Repository, branch, and revision are distinct axes. Git branch ids are full refs (`refs/heads/main`); Lore branch ids are stable provider ids. A Lore revision ref holds repository id and signature but no branch id, because the signature identifies immutable state while reachability and mutation target are branch concerns. The tip expectation is `must_equal` an observed tip, `must_not_exist` for a new work branch, or `read_only`. Revision numbers, display names, and generated Git SHAs never replace the provider revision.
 

@@ -1,14 +1,10 @@
 # Chat Instructions API Contract
 
 **Document Class:** Canonical declarative  
-**Status:** Deferred reserved contract  
 **Owner:** MoonMind Platform  
-**Last updated:** 2026-08-07  
 **Audience:** backend, dashboard, integrations
 
-**Authority:** This document reserves an API shape for a possible future explicit Workflow-steering action. It does not define the ordinary Workflow Detail Chat send path. Native chat behavior is owned by `docs/UI/WorkflowChatPanel.md`.
-
-**Implementation tracking:** Rollout tasks and implementation checklists belong under `docs/tmp/`, issues, or pull requests. No route implementation is required until the capability is explicitly promoted.
+**Authority:** This document reserves an API shape for a possible future explicit Workflow-steering action. It does not define the ordinary Workflow Detail Chat send path. Native chat behavior is owned by `docs/UI/WorkflowChatPanel.md`. No route implementation is required until the capability is explicitly promoted.
 
 ## 1. Purpose
 

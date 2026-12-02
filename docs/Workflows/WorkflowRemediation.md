@@ -1,9 +1,7 @@
 # Workflow Remediation
 
 **Document class:** Canonical declarative system / feature design.
-**Status:** Normative for the journey described here.
 **Owners:** MoonMind Platform and dashboard.
-**Updated:** 2026-11-04
 
 ## 1. Purpose
 

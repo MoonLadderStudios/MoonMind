@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Workflow finalization, API, dashboard, and operator contributors  
 **Authority:** no_commit/NO_COMMIT outcome semantics, local publication-disabled distinctions, and bounded historical alias interpretation. Workflow Publishing and the repository evidence owner define publication proof.  
 **Owning Surface:** Workflow terminal outcome classification and its API/UI projections  

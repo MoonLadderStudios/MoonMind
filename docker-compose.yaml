@@ -154,7 +154,6 @@ services:
       # MoonLadderStudios/MoonMind#3931: retired phase switches removed; new work
       # uses the one shared selection boundary.
       - MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF=${MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF:-/workspace/cutover/promotion.json}
-      - MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF=${MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF:-/workspace/cutover/remediation-release.json}
       # Release-support evidence the catalog reads for the deployed commit
       # (MoonLadderStudios/MoonMind#3710). These default to the durable
       # evidence directory mounted below, so `tools/materialize_omnigent_evidence.py`
@@ -548,18 +547,6 @@ services:
       - TEMPORAL_ACTIVITY_SANDBOX_TASK_QUEUE=${TEMPORAL_ACTIVITY_SANDBOX_TASK_QUEUE:-mm.activity.sandbox}
       - TEMPORAL_SANDBOX_WORKER_CONCURRENCY=${TEMPORAL_SANDBOX_WORKER_CONCURRENCY:-2}
       - WORKFLOW_WORKSPACE_ROOT=/work/agent_jobs
-      - CODEX_VOLUME_PATH=${CODEX_VOLUME_PATH:-/home/app/.codex}
-      - CODEX_HOME=${CODEX_VOLUME_PATH:-/home/app/.codex}
-      - CODEX_CONFIG_HOME=${CODEX_VOLUME_PATH:-/home/app/.codex}
-      - CODEX_CONFIG_PATH=${CODEX_VOLUME_PATH:-/home/app/.codex}/config.toml
-      - CLAUDE_HOME=${CLAUDE_VOLUME_PATH:-/home/app/.claude}
-      - CLAUDE_VOLUME_PATH=${CLAUDE_VOLUME_PATH:-/home/app/.claude}
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - CLAUDE_API_KEY=${CLAUDE_API_KEY:-}
-      - MOONMIND_CODEX_MODEL=${MOONMIND_CODEX_MODEL:-}
-      - MOONMIND_CODEX_EFFORT=${MOONMIND_CODEX_EFFORT:-}
-      - MOONMIND_CLAUDE_MODEL=${MOONMIND_CLAUDE_MODEL:-}
-      - MOONMIND_CLAUDE_EFFORT=${MOONMIND_CLAUDE_EFFORT:-}
       - TEMPORAL_WORKER_COMMAND=${TEMPORAL_WORKER_COMMAND:-}
       - TEMPORAL_ARTIFACT_BACKEND=${TEMPORAL_ARTIFACT_BACKEND:-s3}
       - TEMPORAL_ARTIFACT_S3_ENDPOINT=${TEMPORAL_ARTIFACT_S3_ENDPOINT:-http://moonmind-temporal-artifacts-s3:9000}
@@ -580,8 +567,6 @@ services:
     volumes:
       - ${MOONMIND_EGRESS_POLICY_DIRECTORY:-./docker/sandbox-egress-proxy}:${MOONMIND_EGRESS_POLICY_DIRECTORY:-/app/docker/sandbox-egress-proxy}:ro
       - moonmind_secrets:/app/var/secrets
-      - codex_auth_volume:${CODEX_VOLUME_PATH:-/home/app/.codex}
-      - claude_auth_volume:${CLAUDE_VOLUME_PATH:-/home/app/.claude}
       - agent_workspaces:/work/agent_jobs
     entrypoint:
       - /bin/sh
@@ -604,10 +589,6 @@ services:
       temporal-namespace-init:
         condition: service_completed_successfully
       agent-workspaces-init:
-        condition: service_completed_successfully
-      codex-auth-init:
-        condition: service_completed_successfully
-      claude-auth-init:
         condition: service_completed_successfully
       sandbox-egress-proxy:
         condition: service_started

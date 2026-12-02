@@ -58,7 +58,7 @@ async def test_real_scoped_launch_connections_and_owned_lifecycle(monkeypatch):
     async def runner(args):
         calls.append(tuple(args))
         proc = await asyncio.create_subprocess_exec(
-            "/usr/libexec/moonmind/docker-real",
+            "/usr/bin/docker",
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

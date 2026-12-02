@@ -1,8 +1,6 @@
 # Workflow Status Model
 
-Status: Archived pointer  
-Owners: MoonMind Engineering  
-Last Updated: 2026-04-04
+Owners: MoonMind Engineering
 
 This file is no longer the canonical source for MoonMind Workflow status design.
 

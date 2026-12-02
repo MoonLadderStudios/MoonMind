@@ -1,9 +1,7 @@
 # Omnigent Agent Backend Strategy
 
-**Status:** Current strategy  
 **Document Class:** System / Product Architecture  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-10-16  
 **Authority:** Agent-backend direction under reliability-first simplification
 
 ## Related documents

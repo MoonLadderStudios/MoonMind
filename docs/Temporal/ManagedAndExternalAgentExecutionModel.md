@@ -1,9 +1,7 @@
 # Managed and External Agent Execution Model
 
 **Document Class:** Canonical declarative  
-**Status:** Current  
 **Owners:** MoonMind Platform  
-**Last updated:** 2026-10-16
 **Authority:** Unified Temporal lifecycle and ownership model for true agent execution: the Omnigent agent backend, the direct managed compatibility runtimes, and external delegation
 
 ## Related documents
@@ -22,25 +20,12 @@
 - [`docs/Omnigent/OmnigentAdapter.md`](../Omnigent/OmnigentAdapter.md)
 - [`docs/Omnigent/OmnigentHostOAuth.md`](../Omnigent/OmnigentHostOAuth.md)
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](../ManagedAgents/CodexCliManagedSessions.md)
-- [`docs/ManagedAgents/ClaudeCodeManagedSessions.md`](../ManagedAgents/ClaudeCodeManagedSessions.md)
 
 ---
 
 ## 1. Objective and boundary
 
-MoonMind treats a true agent runtime as a first-class durable execution lifecycle rather than a long-blocking model call. This document defines:
-
-- the `MoonMind.AgentRun` child-workflow boundary;
-- canonical agent request, handle, status, and result contracts;
-- ownership shared by workflows, adapters, activities, runtime supervisors, and provider systems;
-- the distinctions among the Omnigent lane, direct managed compatibility runtimes, and external delegation;
-- Provider Profile capacity and cooldown authority;
-- workspace, Skill, artifact, event, checkpoint, cancellation, and cleanup behavior;
-- deterministic and credentialed conformance evidence.
-
-This document does not define the storage model or source precedence for Skills, generic one-shot Container Jobs, ordinary `mm.activity.llm` calls, or provider-specific API schemas.
-
-A Docker-backed executable tool remains on the generic workload path unless the launched process is a true agent runtime represented by `MoonMind.AgentRun`.
+MoonMind treats a true agent runtime as a durable execution lifecycle rather than a long-blocking model call. This document defines the `MoonMind.AgentRun` boundary, its canonical contracts and ownership, the three execution lanes, and their capacity, workspace, evidence, recovery, and cleanup rules. It does not cover Skill storage or precedence, generic Container Jobs, ordinary `mm.activity.llm` calls, or provider API schemas; a Docker-backed tool stays on the generic workload path unless it launches a true agent runtime.
 
 ---
 
@@ -56,152 +41,40 @@ Workflow Execution: MoonMind.UserWorkflow
   -> validation / publishing Step
 ```
 
-Ownership is deliberate:
-
-- the root workflow owns the Workflow Execution envelope and ordered Step ledger;
-- `MoonMind.AgentRun` owns exactly one true agent execution lifecycle;
-- adapters translate canonical contracts to provider/runtime operations;
-- activities own side effects;
-- Provider Profile Manager owns provider account capacity and cooldown;
-- runtime stores and bridge stores own retry-safe external/process identity;
-- the artifact system owns large inputs, outputs, logs, diagnostics, and evidence.
-
-A runtime-specific process, container, session, or host id is never the product workflow identity.
+`MoonMind.AgentRun` owns exactly one agent execution lifecycle; adapters translate canonical contracts to provider operations; activities own side effects; Provider Profile Manager owns account capacity and cooldown; runtime and bridge stores own retry-safe process and session identity; and the artifact system owns large inputs, outputs, logs, and evidence. A runtime process, container, session, or host id is never the product workflow identity.
 
 ### Durable attempt completion
 
-An admitted execution keeps its immutable request, admission epoch, profile
-capacity, and session identity across Activity redelivery. A timeout is not
-proof that the remote operation stopped. Revoked delivery ownership preserves
-the session and its resources for the replacement owner; janitors take over an
-active binding only after the authoritative Temporal execution is closed, and
-missing ownership evidence preserves resources and reports the gap.
+An admitted execution keeps its immutable request, admission epoch, profile capacity, and session identity across Activity redelivery ([Canonical Turn Command Boundary](../Omnigent/CanonicalTurnCommandBoundary.md#continuation-versus-cleanup)). A timeout is not proof that the remote operation stopped, so a revoked delivery leaves the session and its resources for the replacement owner. Janitors take over an active binding only after the authoritative Temporal execution is closed; missing ownership evidence preserves resources and reports the gap.
 
-The runtime binding records immutable turn, compute, verification, saved-work,
-and publication receipts. The resolved portable Skill owns remediation choices
-and terminal verdicts; the generic host supplies bounded same-session delivery
-and cumulative budgets, and evidence read retries launch no provider turn. A
-Skill's explicit continuation stays intermediate until its declared terminal
-evidence validates. When a same-session continuation reports the same progress
-key, the Skill's recorded manual-review or failed disposition becomes terminal,
-so the parent step does not repeat an attempt that cannot progress. Evidence
-naming no execution is malformed and repaired by rerunning the Skill's result
-helper; only evidence bound to a different execution is stale.
+The runtime binding records immutable turn, compute, verification, saved-work, and publication receipts. The resolved Skill owns remediation choices and terminal verdicts; the host supplies bounded same-session delivery and cumulative budgets, and evidence read retries launch no provider turn. A Skill's continuation stays intermediate until its declared terminal evidence validates, but a same-session continuation reporting the same progress key makes the Skill's recorded manual-review or failed disposition terminal, so the parent does not repeat an attempt that cannot progress. Evidence naming no execution is malformed and repaired by rerunning the Skill's result helper; only evidence bound to another execution is stale.
 
-Save, restore, and publication deliveries share a database-owned finalization
-lock and re-read committed receipts after acquiring it, without holding pool
-connections while waiting. The publisher still reconciles remote branch state
-and verifies the exact candidate head, including after a lost acknowledgement.
-Verified primary completion survives auxiliary cleanup and issue-synchronization
-failures, whose owners and pending evidence stay explicit.
-
-Saved repository work uses the canonical bounded archive and checkpoint
-contracts; selected unpublished Git ancestry travels in a scanned, bounded
-bundle, because a branch name or a deleted workspace reference is insufficient.
-Cold finalization restores the original admitted sandbox owner from verified
-artifacts without reacquiring a provider host, validating immutable input and
-plan references, manifest digests, repository head, and content before releasing
-resume authority. An existing changed workspace is never overwritten.
+Save, restore, and publication share a database-owned finalization lock and re-read committed receipts after acquiring it, and the publisher verifies the exact remote candidate head even after a lost acknowledgement. Verified primary completion survives auxiliary cleanup and issue-synchronization failures, whose pending evidence stays explicit. Unpublished Git ancestry travels in a scanned, bounded bundle, because a branch name or deleted workspace is insufficient. Cold finalization restores the original sandbox owner from verified artifacts without reacquiring a provider host, validating inputs, plan, digests, head, and content first, and never overwrites an existing changed workspace.
 
 ---
 
 ## 3. Canonical contract rule
 
-All agent-facing activities and adapters return canonical MoonMind contracts directly. Workflow code does not consume provider-shaped alternatives or reconstruct canonical objects from partial dictionaries.
+All agent-facing activities and adapters return canonical contracts directly; workflow code never consumes provider-shaped alternatives or rebuilds canonical objects from partial dictionaries. `moonmind/schemas/agent_runtime_models.py` owns the schemas.
 
-The schema source of truth is `moonmind/schemas/agent_runtime_models.py`.
+- **`AgentExecutionRequest`** names the agent (`agentKind`, `agentId`) and `executionProfileRef` and carries correlation and idempotency identity, instruction and input artifact refs, workspace context, the immutable `resolvedSkillsetRef`, and approval, retry, timeout, and callback policies. Large content travels as artifact refs; credentials, provider tokens, daemon-visible paths, and mutable provider state never belong in it.
+- **`AgentRunHandle`** is the stable identity for later status, result, cancellation, or callback correlation; provider ids stay in canonical metadata.
+- **`AgentRunStatus`** is one of `queued`, `awaiting_slot`, `launching`, `running`, `awaiting_callback`, `awaiting_feedback`, `awaiting_approval`, `intervention_requested`, `collecting_results`, `completed`, `failed`, `canceled`, or `timed_out`. `awaiting_slot` means a required resource (profile capacity, host count, or a container-job slot) is not yet acquired, and metadata names the exact reason and authority. [Docker Backend Service](../ManagedAgents/DockerBackendService.md#111-fixed-limits) owns container-job resource limits.
+- **`AgentRunResult`** is compact (output refs, summary, metrics, diagnostics ref, `failureClass`, `providerErrorCode`, `retryRecommendation`, metadata); large streams and reports stay in artifacts. Rate-limit evidence keeps a stable classification, bounded attempt summaries, retry usefulness, and cooldown effects.
 
-### 3.1 `AgentExecutionRequest`
+Every start-like side effect uses `idempotencyKey` or a deterministic execution tuple, so repeated activities for one logical request reuse durable provider, process, session, and host identity instead of creating duplicate work.
 
-Canonical fields include:
+### 3.1 Input materialization
 
-```text
-agentKind
-agentId
-executionProfileRef
-correlationId
-idempotencyKey
-instructionRef
-inputRefs[]
-expectedOutputSchema
-workspaceSpec / workspaceLocator-bearing context
-resolvedSkillsetRef
-parameters
-approvalPolicy
-retryPolicy
-timeoutPolicy
-callbackPolicy
-```
+Planning links each declared artifact to the actual workflow/run through the artifact owner before dispatch, and the host checks ownership and materializes bytes before launch. A caller-supplied path is never proof of materialization; missing, foreign, or unreadable evidence prevents launch. Declared recovery evidence (`gateResultRef`, `remainingWorkRef`) follows the same rule, and the host supplies `gateResultPath` and `remainingWorkPath` without interpreting verifier findings ([Remediation Verification Cadence](../Workflows/RemediationVerificationCadence.md)).
 
-Large content is represented by artifact references. Credentials, raw provider tokens, daemon-visible paths, and mutable provider state do not belong in the request.
-
-### 3.2 `AgentRunHandle`
-
-A start-like operation returns the stable identity required for subsequent status, result, cancellation, or callback correlation. Provider-specific ids remain inside canonical metadata.
-
-### 3.3 `AgentRunStatus`
-
-Canonical states are:
-
-```text
-queued
-awaiting_slot
-launching
-running
-awaiting_callback
-awaiting_feedback
-awaiting_approval
-intervention_requested
-collecting_results
-completed
-failed
-canceled
-timed_out
-```
-
-`awaiting_slot` means a required execution resource, commonly Provider Profile capacity, host count, or a container-job slot, has not yet been acquired. Metadata states the exact reason and authority rather than using a vague waiting state.
-
-Container-job requests carry explicit positive resource limits, and bootstrap
-on-demand host policies use fixed stock limits (2 CPUs, 4 GiB). Historical
-zero-valued documents and already-admitted legacy jobs stay decodable and run
-under a deterministic fixed-resource successor rather than ending in a replan
-message. [Docker Backend Service](../ManagedAgents/DockerBackendService.md#111-fixed-limits)
-owns enforcement, prerequisites, and diagnostics.
-
-### 3.4 `AgentRunResult`
-
-A terminal result contains compact fields such as:
-
-```text
-outputRefs[]
-summary
-metrics
-diagnosticsRef
-failureClass
-providerErrorCode
-retryRecommendation
-metadata
-```
-
-Large streams, snapshots, files, reports, and diagnostics remain in artifacts. Rate-limit evidence preserves a stable classification, bounded attempt summaries, retry usefulness, and Provider Profile cooldown effects.
-
-### 3.5 Idempotency
-
-Every start-like side effect uses `idempotencyKey` or a deterministic execution tuple. Repeated activities for one logical request reuse durable provider/process/session/host identity rather than creating duplicate work.
-
-### 3.6 Input materialization
-
-Prepared attachments use the canonical `workflow` payload; retained Temporal inputs under `task` stay readable. Planning links each declared artifact to the actual workflow/run through the artifact owner before dispatch. External requests carry selected raw refs; managed requests carry their prepared-context contract. The host checks ownership and materializes bytes before launch. A caller-supplied path is never proof of materialization, and missing, foreign, or unreadable evidence prevents launch.
-
-Declared recovery evidence follows the same rule: `gateResultRef` and `remainingWorkRef` are materialized through the artifact owner before the agent consumes them, including historical requests that did not repeat them in `inputRefs`. The host supplies `gateResultPath` and `remainingWorkPath` from that evidence (one file when both refs name one artifact) and does not interpret verifier findings or replace the resolved Skill's decisions.
-
-A ready workspace proves repository readiness, not delivery of the next step's evidence. Re-admission verifies artifact ownership, integrity, size, and containment while preserving candidate edits, and replacement inputs are staged and verified before atomically replacing a prior read-only input. The ready-host lease persists the verified path mapping, so an Activity restart before first-turn delivery recovers the same inputs without another host or a changed candidate. Temporal patching preserves the commands of histories recorded before this boundary.
+A ready workspace proves repository readiness, not delivery of the next step's evidence. Re-admission verifies ownership, integrity, size, and containment while preserving candidate edits, and stages replacement inputs before atomically swapping them in. The ready-host lease persists the verified path mapping, so an Activity restart before first-turn delivery recovers the same inputs without another host or a changed candidate.
 
 ---
 
 ## 4. Execution lanes
 
-Three true-agent ownership patterns sit behind the same canonical contracts. Omnigent is the normal agent backend. The direct managed runtimes are compatibility Backends an operator can choose under Advanced ([selection design](../UI/HarnessProfileBackendSelection.md)).
+Three ownership patterns sit behind the same canonical contracts. Omnigent is the normal agent backend; the direct managed runtimes are compatibility Backends selectable under Advanced ([selection design](../UI/HarnessProfileBackendSelection.md)).
 
 | Lane | Canonical identity | Who owns the live runtime | Who owns materialization and durable evidence |
 | --- | --- | --- | --- |
@@ -209,58 +82,21 @@ Three true-agent ownership patterns sit behind the same canonical contracts. Omn
 | Direct managed runtime/session | `agentKind=managed` (`codex_cli`, `claude_code`) | MoonMind-supervised CLI/runtime | Managed adapter, supervisor, session store, artifacts |
 | External delegation | `agentKind=external` (for example `openclaw`) | External provider | Provider adapter plus MoonMind artifacts/mappings |
 
-Omnigent is not represented by a second `managed` alias: it remains the live session provider, while MoonMind manages the host container and credential authority that session uses (§7.2).
-
 ---
 
 ## 5. External delegation lane
 
-An external adapter is used when MoonMind delegates execution to a system it does not run. It translates `AgentExecutionRequest` to provider transport, exchanges artifacts by reference, delivers the immutable resolved Skill snapshot without re-resolving sources, normalizes provider status into `AgentRunStatus`, returns outputs and diagnostics as `AgentRunResult`, and keeps provider-specific details in canonical metadata.
-
-`external_adapter_registry.py` registers an adapter only when its provider is enabled. Each adapter declares an execution style; the registered adapters, OpenClaw and Omnigent, are streaming gateways that `MoonMind.AgentRun` runs through one bounded `integration.<id>.execute` Activity. Omnigent plans dispatch to their recorded realizer instead (§7.1).
+An external adapter delegates to a system MoonMind does not run. It translates the request to provider transport, exchanges artifacts by reference, delivers the immutable resolved Skill snapshot, normalizes provider status and results into canonical contracts, and keeps provider details in metadata. `external_adapter_registry.py` registers an adapter only when its provider is enabled; OpenClaw and Omnigent are streaming gateways run through one bounded `integration.<id>.execute` Activity, except that Omnigent plans dispatch to their recorded realizer (§7.1).
 
 ---
 
 ## 6. Direct managed lane
 
-A direct managed adapter is used when MoonMind launches and supervises the runtime process or workflow-scoped runtime session itself: direct Codex (`codex_cli`) as a workflow-scoped managed session and direct Claude Code (`claude_code`) as one-shot managed runs.
+A direct managed adapter launches and supervises the runtime itself: direct Codex (`codex_cli`) as a workflow-scoped managed session and direct Claude Code (`claude_code`) as one-shot runs. It resolves the runtime and Provider Profile, acquires capacity, resolves the workspace, materializes the Skill snapshot, supervises the process, records logs and lifecycle durably, handles intervention, cancellation, timeout, and cleanup, and releases capacity only after the credential consumer stops. Managed runtimes run long, keep auth state, and stream logs, so they are launched asynchronously and supervised durably rather than modeled as one long Activity.
 
-Responsibilities include:
+Each managed-session turn reconciles `.moonmind/attachments/` to its declared `inputRefs` (including an empty set), removing stale briefs and reports only after replacements are admitted and never resetting the candidate repository.
 
-- resolving managed runtime and Provider Profiles;
-- acquiring provider capacity;
-- resolving the canonical workspace;
-- materializing the immutable resolved Skill snapshot;
-- launching and supervising the CLI/runtime process;
-- recording logs and lifecycle state durably;
-- supporting intervention, cancellation, timeout, and cleanup;
-- returning canonical status and result contracts;
-- releasing provider capacity only after the credential consumer is stopped.
-
-Managed session turn preparation stages declared `inputRefs`, including the
-trusted issue brief and prior verification reports, in `.moonmind/attachments/`
-through the shared workspace artifact projector after checkout. Every real turn
-reconciles that directory to its declared inputs (including an empty set),
-removing stale briefs and reports only after replacements are admitted, without
-restoring or resetting the candidate repository. Launch-only metadata
-preparation needs no checkout. Retained histories keep their original attachment
-dispatch through the workflow patch boundary.
-
-Managed runtimes may keep terminal loops and persistent auth state, work over a
-workspace for long periods, emit incremental logs, and require approvals, so
-they are launched asynchronously and supervised durably rather than modeled as
-one long model-call Activity.
-
-Runtime capability admission is closed over the launch mode. A one-shot process
-may use only operations that finish before it exits, so a tool whose contract
-needs a later callback is rejected or hidden when the runtime has no durable
-same-session continuation owner. For the same reason the direct Claude Code
-print-mode launcher sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` after profile
-materialization (profile overrides cannot relax it) and denies deferred wakeup
-tools. The generic Omnigent host applies the same variable to every
-`claude-native` host class: the step settles when the turn ends and the host is
-removed, so background work would finish with no owner to resume the session or
-write its declared outputs.
+Runtime capability admission is closed over the launch mode. A one-shot process may use only operations that finish before it exits, so a tool whose contract needs a later callback is rejected or hidden when no durable same-session continuation owner exists. For the same reason the direct Claude Code launcher sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` after profile materialization (profiles cannot relax it) and denies deferred wakeup tools, and the Omnigent host sets the same variable for every `claude-native` host class: the step settles when the turn ends and the host is removed, so background work would finish with no owner to resume the session or write its outputs.
 
 ---
 
@@ -268,311 +104,69 @@ write its declared outputs.
 
 ### 7.1 Identity and topology
 
-The canonical request is:
+The canonical request is `agentKind=external`, `agentId=omnigent`, with `executionProfileRef` naming the selected Provider Profile.
 
-```text
-agentKind = external
-agentId   = omnigent
-executionProfileRef = <selected Provider Profile>
-```
+New Omnigent work has one lifecycle owner: the persisted execution plan's recorded realizer. Workflow Create, `moonmind workflow run`, and Omnigent child plans submit through the task envelope, which persists the immutable plan before scheduling; a raw request that names or defaults to Omnigent is rejected with `omnigent_product_boundary_required` ([Executions API](../Api/ExecutionsApiContract.md)). `generic-omnigent-host@1` runs through `integration.omnigent.profile_bound_execute`, a replay-visible name. The workflow acquires the Provider Profile lease before the Activity; the realizer then owns host binding and lease, on-demand host launch, exact host registration and harness readiness, the bridge-authorized session and first turn, event and snapshot observation, harvest, and host cleanup, and the profile is released last ([Omnigent Adapter](../Omnigent/OmnigentAdapter.md#6-durable-lifecycle)). AgentRun starts no second supervisor around it.
 
-New Omnigent work has one lifecycle owner: the persisted execution plan's
-recorded realizer. Workflow Create, `moonmind workflow run`, and Omnigent child
-plans submit through the task/workflow envelope, which resolves the Agent
-Profile and persists the immutable plan before scheduling. A raw
-`workflowType`/`initialParameters` request to `POST /api/executions` that names
-Omnigent, or omits the runtime under an Omnigent default, is rejected with
-`omnigent_product_boundary_required` instead of reaching a plan-less lane.
-`generic-omnigent-host@1` runs through
-`integration.omnigent.profile_bound_execute`, a replay-visible name; a plan
-recording `codex-profile-bound@1` fails closed with
-`OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE`. The realizer launches the host and
-session, delivers the first turn, and owns the terminal result and cleanup;
-AgentRun starts no second supervisor around it. The live session belongs to Omnigent, while MoonMind owns
-profile authorization and host lifecycle in this order:
-
-```text
-MoonMind.AgentRun
-  -> Provider Profile lease (acquired in the workflow, before the Activity)
-  -> the plan's recorded realizer Activity
-      -> durable Omnigent host binding and host lease
-      -> on-demand host
-      -> exact stock host registration and harness readiness
-      -> bridge-authorized Omnigent session and first turn
-      -> bounded event batches plus periodic authoritative snapshots
-      -> artifact/evidence harvest and publication
-      -> host cleanup
-  -> Provider Profile release last
-```
-
-Recurring schedule creation, target edits and agent-selection edits compile the
-same plan into the stored target when it names Omnigent or defaults to it; an
-edit whose plan cannot be compiled is rejected. Each
-schedule-started occurrence recompiles the schedule's frozen inputs at
-admission, binding the installed host and server images without rewriting the
-schedule; a refused compile keeps the recorded plan under its own launch checks.
-A schedule stored without a plan is compiled by the deployment schedule refresh
-pass, which requires a stored snapshot to match the schedule's durable Agent
-Profile usage and names definitions it cannot yet compile in its failures for
-the next pass.
-
-A profiled AgentRun with no persisted plan (a history admitted before plan
-admission, an exact rerun of one, or an occurrence of a still plan-less
-schedule) also fails closed with `OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE`; the
-retained `MoonMind.OmnigentSession` supervisor (§7.3) does not admit it.
-Supervisor admission stays behind its own replay patch and still applies the
-operator's rollback control, while recorded decisions from retired
-canary/allowlist modes replay. An admitted child never re-evaluates admission,
-so blocking new admission cannot disable replay, query, cancellation, cleanup,
-or historical reads.
+Recurring schedules compile the same plan and recompile frozen inputs per occurrence ([Temporal Scheduling](./TemporalScheduling.md)). A profiled AgentRun with no persisted plan, and a plan recording the retired `codex-profile-bound@1` realizer, fail closed with `OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE`. An admitted child never re-evaluates admission, so blocking new admission cannot disable replay, query, cancellation, cleanup, or historical reads.
 
 ### 7.2 Why the identity stays external
 
-The top-level identity describes the session and interaction provider, not only who issued `docker run`. Keeping `external/omnigent`:
-
-- preserves one bridge, checkpoint, policy, metric, and UI identity;
-- keeps the stock Omnigent session/resource protocol visible at the adapter boundary;
-- lets host materialization evolve without changing workflow identity;
-- distinguishes the Omnigent lane from direct Codex managed sessions.
+Omnigent remains the live session provider while MoonMind manages its host and credentials, so it has no second `managed` alias. The top-level identity describes the session provider, not who issued `docker run`. Keeping `external/omnigent` preserves one bridge, checkpoint, policy, metric, and UI identity, keeps the stock Omnigent protocol visible at the adapter boundary, lets host materialization evolve without changing workflow identity, and distinguishes this lane from direct Codex sessions.
 
 ### 7.3 Retained session supervisor
 
-For sessions it admitted before plan admission, `MoonMind.OmnigentSession`
-keeps a deterministic canonical session identity. Its input contains only
-immutable owner identities, a compiled-intent artifact ref and digest, the
-initial turn-attempt identity, and frozen feature/compatibility versions;
-provider content, credentials, and mutable host paths stay outside workflow
-history. The supervisor drives the
-pure reconciliation contract and delegates each side effect to a short,
-idempotent activity. Its host-launch Activity fails with a non-retryable
-`OmnigentExecutionRealizerUnavailable` error, so a retained session cannot start
-a host. Its failure handling still stops the session and the host it recorded
-(through `host_services/legacy_host_containers.py`) in independently retryable
-phases and releases Provider Profile capacity only after cleanup.
+`MoonMind.OmnigentSession` remains only for sessions admitted before plan admission ([lifecycle](./WorkflowTypeCatalogAndLifecycle.md#114-moonmindomnigentsession-lifecycle)). Its input and queries carry only immutable identities and refs, never intent bodies, provider payloads, credentials, or host paths. Its host-launch Activity fails with non-retryable `OmnigentExecutionRealizerUnavailable`, so it cannot start a host, but its failure handling still stops the session and recorded host in retryable phases. A deadline first takes a fresh bounded event read and snapshot, so timeout cannot overwrite proven completion. If cleanup exhausts, the primary result stays authoritative, the session becomes `cleanup_incomplete` with a fence-claimable janitor handoff, and capacity is not released early.
 
-The supervisor accepts reference-only signals (provider observations,
-continuation, cancellation, approval/intervention, cleanup, operator
-reconciliation, callbacks, host exit). Its compact query projection never
-returns the compiled intent body, provider payloads, credentials, or host paths.
-Continue-As-New keeps the canonical workflow identity and carries only
-immutable intent authority plus bounded revision/frontier/count summaries,
-rolling over before decision, observation, history, or turn-attempt thresholds
-make history unbounded; provider and command state reload from durable stores.
+### 7.4 Launch modes and image authority
 
-Terminal projection distinguishes integration unavailability, execution
-failure, delivery ambiguity, reconciliation quarantine, incomplete cleanup,
-timeout, cancellation, and completion. A workflow deadline first performs a
-fresh bounded event read and snapshot, so timeout intent cannot overwrite proven
-provider completion. An exhausted phase becomes typed, reference-only failure
-evidence (no exception prose in history) and re-enters the reconciler so
-harvest, provider stop, host stop, and lease release keep their order. If
-cleanup itself exhausts, the primary result stays authoritative, the session
-becomes `cleanup_incomplete`, and a fence-claimable handoff to the durable
-janitor is recorded; Provider Profile capacity is not released early.
+The versioned launch policy's only admitted host mode is deterministic on-demand Docker: one lease-owned, run-dedicated stock host, no idle host, no manual `hostId` editing. Stored static Compose plans stay readable but fail closed ([Omnigent Adapter](../Omnigent/OmnigentAdapter.md#5-launch-modes)). `OMNIGENT_CODEX_HOST_LAUNCH_PROFILE` only configures the host substrate; it neither opts in nor chooses the policy.
 
-### 7.4 Launch modes
+A mutable tag such as `latest` is reconciliation input, never launch authority. MoonMind resolves stock images to repository digests through its trusted image boundary and binds the installed same-repository host and server digests at fresh admission; an explicitly requested Host Class stays exact, a foreign host family fails closed, and an unresolvable tag without a safe local digest fails activation with readiness evidence ([Policy Authority](../Omnigent/PolicyAuthority.md#bootstrap-migration), [Shared Host Image](../Omnigent/SharedHostImage.md)). Server authority is the running Compose container's observed digest, not a newly pulled tag or the diagnostic `Config.Image`, and live launch attestation requires the selected policy reference among those digests. An admitted plan replaces an idle OAuth binding's cached launch; a binding with an active host lease keeps its launch until the lease drains.
 
-Host mode comes from the versioned launch policy compiled from the selected
-execution configuration. Its only admitted mode, deterministic on-demand Docker,
-uses one lease-owned, run-dedicated stock host container, adds no idle host, is
-realizable from the trusted worker, and requires no manual `hostId` editing.
-Stored static Compose plans stay readable but fail closed instead of running.
-`OMNIGENT_CODEX_HOST_LAUNCH_PROFILE`, when present, is only
-host-substrate configuration after on-demand policy selection; it does not opt
-the runtime in or choose the product policy.
+Image resolution, provider validation, and deployment qualification run in a lifespan-owned background reconciler with bounded backoff, so API startup waits for neither it nor active credential leases; health reports API/database availability while admission still requires validated runtime evidence. `MOONMIND_OMNIGENT_BOOTSTRAP_STATE_PATH` and `MOONMIND_OMNIGENT_RESOLVED_IMAGES_PATH` name one deployment's sole evidence destination, and test containers mask that state so their probes cannot consume or replace live evidence.
 
-### 7.5 Image authority
+### 7.5 Unattended launch defaults
 
-Operator configuration may use stock repository/tag inputs, including `latest`.
-MoonMind acquires those images through its trusted Docker image boundary,
-resolves repository digests, and persists them as resolved state. Fresh
-admission binds the installed same-repository host and server digests; an
-explicitly requested Host Class stays exact and a foreign host family fails
-closed. A mutable tag is input to reconciliation, never launch authority. If a
-tag cannot be resolved and no safe local repository digest exists, activation
-fails closed with image readiness evidence. Credentialed conformance and release
-manifests name the resolved immutable `OMNIGENT_IMAGE_REF` and
-`OMNIGENT_SHARED_HOST_IMAGE_REF` explicitly.
+Nobody answers prompts in a step's terminal, and launching the workflow is the operator's authorization, so every workflow-step harness pins a no-prompt permission mode instead of inheriting a CLI or account default that an upgrade can change. `claude-native` launches with `--permission-mode bypassPermissions`, matching the direct launcher's `--dangerously-skip-permissions`; Claude Code's account default (`auto`) would otherwise let its classifier refuse requested work such as queueing pr-resolver children. `codex-native` launches with `--sandbox danger-full-access --ask-for-approval never` (Omnigent's Full Access preset): the host container is the isolation boundary, and Codex's bubblewrap sandbox cannot create namespaces there, so a sandboxed command always asks to run unsandboxed. Omnigent policy hooks still enforce deployment deny rules, and a permission choice authored in `terminalLaunchArgs` is validated and preserved.
 
-Bootstrap-owned policy defaults get a new immutable version only for a
-resource-default migration or an image of another repository family; a
-same-repository digest move is bound at admission instead, and operator-authored
-defaults are never rewritten. Image resolution, registry refresh, provider
-validation, and deployment qualification run in the lifespan-owned background
-reconciler, which starts after local startup, retries with bounded backoff, and
-is cancelled and awaited on shutdown. API startup waits neither for it nor for
-credential leases held by active workflows; HTTP health reports API/database
-availability while execution admission still requires the selected runtime's
-validated evidence.
+If a step still raises an approval prompt, the session stays `running` with the prompt in `pending_elicitations`. An operator can answer it in Workflow Chat within the step's progress-stall window; after that the attempt fails with `OMNIGENT_APPROVAL_UNANSWERED` (`do_not_retry`, since a retry would reach the same prompt), and the summary names the prompt.
 
-Server image authority is the running Compose container's observed repository
-digest, never a newly pulled tag whose container is not running yet; the
-mutable `Config.Image` input is diagnostic only. Live launch attestation
-requires the selected policy reference to appear in the running image's observed
-digests. An admitted plan replaces an idle OAuth binding's cached launch, while
-a binding with an active host lease keeps its launch until the lease drains;
-binding updates and lease acquisition lock the same durable binding row.
+Claude sessions also deny `ScheduleWakeup`, merged into any authored `--disallowedTools` whatever the permission mode, because a step ends with its turn and no owner remains to resume a deferred wakeup. Rows frozen before the deny keep their recorded arguments.
 
-Bootstrap and resolved-image evidence belongs to one deployment. Explicit
-`MOONMIND_OMNIGENT_BOOTSTRAP_STATE_PATH` and
-`MOONMIND_OMNIGENT_RESOLVED_IMAGES_PATH` values select the sole write
-destination, and test containers mask repository runtime state with private
-storage so their startup probes cannot consume or replace live host evidence.
+The bridge row freezes launch defaults when the attempt is first persisted, before session creation, and every driver uses that decision, including on a retry after a worker died before attaching the session. For a retained row with no saved default, MoonMind first searches the provider's bounded session inventory by the original MoonMind identity and reattaches a match; conflicts, duplicates, or an incomplete lookup create nothing, and only a confirmed no-match freezes current defaults and creates a session.
 
-### 7.6 Unattended launch defaults
-
-Nobody answers prompts in a step's terminal, and launching the workflow is the
-operator's authorization, so every workflow-step harness pins a no-prompt
-permission mode instead of inheriting a CLI or account default that an upgrade
-can change. `claude-native` launches with `--permission-mode bypassPermissions`,
-matching the direct launcher's `--dangerously-skip-permissions`; Claude Code's
-account default (`auto`) would otherwise let its classifier refuse requested
-work such as queueing pr-resolver children. `codex-native` launches with
-`--sandbox danger-full-access --ask-for-approval never` (Omnigent's Full Access
-preset): the host container is the isolation boundary, and Codex's own
-bubblewrap sandbox cannot create namespaces there, so a sandboxed command always
-asks to run unsandboxed. Omnigent policy hooks still enforce deployment deny
-rules, and a permission choice authored in `terminalLaunchArgs` is validated and
-preserved.
-
-If a step still raises an approval prompt, the session stays `running` with the
-prompt in `pending_elicitations`. An operator can answer it in Workflow Chat
-within the step's progress-stall window; after that the attempt fails with
-`OMNIGENT_APPROVAL_UNANSWERED` (`do_not_retry`, since a retry would reach the
-same prompt), and the summary names the prompt.
-
-Claude sessions also deny `ScheduleWakeup`, whatever permission mode the step authored,
-merged into any authored `--disallowedTools`: a step ends with its turn, so no
-owner remains to resume a deferred wakeup. The direct launcher denies it for the
-same reason. Rows frozen before the deny keep their recorded arguments.
-
-The bridge row freezes launch defaults when the attempt is first persisted,
-before provider session creation, and both the streaming execution driver and
-the canonical OmnigentSession Activity use that decision, including on a retry
-after a worker died before attaching the session ID. A retained row without a
-saved default is ambiguous, so before another create MoonMind searches the
-provider's complete, bounded session inventory by the original MoonMind identity
-and reattaches the match. Conflicting ownership, duplicate matches, or an
-incomplete lookup report the problem without creating anything; only a
-confirmed no-match freezes current defaults and creates a session.
-
-A provider response ending in matched tool output while its session remains
-active is not terminal evidence. The execution driver requests same-session
-continuation only when its caller explicitly owns that recovery; other hosts
-keep polling within the turn deadline while retaining their leases.
+A response ending in matched tool output while the session remains active is not terminal evidence. The driver requests same-session continuation only when its caller owns that recovery; other hosts keep polling within the turn deadline.
 
 ---
 
 ## 8. Provider Profile capacity and cooldown
 
-Provider Profile Manager is authoritative for provider account capacity. Adapters, host repositories, Docker workers, and sessions may apply narrower limits, but they cannot create additional provider capacity.
+Provider Profile Manager is authoritative for provider account capacity ([Provider Profiles](../Security/ProviderProfiles.md#9-provider-profile-manager)). Adapters, hosts, Docker workers, and sessions may apply narrower limits but cannot create capacity. For a mutable OAuth profile, direct runtime, Omnigent host, and OAuth enrollment, repair, validation, reconnect, and disconnect consumers together stay within `max_parallel_runs`, which the first-party Codex and Claude OAuth contract fixes at 1.
 
-For a mutable OAuth profile:
-
-```text
-direct runtime consumers
-+ Omnigent host consumers
-+ OAuth enrollment, repair, validation, reconnect, and disconnect consumers
-<= max_parallel_runs
-```
-
-The first-party Codex and Claude OAuth contract fixes `max_parallel_runs = 1`.
-
-Capacity rules:
-
-- selection never silently changes the chosen profile;
-- retry retains the same profile unless an explicit reroute policy authorizes a different selection before credential use;
-- profile lease ownership is deterministic and purpose-aware;
-- a host lease or container-job slot does not replace the profile lease;
-- provider-attributed 429/quota evidence updates the shared scope's cooldown policy (see below), never a duplicate per-profile throttle;
-- profile capacity is released only after every credential consumer is stopped or safely reconciled.
+Selection never silently changes the chosen profile; a retry keeps it unless an explicit reroute policy authorizes another before credential use. Lease ownership is deterministic and purpose-aware, and a host lease or container-job slot never replaces it. Capacity is released only after every credential consumer is stopped or safely reconciled.
 
 ### 8a. Shared capacity scopes: one accounting, one throttle owner
 
-Profiles that draw from the same upstream allowance share a capacity scope
-(`provider_capacity_scopes`, `scope_ref`). A grant needs room under both the
-profile ceiling and the scope effective limit, counted with the same
-purpose/cost accounting: admitted execution and provider-consuming validation
-spend the scope, local credential repair does not, and uncommitted or
-unreconciled grants stay spent until the durable ledger resolves them. OAuth
-exclusivity and machine/worker capacity stay separate layers.
+Profiles drawing from one upstream allowance share a capacity scope (`provider_capacity_scopes`). A grant needs room under both the profile ceiling and the scope's effective limit, using the same purpose/cost accounting: admitted execution and provider-consuming validation spend the scope, local credential repair does not, and unreconciled grants stay spent until the durable ledger resolves them.
 
-- Active consumption stays attributed to the scope admitted with the lease. A
-  Profile edit that moves it to another scope is persisted as pending and
-  applied after the affected use drains, and new admissions against the old
-  scope stay blocked meanwhile so fresh leases cannot hold the old budget open.
-  New limits constrain new grants without terminating existing work. A stale
-  scope refresh (older generation) cannot roll back a newer limit or re-enable a
-  disabled scope.
-- The scope is the single throttle owner
-  (`additive-increase-multiplicative-decrease@1`). A validated 429 report,
-  checked against the actual attempt, Profile, acquired scope, and generation,
-  halves the effective limit once per cooldown episode and arms the scope
-  deadline; duplicate or conflicting reports in the same episode cannot halve
-  again or extend it, while a valid later provider deadline is honored.
-  Credential failure, host exhaustion, unavailable verification, and upstream
-  quota stay distinct causes.
-- Cooldown expiry reopens bounded attempts up to the reduced limit through
-  normal admission rather than declaring full health. Recovery adds at most one
-  slot per 300 seconds up to the configured ceiling and never revives a disabled
-  scope. Missing or corrupt records are an affected-scope reconciliation problem,
-  never positive capacity inferred from profile maxima.
-- The `get_state` query projects the same scope aggregates admission uses
-  (`configured_limit`, `effective_limit`, used units, wait/cooldown evidence),
-  without secrets.
+- Consumption stays attributed to the scope admitted with the lease. A Profile edit that moves scopes stays pending until affected use drains, with new admissions on the old scope blocked meanwhile. New limits constrain only new grants, and a stale refresh cannot roll back a newer limit or re-enable a disabled scope.
+- The scope is the single throttle owner (`additive-increase-multiplicative-decrease@1`). A validated 429 report, checked against attempt, Profile, scope, and generation, halves the effective limit once per cooldown episode and arms the deadline; duplicate reports cannot halve again or extend it. Credential failure, host exhaustion, and upstream quota stay distinct causes.
+- Cooldown expiry reopens attempts up to the reduced limit, and recovery adds at most one slot per 300 seconds up to the configured ceiling and never revives a disabled scope. Missing or corrupt records are a reconciliation problem, never capacity inferred from profile maxima.
 
 ---
 
 ## 9. Host, session, and policy capacity
 
-Execution may be constrained by several independent layers:
-
-1. Provider Profile account capacity;
-2. OAuth host count per Provider Profile;
-3. sessions per host;
-4. aggregate generic-host count and cold-launch rate;
-5. container-job slots;
-6. image and runtime resource policy;
-7. network and egress policy;
-8. workspace and mount availability;
-9. approval policy.
-
-The status projection identifies the blocking layer. Counters are not conflated, and success at one layer does not bypass another.
-
-Generic-host preadmission checks the aggregate host ceiling and cold-launch rate
-against the durable host-lease ledger. A short control Activity reports the
-limiting layer, and workflow timers own the wait without occupying an execution
-Activity or consuming a host attempt. An existing owned lease is admitted
-unconditionally; atomic allocation remains the final fence. Container-job
-capacity waits use durable timers under the original timeout.
-
-For OAuth Codex Omnigent execution, the safe topology is one profile lease, one host lease, one active host, and one active session.
+Execution may be blocked independently by profile capacity, OAuth hosts per profile, sessions per host, aggregate generic-host count and cold-launch rate, container-job slots, resource, network, or approval policy, and workspace availability. Status names the blocking layer, and success at one layer never bypasses another. Generic-host preadmission checks the host ceiling and cold-launch rate against the durable lease ledger; workflow timers own the wait without occupying an execution Activity or consuming a host attempt, and atomic allocation remains the final fence. For OAuth Codex Omnigent execution the safe topology is one profile lease, one host lease, one host, and one session.
 
 ---
 
 ## 10. Workspace authority
 
-Durable workflow payloads use the canonical `WorkspaceLocator` discriminated union. Locators are compact identities, never raw host filesystem paths.
+Durable payloads carry the canonical `WorkspaceLocator` ([Workspace Locators](../Workflows/WorkspaceLocators.md)), never raw host paths. Only the owning worker resolves a locator, validating runtime and run identity, containment, and symlinks, and translating to the Docker daemon's namespace when required. An external-state locator is artifact authority, not a path; a managed locator must match the current runtime and AgentRun store; legacy `workspacePath` fields and arbitrary absolute paths create no authority. Host-side Git trusts only the exact resolved workspace per command, so a repository shared between worker and runtime UIDs works without a global trust exemption. Cleanup removes only state owned by the matching run or lease.
 
-Only the owning worker resolves a locator. Resolution validates runtime and run identity, canonicalizes the path, performs root containment and symlink checks, and translates the approved path to the Docker daemon's namespace when required.
-
-Rules:
-
-- an external-state locator is artifact authority, not a local path;
-- a managed-runtime locator must match the current runtime and AgentRun store identity;
-- legacy `workspacePath` fields are compatibility inputs during the replay window and cannot create new authority;
-- a provider/session workspace string is derived from the trusted resolution result;
-- host-side Git commands trust only the exact resolved workspace for that command, so a repository handed between the worker and runtime UIDs remains usable without a global trust exemption;
-- arbitrary absolute paths from workflow parameters are rejected;
-- cleanup removes only state owned by the matching run or lease.
-
-The generic Container Jobs plane owns reusable workspace-resolution and daemon-translation primitives. Long-lived Omnigent hosts reuse them where compatible while retaining separate host/session lease semantics.
-
-Publication evidence follows [Workflow Publishing](../Workflows/WorkflowPublishing.md). At this boundary:
-
-- When publication adds no commits, PR discovery requires the workflow's previously accepted publication head for the same workflow, repository, branch, and exact commit, and the GitHub PR head must still match it before the URL crosses the durable result boundary. An unchanged shared base grants no discovery authority.
-- An unchanged checkout whose exact saved commit is an ancestor of the advanced remote base emits `no_commits` with `remoteVerified=false`. That proves saved work, not equality with the newer base, so exact-head consumers reject it as a write source. Owned-candidate reuse still requires the exact remote head; diverged history and unreadable remote evidence are failures.
-- Before publication the workspace owner fetches the authored base into its remote-tracking ref with the same repository credential, so a candidate-only clone stays publishable. An unavailable base stops publication before candidate mutation and never substitutes another branch.
+[Workflow Publishing](../Workflows/WorkflowPublishing.md) owns publication evidence. Here, PR discovery for a publication that added no commits requires the workflow's own previously accepted head matched against the current PR head, because an unchanged shared base grants no authority. The workspace owner fetches the authored base with the same repository credential before publication, so a candidate-only clone stays publishable, and an unavailable base stops publication rather than substituting another branch.
 
 ---
 
@@ -580,169 +174,49 @@ Publication evidence follows [Workflow Publishing](../Workflows/WorkflowPublishi
 
 ### 11.1 Direct managed runtimes
 
-Direct managed runtimes receive a workflow-scoped workspace and artifact area, runtime-specific credential materialization, immutable Skill projection, and bounded temporary state. Runtime-owned environment values take precedence over untrusted passthrough values.
+Direct managed runtimes receive a workflow-scoped workspace and artifact area, profile-materialized credentials, an immutable Skill projection, and bounded temporary state; runtime-owned environment values override untrusted passthrough. Worker-side reads of runtime-writable state reject symlink ancestors and non-regular files, and writes replace a fresh inode in a pinned parent, so a runtime cannot redirect worker I/O. Container-task environment values become Docker container settings only, never the worker's own process environment, search path, loader, or daemon selection. Launches inherit only standard execution context (paths, locale, temporary directories, proxy, TLS) and `MOONMIND_URL`; worker database, signing, cloud, and unrelated values are not forwarded. Root-launched Claude processes drop to the runtime UID/GID before profile environment can affect the executable or loader.
 
-Worker-side reads of session state, log spools, canary markers, and Git identity
-configuration reject symlink ancestors and non-regular endpoints. JSON and config
-reads are bounded. Support files and identity changes replace a fresh inode in a
-pinned parent directory, preventing symlink and hardlink redirection. Skill
-adapter creation and cleanup use the same directory boundary. Invalid canary
-markers are not published as artifacts. Container-task environment values are
-passed only as Docker container settings; they never change the worker Docker
-process environment, executable search path, loader, or daemon selection.
-
-Direct-runtime launches inherit only standard execution context (paths, login,
-locale, temporary directories, proxy and TLS configuration) and `MOONMIND_URL`.
-Provider credentials and settings are materialized from the selected profile;
-worker database, signing, cloud, and unrelated environment values are not
-forwarded. Root-launched Claude processes use native pre-exec UID/GID changes,
-with supplementary groups cleared, before profile environment values can affect
-the executable or dynamic loader.
-
-A runtime whose normalized `requiredCapabilities` include `execution.fanout` (derived from a resolved Skill's `sideEffect.kind: enqueue_children`) receives a separate short-lived fan-out bearer after policy authorization; [Required Capabilities §7.5](../Workflows/RequiredCapabilities.md#75-executionfanout) owns its authority and API limits. The Run workflow carries the mint authorization from immutable resolved-Skill provenance in `stepExecution.skillSourcePolicy.executionFanout`; repo/local Skills and top-level-only declarations are denied before launch, and an absent field is a replay marker, not a current default. Launch context also carries `MOONMIND_REPOSITORY_CONNECTION_REF` from the canonical workspace request when the parent declares repository connection authority; ambient or Provider Profile environment cannot substitute another connection. Omnigent hosts expose the bearer through a lease-owned read-only file and pass only its non-secret selector to runner and login-shell environments, and restricted egress additionally requires the fan-out marker and bearer on the exact create and child-describe paths. Hosts without the requirement receive neither.
-
-Merge automation resolver children require `git`, `gh`, and `docker` through
-the capability mechanism, including omitted and historical templates that name
-only repository tools; additional authored requirements stay intact. `docker`
-identifies the API-owned Docker Backend, not a daemon socket or host Docker
-credentials, and ordinary admission authorizes the child-scoped test capability
-before launch. Temporal patching preserves the capability payload of
-already-recorded child starts; no live token or persisted plan is amended to
-retrofit missing authority.
+A runtime requiring `execution.fanout` (from a resolved Skill's `sideEffect.kind: enqueue_children`) receives a separate short-lived fan-out bearer after policy authorization ([Required Capabilities §7.5](../Workflows/RequiredCapabilities.md#75-executionfanout)). Authorization comes from immutable resolved-Skill provenance, so repo/local Skills are denied before launch, and Omnigent hosts expose the bearer only through a lease-owned read-only file. `MOONMIND_REPOSITORY_CONNECTION_REF` comes only from the canonical workspace request, never ambient or profile environment. Merge automation resolver children require `git`, `gh`, and `docker` capabilities, including historical templates; `docker` means the API-owned Docker Backend, not a daemon socket.
 
 ### 11.2 OAuth Omnigent hosts
 
-The Codex host filesystem separates:
-
-| State | Target | Rule |
-| --- | --- | --- |
-| Codex OAuth home | `/home/app/.codex` | Exclusive profile-owned read/write mount, generation-checked |
-| Omnigent state | `/home/app/.omnigent` | Separate lease-owned state |
-| Workflow workspace | `/workspaces/run` for on-demand | Resolved from canonical workspace authority |
-| Resolved Skills | `/opt/moonmind-skills` | Immutable and read-only |
-| Versioned tools | `/opt/moonmind-tools` | Pinned and read-only |
-| Temporary storage | `/tmp` | Bounded and non-authoritative |
-| Artifacts and caches | Explicit policy/gateway | Never conflated with credentials or host state |
-
-On-demand hosts run as UID/GID `1000:1000` from `/home/app`, use a read-only root filesystem, bounded temporary storage, deterministic labels, and the policy-selected network.
-
-A Docker network name is not proof of restricted egress. Any restricted-egress claim requires an enforced network, proxy, or firewall boundary. A policy that cannot be realized fails closed rather than selecting a broader network or different host mode.
+[Omnigent Adapter](../Omnigent/OmnigentAdapter.md#82-host-filesystem-classes) owns the host filesystem classes, which keep credentials, Omnigent state, workspace, read-only Skills and tools, and temporary storage separate. A Docker network name is not proof of restricted egress: that claim requires an enforced network, proxy, or firewall boundary, and an unrealizable policy fails closed rather than selecting a broader network or different host mode.
 
 ---
 
 ## 12. Resolved Skill delivery
 
-Skill source resolution and precedence occur before `MoonMind.AgentRun`. The child workflow and adapters consume an immutable `resolvedSkillsetRef`; they do not re-resolve repository, deployment, user, or built-in sources during retry.
-
-Delivery patterns include:
-
-- direct managed materialization into the runtime workspace or canonical Skill path;
-- read-only projection into on-demand Omnigent hosts;
-- compact bundles or provider-accessible artifacts for remote external systems.
-
-Adapters provide transport and capability boundaries. They do not duplicate the semantic logic already defined by a resolved Skill.
-
-Required host tools are capability-gated. A required CLI projection, authentication, repository access, or mutation authority is preflighted in both the selected host and the authoritative runner environment before the run claims that capability.
+Skill resolution happens before `MoonMind.AgentRun`; the child and adapters consume an immutable `resolvedSkillsetRef` and never re-resolve sources on retry. Managed runtimes materialize it into the workspace, Omnigent hosts receive a read-only projection, and remote systems receive bundles or provider-accessible artifacts. Adapters provide transport only and do not duplicate Skill logic. A required CLI, authentication, repository access, or mutation authority is preflighted in both the host and the runner environment before the run claims it.
 
 ---
 
 ## 13. Artifact and evidence authority
 
-The artifact system is authoritative for large and durable evidence. Runtime-local files, provider resources, and live streams are observations until copied or referenced through an approved artifact contract.
+The artifact system is authoritative for large and durable evidence; runtime-local files, provider resources, and live streams are observations until captured through an artifact contract. Lanes publish bounded journals, snapshots, output manifests, diff evidence, redacted diagnostics, safe ids and refs, and cleanup and lease-release evidence. A failed live subscriber transport never blocks terminal completion or durable capture.
 
-Every lane publishes as applicable:
+Publication preserves a verifier's typed acceptance contract: compact metadata keeps the exact subject, scope, mandatory requirements, completion target, and freshness, and projection or compaction never invents a verdict, fills requirements, or drops expiry. An accepted assessment artifact stays the controlling input for downstream issue steps; their local assessment paths do not authorize replacing it.
 
-- normalized and raw bounded event/log journals;
-- initial and terminal snapshots;
-- output and declared-output manifests;
-- changed-file, workspace-file, diff, and session-file evidence;
-- diagnostics with redaction and truncation metadata;
-- provider/runtime ids as safe refs;
-- policy, profile, workspace, Skill, and approval refs;
-- checkpoint and external-state refs;
-- cleanup and lease-release evidence.
-
-Artifact persistence is authoritative. Live publication is secondary and must not prevent terminal completion or durable capture when a subscriber transport fails.
-
-Artifact publication preserves a verifier's typed acceptance contract across the
-Activity-to-workflow projection. The full report stays authoritative in
-artifact storage; compact metadata keeps the exact subject, source scope,
-mandatory requirement identities, completion target, and freshness policy, with
-requirement evidence pointing at the published report. Projection never invents
-a verdict, fills missing requirements, or removes expiry. Initial publication
-and size-triggered compaction use one projection that keeps gate evidence when
-auxiliary metadata must be dropped.
-
-An accepted assessment artifact remains the controlling input for downstream
-issue steps. Implementation and publication steps consume its durable reference
-and the associated issue brief; their local assessment-path arguments do not
-declare new outputs or authorize replacement of that assessment. A fresh
-workspace need not reproduce the producer's local files. The initial assessment
-producer still must supply its declared verdict and brief before advancing.
-
-Terminal-contract validation occurs before MoonMind releases the workspace,
-retry budget, credential lease, or cleanup authority. A successful process exit
-with missing evidence is a recoverable execution failure, not completion. A
-capable session receives bounded same-session continuation; a managed one-shot
-runtime receives bounded replacement-process continuation over the same
-authoritative workspace. Exhaustion routes to terminal checkpoint preservation
-when repository mutation was authorized.
+Terminal-contract validation precedes releasing the workspace, retry budget, credential lease, or cleanup authority. A successful exit with missing evidence is a recoverable failure (§16.1), and exhaustion routes to checkpoint preservation when repository mutation was authorized.
 
 ---
 
 ## 14. Observability and UI projection
 
-`MoonMind.AgentRun` and its side-effecting boundaries emit durable lifecycle state suitable for Workflow Detail. The UI does not require a provider-specific dashboard to answer:
-
-```text
-Which agent and profile were selected?
-Why is execution waiting?
-Which runtime, host, or session was created?
-Which policy and workspace authority applied?
-Did credential, host, and harness readiness pass?
-What events, tools, resources, and artifacts were produced?
-Was cancellation or intervention accepted?
-Were runtime resources cleaned and capacity released?
-```
-
-For Omnigent, the bridge attempt envelope exists before profile/host/session side effects so failed launches remain visible even when no upstream stream starts. Each lifecycle boundary records an explicit start followed by completed or failed evidence. Workflow Detail projects failure class, stable code, safe profile/host/lease ids, diagnostics links, cleanup result, Provider Profile release state, and recommended action even when the provider emitted zero events.
-
-Direct Codex managed sessions emit equivalent bridge-facing evidence, so Workflow Detail and recovery need no runtime-specific UI model. Process-local live buffers may optimize delivery, but they are not the cross-process durability boundary.
+`MoonMind.AgentRun` emits durable lifecycle state so Workflow Detail can show, without a provider-specific dashboard, what was selected, why execution waits, what was created and produced, and whether cleanup and capacity release finished. For Omnigent the bridge attempt envelope exists before side effects, so a failed launch with zero provider events still shows failure class, stable code, safe ids, diagnostics, cleanup, profile release, and recommended action. Direct Codex sessions emit equivalent bridge-facing evidence, and process-local live buffers are never the durability boundary.
 
 ---
 
 ## 15. Cancellation and intervention
 
-Cancellation propagates from `MoonMind.UserWorkflow` to the active `MoonMind.AgentRun`. The child workflow makes a bounded best-effort call to the lane-specific control surface and records the outcome.
+Cancellation propagates from `MoonMind.UserWorkflow` to the active `MoonMind.AgentRun`, which makes a bounded best-effort call to the lane's control surface and records the outcome; Omnigent controls are authorized against the durable bridge and host lease. Intervention and approval stay separate from log viewing, and changing instructions, runtime, profile, or publish mode uses an explicit continuation or branch rather than mutating input. Cleanup continues after cancellation, and a detached process is not MoonMind-managed work unless durable supervision continues.
 
-Control rules:
-
-- external providers use supported remote cancel/stop operations;
-- direct managed runtimes interrupt or terminate the supervised process/session;
-- Omnigent uses typed interrupt/stop/terminate/harvest/host-cleanup operations authorized against the durable bridge and host lease;
-- intervention and approval remain separate from passive log viewing;
-- changing instructions, runtime, profile, or publish mode uses an explicit continuation or branch contract rather than mutating original input;
-- cleanup continues after cancellation and provider capacity is released only when credential consumers are stopped.
-
-A detached process or provider job is not considered ongoing MoonMind-managed work unless durable ownership and supervision explicitly continue.
-
-GitHub issue attempts carry a version-2 comment lease in the trusted brief and
-canonical AgentRun request. AgentRun confirms ownership before launch and renews
-the same comment on the cadence owned by
-[GitHub Issue Status State Machine](../Workflows/GitHubIssueStatusStateMachineDesign.md).
-A run still queued for provider or host capacity has not started work, so its
-reservation lapses rather than holding the issue. Loss of the last confirmed
-lease cancels execution through the runtime's preservation and cleanup owner;
-expiry grants no workspace-deletion or completion authority.
+GitHub issue attempts carry a version-2 comment lease that AgentRun confirms before launch and renews ([GitHub Issue Status State Machine](../Workflows/GitHubIssueStatusStateMachineDesign.md)). A run still queued for capacity has not started work, so its reservation lapses. Losing the last confirmed lease cancels execution through the preservation and cleanup owner, and expiry grants no deletion or completion authority.
 
 ---
 
 ## 15.1 Execution budget
 
-The workflow admits one `executionBudget` from `timeoutPolicy` per logical step.
-Its clock, consumption, progress and attempt identities travel through AgentRun,
-OmnigentSession, Activities and successors. Activity timeouts derive centrally;
-managed supervision inherits consumed time. Older histories retain named replay paths.
+The workflow admits one `executionBudget` from `timeoutPolicy` per logical step, and its clock, consumption, progress, and attempt identities travel through AgentRun, OmnigentSession, Activities, and successors. Activity timeouts derive centrally, and older histories keep named replay paths.
 
 | Field | Meaning |
 |---|---|
@@ -751,251 +225,68 @@ managed supervision inherits consumed time. Older histories retain named replay 
 | `progress_stall_seconds` | How long observed progress may go stale before an over-base run is treated as stuck. |
 | `execution_budget_mode` | `progress_aware` or `flat`. |
 
-Omitted fields use kind-specific defaults and a ceiling scaled to the base window.
-The stall window cannot exceed the base; both base and ceiling obey the absolute cap.
+Omitted fields use kind-specific defaults, the stall window cannot exceed the base, and both obey the absolute cap. Initial capacity queueing and explicit safe-boundary pauses are excluded; cooldown and automatic retries consume the original allowance, and only an explicit full retry admits a new one.
 
-Pre-progress histories retain flat deadlines.
-Initial capacity queueing and explicit safe-boundary pauses exclude only their
-recorded intervals. Cooldown and automatic retries consume the original allowance.
-An explicit full retry admits a new, recorded allowance.
+**Elapsed wall-clock alone is not evidence that a run is stuck.** A run ends for budget when the base window has elapsed without recent progress, or at the hard ceiling, and the result says which. Before ending for lack of progress, supervisors take fresh snapshots, which can extend execution only under the ceiling. After expiry, observation, cancellation, saving, and cleanup share one 60-second finishing deadline across retries and Continue-As-New and cannot start another turn or publication. Incomplete saving or cleanup retains confirmed results and reports the gap; a lost reply never authorizes repeating an artifact write or replacing a confirmed result. A completed run keeps its success when finishing saves its work and publication was omitted or `none`.
 
-**Elapsed wall-clock alone is not evidence that a run is stuck.** A run ends for
-budget when the base window has elapsed without recent progress, or at the hard
-ceiling. The result records the budget and distinguishes stale progress from
-reaching the ceiling, so the operator can investigate or adjust the limit.
+Progress is observed, never inferred from time. The supervisor publishes the newest of three signals as `last_log_at`: runtime stdout/stderr, the newest meaningful file mtime in the workspace, and cumulative process-tree CPU time. No single signal suffices: a print-mode CLI is silent until its turn completes, and a test suite may write only to ignored directories for tens of minutes. CPU time covers both while exposing a process blocked on a dead socket, and being cumulative, short-lived child processes never read as stalled. A livelock reads as progress and is contained by the ceiling. The watchdog uses the same observation, so the two cannot disagree.
 
-Before ending for lack of progress, supervisors evaluate fresh status and session
-snapshots before committing to finishing. This bounded final read can extend
-execution only under the original ceiling; a stale, failed or canceled read shares
-its deadline with terminal cleanup.
-No-progress grace and cancellation reconciliation use the admitted productive-time
-clock, including excluded waits, earned progress and previous attempts. Once
-execution expires, observation, cancellation, saving and cleanup share one
-60-second finishing deadline across retries and Continue-As-New. Finishing cannot
-start another turn or publication. If saving or cleanup remains incomplete, retain
-confirmed results and report the gap to the recovery owner. Unconfirmed artifact
-writes may already be durable; a lost reply cannot authorize repeating them or
-replacing a confirmed result. Quota and non-retryable failures retain their
-structured meanings. A completed run retains success when finishing saves its work
-and repository publication was omitted or set to `none`.
-
-### Progress evidence
-
-Progress is observed evidence, never inferred from elapsed time. The supervisor
-publishes the newest of three signals as `last_log_at` in canonical status
-metadata: runtime output on stdout/stderr, the newest meaningful file mtime
-under the run workspace, and cumulative process-tree CPU time. No single signal
-suffices: a print-mode CLI emits nothing until its turn completes, and a test
-suite or compiler may write only to ignored directories for tens of minutes.
-CPU activity covers both while distinguishing them from a process blocked on a
-dead socket or input. CPU accounting is cumulative over the session lifetime, so
-a series of short-lived child processes never reads as stalled. A livelocked
-runtime reads as progress and is contained by the hard ceiling. The no-progress
-watchdog uses the same observation, so the two cannot disagree.
-
-Resources that must outlive the run, such as credential lifetimes and broker
-sockets, are sized from the ceiling plus a bounded allowance for launch
-preparation, never from the base window. An Activity `ScheduleToClose` is sized
-from the ceiling only when the workflow can re-evaluate the budget while the
-Activity runs. When the workflow is blocked on one long Activity and cannot
-observe progress, `ScheduleToClose` is sized from the base window, or a run that
-never progresses could hold its provider slot for the full ceiling.
+Resources that must outlive the run, such as credentials and broker sockets, are sized from the ceiling plus a launch allowance. An Activity `ScheduleToClose` uses the ceiling only when the workflow can re-evaluate the budget meanwhile; otherwise it uses the base window, or a run that never progresses could hold its provider slot for the full ceiling.
 
 ---
 
 ## 16. Retry, replay, and reconciliation
 
-### 16.1 Activity retry
+### 16.1 Retry and continuation
 
-An activity retry reuses the same canonical request and idempotency key. It inspects durable run/provider/session/host state before creating side effects.
+An Activity retry reuses the canonical request and idempotency key and inspects durable state before any side effect. Credential identity includes the AgentRun run ID and admission epoch while capacity stays owned by the child workflow ID, so a reset starts a new epoch without reusing cleaned credential handles; cleanup tombstones never authorize reactivation.
 
-Credential lifecycle identity includes the admitted AgentRun run ID and its
-admission epoch. The provider-capacity owner remains the child workflow ID.
-A reset can therefore start epoch one under the same capacity owner without
-reusing a previous run's cleaned credential handles. Activity redelivery retains
-its identity. An existing runtime binding keeps its exact recorded credential
-authority across worker changes; historical tickets without a run ID retain
-their recorded identity. Cleanup tombstones never authorize reactivation.
+An interrupted generic host allocation with no provider session keeps its fenced cleanup owner. Once cleanup is attested `cleaned`, the owner may return an `agent-admission-recovery/v1` receipt binding plan, epoch, binding, and attestation; the workflow validates it and re-enters bounded capacity re-admission with the original request, workspace, provider, and model. The receipt is the persisted attempt result, so a lost acknowledgement repeats no cleanup; it never means task success, and a missing, stale, or cross-attempt receipt authorizes nothing. Histories without this receipt keep their recorded behavior, so replay never reads old cleanup hints or error strings as authority.
 
-A revoked Activity delivery cannot settle its canonical turn command. It leaves
-the claim and runtime binding for the replacement delivery to reconcile. User
-cancellation and unknown provider responses retain their distinct cancellation
-and delivery-ambiguity handling.
+Direct managed-session state is written through a monotonic revision compare-and-swap boundary, and a turn is admitted under the state lock through persistence of its turn id, so concurrent controls cannot create an untracked turn. A superseded write fails as a locator mismatch and the caller reloads before retrying; observers never roll state back.
 
-An interrupted generic host allocation that has not created a provider session
-keeps its fenced cleanup owner. Once cleanup reaches `cleaned` with a durable
-attestation and canonical settlement, the owner may return
-`metadata.admissionRecovery` (`agent-admission-recovery/v1`), a typed control
-receipt binding the execution plan, admission epoch, runtime binding, and
-cleanup attestation. The workflow validates it against the admitted request and
-re-enters the bounded capacity re-admission loop; the next epoch keeps the
-original request, workspace, provider, and model and cannot resurrect the
-cleaned binding. The receipt is persisted as the attempt result, so a lost
-acknowledgement repeats no cleanup, and it never represents provider execution
-or task success. Cleanup consumes the cumulative execution allowance
-(replacement Activities get only the remaining time, and exhaustion returns the
-failed attempt), while durable capacity queueing stays outside it. A fenced
-completion leaves cleanup pending and releases no capacity. Missing, malformed,
-stale, or cross-attempt receipts authorize nothing; an active provider session
-keeps its reattachment path. Historical results without this metadata keep
-their recorded behavior, so replay never reinterprets old cleanup hints or
-error strings as authority.
+Terminal-contract continuation is semantic recovery, not an Activity retry. It reuses the immutable Skill, profile, policy, and workspace, carries a bounded instruction naming the missing evidence, and records each attempt. Same-session continuation is preferred; a one-shot managed lane may relaunch over the same workspace. No continuation silently creates a fresh checkout or switches source authority.
 
-Direct managed-session state is written through a monotonic revision
-compare-and-swap boundary. A provider turn is admitted while holding the state
-authority lock from the final locator/revision check through persistence of the
-accepted turn identifier, so concurrent control actions cannot create an
-accepted but untracked turn; longer provider observation stays outside the
-lock. A publication based on a superseded revision fails as a managed-session
-locator mismatch, and the caller reloads the authoritative epoch, thread, and
-container before deciding whether to retry. Observers never roll state back to
-an older epoch or thread. A deliberate replacement of a missing, stale, or
-superseded container authorizes exactly that transition while preserving the
-logical session, epoch, thread, workspace, and revision chain.
+### 16.2 Replay, rerun, and reconciliation
 
-### 16.1.1 Terminal-contract continuation
+Workflow command changes use Temporal patch markers so in-flight histories replay their recorded path, and resets keep dynamic remediation child identities from the recorded policy-compilation run identity. A rerun reuses the original Skill and policy/profile snapshots; re-resolution is an explicit action.
 
-Terminal-contract continuation is semantic recovery, not an Activity retry. It
-reuses the immutable Skill, profile, policy, and workspace authority, carries a
-bounded corrective instruction naming the missing evidence, and records each
-attempt and outcome. Same-session continuation is preferred when the capability
-snapshot supports it. Otherwise a directly managed one-shot lane may relaunch a
-replacement process against the same run-owned workspace. No continuation may
-silently create a fresh checkout or switch source authority.
-
-### 16.2 Workflow replay
-
-Changes that add, remove, or reorder workflow commands use Temporal patch/version markers so in-flight histories replay to the recorded command path.
-
-Temporal resets preserve dynamic remediation child identities from the run
-identity recorded by the policy-compilation Activity. A new reset execution ID
-does not rename children already present in history. Continue-as-new executions
-retain their own recorded policy identity.
-
-### 16.3 Rerun and re-resolution
-
-A rerun reuses the original immutable Skill and policy/profile snapshots by default. Explicit re-resolution is a distinct operator or workflow action.
-
-### 16.4 Runtime reconciliation
-
-Each lane reconciles its own side effects:
-
-- external providers reconcile remote ids and callback state;
-- direct managed runtimes reconcile process/container/session records and supervisors;
-- Omnigent reconciles bridge attempts, first-message markers, profile bindings, host leases, deterministic containers, registered hosts, sessions, credential generations, and janitor work.
-
-No lane silently creates replacement authority while the original may still be active.
-
-The host janitor bounds OAuth and generic cleanup independently. API observation
-retries failed schedule registration, logging deferral without provider errors.
-Credential-generation failures stay fenced while unrelated cleanup proceeds.
-Generic reclamation requires confirmed closure of the exact Temporal workflow/run
-owner, never stale age alone.
-When direct-runtime startup reconciliation confirms a missing recorded PID,
-it reports a typed process-loss code. A one-shot lane may
-perform one replacement attempt with the same immutable request, Provider
-Profile, idempotency key, and authoritative workspace. The replacement inspects
-local and remotely visible side effects before repeating work. A second process
-loss is terminal and retains the workspace for checkpoint or operator recovery.
+Each lane reconciles its own side effects, and none silently creates replacement authority while the original may still be active. Generic host reclamation requires confirmed closure of the exact Temporal owner, never age alone. When direct-runtime reconciliation confirms a lost PID (`MANAGED_PROCESS_LOST_DURING_RECONCILIATION`), a one-shot lane may make one replacement attempt with the same request, profile, idempotency key, and workspace after inspecting side effects; a second loss is terminal and keeps the workspace for recovery.
 
 ---
 
 ## 17. Checkpoint capability layers
 
-Checkpoint capabilities remain distinct:
+`session_state_checkpoint`, `step_workspace_checkpoint_capture`, and `step_workspace_checkpoint_restore` stay distinct capabilities ([Step Executions and Checkpointing](../Steps/StepExecutionsAndCheckpointing.md#8-checkpoints)). An admitted capability snapshot freezes three planes: session continuity (owned by Omnigent), repository workspace (owned by MoonMind), and host realization. An `external_state_ref` proves session continuity only and cannot satisfy workspace restore, and recovery uses the snapshot admitted with the run, not one rewritten later.
 
-- `session_state_checkpoint` preserves a provider/runtime session, thread, epoch, or external-state ref;
-- `step_workspace_checkpoint_capture` captures the workspace owned by a completed Step Execution;
-- `step_workspace_checkpoint_restore` materializes a declared compatible workspace checkpoint kind.
+Restore assigns files to the runtime identity because archive ownership is not authority. It keeps executable bits so scripts run and unchanged candidates stay clean, makes regular files owner-only, strips privilege bits and imported hooks, keeps contained relative symlinks as text, and aborts before readiness on escaping links or cycles. A save may carry an auxiliary `repository-worktree-state/v1` observation; the issue recovery owner combines it with fenced cleanup and fresh remote evidence before releasing a no-work claim, and alone it grants nothing.
 
-Omnigent checkpoint extraction assigns restored files and directories to the
-selected runtime identity before launch; archive ownership is not runtime
-authority. Restore keeps ordinary executable bits, so scripts stay runnable and
-unchanged Git candidates stay clean, while regular-file access becomes
-owner-only and privilege bits and imported hooks are removed. Contained relative
-symlinks are kept as link text, including dangling links to excluded inputs,
-empty directories, or absent files, but escaping links, cycles, and other
-resolution errors are rejected. Any of these failures aborts restore before
-readiness. Injected input artifacts keep their read-only projection, and
-excluded Skill inputs go through the current run's own admission.
-
-An admitted runtime capability snapshot freezes three independent planes: agent
-identity and session continuity, repository workspace ownership, and host
-realization. Omnigent owns session reattach evidence
-while MoonMind owns the sandbox `WorkspaceLocator` and repository checkpoint
-capture, validation, and restore. An `external_state_ref` proves session
-continuity only and cannot satisfy workspace restore preflight. Recovery uses
-the versioned, digested snapshot admitted with the run, not one rewritten after
-registry or credential changes.
-
-Generic workspace capture keeps the authored repository and source branch in
-the compact recovery request. A successful save may carry an auxiliary
-`repository-worktree-state/v1` observation (repository, source branch, exact
-head, clean worktree including untracked files, archive digest) outside the
-versioned checkpoint; failing to capture it does not undo successful
-preservation. The issue recovery owner combines it with fenced runtime cleanup
-and fresh remote ancestry evidence before releasing a no-work claim. Alone it
-grants no release or publication authority.
-
-For Omnigent, checkpoint identity may include profile, provider-lease, credential-generation, binding, host-lease, host, bridge-session, Omnigent-session, idempotency, first-message, workspace-locator, diagnostics, terminal, and artifact refs. Credentials and daemon paths are forbidden.
-
-Recovery chooses:
-
-- **live reattach** only when the original authority, generation, host, session, and first-message evidence remain valid; or
-- **cold restore** by reacquiring the selected profile, creating new host/session authority, and materializing validated artifact-backed state.
-
-A branch receives independent authority and never concurrently reuses the original mutable OAuth lease.
-
-A Checkpoint Branch turn has one durable MoonMind owner. Before any lease, host,
-session, message, or repository side effect it validates the pinned source and
-checkpoint, parent-turn lineage, immutable instructions, git binding, stored
-execution/profile/policy authority, and current credential generation, then
-persists stable identities and dispatches the canonical `external/omnigent`
-request with `branch_from_checkpoint`. Retry and replay reattach to those
-identities, and authority is released in the normal release-last order
-([Checkpoint Branch System](../Workflows/CheckpointBranchSystem.md)).
+Checkpoint identity holds refs and generations, never credentials or daemon paths. Recovery uses live reattach only while the original authority, host, session, and first-message evidence remain valid, and otherwise cold restore ([Omnigent Adapter](../Omnigent/OmnigentAdapter.md#12-recovery-and-checkpoints)). A branch receives independent authority and never shares the original OAuth lease; its single durable owner validates source, lineage, git binding, and credential generation before any side effect ([Checkpoint Branch System](../Workflows/CheckpointBranchSystem.md)).
 
 ---
 
 ## 18. Error and rate-limit behavior
 
-Bounded failure diagnostics retain stable classes and identify useful retry, reroute, reconnect, cleanup, janitor, or operator actions.
-
-Rules:
-
-- profile selection and credential failures fail closed;
-- missing host registration or required harness capability is configuration/integration failure, not a reason to select another host silently;
-- provider 429/quota evidence updates the selected Provider Profile cooldown;
-- cleanup failure remains visible and may keep capacity held until reconciliation;
-- malformed or ambiguous first-message/session state blocks duplicate side effects;
-- policy denial records the selected policy version and rationale;
-- provider responses and command output share redaction before persistence; direct Codex diagnostics redact before truncation.
+Diagnostics keep stable classes and name the useful retry, reroute, reconnect, cleanup, or operator action. Profile and credential failures fail closed; a missing host registration or harness capability is an integration failure, never a reason to pick another host; 429/quota evidence updates scope cooldown; cleanup failure stays visible and may hold capacity; ambiguous first-message or session state blocks duplicate side effects; policy denial records the policy version and rationale; and provider output is redacted before persistence, and before truncation for direct Codex diagnostics.
 
 ---
 
 ## 19. Conformance evidence
 
-Deterministic CI and credentialed live evidence are separate gates. CI proves schema, idempotency, lifecycle ordering, fake-server protocol behavior, artifact structure, cleanup selection, redaction, and replay without claiming provider credentials were exercised. Credentialed live conformance runs `tools/run_omnigent_live_conformance.py`; [Conformance and Live Smoke](../Omnigent/ConformanceAndLiveSmoke.md) and [Omnigent Adapter](../Omnigent/OmnigentAdapter.md) own its inputs and evidence rules. A repository test backend or bare success boolean is never live proof.
+Deterministic CI and credentialed live evidence are separate gates. CI proves schema, idempotency, lifecycle ordering, fake-server protocol, artifact structure, cleanup, redaction, and replay without claiming real credentials. Live conformance runs `tools/run_omnigent_live_conformance.py` under [Conformance and Live Smoke](../Omnigent/ConformanceAndLiveSmoke.md); a test backend or bare success boolean is never live proof.
 
 ---
 
 ## 20. Security invariants
 
 - Workflow payloads carry refs and policy choices, not credentials or daemon authority.
-- Provider Profile Manager remains authoritative for account capacity and credential ownership.
 - Mutable OAuth profiles have one active consumer across every substrate and maintenance operation.
-- Workspaces are resolved from `WorkspaceLocator` at the owning worker and containment-checked.
-- Runtime credentials, host registration credentials, artifact access credentials, and provider OAuth are distinct authorities.
-- No adapter silently substitutes profiles, credentials, models, networks, host modes, images, or less-constrained runtime policy.
-- Required capabilities are preflighted before execution claims them.
-- Large evidence is artifact-backed, bounded, and redacted.
-- Cleanup is idempotent and removes only matching run/lease-owned resources.
-- Provider capacity is released only after the credential consumer is stopped or safely reconciled.
+- Runtime, host registration, artifact access, and provider OAuth credentials are distinct authorities.
+- No adapter silently substitutes profiles, credentials, models, networks, host modes, images, or weaker runtime policy.
+- Cleanup is idempotent and removes only matching run/lease-owned resources, and provider capacity is released only after the credential consumer is stopped or safely reconciled.
 
 ---
 
 ## 21. Acceptance contract
 
-A Step can start one `MoonMind.AgentRun` using any supported lane and receive the same canonical status, result, artifact, cancellation, retry, and checkpoint semantics without provider-specific workflow logic.
-
-For Omnigent, a workflow selects `external/omnigent` with a Provider Profile; MoonMind compiles the execution plan and launch policy, acquires capacity, resolves a canonical workspace, materializes or validates exactly one compatible stock host, proves credential and harness readiness, authorizes one bridge session, posts the first message once, projects durable conversation and lifecycle evidence, harvests artifacts, cleans owned runtime state, and releases Provider Profile capacity last.
+A Step can start one `MoonMind.AgentRun` in any supported lane and receive the same canonical status, result, artifact, cancellation, retry, and checkpoint semantics without provider-specific workflow logic.

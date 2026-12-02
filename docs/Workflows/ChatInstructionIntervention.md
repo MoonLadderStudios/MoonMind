@@ -1,14 +1,10 @@
 # Chat Instruction Intervention
 
 **Document Class:** Canonical declarative  
-**Status:** Deferred optional extension  
 **Owner:** MoonMind Platform  
-**Last updated:** 2026-08-07  
 **Audience:** backend, workflow authors, dashboard, integrations, managed-runtime, operators
 
-**Authority:** This document owns a possible future **explicit workflow-steering** capability. It does not own the ordinary Workflow Detail Chat experience, which is defined by `docs/UI/WorkflowChatPanel.md` and uses the native Omnigent session UI.
-
-**Implementation tracking:** Rollout tasks and tactical sequencing belong under `docs/tmp/`, issues, pull requests, or local-only handoffs. No implementation work is required by this document until the capability is explicitly promoted.
+**Authority:** This document owns a possible future **explicit workflow-steering** capability. It does not own the ordinary Workflow Detail Chat experience, which is defined by `docs/UI/WorkflowChatPanel.md` and uses the native Omnigent session UI. No implementation work is required by this document until the capability is explicitly promoted.
 
 ## 1. Purpose
 

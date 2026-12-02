@@ -28,7 +28,7 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from api_service.db.models import Base
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.temporal.activity_catalog import (
     ARTIFACTS_TASK_QUEUE,
     SANDBOX_TASK_QUEUE,
@@ -118,7 +118,7 @@ def _parameters(root: Path, *, mixed: bool) -> dict[str, Any]:
 
 
 def _bindings(service: TemporalArtifactService) -> dict[str, Any]:
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     register_story_output_tool_handlers(dispatcher)
     full_catalog = build_default_activity_catalog()
     # Preserve the production definitions and routes, selecting only the service

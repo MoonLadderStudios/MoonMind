@@ -3,7 +3,6 @@
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-20  
 **Related:** [Workflow Publishing](WorkflowPublishing.md), [Workflow Step System](WorkflowStepSystem.md), [Workflow Architecture](WorkflowArchitecture.md), [PR Resolver](../Steps/SkillGithubPrResolver.md), [Skill System](../Steps/SkillSystem.md)
 
 ## Purpose and ownership

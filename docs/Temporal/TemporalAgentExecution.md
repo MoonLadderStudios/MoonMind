@@ -1,7 +1,6 @@
 # Temporal Agent Execution
 
 **Document Class:** Module Architecture View
-**Status:** Current
 **Owner:** MoonMind Platform  
 **Audience:** backend, workflow authors, operators
 
@@ -221,7 +220,7 @@ Producers emit `task.tool`; `task.skill` is still accepted on input.
 
 ### 3.2 Step ToolInvocation contract (plan node level)
 
-From `moonmind/workflows/skills/skill_plan_contracts.py`:
+From `moonmind/workflows/skills/tool_plan_contracts.py`:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|

@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative
 **Viewpoint:** Cross-Cutting Concept
-Status: **Design Draft**
 Owners: MoonMind Engineering
-Last Updated: 2026-08-18
 
 > [!NOTE]
 > This document defines the desired-state MoonMind Secrets System.

@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** Module Contract Specification  
-**Status:** Draft  
 **Owners:** MoonMind Engineering  
-**Updated:** 2026-09-06  
 **Audience:** Workflow finalization, artifact, API, and dashboard contributors and operators  
 **Authority:** Canonical finish-summary outcomes, failure diagnostics, bounded side-effect/child projections, and redaction. Workflow Publishing and its provider evidence owner supply policy and proof; summaries do not replace them.  
 **Owning Surface:** UserWorkflow finalization, reports/run_summary.json, and terminal result projections  

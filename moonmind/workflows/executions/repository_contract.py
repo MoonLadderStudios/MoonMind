@@ -140,20 +140,29 @@ _TARGET_ADAPTER = TypeAdapter(AuthoredRepositoryTarget)
 
 
 class RepositoryClientPolicy(BaseModel):
+    """A connection's repository client record.
+
+    Lore pins an external CLI build, so its policy carries the executable
+    digest that readiness compares. A Git policy records the worker image's
+    own client, which readiness never compares (see
+    ``validate_connection_and_client``); older Git records may still carry a
+    digest.
+    """
+
     model_config = ConfigDict(populate_by_name=True, extra="forbid", frozen=True)
     pinned_version: str = Field(alias="pinnedVersion", min_length=1)
     compatible_server_versions: tuple[str, ...] = Field(
         default=(), alias="compatibleServerVersions"
     )
     tool_bundle_ref: str = Field(alias="toolBundleRef", min_length=1)
-    executable_sha256: str = Field(alias="executableSha256", min_length=1)
+    executable_sha256: str | None = Field(None, alias="executableSha256", min_length=1)
 
 
 class RepositoryClientEvidence(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", frozen=True)
     tool_bundle_ref: str = Field(alias="toolBundleRef", min_length=1)
     client_version: str = Field(alias="clientVersion", min_length=1)
-    executable_sha256: str = Field(alias="executableSha256", min_length=1)
+    executable_sha256: str | None = Field(None, alias="executableSha256", min_length=1)
     server_version: str | None = Field(None, alias="serverVersion")
 
 
@@ -339,6 +348,8 @@ class RepositoryConnection(BaseModel):
             "github_app",
         }:
             raise ValueError("Git connections require a GitHub-backed credential")
+        if self.provider == "lore" and not self.client_policy.executable_sha256:
+            raise ValueError("Lore connections require a pinned executableSha256")
         if self.provider == "git" and (
             self.projection is not None or self.merge_coordinator is not None
         ):
@@ -698,7 +709,7 @@ def validate_connection_and_client(
     *,
     operation: str,
 ) -> None:
-    """Fail before mutation unless target, policy, allowlists and evidence agree."""
+    """Fail before mutation unless target, allowlists and Lore client evidence agree."""
 
     if connection.id != target.connection_ref or connection.provider != target.provider:
         raise RepositoryContractError(
@@ -718,6 +729,11 @@ def validate_connection_and_client(
         raise RepositoryContractError(
             REPOSITORY_CONNECTION_MISMATCH, "repository is not allowed by connection"
         )
+    if target.provider == "git":
+        # Git runs from the worker's own image and its recorded policy is that
+        # same deployment's client, so comparing them could never fail. The
+        # launcher's probe that git is present and runs is the Git check.
+        return
     policy = connection.client_policy
     if (
         evidence.tool_bundle_ref != policy.tool_bundle_ref

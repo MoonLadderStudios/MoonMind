@@ -7,12 +7,6 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from moonmind.claude.runtime import (
-    CLAUDE_RUNTIME_DISABLED_MESSAGE,
-)
-from moonmind.claude.runtime import (
-    build_runtime_gate_state as build_claude_runtime_gate_state,
-)
 from moonmind.config.paths import ENV_FILE
 from moonmind.runtime_identity import normalize_runtime_id
 from moonmind.workflow_docker_mode import normalize_workflow_docker_mode
@@ -477,11 +471,6 @@ class WorkflowSettings(BaseSettings):
         alias="WORKFLOW_WORKSPACE_ROOT",
         description="Host-mounted root directory for workflow automation workspaces.",
     )
-    default_exchange: str = Field(
-        "moonmind.jobs",
-        validation_alias=AliasChoices("WORKFLOW_DEFAULT_EXCHANGE"),
-        description="Default exchange for workflow jobs.",
-    )
     codex_model: Optional[str] = Field(
         "gpt-5.5",
         validation_alias=AliasChoices("MOONMIND_CODEX_MODEL", "CODEX_MODEL"),
@@ -498,21 +487,6 @@ class WorkflowSettings(BaseSettings):
         None,
         alias="CODEX_VOLUME_NAME",
         description="Docker volume providing persistent Codex authentication.",
-    )
-    claude_volume_name: Optional[str] = Field(
-        None,
-        alias="CLAUDE_VOLUME_NAME",
-        description="Docker volume providing persistent Claude authentication.",
-    )
-    claude_volume_path: Optional[str] = Field(
-        None,
-        alias="CLAUDE_VOLUME_PATH",
-        description="In-container path where Claude auth data is mounted.",
-    )
-    claude_home: Optional[str] = Field(
-        None,
-        alias="CLAUDE_HOME",
-        description="Claude CLI home directory used for persisted OAuth state.",
     )
     default_runtime: str = Field(
         "omnigent",
@@ -687,9 +661,6 @@ class WorkflowSettings(BaseSettings):
         "codex_model",
         "codex_effort",
         "codex_volume_name",
-        "claude_volume_name",
-        "claude_volume_path",
-        "claude_home",
         "git_user_name",
         "git_user_email",
         "default_skill",
@@ -799,12 +770,6 @@ class WorkflowSettings(BaseSettings):
             self.codex_model = "gpt-5.5"
         if not self.codex_effort:
             self.codex_effort = "high"
-        if not self.claude_volume_name:
-            self.claude_volume_name = "claude_auth_volume"
-        if not self.claude_volume_path:
-            self.claude_volume_path = "/home/app/.claude"
-        if not self.claude_home:
-            self.claude_home = self.claude_volume_path
         if not self.github_repository:
             self.github_repository = "MoonLadderStudios/MoonMind"
 
@@ -1372,16 +1337,6 @@ class AppSettings(BaseSettings):
 
     # Default providers and models
     default_chat_provider: str = Field("google", alias="DEFAULT_CHAT_PROVIDER")
-
-    @property
-    def claude_runtime_gate(self):
-        """Return reusable Claude gate state for API surfaces."""
-
-        return build_claude_runtime_gate_state(
-            env=os.environ,
-            api_key=self.anthropic.anthropic_api_key,
-            error_message=CLAUDE_RUNTIME_DISABLED_MESSAGE,
-        )
 
     def model_post_init(self, __context: Any) -> None:  # type: ignore[override]
         """Populate derived defaults after settings load."""
