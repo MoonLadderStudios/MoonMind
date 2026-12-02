@@ -1,6 +1,6 @@
 # MoonMind Memory Architecture
 
-MoonMind prepares bounded memory context, evaluates memory proposals, and records
+MoonMind prepares bounded memory context, including memory proposals, and records
 structured run digests through the existing workflow and artifact owners. These
 paths use explicit evidence references and procedural signatures without a
 managed vector index.
@@ -11,8 +11,7 @@ managed vector index.
 | --- | --- | --- |
 | Prepared runtime context | `moonmind/workflows/executions/prepared_context.py` | A context bundle assembled from supplied snapshots and scoped procedural evidence. |
 | Memory context packaging | `moonmind/memory/context_pack.py` | Validated, token-budgeted items with provenance, stable item references and a content digest. |
-| Procedural memory | `moonmind/memory/procedural.py` | Evidence-backed error signatures, fix patterns and memory proposals; `FileFixPatternStore` owns file-backed pattern persistence. |
-| Proposal and application policy | `moonmind/memory/services.py` | Compact policy-decision and application-result manifests used by the memory Activity handlers. |
+| Procedural memory | `moonmind/memory/procedural.py` | Evidence-backed error signatures, fix patterns and memory proposals. |
 | Structured run digest | `moonmind/memory/run_digest.py` | The run-digest model, pure construction helpers and artifact envelope. |
 | Durable digest publication | `TemporalArtifactActivities` in `moonmind/workflows/temporal/artifacts.py` | A bounded `run_digest.json` artifact linked as `output.summary` through `TemporalArtifactService`. |
 
@@ -21,8 +20,6 @@ flowchart TD
     Inputs[Supplied memory snapshots and procedural evidence] --> Prepared[Prepared context]
     Prepared --> Pack[Validated memory context pack]
     Pack --> Runtime[Runtime context injection]
-    Proposals[Memory proposal references and execution evidence] --> Policy[Memory policy Activities]
-    Policy --> Manifests[Decision and application manifests]
     Terminal[Authoritative terminal execution state] --> Digest[Structured run digest]
     Digest --> Artifacts[Existing artifact authority and output.summary link]
 ```
@@ -49,30 +46,13 @@ and applies the packaging budget.
 ## Procedural evidence
 
 `ErrorSignature` and `FixPattern` in `procedural.py` describe evidence-backed
-procedural memory. `FileFixPatternStore` persists patterns in its configured
-file-backed store. Prepared-context assembly scopes procedural evidence to the
-requested namespace and repository and can turn matching patterns into memory
-proposals.
+procedural memory. Callers supply patterns; MoonMind keeps no pattern store.
+Prepared-context assembly scopes procedural evidence to the requested namespace
+and repository and can turn matching patterns into memory proposals.
 
 Source references and provenance remain attached to the resulting context.
 Model/provider selection belongs to execution configuration; reusable memory
 provenance stays focused on durable execution and evidence identities.
-
-## Memory policy
-
-The registered memory Activity handlers in `activity_runtime.py` call
-`evaluate_memory_proposals` and `apply_memory_policy` from `services.py`.
-
-Proposal evaluation validates the execution source identity and records a
-decision for each proposal reference. Repository application requires an accepted
-terminal disposition and a passed publication gate. Run-context decisions and
-repository decisions retain their separate target requirements.
-
-Application policy checks the decision reference and applicable gates, then
-returns a compact result manifest with its outcome, result reference and failure
-reason. Persistence and mutation remain responsibilities of the calling
-workflow's existing owners. These helpers create no planning/history store or
-retrieval service.
 
 ## Run digests and retained artifacts
 

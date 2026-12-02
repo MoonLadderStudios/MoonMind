@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -259,22 +260,22 @@ async def test_activity_worker_topology_routes_one_activity_per_family(
             }
             workspace = tmp_path / "workspaces" / "temporal_sandbox" / "workspace"
             workspace.mkdir(parents=True, exist_ok=True)
+            git_init = await asyncio.create_subprocess_exec(
+                "git", "init", "-q", str(workspace)
+            )
+            assert await git_init.wait() == 0
             sandbox_result = await _invoke(
-                sandbox_bindings["sandbox.run_command"],
-                {
-                    "workspace_ref": workspace,
-                    "cmd": "printf 'sandbox ok'",
-                    "principal": "user-1",
-                },
+                sandbox_bindings["workspace.classify_git_effect"],
+                {"workspacePath": str(workspace)},
             )
             assert (
-                sandbox_bindings["sandbox.run_command"].task_queue
+                sandbox_bindings["workspace.classify_git_effect"].task_queue
                 == "mm.activity.sandbox"
             )
             assert (
                 sandbox_bindings["mm.skill.execute"].task_queue == "mm.activity.sandbox"
             )
-            assert sandbox_result.exit_code == 0
+            assert sandbox_result["status"] == "clean"
 
             agent_runtime_bindings = {
                 binding.activity_type: binding

@@ -330,7 +330,7 @@ Examples:
 - `temporal.activity.artifact.read`
 - `temporal.activity.artifact.write_complete`
 - `temporal.activity.mm.skill.execute`
-- `temporal.activity.sandbox.run_command`
+- `temporal.activity.workspace.capture_checkpoint`
 - `temporal.activity.integration.omnigent.execute`
 - `temporal.activity.integration.openclaw.execute`
 

@@ -88,7 +88,7 @@ do not make duplicated semantic implementations acceptable.
   configured: `tool | skill | preset`. Every authored step has exactly one.
 - **Tool** — a typed, schema-backed, policy-checked operation MoonMind can run
   directly (for example `jira.transition_issue`, `repo.apply_patch`,
-  `sandbox.run_tests`), represented by a `ToolDefinition` and executed through
+  `jira.check_blockers`), represented by a `ToolDefinition` and executed through
   the tool execution system.
 - **Tool step** — a step with `type: "tool"` that runs a selected
   `ToolDefinition` with validated inputs. It fits work that is explicit,
@@ -264,7 +264,7 @@ Illustrative Skill step:
     "skillSets": ["deployment-default", "repo-default"],
     "include": [{ "name": "repo-coding-conventions" }],
     "exclude": ["legacy-reviewer"],
-    "allowedTools": ["repo.apply_patch", "sandbox.run_tests"],
+    "allowedTools": ["repo.apply_patch", "jira.check_blockers"],
     "runtime": {
       "mode": "codex_cli",
       "materializationMode": "hybrid"

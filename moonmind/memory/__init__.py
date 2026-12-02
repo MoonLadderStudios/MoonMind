@@ -11,7 +11,6 @@ from moonmind.memory.context_pack import (
 from moonmind.memory.procedural import (
     EvidenceRun,
     ErrorSignature,
-    FileFixPatternStore,
     FixPattern,
     extract_error_signature,
     fix_patterns_to_memory_proposals,
@@ -20,7 +19,6 @@ from moonmind.memory.procedural import (
 __all__ = [
     "EvidenceRun",
     "ErrorSignature",
-    "FileFixPatternStore",
     "FixPattern",
     "MemoryContextBudgetExceeded",
     "MemoryContextCandidate",

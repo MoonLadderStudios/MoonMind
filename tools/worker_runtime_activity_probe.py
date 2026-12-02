@@ -29,8 +29,9 @@ ACTIVITIES = (
     "artifact.create",
     "artifact.write_complete",
     "artifact.read",
-    "memory.evaluate_proposals",
+    "worker.verify_workflow_capability",
 )
+CAPABILITY_STATUSES = frozenset({"ready", "blocked_operator"})
 
 
 class ProbeFailure(RuntimeError):
@@ -42,15 +43,21 @@ def validate_inputs(project: str) -> None:
         raise ValueError("disposable_project_required")
 
 
-def memory_request(source: dict) -> dict:
-    return {
-        "proposal_refs": [],
-        "source": source,
-        "terminal_disposition": None,
-        "publication_gate": None,
-        "requested_target": "run://worker-runtime-probe",
-        "policy_decision": "reject",
-    }
+def capability_request(queues: dict) -> dict:
+    return {"workflowType": "MoonMind.UserWorkflow", "taskQueue": queues["workflow"]}
+
+
+def capability_status(result, request: dict) -> str:
+    """Accept either readiness verdict: the probe tests the poller, not the fleet."""
+    if (
+        not isinstance(result, dict)
+        or result.get("workflowType") != request["workflowType"]
+        or result.get("taskQueue") != request["taskQueue"]
+        or result.get("agentExecutionLaunched") is not False
+        or result.get("status") not in CAPABILITY_STATUSES
+    ):
+        raise ApplicationError("unexpected_capability_result", non_retryable=True)
+    return result["status"]
 
 
 @workflow.defn(name="MoonMind.WorkerRuntimeActivityProbe")
@@ -98,25 +105,17 @@ class ActivityProbe:
             or written.get("sha256") != DIGEST
         ):
             raise ApplicationError("artifact_digest_mismatch", non_retryable=True)
-        evaluated = await workflow.execute_activity(
-            "memory.evaluate_proposals",
-            memory_request(
-                {
-                    "workflowId": info.workflow_id,
-                    "runId": info.run_id,
-                    "logicalStepId": "probe",
-                    "executionOrdinal": 1,
-                }
-            ),
+        request = capability_request(queues)
+        checked = await workflow.execute_activity(
+            "worker.verify_workflow_capability",
+            request,
             task_queue=queues["integrations"],
             **options,
         )
-        if evaluated != {"decisionRefs": [], "decisions": []}:
-            raise ApplicationError("unexpected_memory_result", non_retryable=True)
         return {
             "artifactSha256": DIGEST,
             "artifactBytes": len(content),
-            "memoryDecisions": 0,
+            "workflowCapability": capability_status(checked, request),
         }
 
 
@@ -203,6 +202,7 @@ async def run_probe(project: str) -> dict:
     queues = {
         "artifacts": settings.temporal.activity_artifacts_task_queue,
         "integrations": settings.temporal.activity_integrations_task_queue,
+        "workflow": settings.temporal.user_workflow_v2_task_queue,
     }
     handle = None
     async with asyncio.timeout(240), Worker(
@@ -222,11 +222,15 @@ async def run_probe(project: str) -> dict:
                     execution_timeout=timedelta(seconds=195),
                 )
                 result = await handle.result()
-                if result != {
-                    "artifactSha256": DIGEST,
-                    "artifactBytes": len(CONTENT),
-                    "memoryDecisions": 0,
-                }:
+                if (
+                    result
+                    != {
+                        "artifactSha256": DIGEST,
+                        "artifactBytes": len(CONTENT),
+                        "workflowCapability": result.get("workflowCapability"),
+                    }
+                    or result["workflowCapability"] not in CAPABILITY_STATUSES
+                ):
                     raise ProbeFailure("unexpected_probe_result")
                 observed = await handle.fetch_history()
                 activities = verify_history(

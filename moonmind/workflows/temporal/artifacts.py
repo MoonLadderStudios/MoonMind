@@ -8685,39 +8685,6 @@ class TemporalArtifactActivities:
             )
             return None
 
-    async def artifact_list_for_execution(
-        self,
-        *,
-        namespace: str,
-        workflow_id: str,
-        run_id: str,
-        principal: str,
-        link_type: str | None = None,
-        latest_only: bool = False,
-    ) -> list[ArtifactRef]:
-        artifacts = await self._service.list_for_execution(
-            namespace=namespace,
-            workflow_id=workflow_id,
-            run_id=run_id,
-            link_type=link_type,
-            latest_only=latest_only,
-            access=ArtifactAccessContext.for_activity(),
-        )
-        return [build_artifact_ref(item) for item in artifacts]
-
-    async def artifact_compute_preview(
-        self,
-        *,
-        artifact_ref: ArtifactRef,
-        principal: str,
-        policy: str | None = None,
-    ) -> ArtifactRef:
-        return await self._service.compute_preview(
-            artifact_id=artifact_ref.artifact_id,
-            policy=policy,
-            access=ArtifactAccessContext.for_activity(),
-        )
-
     async def artifact_lifecycle_sweep(
         self,
         *,
@@ -8823,31 +8790,6 @@ class TemporalArtifactActivities:
             execution_ref=execution_ref,
         )
         return str(link.id)
-
-    async def artifact_pin(
-        self,
-        *,
-        artifact_id: str,
-        principal: str,
-        reason: str | None = None,
-    ) -> str:
-        pin = await self._service.pin(
-            artifact_id=artifact_id,
-            principal=principal,
-            reason=reason,
-        )
-        return str(pin.id)
-
-    async def artifact_unpin(
-        self,
-        *,
-        artifact_id: str,
-        principal: str,
-    ) -> None:
-        await self._service.unpin(
-            artifact_id=artifact_id,
-            principal=principal,
-        )
 
     async def provider_profile_list(
         self,

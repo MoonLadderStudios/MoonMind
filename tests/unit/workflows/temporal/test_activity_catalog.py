@@ -72,17 +72,8 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
     assert catalog.resolve_activity("artifact.read").task_queue == ARTIFACTS_TASK_QUEUE
     assert catalog.resolve_activity("plan.generate").task_queue == LLM_TASK_QUEUE
     assert (
-        catalog.resolve_activity("sandbox.checkout_repo").task_queue
+        catalog.resolve_activity("workspace.capture_checkpoint").task_queue
         == SANDBOX_TASK_QUEUE
-    )
-    assert (
-        catalog.resolve_activity("sandbox.apply_patch").task_queue == SANDBOX_TASK_QUEUE
-    )
-    assert (
-        catalog.resolve_activity("sandbox.run_command").task_queue == SANDBOX_TASK_QUEUE
-    )
-    assert (
-        catalog.resolve_activity("sandbox.run_tests").task_queue == SANDBOX_TASK_QUEUE
     )
     assert (
         catalog.resolve_activity("integration.openclaw.execute").task_queue
@@ -134,6 +125,30 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
     assert fleets[DEPLOYMENT_FLEET].task_queues == (DEPLOYMENT_TASK_QUEUE,)
     assert "deployment_control" in fleets[DEPLOYMENT_FLEET].capabilities
     assert "docker_workload" in fleets[AGENT_RUNTIME_FLEET].capabilities
+
+
+@pytest.mark.parametrize(
+    "activity_type",
+    [
+        "artifact.pin",
+        "artifact.unpin",
+        "artifact.compute_preview",
+        "artifact.list_for_execution",
+        # memory.apply_policy reported applied changes it never wrote.
+        "memory.evaluate_proposals",
+        "memory.apply_policy",
+        "sandbox.checkout_repo",
+        "sandbox.apply_patch",
+        "sandbox.run_command",
+        "sandbox.run_tests",
+    ],
+)
+def test_activities_without_a_producer_are_not_registered(activity_type) -> None:
+    catalog = build_default_activity_catalog()
+
+    with pytest.raises(TemporalActivityCatalogError, match="Unknown"):
+        catalog.resolve_activity(activity_type)
+    assert activity_type not in _ACTIVITY_HANDLER_ATTRS
 
 
 def test_agent_runtime_control_queue_must_be_isolated() -> None:

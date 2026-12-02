@@ -239,7 +239,7 @@ Every mutating execution classifies its git effect as `accepted`, `candidate` (u
 
 A recorded side effect has a class, operation, idempotency key, target, and disposition. When a non-idempotent effect already occurred, a later attempt accounts for it rather than pretending the step can be reset, and compensation is explicit, idempotent, and observable.
 
-`MoonMind.UserWorkflow` orchestrates; Activities own side effects. Workflow code does not read files, run git, inspect artifacts, call providers, or mutate memory, because those are nondeterministic and break replay. Activity results are compact and typed, with large outputs returned as artifact refs. Relevant Activities include `step_checkpoint.create`/`.validate`, `workspace.capture_checkpoint`, `workspace.apply_policy`, `workspace.apply_checkpoint`, `workspace.classify_git_effect`, and `memory.evaluate_proposals`/`.apply_policy`; queues are in `docs/Temporal/ActivityCatalogAndWorkerTopology.md`.
+`MoonMind.UserWorkflow` orchestrates; Activities own side effects. Workflow code does not read files, run git, inspect artifacts, call providers, or mutate memory, because those are nondeterministic and break replay. Activity results are compact and typed, with large outputs returned as artifact refs. Relevant Activities include `step_checkpoint.create`/`.validate`, `workspace.capture_checkpoint`, `workspace.apply_policy`, `workspace.apply_checkpoint`, and `workspace.classify_git_effect`; queues are in `docs/Temporal/ActivityCatalogAndWorkerTopology.md`.
 
 ---
 

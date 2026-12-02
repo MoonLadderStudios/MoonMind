@@ -49,7 +49,7 @@ def test_completed_receipt_requires_both_production_queue_histories():
         },
         {"activityType": "artifact.read", "taskQueue": "artifacts", "completed": True},
         {
-            "activityType": "memory.evaluate_proposals",
+            "activityType": "worker.verify_workflow_capability",
             "taskQueue": "integrations",
             "completed": True,
         },
@@ -80,28 +80,48 @@ def test_receipt_rejects_missing_or_wrong_evidence(defect):
         probe.verify_history(observed, "artifacts", "integrations")
 
 
-@pytest.mark.asyncio
-async def test_empty_memory_payload_uses_real_registered_production_handler():
+def _capability_handler():
     from moonmind.workflows.temporal.activity_runtime import (
         TemporalIntegrationActivities,
+        _bind_activity_handler,
     )
 
-    source = {
-        "workflowId": "moonmind-test-probe",
-        "runId": "test-run",
-        "logicalStepId": "probe",
-        "executionOrdinal": 1,
+    return _bind_activity_handler(
+        TemporalIntegrationActivities(artifact_service=None),
+        func=TemporalIntegrationActivities.worker_verify_workflow_capability,
+        activity_type="worker.verify_workflow_capability",
+    )
+
+
+@pytest.mark.asyncio
+async def test_capability_request_uses_real_registered_production_handler(
+    monkeypatch,
+):
+    # The probe proves the integrations poller ran the handler; an unreachable
+    # readiness endpoint is an answer, not a probe failure.
+    monkeypatch.setenv("TEMPORAL_WORKFLOW_READINESS_URL", "http://127.0.0.1:1/readyz")
+    request = probe.capability_request({"workflow": "production-workflow"})
+
+    result = await _capability_handler()(request)
+
+    assert probe.capability_status(result, request) == "blocked_operator"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["workflowType", "taskQueue", "agentExecutionLaunched", "status"],
+)
+def test_capability_status_rejects_a_result_for_another_request(defect):
+    request = probe.capability_request({"workflow": "production-workflow"})
+    result = {
+        **request,
+        "status": "ready",
+        "available": True,
+        "agentExecutionLaunched": False,
     }
-    handler = TemporalIntegrationActivities(artifact_service=None)
-    from moonmind.workflows.temporal.activity_runtime import _bind_activity_handler
-
-    bound = _bind_activity_handler(
-        handler,
-        func=TemporalIntegrationActivities.memory_evaluate_proposals,
-        activity_type="memory.evaluate_proposals",
-    )
-    result = await bound(probe.memory_request(source))
-    assert result == {"decisionRefs": [], "decisions": []}
+    result[defect] = "other"
+    with pytest.raises(probe.ApplicationError):
+        probe.capability_status(result, request)
 
 
 @pytest.mark.asyncio
@@ -114,25 +134,17 @@ async def test_driver_roundtrip_uses_real_activity_implementations(
     from temporalio.contrib.pydantic import pydantic_data_converter
     from temporalio.testing import ActivityEnvironment
 
-    from moonmind.workflows.temporal.activity_runtime import (
-        TemporalIntegrationActivities,
-        _bind_activity_handler,
-    )
     from tests.helpers.temporal_artifact_workers import artifact_workers
 
+    monkeypatch.setenv("TEMPORAL_WORKFLOW_READINESS_URL", "http://127.0.0.1:1/readyz")
     env = ActivityEnvironment()
     env.info = dataclasses.replace(
         env.info, workflow_id="moonmind-test-probe", workflow_run_id="probe-run"
     )
-    memory = _bind_activity_handler(
-        TemporalIntegrationActivities(artifact_service=None),
-        func=TemporalIntegrationActivities.memory_evaluate_proposals,
-        activity_type="memory.evaluate_proposals",
-    )
     calls = []
     async with artifact_workers(tmp_path, monkeypatch) as owners:
         handlers = {name: owners.bind(name) for name in probe.ACTIVITIES[:3]}
-        handlers["memory.evaluate_proposals"] = memory
+        handlers["worker.verify_workflow_capability"] = _capability_handler()
 
         async def execute(name, payload, **options):
             calls.append((name, options["task_queue"]))
@@ -153,12 +165,13 @@ async def test_driver_roundtrip_uses_real_activity_implementations(
             {
                 "artifacts": "production-artifacts",
                 "integrations": "production-integrations",
+                "workflow": "production-workflow",
             }
         )
     assert result == {
         "artifactSha256": probe.DIGEST,
         "artifactBytes": len(probe.CONTENT),
-        "memoryDecisions": 0,
+        "workflowCapability": "blocked_operator",
     }
     assert calls == [
         (

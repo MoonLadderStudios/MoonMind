@@ -11,7 +11,6 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -189,89 +188,6 @@ class FixPattern(BaseModel):
         )
 
 
-class FileFixPatternStore:
-    """Append-safe JSONL store for compact fix-pattern records.
-
-    The store persists only normalized signatures, playbook text, and evidence
-    refs. It intentionally does not store raw logs.
-    """
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-
-    def list_patterns(self) -> list[FixPattern]:
-        if not self.path.exists():
-            return []
-        patterns: list[FixPattern] = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            patterns.append(FixPattern.model_validate_json(line))
-        return patterns
-
-    def upsert(self, pattern: FixPattern) -> FixPattern:
-        patterns = self.list_patterns()
-        merged = False
-        next_patterns: list[FixPattern] = []
-        for existing in patterns:
-            if existing.signature.signature_id == pattern.signature.signature_id:
-                existing = _merge_patterns(existing, pattern)
-                merged = True
-            next_patterns.append(existing)
-        if not merged:
-            next_patterns.append(pattern)
-        self._write_patterns(next_patterns)
-        for candidate in next_patterns:
-            if candidate.signature.signature_id == pattern.signature.signature_id:
-                return candidate
-        raise RuntimeError("upserted fix pattern could not be reloaded")
-
-    def find_matches(
-        self,
-        signature: ErrorSignature | str,
-        *,
-        limit: int = 3,
-    ) -> list[FixPattern]:
-        normalized = (
-            signature.normalized_text
-            if isinstance(signature, ErrorSignature)
-            else normalize_error_signature(signature)
-        )
-        signature_id = (
-            signature.signature_id if isinstance(signature, ErrorSignature) else None
-        )
-        if not normalized and not signature_id:
-            return []
-
-        matches: list[tuple[tuple[int, int], FixPattern]] = []
-        for pattern in self.list_patterns():
-            score = 0
-            if signature_id and pattern.signature.signature_id == signature_id:
-                score = 100
-            elif normalized and pattern.signature.normalized_text == normalized:
-                score = 90
-            elif (
-                normalized
-                and _token_overlap(normalized, pattern.signature.normalized_text) >= 0.6
-            ):
-                score = 50
-            if score:
-                matches.append(((score, pattern.success_count), pattern))
-
-        matches.sort(key=lambda item: item[0], reverse=True)
-        return [pattern for _, pattern in matches[: max(limit, 0)]]
-
-    def _write_patterns(self, patterns: Sequence[FixPattern]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = "\n".join(
-            pattern.model_dump_json(by_alias=True, exclude_none=True)
-            for pattern in sorted(patterns, key=lambda item: item.pattern_ref)
-        )
-        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp_path.write_text(payload + ("\n" if payload else ""), encoding="utf-8")
-        tmp_path.replace(self.path)
-
-
 def extract_error_signature(
     text: str,
     *,
@@ -340,38 +256,6 @@ def _select_error_line(text: str) -> str | None:
         if _ERROR_TOKEN_RE.search(line):
             return line
     return None
-
-
-def _merge_patterns(existing: FixPattern, incoming: FixPattern) -> FixPattern:
-    evidence_by_key = {item.dedupe_key: item for item in existing.evidence}
-    for item in incoming.evidence:
-        evidence_by_key.setdefault(item.dedupe_key, item)
-    evidence = list(evidence_by_key.values())[-20:]
-    success_count = sum(1 for item in evidence if item.outcome == "succeeded")
-    return FixPattern(
-        patternRef=existing.pattern_ref,
-        signature=existing.signature,
-        summary=incoming.summary or existing.summary,
-        steps=_dedupe_text([*incoming.steps, *existing.steps])[:10],
-        evidence=evidence,
-        successCount=success_count,
-    )
-
-
-def _token_overlap(left: str, right: str) -> float:
-    def _clean_tokens(text: str) -> set[str]:
-        tokens: set[str] = set()
-        for token in text.split():
-            cleaned = re.sub(r"^\W+|\W+$", "", token)
-            if cleaned:
-                tokens.add(cleaned)
-        return tokens
-
-    left_tokens = _clean_tokens(left)
-    right_tokens = _clean_tokens(right)
-    if not left_tokens or not right_tokens:
-        return 0.0
-    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
 
 
 def _dedupe_text(values: Iterable[Any]) -> list[str]:

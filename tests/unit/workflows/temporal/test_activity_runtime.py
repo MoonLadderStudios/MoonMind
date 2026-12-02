@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import stat
-import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -55,7 +53,6 @@ from moonmind.workflows.temporal.activity_catalog import (
     build_default_activity_catalog,
 )
 from moonmind.workflows.temporal.activity_runtime import (
-    SandboxCommandResult,
     TemporalActivityRuntimeError,
     TemporalAgentRuntimeActivities,
     TemporalCheckpointActivities,
@@ -865,19 +862,7 @@ async def test_checkpoint_activity_runtime_bindings_are_registered() -> None:
         async def execution_record_terminal_state(self):
             pass
 
-        async def artifact_list_for_execution(self):
-            pass
-
-        async def artifact_compute_preview(self):
-            pass
-
         async def artifact_link(self):
-            pass
-
-        async def artifact_pin(self):
-            pass
-
-        async def artifact_unpin(self):
             pass
 
         async def artifact_lifecycle_sweep(self):
@@ -1797,53 +1782,6 @@ async def test_artifact_read_invalid_ref_failures_surface_cleanly(tmp_path: Path
                     request={"artifact_ref": "art:sha256:dummy", "principal": "user-1"},
                 )
 
-async def test_sandbox_run_command_writes_diagnostics_artifact(tmp_path: Path):
-    async with temporal_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = TemporalArtifactService(
-                TemporalArtifactRepository(session),
-                store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
-            )
-            workspace_root = tmp_path / "workspaces"
-            workspace = workspace_root / "temporal_sandbox" / "unit-run-command"
-            workspace.mkdir(parents=True)
-            activities = TemporalSandboxActivities(
-                artifact_service=service,
-                workspace_root=workspace_root,
-            )
-
-            result = await activities.sandbox_run_command(
-                workspace_ref=workspace,
-                cmd="printf 'hello sandbox'",
-                principal="user-1",
-                execution_ref=ExecutionRef(
-                    namespace="moonmind",
-                    workflow_id="wf-1",
-                    run_id="run-1",
-                    link_type="output.logs",
-                ),
-            )
-            assert result.exit_code == 0
-            assert result.diagnostics_ref is not None
-
-            _artifact, payload = await service.read(
-                artifact_id=result.diagnostics_ref.artifact_id,
-                access=access_for_test("user-1"),
-            )
-            assert b"hello sandbox" in payload
-
-async def test_sandbox_rejects_workspace_outside_sandbox_root(tmp_path: Path):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    outside_workspace = tmp_path / "outside"
-    outside_workspace.mkdir()
-
-    with pytest.raises(TemporalActivityRuntimeError, match="escapes sandbox root"):
-        await activities.sandbox_run_command(
-            workspace_ref=outside_workspace,
-            cmd=("pwd",),
-        )
-
-
 async def test_checkpoint_capture_rejects_managed_workspace(
     tmp_path: Path,
 ) -> None:
@@ -1875,202 +1813,6 @@ async def test_checkpoint_capture_rejects_managed_workspace(
         )
 
 
-async def test_sandbox_checkout_rejects_local_path_outside_workspace_root(
-    tmp_path: Path,
-):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    source = tmp_path / "repo"
-    source.mkdir()
-
-    with pytest.raises(
-        TemporalActivityRuntimeError,
-        match="must be under workspace_root",
-    ):
-        await activities.sandbox_checkout_repo(
-            repo_ref=source,
-            idempotency_key="checkout-outside",
-        )
-
-async def test_sandbox_run_command_allows_allowlisted_file_change(tmp_path: Path):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    workspace = tmp_path / "workspaces" / "temporal_sandbox" / "allowlisted"
-    workspace.mkdir(parents=True)
-    target = workspace / "allowed.txt"
-    target.write_text("before\n", encoding="utf-8")
-
-    result = await activities.sandbox_run_command(
-        workspace_ref=workspace,
-        cmd=(
-            sys.executable,
-            "-c",
-            "from pathlib import Path; Path('allowed.txt').write_text('after\\n')",
-        ),
-        allowed_file_paths=("allowed.txt",),
-    )
-
-    assert result.exit_code == 0
-    assert target.read_text(encoding="utf-8") == "after\n"
-
-async def test_sandbox_run_command_allows_directory_allowlisted_file_change(
-    tmp_path: Path,
-):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    workspace = tmp_path / "workspaces" / "temporal_sandbox" / "allowlisted-dir"
-    workspace.mkdir(parents=True)
-    target = workspace / "allowed" / "nested.txt"
-    target.parent.mkdir()
-    target.write_text("before\n", encoding="utf-8")
-
-    result = await activities.sandbox_run_command(
-        workspace_ref=workspace,
-        cmd=(
-            sys.executable,
-            "-c",
-            "from pathlib import Path; Path('allowed/nested.txt').write_text('after\\n')",
-        ),
-        allowed_file_paths=("allowed",),
-    )
-
-    assert result.exit_code == 0
-    assert target.read_text(encoding="utf-8") == "after\n"
-
-async def test_sandbox_run_command_rejects_file_change_outside_allowlist(
-    tmp_path: Path,
-):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    workspace = tmp_path / "workspaces" / "temporal_sandbox" / "blocked"
-    workspace.mkdir(parents=True)
-    allowed = workspace / "allowed.txt"
-    blocked = workspace / "blocked.txt"
-    allowed.write_text("allowed\n", encoding="utf-8")
-    blocked.write_text("before\n", encoding="utf-8")
-
-    with pytest.raises(
-        TemporalActivityRuntimeError,
-        match="modified files outside the allowlist: blocked.txt",
-    ):
-        await activities.sandbox_run_command(
-            workspace_ref=workspace,
-            cmd=(
-                sys.executable,
-                "-c",
-                "from pathlib import Path; Path('blocked.txt').write_text('after\\n')",
-            ),
-            allowed_file_paths=("allowed.txt",),
-        )
-
-    assert blocked.read_text(encoding="utf-8") == "before\n"
-
-async def test_sandbox_run_command_rejects_permission_change_outside_allowlist(
-    tmp_path: Path,
-):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    workspace = tmp_path / "workspaces" / "temporal_sandbox" / "blocked-mode"
-    workspace.mkdir(parents=True)
-    allowed = workspace / "allowed.txt"
-    blocked = workspace / "blocked.sh"
-    allowed.write_text("allowed\n", encoding="utf-8")
-    blocked.write_text("#!/bin/sh\n", encoding="utf-8")
-    blocked.chmod(0o644)
-
-    with pytest.raises(
-        TemporalActivityRuntimeError,
-        match="modified files outside the allowlist: blocked.sh",
-    ):
-        await activities.sandbox_run_command(
-            workspace_ref=workspace,
-            cmd=(
-                sys.executable,
-                "-c",
-                "from pathlib import Path; Path('blocked.sh').chmod(0o755)",
-            ),
-            allowed_file_paths=("allowed.txt",),
-        )
-
-    assert stat.S_IMODE(blocked.stat().st_mode) == 0o644
-
-async def test_sandbox_apply_patch_enforces_file_allowlist(tmp_path: Path):
-    async with temporal_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = TemporalArtifactService(
-                TemporalArtifactRepository(session),
-                store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
-            )
-            workspace = tmp_path / "workspaces" / "temporal_sandbox" / "patch-blocked"
-            workspace.mkdir(parents=True)
-            (workspace / "blocked.txt").write_text("before\n", encoding="utf-8")
-
-            patch_artifact, _upload = await service.create(
-                principal="user-1",
-                content_type="text/plain",
-            )
-            await service.write_complete(
-                artifact_id=patch_artifact.artifact_id,
-                principal="user-1",
-                payload=(
-                    "--- blocked.txt\n+++ blocked.txt\n@@ -1 +1 @@\n-before\n+after\n"
-                ).encode("utf-8"),
-                content_type="text/plain",
-            )
-
-            activities = TemporalSandboxActivities(
-                artifact_service=service,
-                workspace_root=tmp_path / "workspaces",
-            )
-
-            with pytest.raises(
-                TemporalActivityRuntimeError,
-                match="modified files outside the allowlist: blocked.txt",
-            ):
-                await _run_artifact_activity(
-                    service,
-                    activities.sandbox_apply_patch,
-                    artifact_ids=(patch_artifact.artifact_id,),
-                    workspace_ref=workspace,
-                    patch_ref=patch_artifact.artifact_id,
-                    principal="user-1",
-                    allowed_file_paths=("allowed.txt",),
-                )
-
-            assert (workspace / "blocked.txt").read_text(encoding="utf-8") == "before\n"
-
-async def test_sandbox_checkout_repo_clones_github_slug_and_revision(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    activities = TemporalSandboxActivities(workspace_root=tmp_path / "workspaces")
-    recorded_commands: list[list[str]] = []
-
-    async def _fake_run_command(request, /, **_kwargs):
-        cmd = [str(token) for token in request.get("cmd", [])]
-        recorded_commands.append(cmd)
-        if cmd[:2] == ["git", "clone"] and len(cmd) >= 4:
-            Path(cmd[3]).mkdir(parents=True, exist_ok=True)
-        return SandboxCommandResult(
-            exit_code=0,
-            command=tuple(cmd),
-            duration_ms=1,
-            stdout_tail="ok",
-            stderr_tail="",
-            diagnostics_ref=None,
-        )
-
-    monkeypatch.setattr(activities, "sandbox_run_command", _fake_run_command)
-
-    workspace = await activities.sandbox_checkout_repo(
-        repo_ref="MoonLadderStudios/MoonMind",
-        idempotency_key="checkout-remote",
-        checkout_revision="main",
-    )
-
-    assert Path(workspace).exists()
-    assert recorded_commands[0][:3] == [
-        "git",
-        "clone",
-        "https://github.com/MoonLadderStudios/MoonMind.git",
-    ]
-    assert recorded_commands[1] == ["git", "checkout", "main"]
-
 async def test_shared_envelope_helpers_build_compact_runtime_contracts():
     invocation = build_activity_invocation_envelope(
         correlation_id="corr-1",
@@ -2093,7 +1835,7 @@ async def test_shared_envelope_helpers_build_compact_runtime_contracts():
     )
     summary = build_observability_summary(
         context=context,
-        activity_type="sandbox.run_command",
+        activity_type="workspace.capture_checkpoint",
         correlation_id=invocation.correlation_id,
         idempotency_key="idem-1",
         outcome="completed",
@@ -2103,70 +1845,8 @@ async def test_shared_envelope_helpers_build_compact_runtime_contracts():
 
     assert invocation.to_payload()["idempotency_key"] == "idem-1"
     assert result.to_payload()["output_refs"] == ["art_01HJ4M3Y7RM4C5S2P3Q8G6T7V9"]
-    assert summary.activity_type == "sandbox.run_command"
+    assert summary.activity_type == "workspace.capture_checkpoint"
     assert summary.idempotency_key_hash != "idem-1"
-
-async def test_sandbox_checkout_apply_patch_and_run_tests(tmp_path: Path):
-    async with temporal_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = TemporalArtifactService(
-                TemporalArtifactRepository(session),
-                store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
-            )
-            repo = tmp_path / "workspaces" / "repo"
-            repo.mkdir(parents=True)
-            (repo / "sample.txt").write_text("hello\n", encoding="utf-8")
-            (repo / "tools").mkdir()
-            (repo / "tools" / "test_unit.sh").write_text(
-                "#!/usr/bin/env sh\nprintf 'tests ok'\n",
-                encoding="utf-8",
-            )
-            (repo / "tools" / "test_unit.sh").chmod(0o755)
-
-            patch_artifact, _upload = await service.create(
-                principal="user-1",
-                content_type="text/plain",
-            )
-            await service.write_complete(
-                artifact_id=patch_artifact.artifact_id,
-                principal="user-1",
-                payload=(
-                    "--- sample.txt\n+++ sample.txt\n@@ -1 +1 @@\n-hello\n+patched\n"
-                ).encode("utf-8"),
-                content_type="text/plain",
-            )
-
-            activities = TemporalSandboxActivities(
-                artifact_service=service,
-                workspace_root=tmp_path / "workspaces",
-            )
-            workspace = await activities.sandbox_checkout_repo(
-                repo_ref=repo,
-                idempotency_key="checkout-1",
-            )
-            assert Path(workspace).exists()
-
-            patched_workspace = await _run_artifact_activity(
-                service,
-                activities.sandbox_apply_patch,
-                artifact_ids=(patch_artifact.artifact_id,),
-                workspace_ref=workspace,
-                patch_ref=patch_artifact.artifact_id,
-                principal="user-1",
-            )
-            assert (
-                Path(patched_workspace, "sample.txt").read_text(encoding="utf-8")
-                == "patched\n"
-            )
-
-            report_ref = await activities.sandbox_run_tests(
-                workspace_ref=patched_workspace,
-                principal="user-1",
-            )
-            _artifact, payload = await service.read(
-                artifact_id=report_ref.artifact_id, access=access_for_test("user-1")
-            )
-            assert b'"exit_code": 0' in payload
 
 async def test_build_activity_bindings_filters_to_requested_fleet(tmp_path: Path):
     async with temporal_db(tmp_path) as session_maker:
@@ -2209,62 +1889,6 @@ async def test_build_activity_bindings_filters_to_requested_fleet(tmp_path: Path
                 binding.handler.__name__ == "execution_record_terminal_state"
                 for binding in bindings
             )
-
-async def test_build_activity_bindings_resolves_memory_integration_handlers(
-    tmp_path: Path,
-):
-    async with temporal_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = TemporalArtifactService(
-                TemporalArtifactRepository(session),
-                store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
-            )
-            catalog = build_default_activity_catalog()
-            bindings = {
-                binding.activity_type: binding
-                for binding in build_activity_bindings(
-                    catalog,
-                    integration_activities=TemporalIntegrationActivities(
-                        artifact_service=service,
-                    ),
-                    fleets=(INTEGRATIONS_FLEET,),
-                )
-            }
-
-            source = {
-                "workflowId": "wf-1",
-                "runId": "run-1",
-                "logicalStepId": "implement",
-                "executionOrdinal": 1,
-            }
-            decision_result = await bindings["memory.evaluate_proposals"].handler(
-                {
-                    "proposal_refs": ["artifact://memory/proposal-1"],
-                    "source": source,
-                    "terminal_disposition": "accepted",
-                    "publication_gate": {"passed": True},
-                    "requested_target": "memory://run",
-                    "policy_decision": "accept_for_run_context",
-                }
-            )
-            application_result = await bindings["memory.apply_policy"].handler(
-                {
-                    "proposal_ref": "artifact://memory/proposal-1",
-                    "decision_ref": "artifact://memory/decision-1",
-                    "source": source,
-                    "target": "repo://AGENTS.md",
-                    "decision": "approve_repo_application",
-                    "gate_status": {"terminalDisposition": "accepted"},
-                }
-            )
-
-            assert decision_result["decisionRefs"] == ["artifact://memory/decision-1"]
-            assert application_result["outcome"] == "blocked"
-            assert (
-                application_result["failureReason"]
-                == "applied_repo_memory_result_requires_accepted_gates"
-            )
-
 
 async def test_build_activity_bindings_resolves_omnigent_execute_handler(
     tmp_path: Path,
@@ -2786,33 +2410,14 @@ async def test_build_activity_bindings_does_not_mutate_sandbox_method_signatures
                 fleets=(SANDBOX_FLEET,),
             )
 
-            workspace = tmp_path / "temporal_sandbox" / "workspace"
-            workspace.mkdir(parents=True, exist_ok=True)
-            result = await sandbox_activities.sandbox_run_command(
-                workspace_ref=workspace,
-                cmd=("bash", "-lc", "true"),
-                principal="user-1",
-            )
-
-            assert result.exit_code == 0
-
-async def test_sandbox_run_command_env_allows_unsetting_parent_values(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setenv("MM_TEMP_ENV_UNSET_TEST", "present")
-    sandbox_activities = TemporalSandboxActivities(workspace_root=tmp_path)
-    workspace = tmp_path / "temporal_sandbox" / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-
-    result = await sandbox_activities.sandbox_run_command(
-        workspace_ref=workspace,
-        cmd=("bash", "-lc", '[ -z "${MM_TEMP_ENV_UNSET_TEST+x}" ]'),
-        principal="user-1",
-        env={"MM_TEMP_ENV_UNSET_TEST": None},
-    )
-
-    assert result.exit_code == 0
+            for attr in (
+                "workspace_capture_checkpoint",
+                "workspace_apply_policy",
+                "workspace_classify_git_effect",
+            ):
+                assert getattr(sandbox_activities, attr).__func__ is getattr(
+                    TemporalSandboxActivities, attr
+                )
 
 async def test_build_activity_bindings_requires_selected_family_implementation(
     tmp_path: Path,

@@ -731,10 +731,10 @@ def _named_volume_sources(service: dict) -> set[str]:
 
 
 def test_sandbox_worker_holds_no_provider_credentials():
-    # The sandbox runs repository-derived commands, and sandbox.run_command
-    # hands its whole environment to them. No handler on that fleet reads
-    # the provider auth homes, API keys or model defaults; the agent-runtime
-    # fleet that launches the CLIs keeps them.
+    # The sandbox runs Git in step workspaces with its whole environment, and
+    # repository hooks and filters can run commands there. No handler on that
+    # fleet reads the provider auth homes, API keys or model defaults; the
+    # agent-runtime fleet that launches the CLIs keeps them.
     services = _load_compose()["services"]
     sandbox = services["temporal-worker-sandbox"]
 
