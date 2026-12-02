@@ -673,7 +673,7 @@ capacity or hiding unfinished work.
 stateDiagram-v2
  [*] --> initializing
  initializing --> active : session launched or recovered
- active --> active : send/steer/interrupt turns
+ active --> active : send/interrupt turns
  active --> clearing : clear requested
  clearing --> active : new epoch established
  active --> terminating : cancel or teardown requested

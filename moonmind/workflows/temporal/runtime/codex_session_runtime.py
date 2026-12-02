@@ -39,7 +39,6 @@ from moonmind.schemas.managed_session_models import (
     LaunchCodexManagedSessionRequest,
     PublishCodexManagedSessionArtifactsRequest,
     SendCodexManagedSessionTurnRequest,
-    SteerCodexManagedSessionTurnRequest,
     TerminateCodexManagedSessionRequest,
 )
 from moonmind.utils.logging import redact_sensitive_text
@@ -3446,56 +3445,6 @@ class CodexManagedSessionRuntime:
             metadata=metadata,
         )
 
-    def steer_turn(
-        self,
-        request: SteerCodexManagedSessionTurnRequest,
-    ) -> CodexManagedSessionTurnResponse:
-        state = self._validate_locator(request)
-        if state.active_turn_id != request.turn_id:
-            return CodexManagedSessionTurnResponse(
-                sessionState=self._session_state(state),
-                turnId=request.turn_id,
-                status="failed",
-                metadata={
-                    "reason": "steer_turn requires the active managed-session turn id"
-                },
-            )
-        client = self._initialized_app_server_client()
-        vendor_thread_id = self._recovery_thread(client=client, state=state)
-        steer_params: dict[str, Any] = {
-            "threadId": vendor_thread_id,
-            "turnId": request.turn_id,
-            "input": [
-                {
-                    "type": "text",
-                    "text": request.instructions,
-                }
-            ],
-        }
-        if request.metadata:
-            steer_params["metadata"] = dict(request.metadata)
-        steered = client.request("turn/steer", steer_params)
-        raw_status = str(steered.get("status") or "running").strip().lower()
-        status = "running" if raw_status in {"", "accepted", "running"} else raw_status
-        if status not in {"accepted", "running", "completed", "interrupted", "failed"}:
-            status = "running"
-        state.active_turn_id = (
-            request.turn_id if status in {"accepted", "running"} else None
-        )
-        state.last_turn_id = request.turn_id
-        state.last_turn_status = status
-        state.last_turn_error = None
-        state.last_control_action = "steer_turn"
-        state.last_control_at = time.time()
-        self._save_state(state)
-        self._append_spool("stdout", f"turn steered: {request.turn_id}\n")
-        return CodexManagedSessionTurnResponse(
-            sessionState=self._session_state(state),
-            turnId=request.turn_id,
-            status=status,
-            metadata=dict(request.metadata) if request.metadata else {},
-        )
-
     def interrupt_turn(
         self,
         request: InterruptCodexManagedSessionTurnRequest,
@@ -3753,10 +3702,6 @@ def _invoke_action(action: str, payload: Mapping[str, Any]) -> BaseModel:
         if action == "send_turn":
             return runtime.send_turn(
                 SendCodexManagedSessionTurnRequest.model_validate(payload)
-            )
-        if action == "steer_turn":
-            return runtime.steer_turn(
-                SteerCodexManagedSessionTurnRequest.model_validate(payload)
             )
         if action == "interrupt_turn":
             return runtime.interrupt_turn(

@@ -85,8 +85,9 @@ class MoonMindRunWorkflow:
         return {"status": "success"}
 ```
 
-The workflow also has signal/update handlers for `pause`, `resume`, `cancel`,
-`approve`, and `update_parameters`.
+The workflow also has update handlers such as `Pause`, `Resume`, `Approve`,
+`SetTitle`, and `UpdateInputs`. Cancellation is Temporal workflow cancellation,
+not an update.
 
 ### 2.3 Planning stage
 

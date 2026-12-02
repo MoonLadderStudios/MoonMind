@@ -1816,7 +1816,7 @@ class TestProviderProfileManagerHelpers:
         ) as mock_wf:
             mock_wf.now.return_value = now
             mock_wf.patched.return_value = False
-            first = await wf.acquire_slot(
+            first = await wf.acquire_slot_v2(
                 {
                     "requester_workflow_id": "pentest:run-1:step-1:1",
                     "runtime_id": "claude_code",
@@ -1824,7 +1824,7 @@ class TestProviderProfileManagerHelpers:
                     "metadata": {"target_hash": "hash-1"},
                 }
             )
-            second = await wf.acquire_slot(
+            second = await wf.acquire_slot_v2(
                 {
                     "requester_workflow_id": "pentest:run-1:step-1:1",
                     "runtime_id": "claude_code",
@@ -2554,7 +2554,7 @@ class TestProviderProfileManagerHelpers:
             mock_wf.patched.return_value = True
             mock_wf.now.return_value = datetime.now(timezone.utc)
             with pytest.raises(Exception, match="persistence failed before direct grant"):
-                await wf.acquire_slot(
+                await wf.acquire_slot_v2(
                     {
                         "requester_workflow_id": "container-job-1",
                         "runtime_id": "claude_code",
@@ -2822,7 +2822,7 @@ class TestProviderProfileManagerHelpers:
         ) as mock_wf:
             mock_wf.now.return_value = now
             mock_wf.patched.return_value = True
-            result = await wf.acquire_slot(
+            result = await wf.acquire_slot_v2(
                 {
                     "requester_workflow_id": "wf-new",
                     "runtime_id": "opencode",

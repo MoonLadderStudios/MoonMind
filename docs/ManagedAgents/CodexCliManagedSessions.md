@@ -203,7 +203,6 @@ The stable MoonMind-side vocabulary is:
 - `start_session`;
 - `resume_session`;
 - `send_turn`;
-- `steer_turn`;
 - `interrupt_turn`;
 - `clear_session`;
 - `cancel_session`;

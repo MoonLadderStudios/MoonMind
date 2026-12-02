@@ -30,7 +30,6 @@ def write_fake_app_server(
     items_list_assistant_text: str | None = None,
     skill_outcome_path: Path | str | None = None,
     skill_outcome_payload: dict | str | None = None,
-    steer_record_path: Path | None = None,
     interrupt_record_path: Path | None = None,
     turn_start_record_path: Path | None = None,
     codex_home_record_path: Path | None = None,
@@ -66,7 +65,6 @@ import sys
 
 INTERRUPT_RECORD_PATH = __INTERRUPT_RECORD_PATH__
 TURN_START_RECORD_PATH = __TURN_START_RECORD_PATH__
-STEER_RECORD_PATH = __STEER_RECORD_PATH__
 CODEX_HOME_RECORD_PATH = __CODEX_HOME_RECORD_PATH__
 FAIL_THREAD_RESUME = __FAIL_THREAD_RESUME__
 FAIL_THREAD_READ = __FAIL_THREAD_READ__
@@ -244,15 +242,6 @@ __COMPLETION_BLOCK__
             "result": {"status": "interrupted"},
         }) + "\\n")
         sys.stdout.flush()
-    elif method == "turn/steer":
-        if STEER_RECORD_PATH:
-            with open(STEER_RECORD_PATH, "w", encoding="utf-8") as handle:
-                json.dump(message["params"], handle)
-        sys.stdout.write(json.dumps({
-            "id": msg_id,
-            "result": {"status": "running"},
-        }) + "\\n")
-        sys.stdout.flush()
     elif method == "thread/turns/items/list":
         turn_items = []
         if turn_completed and ITEMS_LIST_ASSISTANT_TEXT is not None:
@@ -377,10 +366,6 @@ __COMPLETION_BLOCK__
         .replace(
             "__TURN_START_RECORD_PATH__",
             repr(str(turn_start_record_path) if turn_start_record_path is not None else ""),
-        )
-        .replace(
-            "__STEER_RECORD_PATH__",
-            repr(str(steer_record_path) if steer_record_path is not None else ""),
         )
         .replace(
             "__CODEX_HOME_RECORD_PATH__",

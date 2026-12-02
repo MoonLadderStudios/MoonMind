@@ -675,11 +675,6 @@ _GITHUB_CLOSING_REFERENCE = re.compile(
 # enrichment for opt-in issue-search presets. Gated so in-flight histories
 # replay without the new memo/search-attribute commands.
 RUN_ISSUE_SEARCH_TITLE_ENRICHMENT_PATCH = "run-issue-search-title-enrichment-v1"
-# MoonLadderStudios/MoonMind#4099: gate the repaired legacy title-update path
-# so in-flight histories that already recorded the old command-free
-# ``update_title`` update replay without the new memo/search-attribute
-# commands.
-RUN_LEGACY_TITLE_UPDATE_TRANSITION_PATCH = "run-legacy-title-update-transition-v1"
 RUN_MOONSPEC_VERIFY_ATTACHMENT_HANDOFF_PATCH = (
     "run-moonspec-verify-attachment-handoff-v1"
 )
@@ -28693,21 +28688,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if message is None:
             raise ValueError("message is required when sending an operator message.")
 
-    @workflow.update(name="Cancel")
-    def cancel(self, reason: Optional[str] = None) -> None:
-        self._cancel_requested = True
-        self._paused = False
-        self._close_status = CLOSE_STATUS_CANCELED
-        summary = f"Canceled: {reason}" if reason else "Canceled."
-        self._set_state(STATE_CANCELED, summary=summary)
-
-    @cancel.validator
-    def validate_cancel(self, reason: Optional[str] = None) -> None:
-        if self._cancel_requested:
-            raise ValueError("Workflow is already canceled.")
-        if self._state in (STATE_COMPLETED, STATE_CANCELED, STATE_FAILED):
-            raise ValueError("Cannot cancel a completed workflow.")
-
     @workflow.signal(name="reschedule")
     def reschedule(self, new_scheduled_for: str) -> None:
         self._scheduled_for = new_scheduled_for
@@ -29009,34 +28989,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._update_memo()
         self._update_search_attributes()
         return {"accepted": True, "applied": "immediate", "title": self._title}
-
-    @workflow.update(name="update_title")
-    def update_title_legacy(self, new_title: str) -> None:
-        """Legacy alias for the pre-repair unnamed update.
-
-        Preserved so in-flight callers using the old method name keep working.
-        Histories that already recorded the legacy command-free assignment
-        replay that exact behavior; only patched histories forward through
-        the repaired shared transition as ``SetTitle``.
-        """
-        from moonmind.workflows.executions.title_derivation import (
-            normalize_display_title,
-        )
-
-        if not self._patched_or_false_outside_workflow(
-            RUN_LEGACY_TITLE_UPDATE_TRANSITION_PATCH
-        ):
-            # Replay-compatible legacy behavior: the original handler only
-            # assigned the title with no memo/search-attribute commands.
-            normalized = normalize_display_title(new_title)
-            self._title = normalized if normalized is not None else new_title
-            return
-        self.update_title(new_title)
-
-    @workflow.update
-    def update_parameters(self, new_parameters: dict[str, Any]) -> None:
-        self._parameters_updated = True
-        self._updated_parameters = new_parameters
 
     @workflow.update(name="UpdateInputs")
     async def update_inputs(

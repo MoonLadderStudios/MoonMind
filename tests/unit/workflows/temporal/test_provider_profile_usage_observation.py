@@ -11,6 +11,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import AsyncMock
 from unittest.mock import patch as mock_patch
 
 import pytest
@@ -398,6 +399,7 @@ async def test_slot_waiter_wakes_the_loop_while_an_observation_is_held() -> None
 
     fake.wait_condition = wait_condition
     wf._has_new_events = False
+    wf._assert_activity_lease_owner_running = AsyncMock()
     with mock_patch(MANAGER_MODULE, fake), pytest.raises(asyncio.CancelledError):
         await wf._acquire_slot(
             {
@@ -405,8 +407,7 @@ async def test_slot_waiter_wakes_the_loop_while_an_observation_is_held() -> None
                 "runtime_id": "codex_cli",
                 "execution_profile_ref": "codex-a",
                 "purpose": "execution_omnigent",
-            },
-            verify_activity_owner=False,
+            }
         )
 
     assert seen == [({"activity-owner": ("codex-a", None)}, True)]

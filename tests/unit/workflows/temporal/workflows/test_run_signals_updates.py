@@ -10,7 +10,7 @@ from temporalio.worker import Worker, UnsandboxedWorkflowRunner
 
 from temporalio import workflow
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, CancelledError
 from temporalio.workflow import ActivityCancellationType
 from moonmind.workflows.temporal.activity_catalog import ARTIFACTS_TASK_QUEUE
 from moonmind.workflows.temporal.workflows import run as run_workflow_module
@@ -26,6 +26,19 @@ class _NestedFailure(Exception):
     def __init__(self, message: str, cause: BaseException | None = None) -> None:
         super().__init__(message)
         self.cause = cause
+
+
+async def _cancel_and_assert_canceled(env, handle) -> None:
+    """Cancel the way operators do: Temporal cancellation, not a workflow Update."""
+
+    # Cancellation needs no timers; keep the time-skipping server from
+    # jumping to the run timeout before the cancel is delivered.
+    with env.auto_time_skipping_disabled():
+        await handle.cancel()
+        with pytest.raises(WorkflowFailureError) as failure:
+            await handle.result()
+    assert isinstance(failure.value.cause, CancelledError)
+    assert (await handle.describe()).status is WorkflowExecutionStatus.CANCELED
 
 
 @workflow.defn(name="CancellationBoundaryChild")
@@ -294,37 +307,7 @@ async def test_run_workflow_pause_resume(mock_run_environment):
             assert result["status"] == "success"
 
 @pytest.mark.asyncio
-async def test_run_workflow_update_parameters(mock_run_environment):
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue="test-task-queue-signals",
-            workflows=[MoonMindUserWorkflow],
-            workflow_runner=UnsandboxedWorkflowRunner(),
-        ):
-            handle = await env.client.start_workflow(
-                MoonMindUserWorkflow.run,
-                {
-                    "workflow_type": "MoonMind.UserWorkflow",
-                    "initial_parameters": {},
-                    "plan_artifact_ref": "ref-123",
-                },
-                id="test-wf-update",
-                task_queue="test-task-queue-signals",
-            )
-            await handle.execute_update("Pause")
-
-            await handle.execute_update(
-                "update_parameters",
-                {"new_parameters": {"param1": "new_value", "param2": "value2"}},
-            )
-
-            await handle.execute_update("Resume")
-            result = await handle.result()
-            assert result["status"] == "success"
-
-@pytest.mark.asyncio
-async def test_run_workflow_cancel_signal(mock_run_environment):
+async def test_run_workflow_temporal_cancel_while_paused(mock_run_environment):
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
             env.client,
@@ -344,9 +327,7 @@ async def test_run_workflow_cancel_signal(mock_run_environment):
             )
             await handle.execute_update("Pause")
 
-            await handle.execute_update("Cancel")
-            result = await handle.result()
-            assert result["status"] == "canceled"
+            await _cancel_and_assert_canceled(env, handle)
 
 
 @pytest.mark.asyncio
@@ -997,9 +978,7 @@ async def test_run_workflow_send_message_update_uses_temporal_boundary(
             status = await handle.query("get_status")
             assert status.get("paused") is True
 
-            await handle.execute_update("Cancel")
-            result = await handle.result()
-            assert result["status"] == "canceled"
+            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_run_workflow_send_message_update_rejects_non_canonical_payload(
@@ -1033,9 +1012,7 @@ async def test_run_workflow_send_message_update_rejects_non_canonical_payload(
             status = await handle.query("get_status")
             assert status.get("paused") is True
 
-            await handle.execute_update("Cancel")
-            result = await handle.result()
-            assert result["status"] == "canceled"
+            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_run_workflow_send_message_update_rejects_blank_message(
@@ -1066,9 +1043,7 @@ async def test_run_workflow_send_message_update_rejects_blank_message(
             status = await handle.query("get_status")
             assert status.get("paused") is True
 
-            await handle.execute_update("Cancel")
-            result = await handle.result()
-            assert result["status"] == "canceled"
+            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_record_terminal_state_uses_canonical_activity_boundary(monkeypatch):

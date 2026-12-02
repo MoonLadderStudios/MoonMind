@@ -2796,37 +2796,6 @@ async def test_await_with_activity_heartbeats_accepts_existing_task(
 
     assert result == "done"
 
-async def test_steer_turn_delegates_to_remote_session_controller() -> None:
-    controller = AsyncMock()
-    controller.steer_turn = AsyncMock(
-        return_value=CodexManagedSessionTurnResponse(
-            sessionState={
-                "sessionId": "sess-1",
-                "sessionEpoch": 1,
-                "containerId": "ctr-1",
-                "threadId": "thread-1",
-                "activeTurnId": "turn-1",
-            },
-            turnId="turn-1",
-            status="running",
-        )
-    )
-    activities = TemporalAgentRuntimeActivities(session_controller=controller)
-
-    result = await activities.agent_runtime_steer_turn(
-        {
-            "sessionId": "sess-1",
-            "sessionEpoch": 1,
-            "containerId": "ctr-1",
-            "threadId": "thread-1",
-            "turnId": "turn-1",
-            "instructions": "Focus on the failing test",
-        }
-    )
-
-    assert isinstance(result, CodexManagedSessionTurnResponse)
-    assert result.status == "running"
-
 async def test_interrupt_turn_delegates_to_remote_session_controller() -> None:
     controller = AsyncMock()
     controller.interrupt_turn = AsyncMock(

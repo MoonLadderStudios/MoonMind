@@ -9,16 +9,31 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker, UnsandboxedWorkflowRunner
 
 from temporalio import workflow
+from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
 from temporalio.common import (
     SearchAttributeKey,
     SearchAttributePair,
     TypedSearchAttributes,
 )
+from temporalio.exceptions import CancelledError
 from moonmind.workflows.temporal.workflows.run import (
     DEPENDENCY_GATE_PATCH,
     RUN_MEMO_RUNTIME_INHERITANCE_PATCH,
     MoonMindUserWorkflow,
 )
+
+async def _cancel_and_assert_canceled(env, handle) -> None:
+    """Cancel the way operators do: Temporal cancellation, not a workflow Update."""
+
+    # Cancellation needs no timers; keep the time-skipping server from
+    # jumping to the scheduled time before the cancel is delivered.
+    with env.auto_time_skipping_disabled():
+        await handle.cancel()
+        with pytest.raises(WorkflowFailureError) as failure:
+            await handle.result()
+    assert isinstance(failure.value.cause, CancelledError)
+    assert (await handle.describe()).status is WorkflowExecutionStatus.CANCELED
+
 
 async def fake_execute_activity(activity_name, *args, **kwargs):
     if activity_name == "artifact.read":
@@ -350,11 +365,8 @@ async def test_run_workflow_scheduled_cancel(mock_run_environment):
                 id="test-wf-sched-cancel",
                 task_queue="test-task-queue-sched",
             )
-            
-            await handle.execute_update("Cancel")
-            
-            result = await handle.result()
-            assert result["status"] == "canceled"
+
+            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_run_workflow_invalid_scheduled_for(mock_run_environment):
@@ -542,7 +554,7 @@ async def test_run_workflow_dependency_cancel_interrupts_wait(
     mock_run_environment,
     monkeypatch,
 ):
-    """Verify that Cancel works while the workflow is waiting on dependencies.
+    """Verify that cancellation works while the workflow waits on dependencies.
 
     fake_reconcile leaves dependencies unresolved so the workflow enters the
     wait loop.  A short env.sleep() advances virtual time just enough for the
@@ -584,11 +596,8 @@ async def test_run_workflow_dependency_cancel_interrupts_wait(
             # wait_condition inside _wait_for_dependencies.
             await env.sleep(1)
 
-            # Cancel should interrupt the dependency wait immediately.
-            await handle.execute_update("Cancel")
-            result = await handle.result()
-
-    assert result["status"] == "canceled"
+            # Cancellation should interrupt the dependency wait immediately.
+            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_run_workflow_dependency_gate_unpatched_skips_wait(

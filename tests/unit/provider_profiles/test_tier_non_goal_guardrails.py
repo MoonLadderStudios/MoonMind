@@ -216,7 +216,7 @@ async def test_tier_policy_refresh_does_not_change_profile_slot_leasing() -> Non
             2026, 8, 30, 1, tzinfo=timezone.utc
         )
         temporal_workflow.patched.return_value = True
-        acquired = await manager.acquire_slot(
+        acquired = await manager.acquire_slot_v2(
             {
                 "requester_workflow_id": "new-run",
                 "runtime_id": "codex_cli",

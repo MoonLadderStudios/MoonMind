@@ -7,10 +7,6 @@ Operator playbook for replay-safe rollout of durable `AgentSession` workflow cha
 - Managed-session worker and replayer tests pass on representative histories before rollout.
 - Verify affected callers and workers support changed workflow commands.
 
-## Enabling `SteerTurn`
-
-Exercise `SteerTurn` updates against running sessions before rollout.
-
 ## Enabling Continue-As-New
 
 Validate Continue-As-New state transfer and replay across the rollover boundary.

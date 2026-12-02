@@ -1550,12 +1550,7 @@ class MoonMindCheckpointBranchTurnWorkflow:
     """Execute, checkpoint, and retain one fresh Omnigent branch turn."""
 
     def __init__(self) -> None:
-        self._phase = "created"
         self._result: dict[str, Any] | None = None
-
-    @workflow.query(name="checkpoint_branch.turn.state")
-    def state(self) -> dict[str, Any]:
-        return {"phase": self._phase, "result": self._result}
 
     def _persistence_route_options(self) -> dict[str, Any]:
         if workflow.patched(CHECKPOINT_BRANCH_ARTIFACT_FLEET_PATCH):
@@ -1603,7 +1598,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
                 )
             )
         except Exception:
-            self._phase = "terminal_evidence_blocked"
             terminal_payload_digest = _sha256(
                 json.dumps(
                     terminal_payload,
@@ -1638,7 +1632,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
     ) -> None:
         """Persist cancellation even when it arrives at the first Activity."""
 
-        self._phase = "canceled"
         canceled_result = AgentRunResult(
             summary="Checkpoint Branch turn was canceled.",
             failureClass="canceled",
@@ -1689,7 +1682,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
         if payload.get("schemaVersion") != SCHEMA_VERSION:
             raise ValueError("unsupported Checkpoint Branch turn schema")
         agent_request = AgentExecutionRequest.model_validate(payload["agentRequest"])
-        self._phase = "dispatching"
         try:
             await workflow.execute_activity(
                 "checkpoint_branch.turn.mark_running",
@@ -1717,7 +1709,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
             # workflow started. If the running-state handoff exhausts its
             # Activity retries, terminalize that durable turn instead of
             # leaving it indefinitely in ``preparing``.
-            self._phase = "failed"
             self._result = await self._persist_terminal(
                 payload,
                 result=AgentRunResult(
@@ -1734,7 +1725,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
         terminal_handoff_started = False
         preserved_child_result: AgentRunResult | None = None
         try:
-            self._phase = "running"
             raw_result = await workflow.execute_child_workflow(
                 "MoonMind.AgentRun",
                 agent_request,
@@ -1748,7 +1738,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
                 else AgentRunResult.model_validate(raw_result)
             )
             if result.failure_class or result.provider_error_code:
-                self._phase = "failed"
                 terminal_handoff_started = True
                 self._result = await self._persist_terminal(
                     payload, result=result, outcome="failed"
@@ -1763,7 +1752,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
             # discarding it for a synthetic error.
             preserved_child_result = result
 
-            self._phase = "capturing_workspace"
             step = agent_request.step_execution
             assert step is not None
             identity = {
@@ -1800,7 +1788,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
             if capture.get("status") != "captured" or not isinstance(
                 capture.get("workspace"), Mapping
             ):
-                self._phase = "failed"
                 terminal_handoff_started = True
                 self._result = await self._persist_terminal(
                     payload,
@@ -1814,7 +1801,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
                 )
                 terminal_handoff_started = False
                 return self._result
-            self._phase = "persisting_checkpoint"
             omnigent_capture = _mapping(
                 result.metadata.get("omnigentCheckpointCapture")
             )
@@ -1860,7 +1846,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
             except Exception as checkpoint_exc:
                 if _is_cancellation_failure(checkpoint_exc):
                     raise
-                self._phase = "failed"
                 terminal_handoff_started = True
                 self._result = await self._persist_terminal(
                     payload,
@@ -1874,7 +1859,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
                 )
                 terminal_handoff_started = False
                 return self._result
-            self._phase = "verification_handoff"
             terminal_handoff_started = True
             self._result = await self._persist_terminal(
                 payload,
@@ -1883,11 +1867,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
                 checkpoint=checkpoint,
             )
             terminal_handoff_started = False
-            self._phase = (
-                "completed"
-                if self._result.get("verificationPending")
-                else str(self._result.get("status") or "failed")
-            )
             return self._result
         except (CancelledError, asyncio.CancelledError):
             await self._persist_cancellation_terminal(
@@ -1907,7 +1886,6 @@ class MoonMindCheckpointBranchTurnWorkflow:
             # payload under its immutable artifact keys.
             if terminal_handoff_started:
                 raise
-            self._phase = "failed"
             preserved = preserved_child_result
             if preserved is not None:
                 self._result = await self._persist_terminal(

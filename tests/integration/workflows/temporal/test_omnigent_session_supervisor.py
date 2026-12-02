@@ -150,6 +150,28 @@ def _reset_state() -> None:
     PRODUCT_INPUTS.clear()
 
 
+async def _session_attribute(handle: Any, name: str) -> str | None:
+    """Read a session search attribute, the status surface operators see."""
+
+    description = await handle.describe()
+    return description.typed_search_attributes.get(SearchAttributeKey.for_keyword(name))
+
+
+async def _continue_as_new_count(client: Client, workflow_id: str, run_id: str) -> int:
+    count = 0
+    while True:
+        history = await client.get_workflow_handle(
+            workflow_id, run_id=run_id
+        ).fetch_history()
+        last = history.events[-1]
+        if not last.HasField("workflow_execution_continued_as_new_event_attributes"):
+            return count
+        count += 1
+        run_id = (
+            last.workflow_execution_continued_as_new_event_attributes.new_execution_run_id
+        )
+
+
 def _trusted_search_attributes() -> TypedSearchAttributes:
     return TypedSearchAttributes(
         [
@@ -589,7 +611,6 @@ async def _persist_signals(payload: dict[str, Any]) -> dict[str, Any]:
         for item in payload.get("signals") or []:
             if item.get("kind") in {
                 "cancel_or_interrupt_requested",
-                "cleanup_requested",
                 "timeout_requested",
             }:
                 STATE["cancel"] = True
@@ -1242,7 +1263,10 @@ async def test_product_compiled_agent_run_converges_after_lost_terminal_event(
                 for event in parent_history.events
             )
             agent_history = await agent_handle.fetch_history()
-            query_state = await session_handle.query("omnigent_session.state")
+            session_status = await _session_attribute(session_handle, "SessionStatus")
+            session_attribute_id = await _session_attribute(
+                session_handle, "SessionId"
+            )
             session_history = await session_handle.fetch_history()
             # The changed AgentRun/session boundary is already terminal and
             # replayable. Stop the broader parent before unrelated post-run
@@ -1259,9 +1283,8 @@ async def test_product_compiled_agent_run_converges_after_lost_terminal_event(
     ).replay_workflow(session_history)
 
     assert result.summary == "Omnigent session completed through supervisor"
-    assert query_state["terminalStatus"] == "completed"
-    assert query_state["sessionId"] == session_id
-    assert "compiledExecutionIntentRef" not in query_state
+    assert session_status == "completed"
+    assert session_attribute_id == session_id
     assert "plan_generate" in CALLS
     assert "plan_read" in CALLS
     assert "resolve_intent" in CALLS
@@ -1612,11 +1635,16 @@ async def test_continue_as_new_preserves_active_provider_session(
             result = AgentRunResult.model_validate(
                 await asyncio.wait_for(handle.result(), timeout=20)
             )
-            query_state = await handle.query("omnigent_session.state")
+            continue_as_new_count = await _continue_as_new_count(
+                env.client, handle.id, handle.first_execution_run_id
+            )
+            session_attribute_id = await _session_attribute(
+                env.client.get_workflow_handle(handle.id), "SessionId"
+            )
 
     assert result.summary == "Omnigent session completed through supervisor"
-    assert query_state["sessionId"] == session_id
-    assert query_state["continueAsNewCount"] == 1
+    assert session_attribute_id == session_id
+    assert continue_as_new_count == 1
     assert CALLS.count("ensure_provider_profile_lease") == 1
     assert CALLS.count("ensure_host") == 1
     assert CALLS.count("ensure_provider_session") == 1
@@ -1659,10 +1687,10 @@ async def test_reconciliation_failure_persists_then_runs_ordered_cleanup() -> No
             result = AgentRunResult.model_validate(
                 await asyncio.wait_for(handle.result(), timeout=20)
             )
-            query_state = await handle.query("omnigent_session.state")
+            session_status = await _session_attribute(handle, "SessionStatus")
 
     assert result.failure_class == "execution_error"
-    assert query_state["terminalStatus"] == "execution_failed"
+    assert session_status == "execution_failed"
     assert "persist_failure:execution_failed:omnigent.reconcile" in CALLS
     assert CALLS.index("stop_provider_session") < CALLS.index("stop_host")
     assert CALLS.index("stop_host") < CALLS.index("release_leases")
@@ -1737,7 +1765,7 @@ async def test_persistent_input_failure_escalates_to_claimable_cleanup() -> None
             result = AgentRunResult.model_validate(
                 await asyncio.wait_for(handle.result(), timeout=20)
             )
-            query_state = await handle.query("omnigent_session.state")
+            session_status = await _session_attribute(handle, "SessionStatus")
 
     assert result.failure_class == "integration_error"
     assert result.metadata["omnigentSessionStatus"] == "cleanup_incomplete"
@@ -1745,7 +1773,7 @@ async def test_persistent_input_failure_escalates_to_claimable_cleanup() -> None
         "integration_unavailable"
     )
     assert result.metadata["janitorRequired"] is True
-    assert query_state["terminalStatus"] == "cleanup_incomplete"
+    assert session_status == "cleanup_incomplete"
     assert CALLS.count("load_failure_authority") == 2
     assert (
         CALLS.count(
@@ -1832,13 +1860,13 @@ async def test_exhausted_cleanup_is_visible_and_janitor_owned() -> None:
             result = AgentRunResult.model_validate(
                 await asyncio.wait_for(handle.result(), timeout=20)
             )
-            query_state = await handle.query("omnigent_session.state")
+            session_status = await _session_attribute(handle, "SessionStatus")
 
     assert result.failure_class is None
     assert result.metadata["omnigentSessionStatus"] == "cleanup_incomplete"
     assert result.metadata["janitorRequired"] is True
-    assert query_state["terminalStatus"] == "cleanup_incomplete"
-    assert query_state["cleanupEvidenceRef"] == "art_cleanup_incomplete"
+    assert result.metadata["cleanupEvidenceRef"] == "art_cleanup_incomplete"
+    assert session_status == "cleanup_incomplete"
     assert "persist_failure:cleanup_incomplete:omnigent.stop_host" in CALLS
     assert "release_leases" not in CALLS
 
@@ -2136,8 +2164,16 @@ async def test_disabling_new_admission_preserves_admitted_cleanup_and_history() 
                 session_handle = env.client.get_workflow_handle(
                     omnigent_session_workflow_id(session_id)
                 )
-                historical_state = await session_handle.query(
-                    "omnigent_session.state"
+                historical_status = await _session_attribute(
+                    session_handle, "SessionStatus"
+                )
+                started = (
+                    (await session_handle.fetch_history())
+                    .events[0]
+                    .workflow_execution_started_event_attributes
+                )
+                [historical_input] = await env.client.data_converter.decode(
+                    started.input.payloads, [OmnigentSessionWorkflowInput]
                 )
                 admitted_history = await admitted_handle.fetch_history()
 
@@ -2154,8 +2190,8 @@ async def test_disabling_new_admission_preserves_admitted_cleanup_and_history() 
                 )
 
         assert admitted_result.failure_class is None
-        assert historical_state["terminalStatus"] == "completed"
-        assert historical_state["featureGeneration"] == "omnigent-session-v1"
+        assert historical_status == "completed"
+        assert historical_input.admitted_feature_generation == "omnigent-session-v1"
         assert CALLS.index("stop_host") < CALLS.index("release_leases")
         assert legacy_result.summary == "Legacy profile-bound execution completed"
         assert CALLS.count("resolve_intent") == 1
@@ -2279,14 +2315,13 @@ async def test_agent_run_cancellation_preserves_session_cleanup_owner(
                 session_result = AgentRunResult.model_validate(
                     await session_handle.result()
                 )
-                query_state = await session_handle.query(
-                    "omnigent_session.state"
+                session_status = await _session_attribute(
+                    session_handle, "SessionStatus"
                 )
 
-        assert query_state["terminalStatus"] == expected_terminal_status, {
+        assert session_status == expected_terminal_status, {
             "calls": CALLS,
             "state": STATE,
-            "query": query_state,
         }
         assert agent_result.failure_class == (
             "canceled" if expected_terminal_status == "canceled" else None

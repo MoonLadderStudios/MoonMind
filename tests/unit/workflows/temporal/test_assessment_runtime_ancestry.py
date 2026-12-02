@@ -139,7 +139,6 @@ def session_control(
     )
     controller = SimpleNamespace(
         send_turn=AsyncMock(return_value=response),
-        steer_turn=AsyncMock(return_value=response),
     )
     owner = activity_runtime.TemporalAgentRuntimeActivities(
         session_factory=sessions, session_controller=controller
@@ -147,12 +146,11 @@ def session_control(
     return owner, controller, describe_call, reads, canonical
 
 
-async def invoke(owner, route):
-    name = f"agent_runtime_{route}_turn"
+async def invoke(owner):
     handler = activity_runtime._bind_activity_handler(
         owner,
-        func=getattr(type(owner), name),
-        activity_type=f"agent_runtime.{route}_turn",
+        func=type(owner).agent_runtime_send_turn,
+        activity_type="agent_runtime.send_turn",
     )
     request = {
         "sessionId": "session",
@@ -161,30 +159,18 @@ async def invoke(owner, route):
         "threadId": "thread",
         "instructions": "Use the retained authorized evidence.",
     }
-    if route == "steer":
-        request.update(
-            turnId="turn",
-            metadata={
-                "parentWorkflowId": "forged-unrestricted",
-                "parentRunId": "forged-run",
-                "assessmentProject": None,
-            },
-        )
     return await handler(request)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
 @pytest.mark.parametrize(
     "policy", [None, {"modelDelivery": "allowed"}], ids=["ordinary", "allowed"]
 )
-async def test_legacy_session_controls_reach_admitted_grandparent(
-    monkeypatch, route, policy
-):
+async def test_legacy_session_controls_reach_admitted_grandparent(monkeypatch, policy):
     owner, controller, describe, reads, _ = session_control(monkeypatch, policy=policy)
-    result = await invoke(owner, route)
+    result = await invoke(owner)
     assert result.status == "accepted"
-    getattr(controller, f"{route}_turn").assert_awaited_once()
+    controller.send_turn.assert_awaited_once()
     assert [
         (c.args[0].execution.workflow_id, c.args[0].execution.run_id)
         for c in describe.await_args_list
@@ -194,7 +180,6 @@ async def test_legacy_session_controls_reach_admitted_grandparent(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
 @pytest.mark.parametrize(
     "policy,reason",
     [
@@ -205,13 +190,13 @@ async def test_legacy_session_controls_reach_admitted_grandparent(
     ids=["disabled", "local", "restricted"],
 )
 async def test_legacy_session_controls_keep_grandparent_constraints(
-    monkeypatch, route, policy, reason
+    monkeypatch, policy, reason
 ):
     owner, controller, describe, _, canonical = session_control(
         monkeypatch, policy=policy
     )
     with pytest.raises(ApplicationError, match=reason) as raised:
-        await invoke(owner, route)
+        await invoke(owner)
     assert raised.value.non_retryable is True
     assert describe.await_count == 2
     assert canonical.parameters["assessmentProject"]["configuration"][
@@ -221,11 +206,9 @@ async def test_legacy_session_controls_keep_grandparent_constraints(
         "allowedProfileRefs": policy.get("allowedProfileRefs", []),
     }
     controller.send_turn.assert_not_awaited()
-    controller.steer_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
 @pytest.mark.parametrize(
     "fault",
     [
@@ -244,11 +227,11 @@ async def test_legacy_session_controls_keep_grandparent_constraints(
     ],
 )
 async def test_session_ancestry_failures_never_send_or_expose_source(
-    monkeypatch, route, fault
+    monkeypatch, fault
 ):
     owner, controller, describe, _, _ = session_control(monkeypatch, fault=fault)
     with pytest.raises(ApplicationError) as raised:
-        await invoke(owner, route)
+        await invoke(owner)
     assert raised.value.non_retryable is (fault != "temporary")
     wire = Failure()
     DefaultFailureConverter().to_failure(raised.value, DefaultPayloadConverter(), wire)
@@ -258,31 +241,24 @@ async def test_session_ancestry_failures_never_send_or_expose_source(
     if fault in {"invalid-source", "wrong-source"}:
         assert describe.await_count == 1
     controller.send_turn.assert_not_awaited()
-    controller.steer_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
-async def test_session_controls_do_not_reuse_a_previous_policy_lookup(
-    monkeypatch, route
-):
+async def test_session_controls_do_not_reuse_a_previous_policy_lookup(monkeypatch):
     owner, controller, describe, _, canonical = session_control(monkeypatch)
-    assert (await invoke(owner, route)).status == "accepted"
+    assert (await invoke(owner)).status == "accepted"
     # Simulate newly unavailable canonical source. An earlier successful proof
     # does not permit another turn or substitution with authored ancestry.
     canonical.parameters = {"assessmentProject": {"private-source-canary": True}}
     with pytest.raises(ApplicationError, match="unavailable") as raised:
-        await invoke(owner, route)
+        await invoke(owner)
     assert raised.value.non_retryable is True
-    getattr(controller, f"{route}_turn").assert_awaited_once()
+    controller.send_turn.assert_awaited_once()
     assert describe.await_count == 4
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
-async def test_session_controls_retain_scheduled_original_start_policy(
-    monkeypatch, route
-):
+async def test_session_controls_retain_scheduled_original_start_policy(monkeypatch):
     from tests.unit.workflows.temporal.test_assessment_processing_continuation import (
         scheduled_history,
     )
@@ -294,7 +270,7 @@ async def test_session_controls_retain_scheduled_original_start_policy(
     # The continued start omits policy. Only the original admitted snapshot
     # can constrain this model route; a session locator proves no profile.
     with pytest.raises(ApplicationError, match="cannot verify") as raised:
-        await invoke(owner, route)
+        await invoke(owner)
     assert raised.value.non_retryable is True
     assert describe.await_count == 2
     assert history_reads == ["continued-run", "original-run"]
@@ -302,4 +278,3 @@ async def test_session_controls_retain_scheduled_original_start_policy(
         "allowedProfileRefs"
     ] == ["approved-profile"]
     controller.send_turn.assert_not_awaited()
-    controller.steer_turn.assert_not_awaited()

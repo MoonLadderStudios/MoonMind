@@ -6,8 +6,12 @@ from uuid import uuid4
 
 import pytest
 from temporalio import workflow
-from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateFailedError
-from temporalio.exceptions import ApplicationError
+from temporalio.client import (
+    WorkflowExecutionStatus,
+    WorkflowFailureError,
+    WorkflowUpdateFailedError,
+)
+from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
@@ -193,10 +197,10 @@ async def test_undeliverable_pause_fails_the_update_without_poisoning_workflow(
                     assert error.value.cause.type == "WorkflowControlDeliveryFailed"
                     assert "Failed to forward Pause" in str(error.value.cause)
                     assert (await parent.query("control_state"))["paused"] is False
-                    await parent.execute_update(
-                        "Cancel", rpc_timeout=timedelta(seconds=4)
-                    )
-                    assert (await parent.result())["status"] == "canceled"
+                    await parent.cancel()
+                    with pytest.raises(WorkflowFailureError) as failure:
+                        await parent.result()
+                    assert isinstance(failure.value.cause, CancelledError)
                     await Replayer(
                         workflows=[MoonMindUserWorkflow],
                         workflow_runner=UnsandboxedWorkflowRunner(),

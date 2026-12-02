@@ -26,7 +26,6 @@ with workflow.unsafe.imports_passed_through():
         CodexManagedSessionSendFollowUpRequest,
         CodexManagedSessionSnapshot,
         CodexManagedSessionState,
-        CodexManagedSessionSteerRequest,
         CodexManagedSessionSummary,
         CodexManagedSessionTerminateUpdateRequest,
         CodexManagedSessionTurnResponse,
@@ -37,7 +36,6 @@ with workflow.unsafe.imports_passed_through():
         TerminateCodexManagedSessionRequest,
         PublishCodexManagedSessionArtifactsRequest,
         SendCodexManagedSessionTurnRequest,
-        SteerCodexManagedSessionTurnRequest,
     )
     from moonmind.workflows.temporal.activity_catalog import (
         TemporalActivityRoute,
@@ -133,7 +131,6 @@ class MoonMindAgentSessionWorkflow:
         action = {
             "agent_runtime.launch_session": "Launch managed runtime session",
             "agent_runtime.send_turn": "Send managed runtime turn",
-            "agent_runtime.steer_turn": "Steer managed runtime turn",
             "agent_runtime.interrupt_turn": "Interrupt managed runtime turn",
             "agent_runtime.clear_session": "Clear managed runtime session",
             "agent_runtime.terminate_session": "Terminate managed runtime session",
@@ -841,97 +838,6 @@ class MoonMindAgentSessionWorkflow:
     def validate_interrupt_turn(
         self,
         payload: CodexManagedSessionInterruptRequest,
-    ) -> None:
-        request = payload
-        self._validate_mutation_allowed()
-        self._validate_current_epoch(request.session_epoch)
-        if self._runtime_handles_attached():
-            self._require_active_turn()
-
-    @workflow.update(name="SteerTurn")
-    async def steer_turn_update(
-        self,
-        payload: CodexManagedSessionSteerRequest,
-    ) -> dict[str, Any]:
-        request = payload
-        await self._await_runtime_handles()
-        async with self._mutation_lock:
-            self._validate_mutation_allowed()
-            self._validate_current_epoch(request.session_epoch)
-            request_tracking_id = self._request_tracking_id(request.request_id)
-            self._validate_request_not_completed(
-                request_id=request_tracking_id,
-                action="steer_turn",
-            )
-            request_epoch = self._binding.session_epoch
-            self._record_request_tracking(
-                request_id=request_tracking_id,
-                action="steer_turn",
-                status="accepted",
-                session_epoch=request_epoch,
-            )
-            try:
-                locator = self._require_locator()
-                turn_id = self._require_active_turn()
-                self._update_operator_visibility("active turn running")
-                response = CodexManagedSessionTurnResponse.model_validate(
-                    await self._execute_routed_activity(
-                        "agent_runtime.steer_turn",
-                        SteerCodexManagedSessionTurnRequest(
-                            sessionId=locator.session_id,
-                            sessionEpoch=locator.session_epoch,
-                            containerId=locator.container_id,
-                            threadId=locator.thread_id,
-                            turnId=turn_id,
-                            instructions=request.message,
-                            metadata={
-                                **(
-                                    {"reason": request.reason} if request.reason else {}
-                                ),
-                            },
-                        ).model_dump(by_alias=True),
-                    )
-                )
-                session_state = self._apply_runtime_snapshot(
-                    response.session_state.model_dump(mode="json", by_alias=True),
-                    last_control_action="steer_turn",
-                    last_control_reason=request.reason,
-                )
-                continuity = await self._refresh_continuity_projection(
-                    locator=self._require_locator(),
-                    metadata={"action": "steer_turn", "reason": request.reason},
-                )
-                self._apply_continuity_projection(continuity)
-                self._is_degraded = False
-                self._update_operator_visibility("active turn running")
-                self._record_request_tracking(
-                    request_id=request_tracking_id,
-                    action="steer_turn",
-                    status="completed",
-                    result_ref=continuity.get("latestControlEventRef")
-                    or continuity.get("latestSummaryRef"),
-                    session_epoch=request_epoch,
-                )
-                return {
-                    "turnId": response.turn_id,
-                    "status": response.status,
-                    "sessionState": session_state,
-                    **continuity,
-                }
-            except Exception:
-                self._mark_degraded("degraded")
-                self._record_request_tracking(
-                    request_id=request_tracking_id,
-                    action="steer_turn",
-                    status="failed",
-                    session_epoch=request_epoch,
-                )
-                raise
-
-    @steer_turn_update.validator
-    def validate_steer_turn(
-        self,
-        payload: CodexManagedSessionSteerRequest,
     ) -> None:
         request = payload
         self._validate_mutation_allowed()
