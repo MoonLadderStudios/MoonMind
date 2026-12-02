@@ -135,11 +135,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         docker-ce-cli \
         docker-compose-plugin
 
-RUN install -d -m 0755 /usr/libexec/moonmind && \
-    mv /usr/bin/docker /usr/libexec/moonmind/docker-real
-COPY api_service/docker/moonmind-docker-wrapper.sh /usr/bin/docker
-RUN chmod 0755 /usr/bin/docker /usr/libexec/moonmind/docker-real
-
 # Temporal workers and managed container jobs use this non-root identity.
 RUN useradd --create-home --home-dir /home/app --shell /bin/bash app
 

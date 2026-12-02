@@ -69,7 +69,6 @@ def proxy_replay(tmp_path, monkeypatch):
         "DOCKER_CONTEXT",
         "DOCKER_TLS_VERIFY",
         "DOCKER_CERT_PATH",
-        "MOONMIND_DOCKER_ACTIVATION_COMMAND",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "docker-config"))
