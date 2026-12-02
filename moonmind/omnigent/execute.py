@@ -1903,6 +1903,7 @@ def _marked_turn_failure_snapshot(
     session_id: str,
     marker: str,
     arrived_after_message_post: bool,
+    observed_at: str | None = None,
 ) -> dict[str, Any] | None:
     """Accept a live native failure without requiring successful provider output.
 
@@ -1977,6 +1978,7 @@ def _marked_turn_failure_snapshot(
         **snapshot,
         "status": "failed",
         "last_task_error": safe_error,
+        "providerFailureObservedAt": observed_at,
         "summary": safe_error["message"],
         "providerErrorCode": safe_error.get("code"),
     }
@@ -2012,6 +2014,7 @@ def _journaled_marked_turn_failure_snapshot(
             session_id=session_id,
             marker=marker,
             arrived_after_message_post=True,
+            observed_at=event.get("timestamp"),
         )
         if failed_snapshot is not None:
             return failed_snapshot
@@ -4146,6 +4149,7 @@ async def run_omnigent_execution(
                             session_id=session_id,
                             marker=marker,
                             arrived_after_message_post=arrived_after_message_post,
+                            observed_at=normalized_bridge_event.event["timestamp"],
                         )
                         if failed_snapshot is not None:
                             terminal_status = "failed"

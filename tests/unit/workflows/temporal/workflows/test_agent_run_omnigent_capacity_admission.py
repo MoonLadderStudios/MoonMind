@@ -895,6 +895,55 @@ class _ExecutingRun(_RecordingRun):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timing", "reported_timing"),
+    [
+        ({}, {}),
+        ({"retryAfterSeconds": 14400}, {"retry_after_seconds": 14400}),
+        ({"resetAt": "2026-12-02T16:00:00Z"}, {"reset_at": "2026-12-02T16:00:00Z"}),
+    ],
+)
+@pytest.mark.parametrize("metadata_only", [False, True])
+async def test_provider_quota_is_reported_before_releasing_admitted_profile(
+    monkeypatch, timing, reported_timing, metadata_only
+):
+    _configure_workflow_runtime(monkeypatch)
+    provider_failure = {
+        "providerErrorCode": "native_turn_error",
+        "providerErrorClass": "rate_limit",
+        "retryDisposition": "wait",
+        **timing,
+    }
+    result = {
+        "executionState": "failed",
+        "failureClass": "integration_error",
+        "retryDisposition": "wait",
+    }
+    if metadata_only:
+        result["metadata"] = {"providerFailure": provider_failure}
+    else:
+        result["providerFailure"] = provider_failure
+    run = _ExecutingRun([result])
+    _capture_release_signals(monkeypatch, run)
+
+    await _run_execution(run)
+
+    lifecycle = [
+        (name, data) for name, data in run.signals
+        if name in {"report_cooldown", "release_slot"}
+    ]
+    assert [name for name, _ in lifecycle] == ["report_cooldown", "release_slot"]
+    report, release = (data for _, data in lifecycle)
+    assert release["profile_id"] == "opencode-zen-free"
+    assert report == {
+        "profile_id": release["profile_id"],
+        "requester_workflow_id": release["requester_workflow_id"],
+        "failure_class": "rate_limit",
+        **reported_timing,
+    }
+
+
+@pytest.mark.asyncio
 async def test_remediation_lease_identities_survive_the_execution_handoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -4425,6 +4425,60 @@ class TestSharedThrottleOwnership3882:
         assert wf._scopes["s"].generation == 3
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("initial_seconds", [None, 900])
+    @pytest.mark.parametrize("timing_key", ["reset_at", "retry_after_seconds"])
+    async def test_report_cooldown_blocks_admission_until_provider_reset(
+        self, timing_key, initial_seconds
+    ):
+        wf = self._make_workflow()
+        now = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
+        reset = now + timedelta(hours=7)
+        profile_id = "claude-account"
+        scope_ref = f"provider-profile:{profile_id}"
+        _holding_profile(
+            wf, profile_id, scope_ref=scope_ref, max_runs=2, lease_ids=[], now=now
+        )
+        patcher, clock = _shared_ownership_moment(now)
+        try:
+            if initial_seconds:
+                await wf.report_cooldown(
+                    {"profile_id": profile_id, "cooldown_seconds": initial_seconds}
+                )
+            timing = reset.isoformat() if timing_key == "reset_at" else 7 * 60 * 60
+            await wf.report_cooldown({"profile_id": profile_id, timing_key: timing})
+            clock.now.return_value = reset - timedelta(seconds=1)
+            assert not wf._profile_admitted_by_capacity(wf._profiles[profile_id])
+            clock.now.return_value = reset
+            assert wf._profile_admitted_by_capacity(wf._profiles[profile_id])
+        finally:
+            patcher.stop()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("timing", "delay_seconds"),
+        [
+            ({}, 900),
+            ({"reset_at": "bad timestamp"}, 900),
+            ({"reset_at": "2026-12-02T16:00:00Z"}, 7 * 60 * 60),
+            ({"reset_at": "2026-12-02T16:00:00Z", "retry_after_seconds": 60}, 60),
+        ],
+    )
+    async def test_capacity_report_uses_provider_timing_for_selected_profile(
+        self, timing, delay_seconds
+    ):
+        wf = self._make_workflow()
+        now = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
+        _holding_profile(wf, "p1", scope_ref="scope-a", max_runs=2, lease_ids=[], now=now)
+        wf._profiles["p1"].cooldown_after_429_seconds = 900
+        patcher, _clock = _shared_ownership_moment(now)
+        try:
+            await wf.report_cooldown({"profile_id": "p1", "failure_class": "capacity", **timing})
+            expected = now + timedelta(seconds=delay_seconds)
+            assert wf._profiles["p1"].cooldown_until == expected.isoformat()
+        finally:
+            patcher.stop()
+
+    @pytest.mark.asyncio
     async def test_report_cooldown_duplicate_report_id_is_fully_idempotent(self):
         from moonmind.workflows.temporal.workflows.provider_profile_manager import (
             CapacityScopeState,
