@@ -389,8 +389,6 @@ async def test_default_repository_readiness_does_not_compare_git_client_identity
 def _git_launch_spies(monkeypatch):
     """Record any hash or read of the git executable during a launch."""
 
-    import moonmind.workflows.temporal.runtime.launcher as launcher_module
-
     git_executable = shutil.which("git")
     assert git_executable, "these launch tests need git on PATH"
     git_paths = {Path(git_executable), Path(git_executable).resolve()}
@@ -413,7 +411,9 @@ def _git_launch_spies(monkeypatch):
             git_reads.append(self)
         return real_read_bytes(self)
 
-    monkeypatch.setattr(launcher_module, "hashlib", _RecordingHashlib())
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.runtime.launcher.hashlib", _RecordingHashlib()
+    )
     monkeypatch.setattr(Path, "read_bytes", _recording_read_bytes)
     return hashes, git_reads
 
