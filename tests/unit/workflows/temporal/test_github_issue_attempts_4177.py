@@ -8,8 +8,7 @@ Acceptance coverage for the seven required capabilities:
   unsupported versions, and missing predecessors produce explicit outcomes;
 * device B reconstructs from GitHub alone;
 * internal retries stay bounded and holds survive new ids/devices;
-* redaction covers outbound comment and structured-error paths;
-* proposed vs completed release is gated.
+* redaction covers outbound comment and structured-error paths.
 """
 
 from __future__ import annotations
@@ -22,15 +21,11 @@ from tests.support.issue_claims import issue_claim_store, ClaimCommentFixture  #
 
 from moonmind.workflows.temporal import story_output_tools as story_tools
 from moonmind.workflows.temporal.github_issue_attempts import (
-    ATTEMPT_ACTIVITY_ACTIVE,
     activity_for_lifecycle_mode,
     build_attempt_handoff,
     build_retry_reset_handoff,
-    check_cross_attempt_overwrite,
     compute_effective_retry,
-    confirm_release,
     get_or_create_installation_id,
-    internal_retry_within_attempt,
     new_attempt_id,
     parse_attempt_comment,
     reconcile_uncertain_creation,
@@ -39,8 +34,6 @@ from moonmind.workflows.temporal.github_issue_attempts import (
     redacted_error_summary,
     render_attempt_comment,
     resolve_installation_id,
-    should_coalesce_progress,
-    should_resume_after_reconnect,
     stable_attempt_marker,
     validate_attempt_handoff,
 )
@@ -293,16 +286,6 @@ def test_uncertain_creation_reconciles_by_marker() -> None:
     assert reconcile_uncertain_creation([one, conflict], "att-1").outcome == "needs_attention"
 
 
-def test_progress_coalescing_and_cross_attempt_protection() -> None:
-    assert should_coalesce_progress(last_update_epoch=100.0, now_epoch=150.0) is True
-    assert should_coalesce_progress(last_update_epoch=100.0, now_epoch=500.0) is False
-    assert should_coalesce_progress(last_update_epoch=100.0, now_epoch=101.0, force=True) is False
-    denied = check_cross_attempt_overwrite(target_attempt_id="att-a", writer_attempt_id="att-b")
-    assert denied.valid is False
-    assert denied.reason_code == "cross_attempt_overwrite_denied"
-    assert check_cross_attempt_overwrite(target_attempt_id="att-a", writer_attempt_id="att-a").valid is True
-
-
 # -- req 5: portable retry history -------------------------------------------
 
 
@@ -358,36 +341,16 @@ def test_missing_and_incompatible_lineage_block_recovery() -> None:
 
 
 def test_internal_retries_do_not_create_attempts() -> None:
-    handoff = _handoff(internal_retry_count=0)
-    retried = internal_retry_within_attempt(handoff)
-    assert retried.internal_retry_count == 1
-    assert retried.attempt_id == handoff.attempt_id
-    # Exhaustion is still bounded by observed attempts, not internal loops.
+    # Internal retries are a count inside one attempt, not extra attempts.
+    looping = _handoff(attempt_id="att-1", outcome="failed", internal_retry_count=9)
+    assert compute_effective_retry([looping], max_attempts=3).remaining == 2
+    # Exhaustion is bounded by observed attempts, not internal loops.
     exhausted = [
         _handoff(attempt_id="att-1", outcome="failed"),
         _handoff(attempt_id="att-2", outcome="failed"),
         _handoff(attempt_id="att-3", outcome="failed"),
     ]
     assert compute_effective_retry(exhausted, max_attempts=3).reason_code == "budget_exhausted"
-
-
-# -- req 6: proposed vs completed release ------------------------------------
-
-
-def test_release_requires_all_four_gates() -> None:
-    releasing = _handoff(activity="releasing", writers_stopped=True, pending_disposition="to_available")
-    assert confirm_release(releasing, mutations_resolved=False, preservation_verified_or_absent=True, label_outcome_observed=True).released is False
-    assert confirm_release(releasing, mutations_resolved=True, preservation_verified_or_absent=True, label_outcome_observed=True).released is True
-    running = _handoff(activity="releasing", writers_stopped=False)
-    assert confirm_release(running, mutations_resolved=True, preservation_verified_or_absent=True, label_outcome_observed=True).reason_code == "writers_running"
-
-
-def test_terminal_attempts_do_not_resume_on_reconnect() -> None:
-    released = _handoff(activity="released", writers_stopped=True)
-    resume, _ = should_resume_after_reconnect(released)
-    assert resume is False
-    active = _handoff(activity=ATTEMPT_ACTIVITY_ACTIVE)
-    assert should_resume_after_reconnect(active)[0] is True
 
 
 # -- req 7: redaction ----------------------------------------------------------

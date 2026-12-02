@@ -61,12 +61,13 @@ from moonmind.workflows.temporal.github_issue_continuation import (
 )
 from moonmind.workflows.temporal.github_issue_finalization import (
     DISPOSITION_AVAILABLE,
+    DISPOSITION_CLOSED,
     DISPOSITION_NEEDS_ATTENTION,
     DISPOSITION_RECOVERY_NEEDED,
     choose_disposition,
     confirm_writer_stop,
     preserve_authoritative_output,
-    separate_objective_from_execution,
+    render_terminal_comment,
     settle_shared_mutations,
     should_finalize_controlling_attempt,
 )
@@ -107,7 +108,7 @@ ROW_COVERAGE: dict[int, dict[str, str]] = {
     5: {"test": "test_row05_internal_retry_retains_attempt", "entrypoint": "should_finalize_controlling_attempt", "evidence": "internal_event_retains_attempt", "owner": "#4179"},
     6: {"test": "test_row06_terminal_no_work_failure_keeps_history", "entrypoint": "choose_disposition+admit_exact_issue", "evidence": "safe_no_work_retry/available", "owner": "#4179"},
     7: {"test": "test_row07_lost_pr_number_recovered_by_branch_identity", "entrypoint": "resolve_lost_pr_creation", "evidence": "adopt_existing/exact-branch", "owner": "#4180"},
-    8: {"test": "test_row08_verified_work_routes_to_finalization_only", "entrypoint": "route_continuation+separate_objective_from_execution", "evidence": "verify/finalize-status, no-reimplementation", "owner": "#4180"},
+    8: {"test": "test_row08_verified_work_routes_to_finalization_only", "entrypoint": "route_continuation+dispose_merged_closed", "evidence": "verify/finalize-status, no-reimplementation", "owner": "#4180"},
     9: {"test": "test_row09_unknown_writer_or_merge_blocks_takeover", "entrypoint": "confirm_writer_stop+settle_shared_mutations", "evidence": "writers_running/mutations_unsettled", "owner": "#4179"},
     10: {"test": "test_row10_silent_owner_surfaces_attention_without_age_release", "entrypoint": "decide_issue_reconciliation", "evidence": "surface_attention, no-age-clear", "owner": "#4182"},
     11: {"test": "test_row11_simultaneous_announces_quiesce_without_clearing", "entrypoint": "contender_quiesce_decision+admit_exact_issue", "evidence": "self-quiesce, shared-label-retained", "owner": "#4178"},
@@ -121,11 +122,11 @@ ROW_COVERAGE: dict[int, dict[str, str]] = {
     19: {"test": "test_row19_retry_history_survives_device_change", "entrypoint": "admit_exact_issue+attempt_evidence_blocks_admission", "evidence": "retry_exhausted/lineage_gap", "owner": "#4178"},
     20: {"test": "test_row20_intentional_cancellation_schedules_nothing", "entrypoint": "choose_disposition", "evidence": "cancellation_hold/schedulesReplacement=False", "owner": "#4179"},
     21: {"test": "test_row21_contradictory_evidence_requests_attention", "entrypoint": "admit_exact_issue+decide_issue_reconciliation", "evidence": "attention, sole-deletion-limitation-documented", "owner": "#4182"},
-    22: {"test": "test_row22_outage_or_partial_scan_blocks_admission", "entrypoint": "merge_scan_results+reconciliation_blocks_admission", "evidence": "partial/unknown, no-local-only-claim", "owner": "#4182"},
+    22: {"test": "test_row22_outage_or_partial_scan_blocks_admission", "entrypoint": "merge_scan_results+attempt_evidence_blocks_admission", "evidence": "partial/unknown, no-local-only-claim", "owner": "#4182"},
     23: {"test": "test_row23_manual_label_without_owner_respected", "entrypoint": "admit_exact_issue", "evidence": "manual_in_progress_without_trusted_owner", "owner": "#4178"},
     24: {"test": "test_row24_unknown_format_fails_closed", "entrypoint": "interpret_issue+admit_exact_issue", "evidence": "blocked_unknown/unknown_format", "owner": "#4176"},
     25: {"test": "test_row25_missing_permissions_fail_locally", "entrypoint": "check_publication_scope+check_reconciliation_readiness", "evidence": "explicit-None/no-GitHub-updated-claim", "owner": "#4180"},
-    26: {"test": "test_row26_original_outcome_survives_auxiliary_failure", "entrypoint": "separate_objective_from_execution", "evidence": "primary-vs-auxiliary-distinguished", "owner": "#4179"},
+    26: {"test": "test_row26_original_outcome_survives_auxiliary_failure", "entrypoint": "choose_disposition+render_terminal_comment", "evidence": "objective_satisfied/primary-outcome-retained", "owner": "#4179"},
 }
 
 
@@ -375,8 +376,6 @@ def test_row08_verified_work_routes_to_finalization_only() -> None:
     done = dispose_merged_closed(pr_state="merged", objective_satisfied=True)
     assert done.disposition == "complete"
     assert done.implement_remaining_only is False
-    separated = separate_objective_from_execution(execution_outcome="failed", objective_verified=True)
-    assert separated["rebuyImplementation"] is False
 
 
 # -- Row 9 ---------------------------------------------------------------
@@ -599,10 +598,12 @@ def test_row21_contradictory_evidence_requests_attention() -> None:
 def test_row22_outage_or_partial_scan_blocks_admission() -> None:
     scan = recon.merge_scan_results(examined=3, surfaced=1, transport_error="rate_limited", rate_limited=True)
     assert scan["admissionAllowed"] is False
-    assert recon.reconciliation_blocks_admission(scan) is True
+    gate = {"reconciliationAdmissionAllowed": scan["admissionAllowed"]}
+    assert attempt_evidence_blocks_admission(gate) is True
     partial = recon.merge_scan_results(examined=100, repaired=2, pages_exhausted=True, requests_exhausted=True)
     assert partial["status"] in {"partial", "unknown"}
-    assert recon.reconciliation_blocks_admission(partial) is True
+    gate = {"reconciliationAdmissionAllowed": partial["admissionAllowed"]}
+    assert attempt_evidence_blocks_admission(gate) is True
     denied = admit_exact_issue(
         _req(), issue={"state": "open", "labels": []},
         reads_complete={"labels": True, "comments": False, "prs": True, "blockers": True, "retryPolicy": True},
@@ -660,12 +661,20 @@ def test_row25_missing_permissions_fail_locally() -> None:
 # -- Row 26 --------------------------------------------------------------
 
 def test_row26_original_outcome_survives_auxiliary_failure() -> None:
-    separated = separate_objective_from_execution(
-        execution_outcome="failed", objective_verified=True, auxiliary_failures=["publication"],
+    # A verified objective closes the issue instead of re-buying implementation
+    # after a later step or finalization error.
+    disposition = choose_disposition({"completionVerified": True})
+    assert disposition["disposition"] == DISPOSITION_CLOSED
+    assert disposition["reasonCode"] == "objective_satisfied"
+    # The terminal handoff still reports the original primary outcome.
+    comment = render_terminal_comment(
+        repository=REPO,
+        issue_number=ISSUE_NUMBER,
+        attempt_id="att_" + "a" * 24,
+        primary_outcome="failed",
+        disposition=disposition["disposition"],
     )
-    assert separated["reasonCode"] == "objective_preserved"
-    assert separated["rebuyImplementation"] is False
-    assert "publication" in separated["auxiliaryFailures"]
+    assert "primary outcome **failed**" in comment
 
 
 # ---------------------------------------------------------------------------

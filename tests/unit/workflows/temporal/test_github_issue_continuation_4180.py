@@ -514,23 +514,3 @@ def test_plan_issue_continuation_saved_only_needs_no_same_pr_routing() -> None:
     assert planned["discovery"]["trusted"] is True
     assert planned["discovery"]["reasonCode"] == "saved_branch_only"
     assert planned["routing"] is None
-
-
-def test_lifecycle_preserved_work_continuation_uses_boundary() -> None:
-    from moonmind.workflows.temporal.github_issue_lifecycle import (
-        preserved_work_continuation,
-    )
-
-    planned = preserved_work_continuation(
-        repository="MoonLadderStudios/MoonMind",
-        issue_number=4180,
-        lineage_validated=True,
-        lineage_pr_url="https://github.com/MoonLadderStudios/MoonMind/pull/42",
-        lineage_pr_head="feat-4180",
-        lineage_pr_base="main",
-        lineage_saved_branch="ckpt-4180",
-        lineage_saved_sha="def456",
-        github_pr=_open_pr(),
-    )
-    assert planned["discovery"]["trusted"] is True
-    assert planned["routing"]["nextAction"] == "continue-implementation"

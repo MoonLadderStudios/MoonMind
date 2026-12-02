@@ -31,9 +31,11 @@ from moonmind.workflows.temporal.github_issue_lifecycle import (
     STATUS_IN_PROGRESS,
     STATUS_NEEDS_ATTENTION,
     interpret_issue,
-    is_selectable_candidate,
     plan_label_mutation,
     plan_transition,
+)
+from moonmind.workflows.temporal.github_issue_search import (
+    is_lifecycle_selectable_candidate,
 )
 
 ESCALATED_LABELS = [STATUS_IN_PROGRESS, STATUS_NEEDS_ATTENTION]
@@ -60,10 +62,7 @@ def test_deliberate_attention_escalation_settles_as_needs_attention() -> None:
 
 
 def test_escalated_issue_is_not_selectable() -> None:
-    selectable, interpretation = is_selectable_candidate(_issue(*ESCALATED_LABELS))
-
-    assert selectable is False
-    assert interpretation.settled == SETTLED_NEEDS_ATTENTION
+    assert is_lifecycle_selectable_candidate(_issue(*ESCALATED_LABELS)) is False
 
 
 @pytest.mark.parametrize(

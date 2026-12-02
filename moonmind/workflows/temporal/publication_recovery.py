@@ -33,15 +33,6 @@ PublicationSemanticContext = Literal["accepted", "incomplete_draft_handoff"]
 PublicationReconciliation = Literal[
     "already_completed", "safe_to_retry", "conflict", "ambiguous"
 ]
-PUBLICATION_ONLY_PHASES = (
-    "contract_validation",
-    "publication_state_reconciliation",
-    "optional_workspace_restoration",
-    "publication_operation",
-    "publication_verification",
-    "artifact_summary_persistence",
-    "cleanup",
-)
 
 
 class PublicationRecoveryError(ValueError):
@@ -985,7 +976,6 @@ class SavedWorkPublicationResult(BaseModel):
 
 
 __all__ = [
-    "PUBLICATION_ONLY_PHASES",
     "SAVED_WORK_PUBLICATION_RESULT_SCHEMA_VERSION",
     "SAVED_WORK_PUBLICATION_SCHEMA_VERSION",
     "SavedWorkPublicationContract",
