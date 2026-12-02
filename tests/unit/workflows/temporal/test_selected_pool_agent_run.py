@@ -29,6 +29,7 @@ async def test_pool_step_uses_shared_loop_and_preserves_retry_authority(
     _configure_workflow_runtime(monkeypatch)
     run = MoonMindAgentRun()
     signals, prepared, executions = [], [], []
+    failure_count = 2 if cooldown and not parent_step_recovery else int(cooldown)
     request = AgentExecutionRequest(
         agentKind="managed",
         agentId=runtime,
@@ -85,6 +86,7 @@ async def test_pool_step_uses_shared_loop_and_preserves_retry_authority(
         return manager
 
     async def sync(**kwargs):
+        run._profile_snapshots = {"selected-account": {"cooldown_after_429_seconds": 900}}
         return 1
 
     async def activity(name, payload=None, **kwargs):
@@ -129,7 +131,7 @@ async def test_pool_step_uses_shared_loop_and_preserves_retry_authority(
                         "archiveRef": "artifact://accepted-workspace"
                     },
                 )
-            if cooldown and len(executions) == 1:
+            if len(executions) <= failure_count:
                 result.update(
                     summary="Provider temporarily busy",
                     failureClass="integration_error",
@@ -180,7 +182,7 @@ async def test_pool_step_uses_shared_loop_and_preserves_retry_authority(
                 executions[1].workspace_spec["workspaceCheckpointRestoreRef"]
                 == "artifact://accepted-workspace"
             )
-    assert len(executions) == len(prepared) == (2 if cooldown and not parent_step_recovery else 1)
+    assert len(executions) == len(prepared) == (3 if cooldown and not parent_step_recovery else 1)
     assert all(
         item.agent_kind == "external" and item.agent_id == "omnigent"
         for item in executions
@@ -202,9 +204,10 @@ async def test_pool_step_uses_shared_loop_and_preserves_retry_authority(
     assert len({item.execution_budget.admitted_at for item in executions}) == 1
     assert all(item.execution_budget.logical_step_id == "work" for item in executions)
     assert run._omnigent_capacity_state == "released"
-    assert len([name for name, _ in signals if name == "report_cooldown"]) == int(
-        cooldown
-    )
+    reports = [payload for name, payload in signals if name == "report_cooldown"]
+    assert len(reports) == failure_count
+    if cooldown and not parent_step_recovery:
+        assert [report.get("cooldown_seconds") for report in reports] == [900, 1800]
 
 
 @pytest.mark.asyncio

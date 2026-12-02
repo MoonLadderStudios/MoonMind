@@ -395,6 +395,7 @@ OMNIGENT_MULTI_PROFILE_ADMISSION_REJECTION_PATCH_ID = (
 OMNIGENT_PROVIDER_COOLDOWN_REPORT_PATCH_ID = (
     "agent-run-omnigent-provider-cooldown-report-v1"
 )
+OMNIGENT_COOLDOWN_BEFORE_RELEASE_PATCH_ID = "omnigent-cooldown-before-release-v1"
 MANAGED_STATUS_ACTIVITY_PATCH_ID = "agent-run-managed-status-activity-v1"
 MANAGED_STATUS_ROLLOUT_TOLERANCE_PATCH_ID = (
     "agent-run-managed-status-rollout-tolerance-v1"
@@ -1331,6 +1332,7 @@ class MoonMindAgentRun:
         self._provider_wait_entered_at: str | None = None
         self._provider_wait_cumulative_seconds: float = 0.0
         self._skip_default_profile_pin_once: bool = False
+        self._omnigent_cooldown_reported = False
         self._provider_cooldown_retry_counts: dict[str, int] = {}
         self._provider_cooldown_retry_attempts: int = 0
         self._terminal_result_payload_compacted_for_history: bool = False
@@ -6095,6 +6097,25 @@ class MoonMindAgentRun:
                     ),
                 )
                 activity_returned = True
+                if (
+                    admit_capacity_before_activity
+                    and self._workflow_patch_enabled(
+                        OMNIGENT_COOLDOWN_BEFORE_RELEASE_PATCH_ID
+                    )
+                    # Retained pool parents retry inside this child. Their
+                    # managed retry loop owns the per-attempt backoff.
+                    and (
+                        self._pool_native_request is None
+                        or self._parent_owns_pool_step_retry(request)
+                    )
+                ):
+                    result = AgentRunResult.model_validate(result_payload)
+                    if self._result_requires_provider_cooldown(result):
+                        # Once release_slot lands, the manager can immediately
+                        # assign this account to another waiting Step.
+                        self._omnigent_cooldown_reported = (
+                            await self._report_omnigent_provider_cooldown(result=result)
+                        )
             except Exception as exc:
                 if codex_handoff_recovery and admitted_at is not None:
                     # The retry owner must not charge durable profile queueing
@@ -6487,8 +6508,9 @@ class MoonMindAgentRun:
     async def _report_omnigent_provider_cooldown(
         self,
         *,
-        cooldown_seconds: int,
+        cooldown_seconds: int | None = None,
         profile_id: str | None = None,
+        result: AgentRunResult | None = None,
     ) -> bool:
         """Report a provider rate limit against workflow-owned Omnigent capacity.
 
@@ -6505,17 +6527,27 @@ class MoonMindAgentRun:
         runtime_id = self._omnigent_capacity_runtime_id
         if not reported_profile_id or not runtime_id:
             return False
-        payload = {
-            "profile_id": reported_profile_id,
-            "cooldown_seconds": max(1, int(cooldown_seconds)),
-        }
+        payload: dict[str, Any] = {"profile_id": reported_profile_id}
+        if cooldown_seconds is not None:
+            payload["cooldown_seconds"] = max(1, int(cooldown_seconds))
+        if result is not None:
+            payload["requester_workflow_id"] = workflow.info().workflow_id
+        observed = result or self.final_result
         if (
-            self.final_result is not None
+            observed is not None
             and workflow.patched("agent-run-provider-disposition-precedence-v1")
         ):
-            event = provider_failure_event_from_metadata(
-                self.final_result.provider_failure
-            )
+            failure = observed.provider_failure
+            if result is not None:
+                failure = failure or result.metadata.get("providerFailure")
+            event = provider_failure_event_from_metadata(failure)
+            if result is not None and event is not None:
+                # With no provider deadline, the manager applies its profile
+                # policy. An absolute reset stays absolute across delivery.
+                if event.retry_after_seconds is not None:
+                    payload["retry_after_seconds"] = event.retry_after_seconds
+                if event.reset_at:
+                    payload["reset_at"] = event.reset_at
             if event is not None and event.provider_error_class:
                 payload["failure_class"] = event.provider_error_class
         try:
@@ -7062,15 +7094,20 @@ class MoonMindAgentRun:
             }
         )
 
+    def _parent_owns_pool_step_retry(self, request: AgentExecutionRequest) -> bool:
+        metadata = request.parameters.get("metadata")
+        hints = metadata.get("moonmind") if isinstance(metadata, Mapping) else None
+        return (
+            self._workflow_patch_enabled(AGENT_RUN_SHARED_POOL_STEP_RETRY_PATCH_ID)
+            and isinstance(hints, Mapping)
+            and hints.get("sharedStepRecovery") is True
+        )
+
     def _shared_pool_step_retry_result(
         self, request: AgentExecutionRequest, result: AgentRunResult
     ) -> AgentRunResult | None:
-        metadata = request.parameters.get("metadata")
-        hints = metadata.get("moonmind") if isinstance(metadata, Mapping) else None
         if (
-            not self._workflow_patch_enabled(AGENT_RUN_SHARED_POOL_STEP_RETRY_PATCH_ID)
-            or not isinstance(hints, Mapping)
-            or hints.get("sharedStepRecovery") is not True
+            not self._parent_owns_pool_step_retry(request)
             or self._pool_native_request is None
             or self._omnigent_capacity_state != "released"
         ):
@@ -8347,6 +8384,7 @@ class MoonMindAgentRun:
 
         try:
             while True:
+                self._omnigent_cooldown_reported = False
                 skip_poll_and_fetch = False
                 sticky_pinned_profile_on_cooldown_retry = workflow.patched(
                     STICKY_PINNED_PROFILE_COOLDOWN_RETRY_PATCH_ID
@@ -9974,6 +10012,7 @@ class MoonMindAgentRun:
                 if (
                     requires_provider_cooldown
                     and request.agent_kind != "managed"
+                    and not self._omnigent_cooldown_reported
                     and cooldown_profile_id
                     and workflow.patched(
                         OMNIGENT_PROVIDER_COOLDOWN_REPORT_PATCH_ID
