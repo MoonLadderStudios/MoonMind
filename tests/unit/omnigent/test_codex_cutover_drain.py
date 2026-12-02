@@ -713,54 +713,6 @@ def test_workflow_boundaries_resolve_against_live_drain_evidence():
         assert payload["authorizesDeletion"] is False, boundary
 
 
-def test_operator_drain_activity_binds_live_store_and_queries():
-    """R3: the operator activity wires live readers to the drain procedure."""
-
-    from moonmind.workflows.temporal.activities.github_issue_legacy_cutover_activities import (
-        codex_direct_drain_report,
-    )
-
-    class _LiveStore:
-        def list_schedules(self):
-            return [{"id": "s-1", "state": "clean"}]
-
-        def list_open_parent_workflows(self):
-            return [{"workflow_id": "p-1", "status": "RUNNING"}]
-
-    queries = {
-        category: [{"id": f"{category}-1", "state": "clean"}]
-        for category in DRAIN_INVENTORY_CATEGORIES
-        if category not in {"schedules", "open_parent_workflows"}
-    }
-    result = codex_direct_drain_report(queries=queries, store=_LiveStore())
-    assert result["ok"] is True
-    assert set(result["categoriesBound"]) >= set(DRAIN_INVENTORY_CATEGORIES)
-    assert result["categoriesMissing"] == []
-    report = result["report"]
-    assert report["authorizesDeletion"] is False
-    # The live RUNNING parent blocks deletion through the real activity path.
-    assert report["deletable"] is False
-    assert report["states"]["active"] >= 1
-
-
-def test_operator_drain_activity_fails_closed_on_missing_categories():
-    """R3/R6: the operator activity never implies drain for missing readers."""
-
-    from moonmind.workflows.temporal.activities.github_issue_legacy_cutover_activities import (
-        codex_direct_drain_report,
-    )
-
-    result = codex_direct_drain_report(queries={}, store=None)
-    assert result["ok"] is True
-    assert result["report"]["deletable"] is False
-    assert result["report"]["authorizesDeletion"] is False
-    assert any(
-        "drain_inventory_category_missing" in blocker
-        for blocker in result["report"]["blockers"]
-    )
-    assert set(result["categoriesMissing"]) >= set(DRAIN_INVENTORY_CATEGORIES)
-
-
 def test_recorded_launch_inputs_decode_across_retained_schema_shapes():
     """R4: old serialized launch inputs decode across historical shapes."""
 
@@ -874,22 +826,6 @@ def test_direct_launch_readiness_reflects_deployment_cutoff(monkeypatch):
     )
     monkeypatch.delenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", raising=False)
     assert disabled.as_dict()["directLaunchAllowed"] is True
-
-
-def test_codex_direct_drain_report_registered_as_temporal_activity():
-    """R3: the drain report is reachable through the Temporal activity runtime."""
-
-    from moonmind.workflows.temporal.activity_runtime import _ACTIVITY_HANDLER_ATTRS
-
-    assert _ACTIVITY_HANDLER_ATTRS["codex.direct_drain_report"] == (
-        "integrations",
-        "codex_direct_drain_report",
-    )
-    from moonmind.workflows.temporal.activity_runtime import (
-        TemporalIntegrationActivities,
-    )
-
-    assert callable(getattr(TemporalIntegrationActivities, "codex_direct_drain_report"))
 
 
 @pytest.mark.parametrize(

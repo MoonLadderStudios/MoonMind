@@ -216,7 +216,7 @@ For version-2 claims, authenticated GitHub issue/comment reads check deadlines, 
 
 Version-1 comments predate leases, so like unreadable attempt evidence they hold only until GitHub's own comment timestamp is one lease old. Until then one is reported as `unleased_reservation` and blocks admission; afterwards it is history (`unleased_reservation_stale`): its own attempt loses shared-write authority, and its saved PR/branch references remain assessment inputs. Version-1 holds and released records keep their meaning.
 
-See [Legacy Cutover](GitHubIssueLegacyCutover.md) for reconciliation and mixed-deployment compatibility. No foreign database or new coordination container is required.
+No foreign database or new coordination container is required.
 
 ### 6.3 GitHub unavailability
 
@@ -278,7 +278,7 @@ Recovery needed routes to saved work; Needs attention holds unresolved decisions
 
 ## 12. Legacy compatibility
 
-[GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md) owns the implemented assessment/repair path, retained-history drainage, and qualification limits. Source implementation is not proof of provider or three-device deployment compliance.
+A legacy `status: todo` label is retained history: the live path never emits or requires it, and transitions never remove it. There is no separate legacy assessment or repair path; older issues go through the same interpretation and reconciliation rules, with version-1 comments handled as in section 6.2. Source implementation is not proof of provider or three-device deployment compliance.
 
 ## References
 
