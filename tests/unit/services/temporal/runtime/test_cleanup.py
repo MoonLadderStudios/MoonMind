@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from dataclasses import replace
@@ -10,6 +11,7 @@ import pytest
 
 from moonmind.schemas.agent_runtime_models import ManagedRunRecord
 from moonmind.schemas.managed_session_models import CodexManagedSessionRecord
+from moonmind.workflows.temporal.runtime import cleanup as cleanup_module
 from moonmind.workflows.temporal.runtime.cleanup import (
     DockerReferenceState,
     ManagedRuntimeCleanupConfig,
@@ -649,6 +651,84 @@ def test_mm_949_stale_janitor_lock_is_recovered(tmp_path: Path) -> None:
 
     result = _janitor(root, run_store, session_store).run()
 
+    assert result.errors == ()
+    assert not lock_path.exists()
+
+
+def test_recent_unheld_janitor_lock_does_not_block_pass(tmp_path: Path) -> None:
+    # A hard-killed worker leaves its lock file behind; the next pass must not
+    # wait out the grace window for it.
+    root = tmp_path / "agent_jobs"
+    lock_path = root / ".janitor.lock"
+    lock_path.parent.mkdir(parents=True)
+    lock_path.write_text("12345", encoding="utf-8")
+    run_store, session_store = _stores(root)
+
+    result = _janitor(root, run_store, session_store).run()
+
+    assert result.errors == ()
+    assert not lock_path.exists()
+
+
+def test_held_janitor_lock_blocks_pass(tmp_path: Path) -> None:
+    root = tmp_path / "agent_jobs"
+    lock_path = root / ".janitor.lock"
+    lock_path.parent.mkdir(parents=True)
+    run_store, session_store = _stores(root)
+    holder = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        with pytest.raises(OSError, match="held by another cleanup pass"):
+            _janitor(root, run_store, session_store).run()
+
+        assert lock_path.exists()
+    finally:
+        os.close(holder)
+
+
+def test_janitor_lock_retries_when_its_file_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The previous holder unlinks the file and exits between this pass opening
+    # it and locking it; the pass must lock the file now at the path, or a
+    # second pass could run beside it.
+    root = tmp_path / "agent_jobs"
+    lock_path = root / ".janitor.lock"
+    run_store, session_store = _stores(root)
+    janitor = _janitor(root, run_store, session_store)
+    real_flock = fcntl.flock
+    replaced = False
+
+    def flock_after_replacement(fd: int, operation: int) -> None:
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            lock_path.unlink()
+            lock_path.write_text("", encoding="utf-8")
+        real_flock(fd, operation)
+
+    observed: list[str] = []
+    run_pass = janitor._run_enabled_pass
+
+    def probe_lock_then_run():
+        probe = os.open(lock_path, os.O_RDWR)
+        try:
+            real_flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            observed.append("unlocked")
+        except BlockingIOError:
+            observed.append("locked")
+        finally:
+            os.close(probe)
+        return run_pass()
+
+    monkeypatch.setattr(cleanup_module.fcntl, "flock", flock_after_replacement)
+    monkeypatch.setattr(janitor, "_run_enabled_pass", probe_lock_then_run)
+
+    result = janitor.run()
+
+    assert replaced
+    assert observed == ["locked"]
     assert result.errors == ()
     assert not lock_path.exists()
 
