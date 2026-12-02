@@ -100,7 +100,6 @@ class _DirectManagerAdapter:
 
     _UPDATES: ClassVar[dict[str, str]] = {
         "AcquireSlotV2": "acquire_slot_v2",
-        "AcquireSlot": "acquire_slot",
         "AcquireCredentialMaintenanceLease": "acquire_credential_maintenance_lease",
         "InspectCredentialLease": "inspect_credential_lease",
     }

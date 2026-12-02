@@ -198,10 +198,7 @@ class MoonMindOmnigentSessionWorkflow:
         self._wake_sequence = 0
         self._last_consumed_wake_sequence = 0
         self._pending_signal_intents: list[dict[str, Any]] = []
-        self._dropped_signal_intents = 0
-        self._host_lease_heartbeat: str | None = None
         self._cancel_requested = False
-        self._cleanup_requested = False
         self._phase = "initializing"
         self._last_reason_code: str | None = None
         self._last_decision_kind: str | None = None
@@ -211,7 +208,6 @@ class MoonMindOmnigentSessionWorkflow:
         self._last_snapshot_frontier: str | None = None
         self._terminal_status: str | None = None
         self._terminal_result_ref: str | None = None
-        self._cleanup_evidence_ref: str | None = None
         self._active_activity: str | None = None
         self._last_failed_activity: str | None = None
         self._active_decision_id: str | None = None
@@ -540,8 +536,6 @@ class MoonMindOmnigentSessionWorkflow:
         )
         self._terminal_status = terminal.status
         self._terminal_result_ref = terminal.result_ref
-        if terminal.status == "cleanup_incomplete":
-            self._cleanup_evidence_ref = terminal.result_ref
         self._phase = terminal.status
         self._update_visibility()
         return terminal
@@ -587,13 +581,7 @@ class MoonMindOmnigentSessionWorkflow:
         request = self._base_activity_request(durable).model_dump(
             mode="json", by_alias=True, exclude_none=True
         )
-        result = await self._execute_activity(
-            "omnigent.heartbeat_host_lease", request
-        )
-        if isinstance(result, Mapping):
-            self._host_lease_heartbeat = str(
-                result.get("hostLeaseHeartbeat") or ""
-            ) or None
+        await self._execute_activity("omnigent.heartbeat_host_lease", request)
 
     async def _observe_after_wait(self, durable: DurableSessionState) -> bool:
         request = self._base_activity_request(durable).model_dump(
@@ -1116,7 +1104,7 @@ class MoonMindOmnigentSessionWorkflow:
         # Raising from a signal handler fails the workflow task, and replay
         # re-delivers the same signal against the same full queue, so the
         # supervisor could never drain it again. Deduplicate by request id
-        # instead, then record bounded overflow rather than throwing.
+        # instead, and keep the queue bounded rather than throwing.
         request_id = str(payload.request_id or "").strip()
         if request_id:
             for queued in self._pending_signal_intents:
@@ -1125,39 +1113,16 @@ class MoonMindOmnigentSessionWorkflow:
                 ) == request_id:
                     self._wake()
                     return
-        if len(self._pending_signal_intents) >= MAX_PENDING_SIGNAL_INTENTS:
-            # Cancellation and cleanup are the intents needed to recover a
-            # wedged session, so admit one of each past the bound; anything
-            # else is counted as dropped and left for the operator-visible
-            # overflow signal instead of failing the workflow task.
-            recovery_kind = kind in {
-                "cancel_or_interrupt_requested",
-                "cleanup_requested",
-            }
-            already_queued = any(
-                queued.get("kind") == kind
-                for queued in self._pending_signal_intents
-            )
-            if not recovery_kind or already_queued:
-                self._dropped_signal_intents += 1
-                self._wake()
-                return
+        if len(self._pending_signal_intents) >= MAX_PENDING_SIGNAL_INTENTS and any(
+            queued.get("kind") == kind for queued in self._pending_signal_intents
+        ):
+            # Past the bound, admit an intent only when none of its kind is
+            # queued: cancellation is needed to recover a wedged session, and
+            # a second queued cancellation adds nothing.
+            self._wake()
+            return
         self._pending_signal_intents.append(intent)
         self._wake()
-
-    @workflow.signal(name="provider_observation_available")
-    def provider_observation_available(self, payload: OmnigentSessionSignal) -> None:
-        self._wake()
-
-    @workflow.signal(name="submit_authorized_continuation")
-    def submit_authorized_turn(self, payload: OmnigentSessionSignal) -> None:
-        # The instruction names its request and its durable instruction ref; the
-        # canonical turn-command boundary derives the turn-attempt identity
-        # (#3707). A signaler cannot attest a turn identity of its own.
-        if not payload.instruction_ref:
-            raise ValueError("authorized continuation requires instructionRef")
-        self._turn_attempt_count += 1
-        self._queue_signal_intent("submit_authorized_continuation", payload)
 
     @workflow.signal(name="cancel_or_interrupt_requested")
     def cancel_or_interrupt_requested(self, payload: OmnigentSessionSignal) -> None:
@@ -1168,70 +1133,9 @@ class MoonMindOmnigentSessionWorkflow:
             )
         self._queue_signal_intent("cancel_or_interrupt_requested", payload)
 
-    @workflow.signal(name="approval_or_intervention_changed")
-    def approval_or_intervention_changed(
-        self, payload: OmnigentSessionSignal
-    ) -> None:
-        self._wake()
-
-    @workflow.signal(name="cleanup_requested")
-    def cleanup_requested(self, payload: OmnigentSessionSignal) -> None:
-        self._cleanup_requested = True
-        if self._execution_budget is not None:
-            self._execution_budget = self._execution_budget.begin_finishing(
-                workflow.now()
-            )
-        self._queue_signal_intent("cleanup_requested", payload)
-
     @workflow.signal(name="operator_reconcile_requested")
     def operator_reconcile_requested(self, payload: OmnigentSessionSignal) -> None:
         self._wake()
-
-    @workflow.signal(name="provider_callback_or_host_exit_recorded")
-    def provider_callback_or_host_exit_recorded(
-        self, payload: OmnigentSessionSignal
-    ) -> None:
-        self._wake()
-
-    @workflow.query(name="omnigent_session.state")
-    def get_state(self) -> dict[str, Any]:
-        session_input = self._require_input()
-        return {
-            "schemaVersion": "omnigent-session-query/v1",
-            "sessionId": session_input.session_id,
-            "workflowId": session_input.workflow_id,
-            "stepExecutionId": session_input.step_execution_id,
-            "agentRunId": session_input.agent_run_id,
-            "featureGeneration": session_input.admitted_feature_generation,
-            "executionBudget": (
-                self._execution_budget.model_dump(mode="json", by_alias=True)
-                if self._execution_budget is not None
-                else None
-            ),
-            "compatibilityVersion": session_input.compatibility_version,
-            "phase": self._phase,
-            "lastDecisionKind": self._last_decision_kind,
-            "lastReasonCode": self._last_reason_code,
-            "lastSessionRevision": self._last_revision,
-            "fencingGeneration": self._last_fencing_generation,
-            "lastEventCursor": self._last_event_cursor,
-            "lastSnapshotFrontier": self._last_snapshot_frontier,
-            "decisionCount": self._decision_count,
-            "observationCount": self._observation_count,
-            "turnAttemptCount": self._turn_attempt_count,
-            "continueAsNewCount": self._continue_as_new_count,
-            "wakeSequence": self._wake_sequence,
-            "cancelRequested": self._cancel_requested,
-            "cleanupRequested": self._cleanup_requested,
-            "timeoutSnapshotObserved": self._timeout_snapshot_observed,
-            "timeoutSnapshotAttemptCount": self._timeout_snapshot_attempt_count,
-            "pendingIntentCount": len(self._pending_signal_intents),
-            "droppedIntentCount": self._dropped_signal_intents,
-            "hostLeaseHeartbeat": self._host_lease_heartbeat,
-            "terminalStatus": self._terminal_status,
-            "terminalResultRef": self._terminal_result_ref,
-            "cleanupEvidenceRef": self._cleanup_evidence_ref,
-        }
 
 
 __all__ = [

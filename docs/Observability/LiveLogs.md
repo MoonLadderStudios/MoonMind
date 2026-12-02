@@ -241,7 +241,7 @@ The managed session plane adapts provider-native session activity into MoonMind-
 
 ## 8.2 Stable MoonMind control vocabulary
 
-The stable control vocabulary is `start_session`, `resume_session`, `send_turn`, `steer_turn`, `interrupt_turn`, `clear_session`, `cancel_session`, and `terminate_session`. These actions belong to the control plane; their observable consequences also appear in the observation plane as passive rows and artifacts.
+The stable control vocabulary is `start_session`, `resume_session`, `send_turn`, `interrupt_turn`, `clear_session`, `cancel_session`, and `terminate_session`. These actions belong to the control plane; their observable consequences also appear in the observation plane as passive rows and artifacts.
 
 ## 8.3 Clear / reset semantics in observability
 

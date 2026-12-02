@@ -2727,13 +2727,6 @@ async def omnigent_persist_signal_intents_activity(
         FencingConflictError,
         OmnigentControlPlaneStore,
         RevisionConflictError,
-        TurnSource,
-        coerce_turn_source,
-        compute_digest,
-    )
-    from moonmind.omnigent.control_plane.identities import canonical_turn_command_key
-    from moonmind.omnigent.control_plane.turn_commands import (
-        CanonicalTurnCommandService,
     )
 
     request = OmnigentPersistSignalsRequest.model_validate(payload)
@@ -2744,10 +2737,9 @@ async def omnigent_persist_signal_intents_activity(
         if session is None:
             raise KeyError(request.session_id)
 
-        # Workflow Chat, continuation, steering, cancellation, and cleanup
-        # signals all enter through this journal. Once a plan-bound session has
-        # live authority, reject an old supervisor task instead of applying its
-        # intent to a replacement host/session binding.
+        # Cancellation and timeout intents enter through this journal. Once a
+        # plan-bound session has live authority, reject an old supervisor task
+        # instead of applying its intent to a replacement host/session binding.
         if request.omnigent_execution_plan is not None:
             _session_artifact_access(request, session, request.omnigent_execution_plan)
             recorded_runtime_ref = str(
@@ -2782,13 +2774,7 @@ async def omnigent_persist_signal_intents_activity(
         already_applied = True
         for item in request.signals:
             kind = str(item.get("kind") or "")
-            raw = item.get("payload")
-            signal = dict(raw) if isinstance(raw, Mapping) else {}
-            if kind in {
-                "cancel_or_interrupt_requested",
-                "cleanup_requested",
-                "timeout_requested",
-            }:
+            if kind in {"cancel_or_interrupt_requested", "timeout_requested"}:
                 desired_state = (
                     "timeout" if kind == "timeout_requested" else "cancel"
                 )
@@ -2798,30 +2784,6 @@ async def omnigent_persist_signal_intents_activity(
                         session.terminal_state is not None
                         or session.desired_state == desired_state
                     )
-                )
-            elif kind == "submit_authorized_continuation":
-                instruction_ref = str(signal.get("instructionRef") or "").strip()
-                request_id = str(signal.get("requestId") or "").strip()
-                # The canonical command journal is the durable record of this
-                # continuation, so replay convergence is decided from it rather
-                # than from an attempt identity the signal names.
-                recorded = (
-                    await repos.commands.get_by_idempotency_key(
-                        canonical_turn_command_key(
-                            str(session.moonmind_workflow_id), request_id
-                        )
-                    )
-                    if request_id
-                    else None
-                )
-                recorded_turn_id = (
-                    str(recorded.turn_attempt_id) if recorded is not None else ""
-                )
-                already_applied = already_applied and bool(
-                    recorded_turn_id
-                    and session.active_turn_attempt_id == recorded_turn_id
-                    and session.metadata.get(f"turnInstructionRef:{recorded_turn_id}")
-                    == instruction_ref
                 )
             else:
                 raise ValueError(f"unsupported Omnigent signal intent {kind!r}")
@@ -2838,13 +2800,7 @@ async def omnigent_persist_signal_intents_activity(
         await _load_session_execution_plan(request, session=session)
         for item in request.signals:
             kind = str(item.get("kind") or "")
-            raw = item.get("payload")
-            signal = dict(raw) if isinstance(raw, Mapping) else {}
-            if kind in {
-                "cancel_or_interrupt_requested",
-                "cleanup_requested",
-                "timeout_requested",
-            }:
+            if kind in {"cancel_or_interrupt_requested", "timeout_requested"}:
                 desired_state = (
                     "timeout" if kind == "timeout_requested" else "cancel"
                 )
@@ -2855,51 +2811,6 @@ async def omnigent_persist_signal_intents_activity(
                         expected_fencing_generation=session.fencing_generation,
                         desired_state=desired_state,
                     )
-                applied += 1
-            elif kind == "submit_authorized_continuation":
-                instruction_ref = str(signal.get("instructionRef") or "").strip()
-                request_id = str(signal.get("requestId") or "").strip()
-                if not instruction_ref or not request_id:
-                    raise ValueError("continuation signal is missing compact authority")
-                # The turn source is the closed #3707 vocabulary. In-flight
-                # histories predate the field, so an omitted source resolves to
-                # the repository continuation it always represented; an unknown
-                # value fails closed rather than writing free-form lineage.
-                signal_source = coerce_turn_source(
-                    signal.get("turnSource")
-                    or TurnSource.REPOSITORY_CONTINUATION
-                )
-                # The signal-driven continuation is an ordinary instruction
-                # source, so it claims through the shared canonical command
-                # service instead of creating a turn attempt directly. Only that
-                # boundary journals the command, compares immutable authority,
-                # verifies the owning principal, and fences incompatible
-                # cleanup; an instruction may name its request and instruction
-                # refs but never attests its own turn identity.
-                claim = await CanonicalTurnCommandService(
-                    store
-                ).claim_with_repositories(
-                    repos,
-                    workflow_id=str(session.moonmind_workflow_id),
-                    provider_session_ref=str(session.provider_session_ref or ""),
-                    chat_binding_id=session.chat_binding_id,
-                    session_id=request.session_id,
-                    command_type="submit_authorized_continuation",
-                    turn_source=signal_source,
-                    idempotency_key=request_id,
-                    payload_digest=compute_digest(instruction_ref),
-                    step_execution_id=session.step_execution_id,
-                )
-                turn_id = claim.turn_attempt_id
-                session = await repos.sessions.get(request.session_id)
-                session = await repos.sessions.bind_runtime_authority(
-                    request.session_id,
-                    expected_revision=session.revision,
-                    expected_fencing_generation=session.fencing_generation,
-                    metadata_patch={
-                        f"turnInstructionRef:{turn_id}": instruction_ref,
-                    },
-                )
                 applied += 1
     return {"appliedIntentCount": applied}
 

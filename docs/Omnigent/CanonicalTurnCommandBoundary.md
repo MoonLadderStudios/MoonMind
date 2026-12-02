@@ -274,16 +274,6 @@ whose generation was advanced by an admitted turn cannot report cleanup complete
 Host-lease and OAuth-host compare-and-swaps remain each owner's own concurrency
 control; they are not a substitute for the shared claim.
 
-## Signal-driven continuations
-
-`submit_authorized_continuation` is an ordinary instruction source. The
-`omnigent.persist_signal_intents` Activity claims it through
-`CanonicalTurnCommandService.claim_with_repositories`, so it receives the same
-command-journal entry, immutable-authority comparison, principal verification,
-and cleanup fence as every other source. The signal names its `requestId` and
-durable `instructionRef`; the boundary derives the turn-attempt identity, because
-an instruction may request authority but never attests it.
-
 ## Harness neutrality
 
 The canonical turn service contains no Codex-versus-OpenCode lifecycle branches.

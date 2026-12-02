@@ -2390,30 +2390,23 @@ class MoonMindProviderProfileManagerWorkflow:
         profiles_data = payload.get("profiles", [])
         self._apply_profile_sync(profiles_data)
 
+    # No production code sends ``shutdown``; tests use it to stop the manager.
+    # It stays registered because the retained history
+    # provider_profile_manager_maintenance_before_purge.json records it, and a
+    # manager history that recorded it cannot replay without the handler.
     @workflow.signal
     def shutdown(self) -> None:
         """Gracefully shut down the manager."""
         self._shutdown_requested = True
         self._has_new_events = True
 
-    @workflow.update(name="AcquireSlot")
-    async def acquire_slot(self, payload: SlotAcquirePayload) -> dict[str, Any]:
-        """Compatibility handler for Updates already present in workflow history."""
-
-        return await self._acquire_slot(payload, verify_activity_owner=False)
-
     @workflow.update(name="AcquireSlotV2")
     async def acquire_slot_v2(self, payload: SlotAcquirePayload) -> dict[str, Any]:
         """Reserve capacity only while the Activity's parent workflow is live."""
 
-        return await self._acquire_slot(payload, verify_activity_owner=True)
+        return await self._acquire_slot(payload)
 
-    async def _acquire_slot(
-        self,
-        payload: SlotAcquirePayload,
-        *,
-        verify_activity_owner: bool,
-    ) -> dict[str, Any]:
+    async def _acquire_slot(self, payload: SlotAcquirePayload) -> dict[str, Any]:
         """Reserve and return a slot without requiring a callback signal.
 
         Activity-owned workloads cannot receive ``slot_assigned``. This update
@@ -2444,8 +2437,7 @@ class MoonMindProviderProfileManagerWorkflow:
         lease_metadata = self._safe_lease_metadata(payload)
 
         while not self._shutdown_requested and not self._rollover_requested:
-            if verify_activity_owner:
-                await self._assert_activity_lease_owner_running(lease_metadata)
+            await self._assert_activity_lease_owner_running(lease_metadata)
             if self._owner_release_ordering and self._lease_grant_is_pending(
                 requester_id
             ):

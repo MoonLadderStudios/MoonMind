@@ -1416,16 +1416,6 @@ def build_default_activity_catalog(
             ),
         ),
         TemporalActivityDefinition(
-            activity_type="agent_runtime.steer_turn",
-            family="agent_runtime",
-            capability_class="agent_runtime",
-            task_queue=cfg.activity_agent_runtime_task_queue,
-            fleet=AGENT_RUNTIME_FLEET,
-            timeouts=TemporalActivityTimeouts(60, 180, heartbeat_timeout_seconds=30),
-            retries=_activity_retries(max_attempts=2, max_interval_seconds=60),
-            heartbeat_required=True,
-        ),
-        TemporalActivityDefinition(
             activity_type="agent_runtime.interrupt_turn",
             family="agent_runtime",
             capability_class="agent_runtime",

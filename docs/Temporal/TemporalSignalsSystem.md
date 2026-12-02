@@ -81,7 +81,7 @@ MoonMind uses:
 
 Examples:
 
-- `Pause`, `Resume`, `Approve`, `Cancel`, `UpdateInputs`, and `RequestRerun` belong to the update-style control surface.
+- `Pause`, `Resume`, `Approve`, `UpdateInputs`, and `RequestRerun` belong to the update-style control surface. Cancellation is Temporal workflow cancellation, not an update (§11).
 - `ExternalEvent`, `reschedule`, `request_slot`, `slot_assigned`, `finalize`, and `completion_signal` belong to the signal surface.
 
 ### 4.2 Signals Must Be Compact
@@ -255,7 +255,7 @@ Required behavior:
 
 ### Explicit non-signal control surface
 
-The desired state keeps `Pause`, `Resume`, `Approve`, and `Cancel` on the workflow-update path rather than the generic signal path because they represent acknowledged control mutations.
+`Pause`, `Resume`, and `Approve` stay on the workflow-update path rather than the generic signal path because they represent acknowledged control mutations. Operators cancel through `/api/executions/{id}/cancel`, which requests Temporal workflow cancellation; the workflow registers no `Cancel` update.
 
 ---
 
@@ -422,6 +422,8 @@ Canonical payload concepts:
 Purpose:
 
 - request graceful singleton shutdown.
+
+No production code sends it; tests use it to stop the manager. The handler stays because a retained manager history records the signal and could not replay without it.
 
 ### Signals sent
 
@@ -643,7 +645,7 @@ The Temporal Signals System works alongside, not instead of, the rest of MoonMin
 - title changes,
 - input changes,
 - reruns,
-- pause/resume/approve/cancel operator actions.
+- pause/resume/approve operator actions.
 
 ### Cancellation
 

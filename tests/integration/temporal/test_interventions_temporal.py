@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
+from temporalio.exceptions import CancelledError
 
 from tests.integration.workflows.temporal.workflows.test_run import (
     _running_user_workflow,
@@ -44,9 +46,13 @@ async def test_cancel_while_paused_starts_no_child_and_keeps_diagnostics():
     ) as (handle, calls):
         await handle.execute_update("Pause")
         assert (await handle.query("get_status"))["paused"] is True
-        await handle.execute_update("Cancel")
-        assert (await handle.result())["status"] == "canceled"
+        # Operators cancel through Temporal cancellation
+        # (/api/executions/{id}/cancel); the API owns the canceled projection.
+        await handle.cancel()
+        with pytest.raises(WorkflowFailureError) as failure:
+            await handle.result()
+        assert isinstance(failure.value.cause, CancelledError)
+        assert (await handle.describe()).status is WorkflowExecutionStatus.CANCELED
         assert calls["children"] == []
-        assert calls["terminal"][-1]["state"] == "canceled"
-        assert (await handle.query("get_status"))["state"] == "canceled"
+        assert (await handle.query("get_status"))["paused"] is True
         assert (await handle.query("get_step_ledger"))["steps"] == []

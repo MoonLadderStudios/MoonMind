@@ -63,6 +63,8 @@ def build_codex_managed_session_turn_environment(
         environment["MOONMIND_STEP_EXECUTION_ID"] = step_execution_id.strip()
     return environment
 
+# No control performs ``steer_turn`` any more; it stays in the vocabulary so
+# stored session records and runtime state that name it still validate.
 ManagedSessionControlAction = Literal[
     "start_session",
     "resume_session",
@@ -588,13 +590,6 @@ class SendCodexManagedSessionTurnRequest(CodexManagedSessionLocator):
             normalized[key] = normalized_value
         return normalized
 
-class SteerCodexManagedSessionTurnRequest(CodexManagedSessionLocator):
-    """Provide follow-up steering to an in-flight turn."""
-
-    turn_id: NonBlankStr = Field(..., alias="turnId")
-    instructions: NonBlankStr = Field(..., alias="instructions")
-    metadata: dict[str, Any] = Field(default_factory=dict, alias="metadata")
-
 class InterruptCodexManagedSessionTurnRequest(CodexManagedSessionLocator):
     """Interrupt an in-flight turn on the remote session container."""
 
@@ -1010,25 +1005,6 @@ class CodexManagedSessionInterruptRequest(BaseModel):
             self.request_id = require_non_blank(self.request_id, field_name="requestId")
         return self
 
-class CodexManagedSessionSteerRequest(BaseModel):
-    """Typed workflow update request for steering an active turn."""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    session_epoch: int = Field(..., alias="sessionEpoch", ge=1)
-    message: NonBlankStr = Field(..., alias="message")
-    reason: str | None = Field(None, alias="reason")
-    request_id: str | None = Field(None, alias="requestId")
-
-    @model_validator(mode="after")
-    def _normalize(self) -> "CodexManagedSessionSteerRequest":
-        if self.reason is not None:
-            self.reason = require_non_blank(self.reason, field_name="reason")
-        if self.request_id is not None:
-            self.request_id = require_non_blank(self.request_id, field_name="requestId")
-        return self
-
-
 class CodexManagedSessionReconcileRequest(BaseModel):
     """Typed, fenced request from the Omnigent stuck-state detector."""
 
@@ -1148,7 +1124,6 @@ ManagedSessionRequestTrackingEntry = CodexManagedSessionRequestTrackingEntry
 ManagedSessionSendFollowUpRequest = CodexManagedSessionSendFollowUpRequest
 ManagedSessionSnapshot = CodexManagedSessionSnapshot
 ManagedSessionState = CodexManagedSessionState
-ManagedSessionSteerRequest = CodexManagedSessionSteerRequest
 ManagedSessionSummary = CodexManagedSessionSummary
 ManagedSessionTerminateUpdateRequest = CodexManagedSessionTerminateUpdateRequest
 ManagedSessionTurnResponse = CodexManagedSessionTurnResponse
@@ -1160,7 +1135,6 @@ InterruptManagedSessionTurnRequest = InterruptCodexManagedSessionTurnRequest
 LaunchManagedSessionRequest = LaunchCodexManagedSessionRequest
 PublishManagedSessionArtifactsRequest = PublishCodexManagedSessionArtifactsRequest
 SendManagedSessionTurnRequest = SendCodexManagedSessionTurnRequest
-SteerManagedSessionTurnRequest = SteerCodexManagedSessionTurnRequest
 TerminateManagedSessionRequest = TerminateCodexManagedSessionRequest
 
 __all__ = [
@@ -1181,7 +1155,6 @@ __all__ = [
     "CodexManagedSessionSendFollowUpRequest",
     "CodexManagedSessionSnapshot",
     "CodexManagedSessionState",
-    "CodexManagedSessionSteerRequest",
     "CodexManagedSessionSummary",
     "CodexManagedSessionTerminateUpdateRequest",
     "CodexManagedSessionTurnResponse",
@@ -1210,7 +1183,6 @@ __all__ = [
     "ManagedSessionSendFollowUpRequest",
     "ManagedSessionSnapshot",
     "ManagedSessionState",
-    "ManagedSessionSteerRequest",
     "ManagedSessionSummary",
     "ManagedSessionTerminateUpdateRequest",
     "ManagedSessionTurnResponse",
@@ -1236,8 +1208,6 @@ __all__ = [
     "build_codex_managed_session_turn_environment",
     "SendCodexManagedSessionTurnRequest",
     "SendManagedSessionTurnRequest",
-    "SteerCodexManagedSessionTurnRequest",
-    "SteerManagedSessionTurnRequest",
     "TerminateCodexManagedSessionRequest",
     "TerminateManagedSessionRequest",
     "canonical_codex_managed_runtime_id",

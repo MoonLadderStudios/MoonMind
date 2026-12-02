@@ -526,10 +526,7 @@ def codex_managed_session_capabilities() -> ManagedSessionRuntimeCapabilities:
             _codex_behavior(
                 "turn_control",
                 "SendCodexManagedSessionTurnRequest",
-                (
-                    "send_turn control action",
-                    "SteerCodexManagedSessionTurnRequest",
-                ),
+                ("send_turn control action",),
             ),
             _codex_behavior(
                 "interrupt",

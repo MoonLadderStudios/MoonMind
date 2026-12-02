@@ -135,9 +135,8 @@ async def test_legacy_child_uses_verified_parent_source(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["send", "steer"])
 async def test_reused_session_cannot_send_when_assessment_delivery_is_blocked(
-    monkeypatch, route
+    monkeypatch,
 ):
     canonical = source({"modelDelivery": "local_only"})
     session = SimpleNamespace(get=AsyncMock(return_value=canonical))
@@ -151,7 +150,7 @@ async def test_reused_session_cannot_send_when_assessment_delivery_is_blocked(
         "info",
         lambda: SimpleNamespace(workflow_id="source", workflow_run_id="source-run"),
     )
-    controller = SimpleNamespace(send_turn=AsyncMock(), steer_turn=AsyncMock())
+    controller = SimpleNamespace(send_turn=AsyncMock())
     activities = activity_runtime.TemporalAgentRuntimeActivities(
         session_controller=controller, session_factory=sessions
     )
@@ -162,15 +161,9 @@ async def test_reused_session_cannot_send_when_assessment_delivery_is_blocked(
         "instructions": "Retained assessment evidence",
     }
     request["sessionEpoch"] = 1
-    if route == "steer":
-        request["turnId"] = "turn"
     with pytest.raises(TemporalArtifactError, match="Local-only"):
-        if route == "send":
-            await activities.agent_runtime_send_turn(request)
-        else:
-            await activities.agent_runtime_steer_turn(request)
+        await activities.agent_runtime_send_turn(request)
     controller.send_turn.assert_not_awaited()
-    controller.steer_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio

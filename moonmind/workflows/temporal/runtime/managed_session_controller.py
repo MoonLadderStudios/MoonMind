@@ -44,7 +44,6 @@ from moonmind.schemas.managed_session_models import (
     ManagedSessionRecordStatus,
     PublishCodexManagedSessionArtifactsRequest,
     SendCodexManagedSessionTurnRequest,
-    SteerCodexManagedSessionTurnRequest,
     TerminateCodexManagedSessionRequest,
     canonical_managed_session_runtime_id,
 )
@@ -3076,54 +3075,6 @@ class DockerCodexManagedSessionController:
                             },
                         )
         return terminal_response
-
-    async def steer_turn(
-        self,
-        request: SteerCodexManagedSessionTurnRequest,
-    ) -> CodexManagedSessionTurnResponse:
-        request = request.model_copy(
-            update={
-                "instructions": self._prepare_managed_container_instructions(
-                    request=request,
-                    instructions=request.instructions,
-                )
-            }
-        )
-        payload = await self._invoke_json(
-            container_id=request.container_id,
-            action="steer_turn",
-            payload=request.model_dump(by_alias=True),
-        )
-        response = self._with_runtime_family(
-            CodexManagedSessionTurnResponse.model_validate(payload),
-            request,
-        )
-        if self._session_store is not None:
-            record = self._session_store.load(request.session_id)
-            if record is not None:
-                updated_record = await self._session_store.update(
-                    request.session_id,
-                    session_epoch=response.session_state.session_epoch,
-                    container_id=response.session_state.container_id,
-                thread_id=response.session_state.thread_id,
-                active_turn_id=response.session_state.active_turn_id,
-                status=self._record_status_from_turn_status(response.status),
-                updated_at=datetime.now(tz=UTC),
-                error_message=self._turn_error_message(response),
-                )
-                if self._session_supervisor is not None:
-                    metadata = dict(request.metadata or {})
-                    metadata["action"] = "steer_turn"
-                    await self._emit_session_event(
-                        record=updated_record,
-                        kind="system_annotation",
-                        text=f"Turn steered: {request.turn_id}.",
-                        turn_id=request.turn_id,
-                        active_turn_id=response.session_state.active_turn_id
-                        or request.turn_id,
-                        metadata=metadata,
-                    )
-        return response
 
     async def interrupt_turn(
         self,

@@ -203,7 +203,6 @@ from moonmind.schemas.managed_session_models import (
     LaunchCodexManagedSessionRequest,
     PublishCodexManagedSessionArtifactsRequest,
     SendCodexManagedSessionTurnRequest,
-    SteerCodexManagedSessionTurnRequest,
     TerminateCodexManagedSessionRequest,
 )
 from moonmind.workflows.skills.approval_policy import (
@@ -768,11 +767,6 @@ class ManagedSessionController(Protocol):
     ) -> CodexManagedSessionTurnResponse | Mapping[str, Any]:
         pass
 
-    async def steer_turn(
-        self, request: SteerCodexManagedSessionTurnRequest, /
-    ) -> CodexManagedSessionTurnResponse | Mapping[str, Any]:
-        pass
-
     async def interrupt_turn(
         self, request: InterruptCodexManagedSessionTurnRequest, /
     ) -> CodexManagedSessionTurnResponse | Mapping[str, Any]:
@@ -1216,7 +1210,6 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "agent_runtime_prepare_turn_instructions",
     ),
     "agent_runtime.send_turn": ("agent_runtime", "agent_runtime_send_turn"),
-    "agent_runtime.steer_turn": ("agent_runtime", "agent_runtime_steer_turn"),
     "agent_runtime.interrupt_turn": (
         "agent_runtime",
         "agent_runtime_interrupt_turn",
@@ -11412,38 +11405,6 @@ class TemporalAgentRuntimeActivities:
                 raise _codex_transient_turn_failure(reason, metadata=metadata)
             raise _codex_permanent_turn_failure(reason, metadata=metadata)
         return validated_response
-
-    async def agent_runtime_steer_turn(
-        self,
-        request: Mapping[str, Any] | SteerCodexManagedSessionTurnRequest | None = None,
-        /,
-    ) -> CodexManagedSessionTurnResponse:
-        controller = self._require_session_controller(
-            activity_type="agent_runtime.steer_turn"
-        )
-        validated = self._validate_session_request(
-            request,
-            activity_type="agent_runtime.steer_turn",
-            model_type=SteerCodexManagedSessionTurnRequest,
-        )
-        # Legacy session locators do not prove a Provider Profile. Explicit
-        # profile restrictions therefore remain blocked on this route.
-        await self._require_assessment_model_delivery(profile_ref=None)
-        response = await _await_with_activity_heartbeats(
-            controller.steer_turn(validated),
-            heartbeat_payload={
-                "activityType": "agent_runtime.steer_turn",
-                "sessionId": validated.session_id,
-                "containerId": validated.container_id,
-                "threadId": validated.thread_id,
-                "turnId": validated.turn_id,
-            },
-        )
-        return self._validate_session_response(
-            response,
-            activity_type="agent_runtime.steer_turn",
-            model_type=CodexManagedSessionTurnResponse,
-        )
 
     async def agent_runtime_interrupt_turn(
         self,

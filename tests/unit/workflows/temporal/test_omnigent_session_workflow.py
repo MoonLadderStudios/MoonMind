@@ -1670,36 +1670,25 @@ def test_every_reconciler_command_routes_to_bounded_activity_phases() -> None:
     )
 
 
-def test_workflow_exposes_typed_wakes_controls_and_compact_query() -> None:
+def test_sent_signals_wake_the_supervisor_and_queue_cancellation() -> None:
     supervisor = MoonMindOmnigentSessionWorkflow()
     supervisor._initialize(_workflow_input())
 
-    signal = OmnigentSessionSignal(requestId="wake-1", reasonCode="callback")
-    supervisor.provider_observation_available(signal)
-    supervisor.provider_callback_or_host_exit_recorded(signal)
-    supervisor.approval_or_intervention_changed(signal)
-    supervisor.operator_reconcile_requested(signal)
-    supervisor.submit_authorized_turn(
-        OmnigentSessionSignal(
-            requestId="turn-2-request",
-            turnAttemptId="turn-2",
-            instructionRef="art_instruction_2",
-        )
+    supervisor.operator_reconcile_requested(
+        OmnigentSessionSignal(requestId="wake-1", reasonCode="stuck_state")
     )
     supervisor.cancel_or_interrupt_requested(
         OmnigentSessionSignal(requestId="cancel-1", reasonCode="operator_cancel")
     )
-    supervisor.cleanup_requested(
-        OmnigentSessionSignal(requestId="cleanup-1", reasonCode="operator_cleanup")
-    )
 
-    state = supervisor.get_state()
-    assert state["sessionId"] == "oms_123"
-    assert state["wakeSequence"] == 7
-    assert state["cancelRequested"] is True
-    assert state["cleanupRequested"] is True
-    assert state["pendingIntentCount"] == 3
-    assert "compiledExecutionIntentRef" not in state
+    assert supervisor._wake_sequence == 2
+    assert supervisor._cancel_requested is True
+    assert supervisor._pending_signal_intents == [
+        {
+            "kind": "cancel_or_interrupt_requested",
+            "payload": {"requestId": "cancel-1", "reasonCode": "operator_cancel"},
+        }
+    ]
 
 
 def test_production_registry_and_catalog_include_supervisor_boundary() -> None:
@@ -2146,35 +2135,24 @@ def test_full_signal_backlog_never_throws_from_a_signal_handler() -> None:
 
     supervisor = MoonMindOmnigentSessionWorkflow()
     supervisor._initialize(_workflow_input())
-    for index in range(MAX_PENDING_SIGNAL_INTENTS):
-        supervisor._queue_signal_intent(
-            "approval_or_intervention_changed", _signal(f"req-{index}")
-        )
-    assert len(supervisor._pending_signal_intents) == MAX_PENDING_SIGNAL_INTENTS
-
-    # An overflowing non-recovery intent is counted, not raised.
-    supervisor._queue_signal_intent(
-        "approval_or_intervention_changed", _signal("req-overflow")
-    )
-    assert supervisor._dropped_signal_intents == 1
-    assert len(supervisor._pending_signal_intents) == MAX_PENDING_SIGNAL_INTENTS
-
-    # Cancellation and cleanup are the intents needed to recover a wedged
-    # session, so they are still admitted past the bound.
-    supervisor.cancel_or_interrupt_requested(_signal("cancel-1"))
-    supervisor.cleanup_requested(_signal("cleanup-1"))
-    queued_kinds = [
-        item["kind"] for item in supervisor._pending_signal_intents
+    supervisor._pending_signal_intents = [
+        {"kind": "timeout_requested", "payload": {"requestId": f"timeout-{index}"}}
+        for index in range(MAX_PENDING_SIGNAL_INTENTS)
     ]
-    assert "cancel_or_interrupt_requested" in queued_kinds
-    assert "cleanup_requested" in queued_kinds
-    assert supervisor._cancel_requested is True
-    assert supervisor._cleanup_requested is True
 
-    # A second cancel does not grow the backlog without bound either.
+    # Cancellation is needed to recover a wedged session, so it is still
+    # admitted past the bound.
+    supervisor.cancel_or_interrupt_requested(_signal("cancel-1"))
+    assert supervisor._cancel_requested is True
+    assert supervisor._pending_signal_intents[-1]["kind"] == (
+        "cancel_or_interrupt_requested"
+    )
+
+    # A second cancellation past the bound adds nothing and is not queued.
     supervisor.cancel_or_interrupt_requested(_signal("cancel-2"))
+    queued_kinds = [item["kind"] for item in supervisor._pending_signal_intents]
     assert queued_kinds.count("cancel_or_interrupt_requested") == 1
-    assert supervisor.get_state()["droppedIntentCount"] == 2
+    assert len(queued_kinds) == MAX_PENDING_SIGNAL_INTENTS + 1
 
 
 def test_repeated_signal_request_id_is_deduplicated_not_requeued() -> None:
@@ -2183,9 +2161,8 @@ def test_repeated_signal_request_id_is_deduplicated_not_requeued() -> None:
     supervisor.cancel_or_interrupt_requested(_signal("cancel-1"))
     supervisor.cancel_or_interrupt_requested(_signal("cancel-1"))
     assert len(supervisor._pending_signal_intents) == 1
-    assert supervisor._dropped_signal_intents == 0
     # A distinct request id is still real new intent.
-    supervisor.cleanup_requested(_signal("cleanup-1"))
+    supervisor.cancel_or_interrupt_requested(_signal("cancel-2"))
     assert len(supervisor._pending_signal_intents) == 2
 
 
@@ -2214,7 +2191,6 @@ async def test_poll_cycle_renews_host_lease_before_observing() -> None:
         "omnigent.read_event_batch",
         "omnigent.observe_snapshot",
     ]
-    assert supervisor.get_state()["hostLeaseHeartbeat"] == "renewed"
 
 
 @pytest.mark.asyncio
@@ -2559,116 +2535,6 @@ async def test_profile_lease_request_carries_owning_workflow_authority(
             }
         )
     assert captured["releasedLeaseId"] == "profile-lease-1"
-
-
-@pytest.mark.asyncio
-async def test_signal_continuation_claims_through_the_canonical_command_service(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    """`submit_authorized_continuation` is an ordinary canonical turn source.
-
-    Creating the turn attempt directly let the session workflow advance
-    `active_turn_attempt_id` with no command-journal entry, no immutable
-    comparison, and no cleanup fence -- a production continuation path outside
-    the supposedly canonical boundary (#3707 §1).
-    """
-
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-    from sqlalchemy.orm import sessionmaker
-
-    import api_service.db.base as db_base
-    from api_service.db.models import Base
-    from moonmind.omnigent.control_plane import OmnigentControlPlaneStore, TurnSource
-    from moonmind.omnigent.control_plane.identities import canonical_turn_command_key
-    from moonmind.omnigent.control_plane.turn_commands import (
-        CanonicalSessionBootstrap,
-        CanonicalTurnCommandService,
-    )
-
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/signal_turns.db")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    session_factory = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    monkeypatch.setattr(db_base, "async_session_maker", session_factory)
-
-    store = OmnigentControlPlaneStore(session_factory)
-    commands = CanonicalTurnCommandService(store)
-    initial = await commands.claim(
-        workflow_id="wf-signal",
-        provider_session_ref="",
-        chat_binding_id=None,
-        command_type="execute_admitted_plan",
-        turn_source=TurnSource.INITIAL,
-        idempotency_key="run-1",
-        payload_digest="sha256:" + "d" * 64,
-        step_execution_id="step-signal",
-        bootstrap=CanonicalSessionBootstrap(
-            provider="omnigent",
-            step_execution_id="step-signal",
-            agent_run_id="agent-signal",
-            source_idempotency_key="run-1",
-        ),
-    )
-
-    async with store.transaction() as repos:
-        session = await repos.sessions.get(initial.session_id)
-        cleanup_before = await repos.cleanup.get(initial.session_id)
-
-    payload = {
-        "sessionId": initial.session_id,
-        "compiledExecutionIntentRef": "art_intent_signal",
-        "compiledExecutionIntentDigest": "sha256:" + "a" * 64,
-        "expectedRevision": session.revision,
-        "fencingGeneration": session.fencing_generation,
-        "signals": [
-            {
-                "kind": "submit_authorized_continuation",
-                "payload": {
-                    "requestId": "continuation-request-1",
-                    "instructionRef": "artifact://instruction/1",
-                },
-            }
-        ],
-    }
-
-    persist_signals = (
-        omnigent_session_activities.omnigent_persist_signal_intents_activity
-    )
-    assert (await persist_signals(payload))["appliedIntentCount"] == 1
-
-    canonical_key = canonical_turn_command_key("wf-signal", "continuation-request-1")
-    async with store.transaction() as repos:
-        command = await repos.commands.get_by_idempotency_key(canonical_key)
-        turns = await repos.turn_attempts.list_for_session(initial.session_id)
-        session = await repos.sessions.get(initial.session_id)
-        cleanup_after = await repos.cleanup.get(initial.session_id)
-
-    assert command is not None
-    assert session.active_turn_attempt_id == command.turn_attempt_id
-    assert [turn.lineage_kind for turn in turns] == [
-        TurnSource.INITIAL.value,
-        TurnSource.REPOSITORY_CONTINUATION.value,
-    ]
-    assert (
-        session.metadata[f"turnInstructionRef:{command.turn_attempt_id}"]
-        == "artifact://instruction/1"
-    )
-    # The admitted signal turn fenced incompatible cleanup before publishing.
-    assert cleanup_after.generation > (
-        cleanup_before.generation if cleanup_before is not None else 0
-    )
-
-    # Redelivery of the same signal converges on the command journal instead of
-    # publishing a second turn attempt.
-    payload["expectedRevision"] = session.revision
-    payload["fencingGeneration"] = session.fencing_generation
-    assert (await persist_signals(payload))["appliedIntentCount"] == 1
-    async with store.transaction() as repos:
-        assert len(
-            await repos.turn_attempts.list_for_session(initial.session_id)
-        ) == 2
-
-    await engine.dispose()
 
 
 @pytest.mark.asyncio

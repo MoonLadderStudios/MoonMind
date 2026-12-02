@@ -368,17 +368,24 @@ async def _run_fleet3949(
                         not cancel_at_activity_entry
                         and FLEET3949_HOLD_MARK_RUNNING is None
                     ):
-                        # Cancel the parent after its real persistence handoff.
-                        # Racing the test server's
-                        # activity completion can reject the cancel command
-                        # with ACTIVITY_UNKNOWN. The saturated-slot journey
-                        # retains cancellation while the handoff is pending.
+                        # Cancel the parent after its real persistence handoff,
+                        # once it has started the AgentRun child. Racing the
+                        # test server's activity completion can reject the
+                        # cancel command with ACTIVITY_UNKNOWN. The
+                        # saturated-slot journey retains cancellation while the
+                        # handoff is pending.
+                        child_started = False
                         for _attempt in range(100):
-                            state = await handle.query("checkpoint_branch.turn.state")
-                            if state["phase"] == "running":
+                            child_started = any(
+                                event.HasField(
+                                    "start_child_workflow_execution_initiated_event_attributes"
+                                )
+                                for event in (await handle.fetch_history()).events
+                            )
+                            if child_started:
                                 break
                             await asyncio.sleep(0.01)
-                        assert state["phase"] == "running", state
+                        assert child_started
                     await handle.cancel()
                     if cancel_at_activity_entry:
                         # cancel() acknowledges the request, not the workflow's
