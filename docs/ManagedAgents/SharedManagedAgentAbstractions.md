@@ -8,7 +8,6 @@
 - [`docs/ManagedAgents/ManagedAgentArchitecture.md`](./ManagedAgentArchitecture.md)
 - [`docs/ManagedAgents/CodexManagedSessionPlane.md`](./CodexManagedSessionPlane.md)
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](./CodexCliManagedSessions.md)
-- [`docs/ManagedAgents/ClaudeCodeManagedSessions.md`](./ClaudeCodeManagedSessions.md)
 - [`docs/Observability/LiveLogs.md`](../Observability/LiveLogs.md)
 - [`docs/ManagedAgents/DockerBackendService.md`](./DockerBackendService.md)
 - [`docs/Security/ProviderProfiles.md`](../Security/ProviderProfiles.md)
@@ -30,7 +29,7 @@ The core model is:
 - higher layers store and exchange bindings, observations, events, and artifact refs,
 - runtime-native process, thread, container, transcript, and session identifiers remain opaque outside the owning plane.
 
-Codex CLI is the current concrete managed-session binding. Claude Code has managed-run support and Claude-specific session design models, but it should not be treated as a live managed-session binding until it implements its own runtime-specific session plane. Future managed runtimes should implement the same shared contract through their own runtime-specific planes before being described as session-capable.
+Codex CLI is the current concrete managed-session binding. Claude Code has managed-run support but no managed-session binding. Future managed runtimes should implement the same shared contract through their own runtime-specific planes before being described as session-capable.
 
 ---
 
@@ -569,7 +568,7 @@ Runtime differences belong in:
 - bounded `runtimeDetails`,
 - runtime-specific docs.
 
-Codex-specific behavior belongs in Codex-managed-session docs. Claude Code and future runtime docs should describe how their future planes realize this contract rather than redefining it.
+Codex-specific behavior belongs in Codex-managed-session docs. A future runtime's docs should describe how its plane realizes this contract rather than redefining it.
 
 ---
 
@@ -632,7 +631,6 @@ Use the managed-agent docs as follows:
 - [`SharedManagedAgentAbstractions.md`](./SharedManagedAgentAbstractions.md) is this runtime-neutral shared contract layer.
 - [`CodexManagedSessionPlane.md`](./CodexManagedSessionPlane.md) is the current Codex runtime-specific architecture entrypoint.
 - [`CodexCliManagedSessions.md`](./CodexCliManagedSessions.md) defines Codex-specific session details.
-- [`ClaudeCodeManagedSessions.md`](./ClaudeCodeManagedSessions.md) defines Claude Code-specific session details.
 - [`LiveLogs.md`](../Observability/LiveLogs.md) defines session-aware observability.
 
 Canonical docs should stay focused on target architecture and contracts. Migration notes, rollout sequencing, and incomplete implementation checklists belong under `local-only handoffs`.

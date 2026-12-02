@@ -4,7 +4,7 @@ Owners: MoonMind Platform
 
 MoonMind records model usage at the provider-request and step-attempt boundary. These records are durable operational evidence, not provider invoices. Estimates may differ from billed amounts.
 
-`UsageAttributionRecord` is the versioned canonical contract. Each record has stable workflow, run, logical-step, step-execution, attempt, and event identities. Provider request identifiers are stored only as hashes. Raw provider payloads remain in protected artifacts and never enter Temporal history or metric labels.
+No shared usage-record schema exists yet; incident reconstruction reports observed tokens and cost, or their absence, through `IncidentCostAttributionModel`. Each record needs stable workflow, run, logical-step, step-execution, attempt, and event identities. Provider request identifiers are stored only as hashes. Raw provider payloads remain in protected artifacts and never enter Temporal history or metric labels.
 
 Sources are visibly distinct: `provider_reported`, `bridge_reported`, `moonmind_estimated`, and `unavailable`. Reported values are preserved; an estimate never overwrites them. Estimates require an immutable pricing source and version. Missing usage is represented by an unavailable reason, never a synthetic zero or text-length guess.
 

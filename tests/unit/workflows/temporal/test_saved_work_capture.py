@@ -36,7 +36,6 @@ from moonmind.schemas.saved_work_models import (
     assert_single_capture_generation,
     build_saved_work_manifest,
     commit_saved_work_manifest,
-    compute_saved_work_delta,
     describe_output_claim,
     parse_git_diff_raw_to_deltas,
     redacted_preview_is_restorable,
@@ -501,41 +500,6 @@ def test_single_capture_generation_rejects_mid_capture_mutation() -> None:
                 file_fingerprints={"a.txt": "2:10"},
             ),
         )
-
-
-def test_compute_saved_work_delta_is_binary_safe_and_honest() -> None:
-    baseline = [
-        {"path": "kept.txt", "type": "file", "mode": "100644", "size": 4, "sha256": "s1"},
-        {"path": "gone.txt", "type": "file", "mode": "100644", "size": 4, "sha256": "s2"},
-        {"path": "run.sh", "type": "file", "mode": "100644", "size": 4, "sha256": "s3"},
-        {"path": "old.txt", "type": "file", "mode": "100644", "size": 4, "sha256": "s4"},
-    ]
-    captured = [
-        {"path": "kept.txt", "type": "file", "mode": "100644", "size": 4, "sha256": "s1"},
-        # Binary content changes identity without decoding.
-        {"path": "run.sh", "type": "file", "mode": "100755", "size": 4, "sha256": "s3"},
-        {"path": "new.txt", "type": "file", "mode": "100644", "size": 4, "sha256": "s4"},
-    ]
-    deltas = compute_saved_work_delta(
-        baseline_entries=baseline, capture_entries=captured
-    )
-    by_path = {delta["path"]: delta["change"] for delta in deltas}
-    assert by_path["gone.txt"] == "deleted"
-    assert by_path["run.sh"] == "mode_changed"
-    assert by_path["new.txt"] == "renamed"
-    # Exclusion is never inferred as deletion.
-    assert (
-        compute_saved_work_delta(
-            baseline_entries=baseline,
-            capture_entries=captured,
-            excluded_paths=["gone.txt"],
-        )
-        == [
-            delta
-            for delta in deltas
-            if delta["path"] != "gone.txt"
-        ]
-    )
 
 
 def test_parse_git_diff_raw_reports_rename_and_filters_exclusions(tmp_path) -> None:

@@ -20,7 +20,6 @@
 - [`docs/Omnigent/OmnigentAdapter.md`](../Omnigent/OmnigentAdapter.md)
 - [`docs/Omnigent/OmnigentHostOAuth.md`](../Omnigent/OmnigentHostOAuth.md)
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](../ManagedAgents/CodexCliManagedSessions.md)
-- [`docs/ManagedAgents/ClaudeCodeManagedSessions.md`](../ManagedAgents/ClaudeCodeManagedSessions.md)
 
 ---
 
