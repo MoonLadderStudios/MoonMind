@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -61,8 +61,6 @@ MAX_CREDENTIAL_ITEMS = 32
 MAX_DIGEST_ENTRIES = 64
 MAX_STRING_CHARS = 1024
 MAX_REF_CHARS = 512
-MAX_EVIDENCE_AGE = timedelta(hours=24 * 30)
-MAX_CLOCK_SKEW = timedelta(minutes=5)
 MAX_RECONCILE_ITEMS = 100
 
 _SECRET_KEY_PATTERN = re.compile(
@@ -592,71 +590,6 @@ def build_governance_report(evidence: Mapping[str, Any]) -> dict[str, Any]:
     return report
 
 
-def render_governance_report_markdown(report: Mapping[str, Any]) -> str:
-    """Render human-readable Markdown generated from the same JSON report."""
-
-    if not isinstance(report, Mapping):
-        raise GovernanceReportError("MALFORMED_SOURCE", "report must be a mapping")
-    if report.get("contract_version") != GOVERNANCE_REPORT_CONTRACT_VERSION:
-        raise GovernanceReportError("MALFORMED_SOURCE", "unsupported contract_version")
-    if report.get("report_kind") != GOVERNANCE_REPORT_KIND:
-        raise GovernanceReportError("MALFORMED_SOURCE", "unsupported report_kind")
-
-    def section_state(section: object) -> str:
-        if isinstance(section, Mapping):
-            return str(section.get("provenance") or "unavailable")
-        return "unavailable"
-
-    scans = report.get("outbound_scans") if isinstance(report.get("outbound_scans"), Mapping) else {}
-    scan_lines: list[str] = []
-    for entry in scans.get("scans", []) if isinstance(scans.get("scans"), list) else []:
-        if not isinstance(entry, Mapping):
-            continue
-        outcome = str(entry.get("outcome") or "unavailable")
-        verdict = "PASS" if outcome == "pass" else ("BLOCK" if outcome == "block" else outcome.upper())
-        scan_lines.append(f"- {entry.get('surface')}: {verdict}")
-    scans_block = "\n".join(scan_lines) if scan_lines else "- no observed scans (unavailable is not a pass)"
-
-    lines = [
-        f"# Governance report {report.get('report_id')}",
-        "",
-        f"- Workflow: {report.get('logical_workflow_id')} / run {report.get('run_id')} (attempt {report.get('attempt')})",
-        f"- Outcome: {report.get('terminal_outcome')} — status {report.get('status')} / {report.get('completeness')}",
-        f"- Evidence cutoff: {report.get('evidence_cutoff')}",
-        f"- Input digest: {report.get('input_digest')}",
-    ]
-    if report.get("supersedes"):
-        lines.append(f"- Supersedes: {report.get('supersedes')}")
-    lines += [
-        f"- Policy: {section_state(report.get('policy'))} / Profile: {section_state(report.get('profile'))} / Image: {section_state(report.get('image'))}",
-        f"- Credentials: {section_state(report.get('credentials'))} / Egress: {section_state(report.get('egress'))} / Cleanup: {report.get('cleanup', {}).get('disposition', 'unknown') if isinstance(report.get('cleanup'), Mapping) else 'unknown'}",
-        "",
-        "## Outbound scans (unavailable is never a pass)",
-        "",
-        scans_block,
-        "",
-        "## Observation boundary",
-        "",
-        str(
-            report.get("observation_boundary", {}).get("coverage_note", UNMEDIATED_ACTIONS_DISCLAIMER)
-            if isinstance(report.get("observation_boundary"), Mapping)
-            else UNMEDIATED_ACTIONS_DISCLAIMER
-        ),
-    ]
-    blind_spots = (
-        report.get("observation_boundary", {}).get("blind_spots", [])
-        if isinstance(report.get("observation_boundary"), Mapping)
-        else []
-    )
-    if isinstance(blind_spots, list):
-        for spot in blind_spots:
-            lines.append(f"- {spot}")
-    if report.get("annotation"):
-        lines += ["", "> Model-generated annotation (non-authoritative):", "", f"> {report.get('annotation')}"]
-    lines.append("")
-    return "\n".join(lines)
-
-
 @dataclass
 class ReportGenerationStatus:
     """Visible, recoverable status when no report bytes exist yet."""
@@ -846,47 +779,6 @@ def reconcile_missing_reports(
             }
         )
     return items
-
-
-@dataclass(frozen=True)
-class GovernanceAccessResult:
-    allowed: bool
-    code: str
-    detail: str = ""
-
-
-def authorize_governance_report_access(
-    report: Mapping[str, Any],
-    *,
-    requester_owner: str,
-    now: datetime | None = None,
-    expected_digests: Mapping[str, str] | None = None,
-) -> GovernanceAccessResult:
-    """Enforce owner, expiry, digest, and shape checks with explicit safe outcomes."""
-
-    if not isinstance(report, Mapping) or report.get("report_kind") != GOVERNANCE_REPORT_KIND:
-        return GovernanceAccessResult(False, "MALFORMED_SOURCE", "report shape is not a governance report")
-    owner = str(report.get("owner") or "").strip()
-    requester = str(requester_owner or "").strip()
-    if not requester or requester != owner:
-        return GovernanceAccessResult(False, "WRONG_OWNER", "requester does not own this report")
-    current = (now or datetime.now(UTC)).astimezone(UTC)
-    try:
-        cutoff = _parse_time(report.get("evidence_cutoff"), field_name="evidence_cutoff")
-    except GovernanceReportError as exc:
-        return GovernanceAccessResult(False, exc.code, str(exc))
-    if cutoff - current > MAX_CLOCK_SKEW:
-        # A future cutoff would otherwise authorize with a negative age and
-        # bypass retention until that date; invalid evidence fails closed.
-        return GovernanceAccessResult(False, "EVIDENCE_EXPIRED", "evidence cutoff is in the future")
-    if current - cutoff > MAX_EVIDENCE_AGE:
-        return GovernanceAccessResult(False, "EVIDENCE_EXPIRED", "evidence cutoff is beyond retention")
-    stored_digests = report.get("source_artifact_digests") if isinstance(report.get("source_artifact_digests"), Mapping) else {}
-    for name, expected in dict(expected_digests or {}).items():
-        actual = stored_digests.get(name) if isinstance(stored_digests, Mapping) else None
-        if actual != expected:
-            return GovernanceAccessResult(False, "DIGEST_MISMATCH", f"source artifact '{name}' digest mismatch")
-    return GovernanceAccessResult(True, "OK")
 
 
 @dataclass(frozen=True)

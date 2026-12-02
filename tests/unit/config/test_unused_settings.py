@@ -35,6 +35,7 @@ def test_settings_load_without_unused_controls(monkeypatch, tmp_path, source):
             "MODEL_CONTEXT_PROTOCOL_ENABLED", "MODEL_CONTEXT_PROTOCOL_PORT",
             "MODEL_CONTEXT_PROTOCOL_HOST", "MOONMIND_CLAUDE_CLI_AUTH_MODE",
             "WORKFLOW_METRICS_HOST", "WORKFLOW_METRICS_PREFIX", "STATSD_HOST", "STATSD_PORT",
+            "WORKFLOW_DEFAULT_EXCHANGE", "CLAUDE_HOME",
         )
         if source == "old_environment":
             for key in obsolete_names:
@@ -46,6 +47,15 @@ def test_settings_load_without_unused_controls(monkeypatch, tmp_path, source):
     assert "model_cache_refresh_interval_seconds" not in settings.model_dump()
     assert "stage_command_timeout_seconds" not in settings.workflow.model_dump()
     assert "confluence" not in settings.atlassian.model_dump()
+    workflow_fields = settings.workflow.model_dump()
+    for removed in (
+        "default_exchange",
+        "claude_volume_name",
+        "claude_volume_path",
+        "claude_home",
+    ):
+        assert removed not in workflow_fields
+    assert not hasattr(settings, "claude_runtime_gate")
     assert settings.workflow.codex_model
     assert settings.atlassian.jira.jira_enabled is False
 

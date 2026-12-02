@@ -351,9 +351,6 @@ class TestWorkflowSettings:
         assert settings.codex_effort == "high"
         assert settings.default_runtime == "omnigent"
         assert settings.default_publish_mode == "pr"
-        assert settings.claude_volume_name == "claude_auth_volume"
-        assert settings.claude_volume_path == "/home/app/.claude"
-        assert settings.claude_home == "/home/app/.claude"
         assert settings.github_repository == "MoonLadderStudios/MoonMind"
 
     def test_task_default_env_overrides(self, monkeypatch):
@@ -364,9 +361,6 @@ class TestWorkflowSettings:
         monkeypatch.setenv("MOONMIND_DEFAULT_RUNTIME", "claude")
         monkeypatch.setenv("MOONMIND_DEFAULT_PUBLISH_MODE", "branch")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic")
-        monkeypatch.setenv("CLAUDE_VOLUME_NAME", "claude_auth_custom")
-        monkeypatch.setenv("CLAUDE_VOLUME_PATH", "/runtime/claude-auth")
-        monkeypatch.setenv("CLAUDE_HOME", "/runtime/claude-home")
         monkeypatch.setenv("WORKFLOW_GITHUB_REPOSITORY", "Example/Repo")
         monkeypatch.setenv("WORKFLOW_GIT_USER_NAME", "  Nate Sticco  ")
         monkeypatch.setenv("WORKFLOW_GIT_USER_EMAIL", "  nsticco@gmail.com  ")
@@ -377,9 +371,6 @@ class TestWorkflowSettings:
         assert settings.codex_effort == "medium"
         assert settings.default_runtime == "claude_code"
         assert settings.default_publish_mode == "branch"
-        assert settings.claude_volume_name == "claude_auth_custom"
-        assert settings.claude_volume_path == "/runtime/claude-auth"
-        assert settings.claude_home == "/runtime/claude-home"
         assert settings.github_repository == "Example/Repo"
         assert settings.git_user_name == "Nate Sticco"
         assert settings.git_user_email == "nsticco@gmail.com"
@@ -389,9 +380,6 @@ class TestWorkflowSettings:
         monkeypatch.delenv("MOONMIND_DEFAULT_RUNTIME", raising=False)
         monkeypatch.delenv("MOONMIND_DEFAULT_PUBLISH_MODE", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        monkeypatch.delenv("CLAUDE_VOLUME_NAME", raising=False)
-        monkeypatch.delenv("CLAUDE_VOLUME_PATH", raising=False)
-        monkeypatch.delenv("CLAUDE_HOME", raising=False)
         monkeypatch.delenv("WORKFLOW_GITHUB_REPOSITORY", raising=False)
         monkeypatch.delenv("WORKFLOW_GITHUB_REPOSITORY", raising=False)
         monkeypatch.delenv("WORKFLOW_GIT_USER_NAME", raising=False)
@@ -702,8 +690,8 @@ class TestWorkflowSettings:
 
         monkeypatch.delenv("WORKFLOW_GITHUB_REPOSITORY", raising=False)
 
-def test_workflow_settings_ignore_retired_queues_keep_exchange(monkeypatch) -> None:
-    """Retired queue values are inert; the separate exchange field is unchanged."""
+def test_workflow_settings_ignore_retired_queue_values(monkeypatch) -> None:
+    """Retired queue, exchange and routing-key values are inert."""
 
     monkeypatch.setenv("WORKFLOW_DEFAULT_QUEUE", "workflow.jobs")
     monkeypatch.setenv("WORKFLOW_DEFAULT_EXCHANGE", "workflow.jobs")
@@ -712,7 +700,7 @@ def test_workflow_settings_ignore_retired_queues_keep_exchange(monkeypatch) -> N
     settings = WorkflowSettings(_env_file=None)
 
     assert "default_queue" not in settings.model_dump()
-    assert settings.default_exchange == "workflow.jobs"
+    assert "default_exchange" not in settings.model_dump()
     assert "default_routing_key" not in settings.model_dump()
 
     monkeypatch.delenv("WORKFLOW_DEFAULT_QUEUE", raising=False)
