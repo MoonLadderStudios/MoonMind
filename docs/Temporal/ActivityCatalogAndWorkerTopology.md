@@ -549,7 +549,7 @@ Rules:
 
 These are capability design boundaries, not a claim of deployed credential isolation. The actual Compose permission boundary and compatibility exceptions are described in [section 5.1](#51-workflow-fleet-exception-rule).
 
-- sandbox workers do not hold provider API keys by default
+- sandbox workers mount no provider auth volume and get no Compose-declared provider key, because `sandbox.run_command` passes its environment to repository commands; keys an operator puts in `.env` still reach them through `env_file`
 - integration workers do not run arbitrary shell commands
 - artifact workers do not need sandbox execution privileges
 - agent runtime workers have stronger execution privileges but a narrower responsibility set
