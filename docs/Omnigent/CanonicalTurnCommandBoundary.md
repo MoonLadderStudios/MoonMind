@@ -1,9 +1,7 @@
 # Omnigent Canonical Turn-Command Boundary
 
-Status: Implemented
 Document Class: System / Feature Design View
 Owners: MoonMind Platform
-Last updated: 2026-09-16
 
 ## Related docs
 

@@ -11,9 +11,9 @@ This document describes the MoonMind **Workflows List** page.
 
 The page helps operators inspect Temporal-backed MoonMind Workflow Executions in a Workflow-oriented table. It supports fast scanning, stable pagination, clear status visibility, accessible sorting, shareable filters, and column-level filtering that works the same way in desktop table headers and the mobile filter sheet.
 
-The column filtering model is intentionally similar to Google Sheets filters: each filterable column owns a filter control where the operator can stage changes, search or enter values, include or exclude values, include or exclude blanks when meaningful, clear a column filter, cancel staged edits, and apply the filter.
+Column filtering is intentionally similar to Google Sheets filters (section 9): each filterable column owns a control where the operator stages, applies, or cancels changes.
 
-The ordinary list shows **Provider Profile** (optionally with **Harness** as secondary text in the same cell) rather than a Runtime column. **Backend** identifies Omnigent and belongs in execution details, not another list column. Rows, filters, counts, and facets read one recorded-profile projection (section 7.3), not a relabeled runtime field.
+The ordinary list shows **Provider Profile** (optionally with **Harness** as secondary text in the same cell) rather than a Runtime column. **Backend** identifies Omnigent and belongs in execution details, not another list column. Rows, filters, counts, and facets read one recorded-profile projection (section 7.2), not a relabeled runtime field.
 
 ---
 
@@ -33,7 +33,6 @@ Main implementation surfaces:
 api_service/api/routers/workflow_console.py
 api_service/api/routers/executions.py
 frontend/src/entrypoints/workflow-list.tsx
-frontend/src/entrypoints/workflow-list.test.tsx
 frontend/src/lib/workflowListQuery.ts
 frontend/src/lib/workflowListContext.ts
 frontend/src/styles/dashboard.css
@@ -45,7 +44,7 @@ frontend/src/styles/dashboard.css
 
 The canonical route is `/workflows`. Old `/tasks/*` list routes are not in the route table and do not redirect.
 
-The page is server-hosted by FastAPI and rendered by the shared dashboard React/Vite frontend. The server renders the `workflow-list` page key and runtime dashboard configuration into the boot payload. The route uses a wide data-panel layout because the primary surface is a multi-column execution table.
+FastAPI serves `/workflows` with the `workflow-list` page key and runtime dashboard configuration in the boot payload; the shared React dashboard renders it in a wide data-panel layout because the primary surface is a multi-column table.
 
 The browser calls MoonMind APIs only. It does not call Temporal, GitHub, Jira, object storage, or runtime providers directly, so authorization and credential handling stay on the server.
 
@@ -56,7 +55,7 @@ The browser calls MoonMind APIs only. It does not call Temporal, GitHub, Jira, o
 The Workflows List page is an operator scanning surface, not a generic Temporal namespace browser.
 
 1. The default view shows ordinary user-created Workflow Executions. It is not a workflow-kind browser and has no `Kind`, `Workflow Type`, or `Entry` column.
-2. System workflows (provider-profile managers, internal monitors, maintenance workflows, and other platform-owned executions) are hidden from this page; they belong in an admin diagnostics surface.
+2. System workflows (provider-profile managers, internal monitors, maintenance workflows, and other platform-owned executions) are hidden from this page.
 3. Retired Manifest-ingest rows never appear in the table; there is no Manifests page.
 4. Sorting and filtering are table behaviors expressed on the relevant columns rather than as detached dropdowns above the table.
 5. The active query is made obvious through column filter indicators, active filter chips, and URL state.
@@ -115,14 +114,13 @@ When workflow actions are enabled, each desktop Actions cell and mobile card exp
 
 Notes:
 
-1. The default query is the Workflow-run list, equivalent to `WorkflowType = MoonMind.UserWorkflow` and `mm_entry = user_workflow`.
-2. System workflow rows do not appear through column filters, optional columns, or old URL parameters.
-3. Raw Temporal Visibility query syntax is not exposed.
-4. Legacy runtime and target-skill filters use the `mm_target_runtime` and singular `mm_target_skill` Search Attributes where registered. Provider Profile is not a new label for `mm_target_runtime`; it has its own recorded-identity projection, and missing query capability is reported truthfully rather than guessed from current profiles.
+1. The default query is the Workflow-run list, equivalent to `WorkflowType = MoonMind.UserWorkflow` and `mm_entry = user_workflow`. System workflow rows do not appear through column filters, optional columns, or old URL parameters.
+2. Raw Temporal Visibility query syntax is not exposed.
+3. Legacy runtime and target-skill filters use the `mm_target_runtime` and singular `mm_target_skill` Search Attributes where registered. Provider Profile is not a new label for `mm_target_runtime`; it has its own recorded-identity projection, and missing query capability is reported truthfully rather than guessed from current profiles.
 
 ### 6.1 Admin diagnostics
 
-System and all-workflow browsing is useful for platform debugging but is not part of `/workflows`. A diagnostics surface (for example under Settings -> Operations) may expose workflow type, entry, owner, namespace, run ID, raw Temporal status, and system workflow filters, and is permission-gated. Ordinary URL editing cannot widen `/workflows` into system visibility: any `scope` parameter, or a `workflowType` other than `MoonMind.UserWorkflow` or an `entry` other than `user_workflow`, is ignored and the page shows `Workflow scope filters are not available on Workflows. Showing workflow runs only.` `/api/executions` can list broader scopes, but the normal page always queries the user-visible Workflow-run scope.
+System and all-workflow browsing is useful for platform debugging but is not part of `/workflows`. Ordinary URL editing cannot widen `/workflows` into system visibility: any `scope` parameter, or a `workflowType` other than `MoonMind.UserWorkflow` or an `entry` other than `user_workflow`, is ignored and the page shows `Workflow scope filters are not available on Workflows. Showing workflow runs only.` `/api/executions` can list broader scopes, but the normal page always queries the user-visible Workflow-run scope.
 
 ---
 
@@ -167,7 +165,7 @@ Each sortable/filterable header has two separate targets: a **sort button** (the
 
 ### 8.1 Sort behavior
 
-Frontend sorting reorders the current page only. The sort field and direction are kept in dashboard preferences (so they survive table/detail navigation, and resetting preferences restores the default), but are not read from or written to the URL and are not sent to the list API. This avoids implying a global order across the full filtered result set; the footer, header tooltips, and screen-reader hints say `Sorting applies to the current page only.` The list API accepts `sort`/`sortDir`, and server-authoritative sorting would put them in shareable URL state and reset pagination on change.
+Frontend sorting reorders the current page only. The sort field and direction are kept in dashboard preferences (so they survive table/detail navigation, and resetting preferences restores the default), but are not read from or written to the URL and are not sent to the list API. This avoids implying a global order across the full filtered result set; the footer, header tooltips, and screen-reader hints say `Sorting applies to the current page only.`
 
 - The default order is `updatedAt` descending by a one-minute stability bucket, then queued order descending (`queuedAt || createdAt`), then workflow identifier descending. The stability bucket keeps rows from reshuffling on every poll.
 - Clicking an unsorted timestamp column sorts descending; text and value-list columns sort ascending; Progress sorts descending (most complete first). Clicking the sorted column toggles direction. There is one primary sort.
@@ -197,8 +195,7 @@ The filter popover is an anchored, keyboard-accessible panel rather than a nativ
 
 A value-list popover contains the column title, current filter summary, sort commands (when sortable), a value search input, `Select all`, a scrollable checklist with counts (for example `OpenAI · Primary (18)`), a blank-value row when the field can be blank, and `Clear`, `Cancel`, and `Apply` actions.
 
-- Changes are staged locally until `Apply`. `Cancel`, `Escape`, or an outside click closes without applying.
-- `Clear` behaves the same way across columns.
+- Changes are staged locally until `Apply`. `Cancel`, `Escape`, or an outside click closes without applying. `Clear` behaves the same way in every column.
 - Search narrows the checklist inside the popover; it does not filter rows until applied.
 - Value rows show labels and counts when available; Status values use pill styling and Provider Profile values use recorded labels with stable-ID disambiguation.
 - Long value lists are paginated or virtualized. Value labels never render untrusted HTML.
@@ -253,7 +250,7 @@ Buckets combine with OR, signals combine with OR, and the enabled subfilters com
 
 Filters combine with AND across columns and OR within a value-list column.
 
-For example, Status = `executing`, `planning` with Provider Profile = `profile-a` shows executing or planning workflows that recorded `profile-a`; Provider Profile excluding Not applicable rejects confirmed no-agent workflows but keeps pending and not-recorded rows.
+For example, Status = `executing`, `planning` with Provider Profile = `profile-a` shows executing or planning workflows that recorded `profile-a`.
 
 ### 10.1 Include and exclude mode
 
@@ -268,7 +265,7 @@ Deselecting `canceled` from an otherwise-all Status list produces `not canceled`
 
 ## 11. Active filter chips
 
-Active filters are summarized above the table or in the mobile filter summary, for example `Status: not canceled`, `Provider Profile: OpenAI · Primary +1`, `Finished: blank`, `Progress: 25–75%, failed steps`.
+Active filters are summarized above the table or in the mobile filter summary, for example `Status: not canceled` or `Provider Profile: OpenAI · Primary +1`.
 
 Every active column filter has a chip with product labels rather than API parameter names. Clicking a chip reopens that column's filter; its remove action clears only that column. Clear/reset clears every column filter and restores the default Workflow-run view. On mobile, chips wrap below the toolbar.
 
@@ -365,11 +362,11 @@ GET /api/executions/facets?source=temporal&facet=providerProfile&<current filter
 - Provider Profile facets paginate with an explicit **Load more** control that fetches one continuation page per action and merges options by stable ID; the page does not enumerate every page automatically. Continuation keeps an intra-page offset, the Visibility cursor, and already-emitted IDs so pages neither drop nor duplicate options, and the same `pageSize` is used throughout. Older memo projections whose count exceeds their retained associations report `truncated=true`, since hashes cannot restore lost IDs or names.
 - Facet failure does not break the table: the UI falls back to current-page values with `Showing current page values only`, keeps already-loaded options and selected IDs/states, and lets the operator retry. Closing the editor or changing scope cancels stale requests.
 
-### 13.2 Progress materialization
+### 13.2 Progress filtering
 
-Server-side Progress sorting and filtering need queryable derived fields (completion percent, counters, bucket, signals, blank flag, a bounded title search field) rather than live display data. Numeric and categorical fields may live in the projection, in registry-approved Temporal Search Attributes, or in another bounded query model.
+The server derives completion percent, bucket, and signals from each loaded row's bounded `progress` summary (a live `get_progress` query while the workflow runs) and applies Progress filters to the rows of the Visibility page it loaded (`api_service/api/routers/executions.py`), so a Progress-filtered page can hold fewer rows than the page size.
 
-- `currentStepTitle` and its search tokens are never indexed in Temporal Visibility, because they are high-cardinality display prose that may come from workflow plans or user input; title search uses projection storage or another bounded model.
+- `currentStepTitle` and its search tokens are never indexed in Temporal Visibility, because they are high-cardinality display prose that may come from workflow plans or user input.
 - The list page never calls `GET /api/executions/{workflowId}/steps` or fetches every page to compute Progress sort or filter.
 - The bounded `progress` summary stays display-safe: no step rows, logs, artifacts, stdout/stderr, provider payloads, or diagnostics.
 
@@ -397,4 +394,4 @@ The toolbar above the cards aligns with their edges: `Filters`, the current sort
 
 ## 17. Behavior covered by tests
 
-`frontend/src/entrypoints/workflow-list.test.tsx`, `workflow-list.layout.test.tsx`, `frontend/src/lib/workflowListContext.test.ts`, and the executions router tests exercise the behaviors above, notably: Progress split sort/filter affordances, percent-based sorting with blanks last, canonical Progress params and chips, mobile Progress controls, and no per-row step fetches; Provider Profile display of every selection state without current-default guesses, ID/state filtering and counting before pagination with authorization and system-workflow exclusions, rejection of invalid or conflicting parameters, preservation of query meaning across reloads, saved views, legacy runtime constraints, and list/detail return context, and partial or failed facets that keep selections instead of appearing empty.
+`frontend/src/entrypoints/workflow-list.test.tsx`, `workflow-list.layout.test.tsx`, `frontend/src/lib/workflowListContext.test.ts`, and the executions router tests exercise the behaviors above, notably Progress sort/filter semantics without per-row step fetches, Provider Profile display, filtering, and counting for every selection state, rejection of conflicting parameters, preservation of query meaning across reloads, saved views, legacy links, and list/detail return context, and failed facets that keep selections.

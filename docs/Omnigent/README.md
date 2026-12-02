@@ -1,9 +1,7 @@
 # Omnigent
 
 **Document Class:** Module entrypoint
-**Status:** Current
 **Owners:** MoonMind Platform
-**Last updated:** 2026-10-16
 **Authority:** Short architecture/operator entrypoint for the Omnigent module. Each contract below has one owner; this page routes, it does not restate.
 
 Omnigent is MoonMind's agent backend: one generic execution plane over approved
@@ -31,7 +29,7 @@ interchangeable responsibilities.
 
 Static-connected Compose hosts are not provided; recorded static plans fail
 closed and deployments migrate as described in
-[Combined Stack Validation](CombinedStackValidationAndRollback.md#doc-req-014-migrating-from-static-hosts).
+[Combined Stack Validation](CombinedStackValidationAndRollback.md#migrating-from-static-hosts).
 
 ## Limitations
 

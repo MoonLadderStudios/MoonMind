@@ -1,14 +1,10 @@
 # Workflow Chat Panel
 
 **Document Class:** Canonical declarative  
-**Status:** Accepted target  
 **Owner:** MoonMind Dashboard / Platform  
-**Last updated:** 2026-09-05  
 **Audience:** dashboard, backend, Omnigent integration, workflow authors
 
 **Authority:** This document owns the Workflow Detail **Chat** product surface. Omnigent owns the native session presentation and interaction model. MoonMind owns the workflow/session binding, request authorization, effective capabilities, security policy, durable evidence, and linked continuation.
-
-**Implementation tracking:** Rollout tasks belong under `docs/tmp/`, issues, or pull requests.
 
 ## 1. Purpose
 

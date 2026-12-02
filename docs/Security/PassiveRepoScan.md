@@ -2,9 +2,7 @@
 
 **Document Class:** Tool/report note
 **Viewpoint:** Security tooling
-**Status:** Implemented
 **Owners:** MoonMind Engineering
-**Last Updated:** 2026-09-22
 
 Passive scans and retained-artifact assessments use the existing Container Job,
 Temporal and artifact owners. See [Security Tools and Assessment Workflows](SecurityTools.md)

@@ -14,8 +14,6 @@ authorizes any phase above the deployed one. Rollback to an earlier deployed
 phase stays available without rewriting those immutable per-run snapshots.
 
 **Document Class:** Canonical declarative  
-**Status:** Current  
-**Updated:** 2026-07-18  
 **Audience:** Local and self-hosted MoonMind operators  
 **Authority:** Operator-facing startup, validation, rollback, and troubleshooting behavior for the combined MoonMind plus Omnigent Docker Compose stack  
 **Owning Surface:** Canonical `docker-compose.yaml`, its supported profiles, and workflow-requested on-demand hosts  
@@ -39,9 +37,9 @@ hosts: the MoonMind worker launches one after durable lease acquisition, with on
 selected OAuth Provider Profile, and removes it during cleanup. These hosts use
 stock compatible Omnigent server/host behavior; no Compose service hosts agent
 execution. Deployments that still enable static host profiles migrate as
-described in `DOC-REQ-014`.
+described in [Migrating From Static Hosts](#migrating-from-static-hosts).
 
-## DOC-REQ-001 Host Access
+## Host Access
 
 The combined stack exposes MoonMind's API and dashboard on:
 
@@ -59,7 +57,7 @@ Operators should treat these host ports as the documented local access points. I
 
 The default Compose configuration derives local Omnigent browser-origin settings from `OMNIGENT_PORT`. The local allowlist covers `localhost`, `127.0.0.1`, `host.docker.internal`, and the Compose-time `HOSTNAME` / `COMPUTERNAME` values when present. For a different browser-visible hostname, set `OMNIGENT_ACCOUNTS_BASE_URL` to that exact origin. Set `OMNIGENT_WS_ALLOWED_ORIGINS` explicitly only when additional trusted browser origins are required.
 
-## DOC-REQ-002 Default Startup
+## Default Startup
 
 For a normal combined-stack startup, run:
 
@@ -85,7 +83,7 @@ enabled, production and credentialed conformance must pin both images. A
 selected policy or conformance profile that requires immutable images must fail
 rather than fall back to mutable tags.
 
-## DOC-REQ-003 Existing-Volume Validation Startup
+## Existing-Volume Validation Startup
 
 When validating an existing PostgreSQL volume or investigating database initialization behavior, bring the stack up in this explicit order:
 
@@ -97,7 +95,7 @@ docker compose up -d api omnigent
 
 This sequence keeps database startup, Omnigent database initialization, and application startup separate enough to inspect failures without removing existing volumes. Do not delete PostgreSQL or Omnigent volumes as part of this validation flow.
 
-## DOC-REQ-004 Logs
+## Logs
 
 Inspect the Omnigent service with `docker compose logs omnigent`. Add `--tail 200` or `-f` for a bounded recent view or live stream:
 
@@ -107,7 +105,7 @@ docker compose logs --tail 200 omnigent
 
 On-demand hosts are not Compose services. Their operator-facing lifecycle belongs in Workflow Detail and bridge diagnostics. Docker logs are a bounded troubleshooting fallback for the exact deterministic container, not the durable evidence source.
 
-## DOC-REQ-005 Health Checks
+## Health Checks
 
 Check MoonMind from the host with:
 
@@ -125,7 +123,7 @@ Both commands should return successfully before treating the combined stack as r
 
 Application health does not by itself prove an execution host is ready. A Codex run additionally requires profile readiness, lease acquisition, credential preflight, exact host registration, `codex-native` capability, bridge reachability, and session readiness.
 
-## DOC-REQ-006 Omnigent First Admin Setup
+## Omnigent First Admin Setup
 
 On first startup, open Omnigent at `http://localhost:8000` and create the first admin account in the web UI. The Omnigent service logs should explain when no admin exists:
 
@@ -135,7 +133,7 @@ docker compose logs omnigent
 
 The account state persists in PostgreSQL and Omnigent's local account artifacts persist in the `omnigent-data` volume. Restarting or recreating containers should not reset the first-admin flow while those volumes are retained. If sign-in state looks inconsistent, inspect the retained database and `omnigent-data` volume before deleting data.
 
-## DOC-REQ-007 Manual Validation
+## Manual Validation
 
 After startup, validate the combined stack in this order:
 
@@ -144,10 +142,10 @@ After startup, validate the combined stack in this order:
 3. Open Omnigent at `http://localhost:8000` and create or sign in as the first admin account.
 4. Run `curl -fsS http://localhost:8000/health`.
 5. Run `docker compose logs omnigent` and confirm there are no repeating startup failures.
-6. If validating an on-demand host, launch it through a MoonMind workflow and verify the lifecycle and cleanup evidence in `DOC-REQ-011`; do not create an equivalent container manually.
-7. If producing credentialed release evidence, run the versioned live matrix in `DOC-REQ-015` with immutable images and an operator-provisioned action adapter.
+6. If validating an on-demand host, launch it through a MoonMind workflow and verify the lifecycle and cleanup evidence in [Workflow-Requested On-Demand Hosts](#workflow-requested-on-demand-hosts); do not create an equivalent container manually.
+7. If producing credentialed release evidence, run the versioned live matrix in [Credentialed Live Conformance](#credentialed-live-conformance) with immutable images and an operator-provisioned action adapter.
 
-## DOC-REQ-008 Normal Rollback
+## Normal Rollback
 
 Normal rollback should restore the operator's intended MoonMind-only or reduced-stack topology without deleting data:
 
@@ -190,7 +188,7 @@ edit. The OpenCode variable is deprecated; no Host Class launches it. The three
 sets them, the API's Compose environment forwards only a value the deployment
 supplies, and they are removed one release after their deprecation.
 
-## DOC-REQ-009 Optional Destructive Cleanup
+## Optional Destructive Cleanup
 
 Database and volume cleanup is optional, destructive, and separate from normal rollback. Perform it only when the operator has confirmed the data is disposable or has a tested backup.
 
@@ -206,7 +204,7 @@ These commands can permanently delete MoonMind workflow state, Omnigent account 
 
 The on-demand host janitor removes only deterministic lease-owned containers and their Omnigent state volumes. It never treats the canonical OAuth volume, PostgreSQL, `omnigent-data`, or unrelated Docker resources as disposable run state.
 
-## DOC-REQ-010 Troubleshooting
+## Troubleshooting
 
 ### GHCR Authentication
 
@@ -223,7 +221,7 @@ When a digest-pinned reference fails, confirm the digest exists for the expected
 
 ### Existing PostgreSQL Volumes
 
-Existing PostgreSQL volumes can retain older schemas, databases, users, and initialization state. Use the explicit validation sequence in `DOC-REQ-003` to separate `postgres`, `omnigent-db-init`, and `api` / `omnigent` failures. Do not use `docker compose down -v` as a first response; it deletes data.
+Existing PostgreSQL volumes can retain older schemas, databases, users, and initialization state. Use the explicit validation sequence in [Existing-Volume Validation Startup](#existing-volume-validation-startup) to separate `postgres`, `omnigent-db-init`, and `api` / `omnigent` failures. Do not use `docker compose down -v` as a first response; it deletes data.
 
 ### Port Conflicts
 
@@ -261,7 +259,7 @@ An expected host must register exactly once and advertise `codex-native`. Check 
 
 A failed cleanup should appear as `host_cleanup=failed`, `leaseReleased=false`, and `janitorRequired=true`. Run the supported janitor/reconciliation operation for the exact profile or lease. Manual Docker removal may eliminate the container but does not repair durable host/provider lease state.
 
-## DOC-REQ-011 Workflow-Requested On-Demand Hosts
+## Workflow-Requested On-Demand Hosts
 
 An on-demand host is created by the MoonMind worker after `executionProfileRef` is validated and the shared Provider Profile lease and durable host lease are acquired. It is not declared as a per-run Compose service and must not be pre-created by an operator.
 
@@ -293,7 +291,7 @@ docker volume ls
 
 Do not treat a manually launched lookalike container as valid. It lacks durable binding, profile authorization, host-lease identity, and cleanup ownership.
 
-## DOC-REQ-012 Capacity, Workspace, and Policy Validation
+## Capacity, Workspace, and Policy Validation
 
 Before enabling on-demand hosts in a deployment, validate:
 
@@ -309,7 +307,7 @@ Before enabling on-demand hosts in a deployment, validate:
 
 A deployment that cannot realize the selected policy must fail before host assignment. It must not fall back to another host, a different credential, a broader network, a writable root, or an arbitrary workspace path.
 
-## DOC-REQ-013 Rollback by Host Mode
+## Rollback by Host Mode
 
 Use the rollback matching the active host mode:
 
@@ -320,7 +318,7 @@ Use the rollback matching the active host mode:
 
 Rollback never requires deleting the OAuth volume, PostgreSQL, `omnigent-data`, or artifact data. Restore a mode only after its profile, image, network, workspace, and cleanup preconditions are again valid.
 
-## DOC-REQ-014 Migrating From Static Hosts
+## Migrating From Static Hosts
 
 Releases no longer provide the static-connected host profiles `omnigent-host`,
 `omnigent-host-codex`, and `omnigent-host-claude`. Compose silently ignores an
@@ -347,9 +345,9 @@ needed. A retained OAuth host binding moves to its runtime's on-demand policy
 the next time its Provider Profile is idle; a busy profile keeps its binding
 until then. The old static state, artifact, and cache volumes (for example
 `omnigent-host-state`) stay on the host until the operator deletes them
-deliberately under `DOC-REQ-009`.
+deliberately under [Optional Destructive Cleanup](#optional-destructive-cleanup).
 
-## DOC-REQ-015 Credentialed Live Conformance
+## Credentialed Live Conformance
 
 The embedded transport is removed and cannot be enabled or used as a rollback
 path. Its retained history and diagnostic URLs are described in

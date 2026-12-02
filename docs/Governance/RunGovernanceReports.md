@@ -3,7 +3,6 @@
 **Document Class:** Canonical declarative
 **Viewpoint:** Cross-Cutting Concept
 **Owners:** MoonMind Engineering
-**Last Updated:** 2026-09-07
 
 > [!NOTE]
 > This document defines the desired-state per-run governance report contract.

@@ -1,7 +1,5 @@
 # Icon Library
-Status: Active Decision
 Owners: MoonMind Engineering
-Last Updated: 2026-06-23
 
 ## 1. Purpose
 

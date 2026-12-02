@@ -2,17 +2,16 @@
 
 **Document Class:** Canonical declarative\
 **Viewpoint:** System / Feature Design View\
-**Status:** Accepted\
 **Owners:** MoonMind Engineering\
 **Audience:** Contributors, operators, API and dashboard developers, runtime authors\
 **Authority:** Desired single-user application behavior under the application-model invariant in [MoonMind Architecture](MoonMindArchitecture.md#single-user-application-model). Exact machine interfaces remain owned by their subsystem contracts.\
 **Related Docs:** [Authentication Contracts](Security/AuthenticationContracts.md), [Settings System](Security/SettingsSystem.md), [Provider Profiles](Security/ProviderProfiles.md), [Secrets System](Security/SecretsSystem.md)
 
-> Accepted describes the intended architecture, not a claim that the account
-> system has already been removed. This design does not itself change runtime
+> This design describes the intended architecture, not a claim that the account
+> system has already been removed. It does not itself change runtime
 > behavior, authorize a production migration, or permit disabling an existing
 > access boundary. Implementation sequencing and deployment evidence belong in
-> issues, `docs/tmp/`, or run-local artifacts, not in this design.
+> issues or run-local artifacts, not in this design.
 
 ## 1. Product model
 

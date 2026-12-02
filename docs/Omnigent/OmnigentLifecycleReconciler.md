@@ -1,7 +1,6 @@
 # Omnigent lifecycle reconciler and canonical transition contract
 
 **Document Class:** Canonical declarative
-**Status:** Accepted
 **Owners:** MoonMind Platform
 **Authority:** Owns the pure Omnigent session lifecycle transition contract — the
 typed inputs, the closed decision vocabulary, the stable reason codes, the

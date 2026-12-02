@@ -2,7 +2,6 @@
 
 **Document Class:** Canonical declarative
 **Viewpoint:** Cross-Cutting Concept
-**Last updated:** 2026-10-27
 
 This document defines the production restricted-egress
 boundary shared by Container Jobs, managed helper workloads, and static and

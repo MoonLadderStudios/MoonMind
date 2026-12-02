@@ -1,8 +1,6 @@
 # Codex Managed Session Plane
 
-Status: Desired state
 Owners: MoonMind Platform
-Last updated: 2026-08-04
 Related:
 - [`docs/ManagedAgents/CodexCliManagedSessions.md`](./CodexCliManagedSessions.md)
 - [`docs/ManagedAgents/DockerBackendService.md`](./DockerBackendService.md)

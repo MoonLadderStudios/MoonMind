@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Accepted  
 **Owners:** MoonMind Platform + Workflow Runtime + GitHub Integration  
-**Updated:** 2026-09-11  
 **Audience:** Workflow, preset, GitHub adapter, recovery, and dashboard contributors and operators  
 **Authority:** Conservative reconciliation of pre-lifecycle GitHub issues onto the label-based state machine, retained-history behavior, and coordinated multi-device release. The state machine itself is owned by [GitHub Issue Status State Machine Design](GitHubIssueStatusStateMachineDesign.md). Existing execution, checkpoint, publishing, and merge contracts retain their respective authority.  
 **Owning Surface:** Trusted GitHub issue operations and workflow terminal/reconciliation boundaries  

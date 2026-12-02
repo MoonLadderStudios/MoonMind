@@ -1,7 +1,5 @@
 # Temporal Error Taxonomy
 
-Status: **Core policy document** (partially enforced in current activity definitions; broader adoption ongoing)
-Last updated: 2026-05-17
 Related:
 - [`docs/Temporal/ManagedAndExternalAgentExecutionModel.md`](./ManagedAndExternalAgentExecutionModel.md)
 - [`docs/Temporal/ActivityCatalogAndWorkerTopology.md`](./ActivityCatalogAndWorkerTopology.md)
@@ -10,6 +8,8 @@ Related:
 - [`docs/Security/ProviderProfiles.md`](../Security/ProviderProfiles.md)
 
 ---
+
+Current activity definitions enforce this taxonomy only in part.
 
 ## 1. Purpose
 

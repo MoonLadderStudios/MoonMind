@@ -2,7 +2,7 @@
 
 Implements MoonLadderStudios/MoonMind#4017 (plan slice 4,
 ``docs/RepositoryAccessAndWorkspaceDesign.md`` ``QUALITY-005``,
-``CONTRACT-012``, ``INV-006``, ``INV-007``, ``DOC-REQ-005``, ``TEST-003``).
+``CONTRACT-012``, ``INV-006``, ``INV-007``, ``TEST-003``).
 
 Pure, DB-free contracts owned by the existing Temporal artifact lifecycle
 owner (``moonmind.workflows.temporal.artifacts``). The service layer binds

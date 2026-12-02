@@ -2,9 +2,7 @@
 
 MoonMind’s **Temporal-native** lifecycle contract for Temporal-managed Workflow Executions. MoonMind does not define a separate product entity named Task; this document governs workflow types and execution semantics inside Temporal.
 
-**Status:** Normative (Temporal application layer) 
 **Owner:** MoonMind Platform 
-**Last updated:** 2026-04-04 
 **Audience:** backend, infra, dashboard
 
 ---

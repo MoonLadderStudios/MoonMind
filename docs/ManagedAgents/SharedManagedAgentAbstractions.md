@@ -1,10 +1,8 @@
 # Shared Managed Agent Abstractions
 
 **Document Class:** Module Contract Specification
-- **Status:** Desired state
 - **Audience:** Runtime authors, workflow authors, adapter authors, and dashboard authors
 - **Purpose:** Runtime-neutral contract layer underneath the managed-agent architecture entrypoint
-- **Last updated:** 2026-04-14
 
 **Related:**
 - [`docs/ManagedAgents/ManagedAgentArchitecture.md`](./ManagedAgentArchitecture.md)

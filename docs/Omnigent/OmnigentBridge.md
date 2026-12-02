@@ -23,13 +23,13 @@ Owners: MoonMind Platform
 
 ## 1. Purpose and authority
 
-The **MoonMind Omnigent Bridge** is a MoonMind API capability that exposes Omnigent-shaped session, event, stream, resource, and control communication while MoonMind stays the durable orchestration, authorization, policy, and artifact authority. It works with an unchanged Omnigent host.
+The **MoonMind Omnigent Bridge** is a MoonMind API capability that exposes Omnigent-shaped session, event, stream, resource, and control communication while MoonMind stays the durable orchestration, authorization, policy, and artifact authority.
 
 ```text
 MoonMind Workflow / UI -> Omnigent Bridge -> stock Omnigent Server -> unchanged host / runner -> harness
 ```
 
-MoonMind owns Temporal orchestration, Workflow/Step Execution/AgentRun identity, the durable Workflow-to-provider session binding, authorization of every request, capability and approval policy, outbound security scans, artifact refs, and audit evidence. The native Omnigent web application owns the Workflow Detail Chat interaction model (transcript, composer, queue, tool views, approvals, files, terminals, agents, tasks); it is a presentation client behind the bridge, not a control plane or credential boundary. The host owns live execution, harness launch, runtime events, and resource reporting.
+MoonMind owns Temporal orchestration, Workflow/Step Execution/AgentRun identity, the durable Workflow-to-provider session binding, authorization of every request, capability and approval policy, outbound security scans, artifact refs, and audit evidence. The native Omnigent web application owns the Workflow Detail Chat interaction model; it is a presentation client behind the bridge, not a control plane or credential boundary. The host owns live execution, harness launch, runtime events, and resource reporting.
 
 MoonMind treats the bundled Omnigent UI as trusted first-party code, so same-origin presentation is intentional; server-side binding authorization and untrusted-artifact protections still apply, and security changes are weighed equally with resilience and simplicity.
 
@@ -37,22 +37,19 @@ MoonMind treats the bundled Omnigent UI as trusted first-party code, so same-ori
 
 ## 2. Design principles
 
-- **Omnigent names at the boundary.** The bridge uses Omnigent nouns and operations (`session`, `event`, `stream`, `host`, `runner`, `resource`, `snapshot`, `interrupt`, `stop_session`) rather than a parallel MoonMind protocol.
+- **Omnigent names at the boundary.** The bridge uses Omnigent's nouns and operations (sessions, events, streams, resources, snapshots, `interrupt`, `stop_session`) rather than a parallel MoonMind protocol.
 - **MoonMind artifact authority.** Provider-native ids, URLs, host paths, and file ids may appear in redacted diagnostics or server-side mappings, never in place of MoonMind artifact refs in workflow evidence or `AgentRunResult.outputRefs`.
 - **Unchanged host.** A stock Omnigent host works with no custom image or patch; deployment configuration supplies URLs, host auth, endpoint refs, and routing.
-- **Native UI, central authority.** MoonMind serves the native application instead of reproducing it, but every native request crosses a binding-scoped boundary. Client-side hiding is only an affordance; the bridge independently authenticates, authorizes, capability-checks, scans, audits, rewrites, and forwards each request.
+- **Native UI, central authority.** MoonMind serves the native application instead of reproducing it, but every native request crosses a binding-scoped boundary (§4.2). Client-side hiding is only an affordance.
 
 ## 3. Topologies
 
 **Proxy mode** is the only selectable `hostProtocolMode` (`upstream_omnigent_server_proxy`), because stock Omnigent Server already owns the host/runner tunnel. The bridge persists bindings, idempotency state, and event and artifact refs, and calls stock session/event/resource/control APIs; the host speaks its native protocol, which the bridge treats as a versioned compatibility profile.
 
-**Embedded mode** (`embedded_omnigent_compatible_server`) has been removed.
-Enabling it fails configuration validation. Old host and host-auth URLs answer
-`410 Gone` with `omnigent_embedded_transport_retired`; host and runner tunnels
-close with `4404` and the proxy alternative. Retained session metadata, event
-journals and captured terminal transcripts remain readable through the existing
-binding and artifact owners. Old identities never attach to the current proxy,
-and late retries or controls cannot recreate the removed transport. See
+**Embedded mode** (`embedded_omnigent_compatible_server`) has been removed;
+enabling it fails configuration validation. Its old URLs and tunnels answer
+with `omnigent_embedded_transport_retired`, while retained metadata, journals
+and transcripts stay readable through their existing owners; see
 [`EmbeddedHostAuthCompatibility.md`](EmbeddedHostAuthCompatibility.md). The
 Workflow Chat `embedded=1` presentation option is unrelated.
 
@@ -80,17 +77,15 @@ MoonMind services and compatibility clients use Omnigent-shaped routes. Every se
 | Resolve elicitation | `POST /v1/sessions/{id}/elicitations/{eid}/resolve` | Approval authority, expected state, idempotency, audit |
 | Files and diffs | `GET .../resources/environments/default/{changes,filesystem[/{path}],diff/{path}}`, `.../resources/files*` | Bounded, path-safe, traversal rejection, read capability |
 
-These are transport results; raw provider paths and ids never become authoritative workflow evidence.
-
 ### 4.2 Workflow-bound native Chat facade
 
-The browser never names a provider session. It receives an opaque `chatBindingId` and uses `GET /omnigent-ui/workflow-chat/{chatBindingId}` and `/api/workflow-chat-bindings/{chatBindingId}/omnigent/{path}`. For every document, HTTP, SSE, WebSocket, resource, message, approval, terminal, and control request, including reconnects, the facade authenticates the caller, loads the binding, authorizes the operation against the Workflow Execution, verifies that any session reference maps to the bound session, rejects caller-supplied endpoint/session/host/runner/workspace/profile/credential identity, recomputes capabilities (§11), validates expected state, scans and audits mutations, strips MoonMind credentials, and forwards only to the server-resolved target. The full-page **Open in Omnigent** view uses the same facade, so it cannot bypass MoonMind authority.
+The browser never names a provider session. It receives an opaque `chatBindingId` and uses `GET /omnigent-ui/workflow-chat/{chatBindingId}` and `/api/workflow-chat-bindings/{chatBindingId}/omnigent/{path}`. For every document, HTTP, SSE, WebSocket, resource, message, approval, terminal, and control request, including reconnects, the facade authenticates the caller, loads the binding, authorizes the operation against the Workflow Execution, verifies that any session reference maps to the bound session, rejects caller-supplied endpoint/session/host/runner/workspace/profile/credential identity, recomputes capabilities (§11), validates expected state, scans and audits mutations, strips MoonMind credentials, and forwards only to the server-resolved target.
 
 The native HTTP surface admits only fields reviewed against the pinned server and runner entrypoints. Unknown fields, duplicate keys, and unreviewed media types are rejected before any mutation or upstream I/O; uploads contain exactly one `file` part; terminal creation cannot inject bootstrap flags, runtime specs, workspace roots, or sandbox overrides. A route without a verified upstream counterpart is not served.
 
 #### Versioned native-UI compatibility map
 
-Route and transport coverage is one versioned map pinned to `omnigent.server.v1` (`moonmind/omnigent/native_ui_compat.py`). A route is either **served** (single-sourced from the facade allowlist, including the reviewed global session-update, terminal-attach, and dictation WebSockets) or **compatibility_review_required** (authenticated and binding-validated, then failed closed with a compatibility diagnostic). An earlier HTTP bootstrap never authorizes a later WebSocket, and a terminal or revoked binding cannot open a new live transport. Terminal input/resize/close and browser-pane control require capabilities the facade does not grant; terminal viewing uses a separate read capability. Read-only terminal attachments are enforced in the MoonMind relay, which closes the attachment on any browser data frame; the upstream `read_only=true` flag is defense in depth.
+Route and transport coverage is one versioned map pinned to `omnigent.server.v1` (`moonmind/omnigent/native_ui_compat.py`). A route is either **served** (single-sourced from the facade allowlist, reviewed WebSockets included) or **compatibility_review_required** (authenticated and binding-validated, then failed closed with a compatibility diagnostic). An earlier HTTP bootstrap never authorizes a later WebSocket, and a terminal or revoked binding cannot open a new live transport. Terminal input/resize/close and browser-pane control require capabilities the facade does not grant; terminal viewing uses a separate read capability. Read-only terminal attachments are enforced in the MoonMind relay, which closes the attachment on any browser data frame; the upstream `read_only=true` flag is defense in depth.
 
 #### Browser transport API preservation
 
@@ -98,30 +93,21 @@ An adapter that rebases native browser requests preserves the browser API the pi
 
 #### Scoped bootstrap and compiled assets
 
-The reviewed surface covers the compiled application's actual startup requests and response shapes, each with an explicit scoped operation or unsupported disposition in the compatibility map; a route is never admitted just because a newer UI requests it. Boot metadata and global-looking catalogs are reduced to binding-local projections so they never enumerate unrelated harnesses, sessions, or hosts, and a missing required transcript route is never disguised as an empty success. Assets (HTML references, JS-imported images, CSS URLs, preloads, lazy chunks) resolve through the scoped asset surface; because a base tag does not scope references inside compiled JS or CSS, the bridge uses supported asset-base behavior or a bounded reviewed mapping rather than a root proxy or source rewriting.
+The reviewed surface covers the compiled application's actual startup requests and response shapes, each with an explicit scoped operation or unsupported disposition in the compatibility map; a route is never admitted just because a newer UI requests it. Boot metadata and global-looking catalogs are reduced to binding-local projections so they never enumerate unrelated harnesses, sessions, or hosts, and a missing required transcript route is never disguised as an empty success. Assets, including JS-imported images, CSS URLs, and lazy chunks, resolve through the scoped asset surface; because a base tag does not scope references inside compiled JS or CSS, the bridge uses supported asset-base behavior or a bounded reviewed mapping rather than a root proxy or source rewriting.
 
 #### Readiness and denial evidence
 
-Readiness and failure behavior is described in [Workflow Chat Panel sections 4.1 and 11.1](../UI/WorkflowChatPanel.md#41-application-readiness-and-failure-containment). Serving authorization, compatibility, document delivery, rendered readiness, and transport health are separate facts, none of which grants later authority. Authorized bindings get stable reason codes distinguishing capability denial, stale authority, unsupported operations, and asset failure; unknown bindings get non-enumerating responses. The bridge never repairs a 403 by trusting browser flags or substituting a raw session id, and a denied optional feature does not block an authorized transcript. Qualification ties the build, UI and server artifacts, facade contract, and support identity to executable browser evidence (§20.5).
+Readiness and failure behavior is described in [Workflow Chat Panel sections 4.1 and 11.1](../UI/WorkflowChatPanel.md#41-application-readiness-and-failure-containment). Serving authorization, compatibility, document delivery, rendered readiness, and transport health are separate facts, none of which grants later authority. Authorized bindings get stable reason codes distinguishing capability denial, stale authority, unsupported operations, and asset failure; unknown bindings get non-enumerating responses. The bridge never repairs a 403 by trusting browser flags or substituting a raw session id, and a denied optional feature does not block an authorized transcript.
 
 ---
 
 ## 5. Components
 
-| Component | Responsibility |
-|---|---|
-| Session API Facade | Omnigent-shaped service routes |
-| Workflow Chat Binding / Policy Facade | Opaque bindings, native UI serving, identity virtualization, per-request authority |
-| Host Protocol Proxy | Forwarding to stock Omnigent Server |
-| Bridge Session Store | Bindings, profile and launch refs, first-message idempotency, event/snapshot/diagnostic refs |
-| Event Normalizer | MoonMind-safe event records plus redacted raw JSONL |
-| Resource Harvester / Artifact Publisher | Copies resources into artifacts and returns only MoonMind refs |
-| Diagnostic Chat Projection | Read-only debug transcript from normalized events, falling back to legacy managed-run logs |
-| Direct Codex Compatibility Producer | Bridge-shaped events from the direct Codex path |
+The bridge consists of the session API facade (§4.1), the Workflow Chat binding and policy facade (§4.2, §15), the host protocol proxy (§3), the session store (§7), the event normalizer (§10), the resource harvester and artifact publisher (§12–13), and a read-only diagnostic Chat projection built from normalized events that falls back to legacy managed-run logs. §18 maps them to modules.
 
 ## 6. Configuration
 
-The bridge reads a `moonmind.omnigent_bridge.v1` document from `OMNIGENT_BRIDGE_CONFIG_PATH` (parsed by `moonmind/omnigent/bridge_config.py`) before registering routes; an unreadable or invalid document fails fast. It declares authority (Temporal and artifacts to MoonMind, live execution to the host), the `omnigent.server.v1` profile and proxy mode, public route mounts, the Workflow Chat mounts with `exposeProviderSessionId: false`, `authorizeEveryRequest`, credential stripping and server-side injection, `immutable_policy_intersection` capabilities and inherited high-security scanning, session defaults (managed host, capture of stream, snapshots, files, capability-probed diffs, child sessions), the first-message state machine, and journal and observability feeds. Environment configuration cannot disable request authorization, credential separation, or required high-security scanning for an enabled native Chat surface.
+The bridge reads a `moonmind.omnigent_bridge.v1` document from `OMNIGENT_BRIDGE_CONFIG_PATH` before registering routes; unset, it uses safe proxy-first defaults, and an unreadable or invalid document (including an unknown field) fails fast. `moonmind/omnigent/bridge_config.py` owns the schema: authority (Temporal and artifacts to MoonMind, live execution to the host), the `omnigent.server.v1` profile and proxy mode, public route mounts, session capture defaults, the first-message state machine, and journal and observability feeds. Per-request authorization, provider-session hiding, credential separation, capability intersection, and high-security scanning for native Chat are code-owned rather than configurable, so no configuration can disable them for an enabled native Chat surface.
 
 ---
 
@@ -129,7 +115,7 @@ The bridge reads a `moonmind.omnigent_bridge.v1` document from `OMNIGENT_BRIDGE_
 
 **`omnigent_bridge_sessions`** is keyed by `bridge_session_id` with unique `idempotency_key` and optional unique `chat_binding_id`. It records MoonMind and Omnigent identities, policy snapshot and evidence refs, first-message state, and coarse status (`declared`, `creating`, `active`, `completed`, `failed`, `canceled`, `timed_out`). `chat_binding_id` is an opaque lookup key, not a bearer capability. A turn's outcome ends only that turn; the row turns terminal through its owner's terminal record or a session-level outcome. Canonical session authority lives in `omnigent_sessions` and the control-plane repositories, while bridge rows keep attempt identity and evidence.
 
-**`omnigent_bridge_session_events`** rows are a bounded index (sequence, direction, type, status, preview, artifact ref); full redacted bodies live in `runtime.omnigent.sse.raw.jsonl` and `runtime.omnigent.sse.normalized.jsonl`. An `artifact_ref` index keeps journal reclamation probes independent of retained history.
+**`omnigent_bridge_session_events`** rows are a bounded index; full redacted bodies live in `runtime.omnigent.sse.raw.jsonl` and `runtime.omnigent.sse.normalized.jsonl`. An `artifact_ref` index keeps journal reclamation probes independent of retained history.
 
 **Mutation audit.** Every message, control, approval, terminal, or workspace mutation records the actor, operation, idempotency key, workflow/run/step and session ids, expected epoch/turn/elicitation, snapshot refs, normalized outcome, upstream correlation, and audit artifact ref. A provider event without this evidence can be displayed but never becomes authoritative approval or side-effect evidence.
 
@@ -137,7 +123,7 @@ The bridge reads a `moonmind.omnigent_bridge.v1` document from `OMNIGENT_BRIDGE_
 
 ## 8. Session creation
 
-A create request carries `agent_id`, title, `moonmind.*` labels (workflow, AgentRun, Step Execution, idempotency key), `host_type`, workspace (for example `https://github.com/org/repo#main`), optional model override and reasoning effort, and terminal launch args. The bridge validates principal and workflow authority, resolves immutable profile, policy, and launch snapshots, creates or reuses the row by idempotency key, resolves endpoint and agent server-side, forwards to Omnigent Server, persists provider session identity before the first message, allocates `chat_binding_id` only after the durable binding exists, and emits `session.created`.
+A create request carries the agent, `moonmind.*` correlation labels (workflow, AgentRun, Step Execution, idempotency key), host type, workspace, optional model and effort, and terminal launch args. The bridge validates principal and workflow authority, resolves immutable profile, policy, and launch snapshots, creates or reuses the row by idempotency key, resolves endpoint and agent server-side, forwards to Omnigent Server, persists provider session identity before the first message, allocates `chat_binding_id` only after the durable binding exists, and emits `session.created`.
 
 For `host_type = managed`, caller-authored `host_id` and local absolute paths are rejected. For `host_type = external`, an authorized existing host binding and a valid external-host locator are required, and browser-authored absolute paths are still rejected on Chat routes.
 
@@ -149,7 +135,7 @@ For `host_type = managed`, caller-authored `host_id` and local absolute paths ar
 
 The first `message` carries `moonmindFirstMessageDigest` and `moonmindIdempotencyKey` metadata and a `MoonMind-Omnigent-Run:` marker containing correlation id, key and digest. Its persisted states are `not_prepared -> prepared -> posting -> posted -> terminal`. Digest preparation precedes posting; `posted` confirms acceptance. Replay skips accepted messages. Ambiguous posting reconciles snapshots, pending inputs, item ids, events and the marker; unproven absence or a conflicting digest fails closed. When a delivered admission's runtime is cleaned without a terminal result, re-admission requests interrupted-step recovery. It leaves the journal bound to its original provider session and uses the existing recovery owner and budget.
 
-Dispatch has a 150-second budget for runner-terminal setup, connect-time bootstrap and one recovery. `omnigent.submit_turn` allows 180 seconds per attempt and 600 overall; other events allow 60. The [OpenCode image](./OpenCodeHost.md) supplies a warm plugin npm cache; a cold `@opencode/plugin` download is an image defect.
+Dispatch has a 150-second budget for runner-terminal setup, connect-time bootstrap and one recovery. `omnigent.submit_turn` allows 180 seconds per attempt and 600 overall; other events allow 60. The budget assumes the [OpenCode image](./OpenCodeHost.md)'s warm plugin cache, so a cold plugin download is an image defect.
 
 ### 9.2 Native follow-up messages
 
@@ -161,13 +147,13 @@ Native runners can acknowledge injection before beginning work. Generic terminal
 
 1. **Boundary and progress.** The marked user item or pre-dispatch item-id frontier scopes progress: subsequent `function_call`, `function_call_output`, or assistant `message` items.
 2. **Completion.** A newly created, initially empty `codex-native` session can skip quiescence when uninterrupted post-dispatch running/idle edges, the visible marker, and a completed `phase=final_answer` all name the same response. Calls must be matched, with no pending input, approval, background work, interruption, child return, Plan mode, or newer user message. Any observed child signal permanently disables this shortcut, even if the child is later archived. One bounded child lookup must be empty; a fresh snapshot must still corroborate completion afterward. Otherwise the inactive transcript must remain unchanged for 60s after assistant text or 300s after tool output. Native `turn_diff` pairs are evidence-only; native `running` status remains authoritative. A generic `response.completed` or elapsed time cannot override active work. Stable matched tool-only output after a live completion event can instead request `OMNIGENT_SAME_SESSION_CONTINUATION_REQUIRED` after 300s; the continuation owner retains session, host, credentials and workspace during that continuation.
-3. **Turn start.** One watchdog per attempt, anchored at acceptance (or reattach) and evaluated on every observation (snapshots, stream close, and a snapshot re-read at most every 30s on silence or on a heartbeat, terminal-repaint, or approval-request frame, since Omnigent sends heartbeats only on an idle stream and a TUI repainting behind a prompt keeps it busy), bounds the wait at 300s while nothing follows the boundary and no live response remains. A response id already named by a terminal event is stale and cannot defer it, and retries rebuild that set from the durable raw journal. Expiry fails with `OMNIGENT_CURRENT_TURN_NOT_STARTED` (`integration_error`, `retry_step_execution`): the provider dropped the turn and there is no work to preserve. The execution boundary finalizes it (snapshot captured, row marked `failed`, typed result returned) so every path releases host and credential authority through normal cleanup, and the retry is a new Step Execution attempt with a fresh idempotency key.
+3. **Turn start.** One watchdog per attempt, anchored at acceptance (or reattach) and evaluated on every observation (snapshots, stream close, and a snapshot re-read at most every 30s on silence or on a heartbeat, terminal-repaint, or approval-request frame, since Omnigent sends heartbeats only on an idle stream and a TUI repainting behind a prompt keeps it busy), bounds the wait at 300s while nothing follows the boundary and no live response remains. A response id already named by a terminal event is stale and cannot defer it, and retries rebuild that set from the durable raw journal. Expiry fails with `OMNIGENT_CURRENT_TURN_NOT_STARTED` (`integration_error`, `retry_step_execution`): the provider dropped the turn and there is no work to preserve. The execution boundary finalizes it so every path releases host and credential authority through normal cleanup, and the retry is a new Step Execution attempt with a fresh idempotency key.
 4. **Host loss.** A Docker engine restart stops on-demand hosts without restarting them, and Omnigent then projects `runner_online`, `host_online`, and `host_resumable` as false while the turn stays frozen. After 180s of such observations with no final assistant text, the attempt fails with `OMNIGENT_SESSION_HOST_LOST` and `retry_step_execution`. A successor is allowed only once the lost host is confirmed stopped; otherwise the attempt reports `successorBlocked` with `do_not_retry` and the lease stays fenced for the janitor. The successor runs on a fresh host under the same workflow and logical step, restoring the verified worktree archive when one exists or recording `restartLimitation: no_verified_workspace_checkpoint`, within the remaining execution ceiling; cancellation starts no successor. Any observation without a lost host restarts the grace.
 5. **Unanswered approvals.** Workflow steps launch in a no-prompt permission mode, but a prompt that still appears keeps the session `running` with it in `pending_elicitations`. Once the same wait outlasts the step's progress-stall window, the attempt fails with `OMNIGENT_APPROVAL_UNANSWERED` and `do_not_retry`, and the summary names the prompt. Answering it in Workflow Chat within the window restarts the clock.
 6. **Stalls.** An active turn whose ordered-work signature does not change cannot extend its execution budget through heartbeats and records `OMNIGENT_CURRENT_TURN_PROGRESS_STALLED`. The ambiguous-session cleanup fence holds and unresolved shapes report `OMNIGENT_CURRENT_TURN_TERMINAL_AMBIGUOUS`.
 7. **Native rejection.** An explicit post-dispatch `session.status: failed` ends the turn when the marked message remains the latest user item and no response is active; the redacted error is preserved. A harness that never starts reports `response.failed` marked `undelivered`, leaving the message in `pending_inputs`; the attempt fails immediately with Omnigent's code (for example `agent_startup_pending`). Because `codex login status` only checks token presence, Codex exact-host attestation also inspects the mounted login read-only. A proven ended login fails with `OMNIGENT_HOST_HARNESS_NEEDS_AUTH` / `reauthenticate`, stopping automatic retries; it also records OAuth validation failure in Settings and refreshes provider routing, locked to the observed credential generation. Reconnected and operator-disabled profiles stay unchanged. Reconnect OAuth in Settings, then retry the failed step. Recording errors preserve the authentication failure and log safe diagnostics.
 
-Heartbeats expose turn progress, activity, wait and quiet durations, budgets, and `markedTurnObservationSource`, so operators can tell an injection echo, slow turn, and dropped turn apart. Event index fields replace NUL with U+FFFD for PostgreSQL, while the raw journal keeps the original and identities are hashed from it.
+Heartbeats expose turn progress, durations, budgets, and `markedTurnObservationSource`, so operators can tell an injection echo, slow turn, and dropped turn apart. Event index fields replace NUL with U+FFFD for PostgreSQL, while the raw journal keeps the original and identities are hashed from it.
 
 ---
 
@@ -179,9 +165,7 @@ Broken post-dispatch observation reads use marked-turn snapshot reconciliation a
 
 **Retention.** Raw and normalized journals default to seven-day retention and are written in bounded chunks (at most 256 events or about 4 MiB), so per-event work stays bounded. Each chunk version commits before the index rows that locate it, so a crash can leave an unindexed tail but never an index row without evidence. Every event commits before the loop waits on the provider or acts on a turn-ending or approval status; up to 32 queued events may share a commit. While artifact storage is full or unreachable the turn keeps running: events buffer in one growing chunk, flushes back off, and turn-end writes wait up to 75 minutes (§17). Longer chunk versions commit before shorter ones are reclaimed; Activity retry restores chunk history. The terminal capture bundle publishes complete journals and repoints terminal index rows in the same transaction. Deployment transitions compact sealed chunk history into the full JSONL prefix older readers understand without terminalizing the turn ([Docker Compose updates](../Steps/DockerComposeUpdateSystem.md#106-recreate-services)). Canonical refs, non-terminal chunk history, pins, and live use claims are protected from reclamation; the hourly lifecycle sweep reconciles failed deletions.
 
-**Shape.** Normalized events (`moonmind.omnigent_bridge.event.v1`) carry sequence, timestamp, bridge and Omnigent session ids, MoonMind workflow and AgentRun ids, direction, type (for example `response.delta`), normalized status, data, artifact refs, and `metadata.moonmind` (diagnostic visibility and source).
-
-**Classes.** Recognized classes include `session.created`, `session.started`, `session.codex_approval_mode`, `session.item.*`, `session.input.*`, `response.delta`, `response.output`, `response.completed`, `response.failed`, `response.elicitation_request`, `session.child.*`, `resource.changed_file`, `resource.session_file`, `host.heartbeat`, and `host.capabilities`. Unsupported types are captured in diagnostics; execution-critical drift fails closed and optional resource drift may degrade. Credential redaction preserves event names and targets path-shaped values, so the `.codex` in `session.codex_approval_mode` is not treated as a credential path; that observation grants no authority.
+**Shape and classes.** `moonmind/omnigent/bridge_events.py` owns the normalized `moonmind.omnigent_bridge.event.v1` shape (sequence, correlated bridge, Omnigent, workflow and AgentRun ids, direction, type, normalized status, data, artifact refs, and `metadata.moonmind` diagnostic visibility) and the recognized session, response, elicitation, child, resource, and host event classes. Unsupported types are captured in diagnostics; execution-critical drift fails closed and optional resource drift may degrade. Credential redaction preserves event names and targets path-shaped values, so the `.codex` in `session.codex_approval_mode` is not treated as a credential path; that observation grants no authority.
 
 ---
 
@@ -197,11 +181,11 @@ Broken post-dispatch observation reads use marked-turn snapshot reconciliation a
 | Terminal / workspace | native terminal and file routes | Separate create/input or read/write capability, path containment, audit |
 | Model/effort/goal | native configuration route | Only when profile and launch policy permit per-session change |
 
-Effective capabilities intersect upstream support, immutable launch policy, session state, and caller permission. Generic chat verifies the launch snapshot and current runtime, provider grant, credentials, canonical session/cleanup, and host fences on lookup, after scanning, and after command claim. Parameter-only requests require a matching persisted plan and request-scoped runtime/host routing; projections without immutable launch evidence stay read-only. Stock snapshots lack capability maps: message support requires matching attested session, host, and harness. Explicit maps remain restrictive, and the native client receives the server’s filtered decision.
+Effective capabilities intersect upstream support, immutable launch policy, session state, and caller permission. Generic chat verifies the launch snapshot, current runtime, provider grant, credentials, canonical session and cleanup state, and host fences on lookup, after scanning, and after command claim. Parameter-only requests require a matching persisted plan and request-scoped runtime/host routing; projections without immutable launch evidence stay read-only. Stock snapshots lack capability maps: message support requires matching attested session, host, and harness. Explicit maps remain restrictive, and the native client receives the server’s filtered decision.
 
 ## 12. Resource harvesting and artifacts
 
-The harvester copies changed files (`output.omnigent.changed_files*`), workspace files (`output.omnigent.workspace_files*`), diffs (`output.omnigent.workspace_diffs/<path>.diff`), session files (`output.omnigent.session_files*`), and child sessions (`runtime.omnigent.child_sessions*`) into artifacts. Complete previews are decoded; truncated previews remain unavailable. These per-file preview limits do not apply to the independent durable workspace archive. Diff capture publishes `output.omnigent.patch_unavailable.json` when unsupported or when only a lossy before/after comparison is available. Live resource browsing in Chat is bound and non-authoritative; artifacts are the durable evidence.
+The harvester copies changed files (`output.omnigent.changed_files*`), workspace files (`output.omnigent.workspace_files*`), diffs (`output.omnigent.workspace_diffs/<path>.diff`), session files (`output.omnigent.session_files*`), and child sessions (`runtime.omnigent.child_sessions*`) into artifacts. Complete previews are decoded; truncated previews remain unavailable. These per-file preview limits do not apply to the independent durable workspace archive. Diff capture publishes `output.omnigent.patch_unavailable.json` when unsupported or when only a lossy before/after comparison is available. Live resource browsing in Chat is non-authoritative.
 
 ## 13. Artifact outputs
 
@@ -227,25 +211,25 @@ An AgentRun uses `agentKind: external`, `agentId: omnigent`, with `parameters.om
 }
 ```
 
-Provider-native refs never appear in top-level `outputRefs`.
+Provider-native refs never appear in top-level `outputRefs` (§2).
 
 ---
 
 ## 15. Native Workflow Chat integration
 
-Product behavior is described in [`WorkflowChatPanel.md`](../UI/WorkflowChatPanel.md). The backend resolves the session from Workflow, run, Step Execution, AgentRun, and bridge state and returns a browser-safe `WorkflowChatBinding`: `chatBindingId`, workflow and run ids, optional logical step and Step Execution ids, `chatUrl`, `apiBase`, `state` (`starting`, `available`, `ended`, `unavailable`), `readOnly`, `capabilities`, and `unavailableReason`. Provider, bridge, endpoint, host, runner, credential, and profile identities stay server-side. The native application is the primary renderer, and ordinary messages use the scoped facade rather than Temporal or `SubmitChatInstruction`. The bridge-event routes `GET /api/omnigent/bridge-sessions/{bridge_session_id}/events` and `/stream` are read-only diagnostic APIs, not a second composer.
+Product behavior and the browser-safe `WorkflowChatBinding` projection are owned by [Workflow Chat Panel §5](../UI/WorkflowChatPanel.md#5-workflow-chat-binding). The backend resolves the session from Workflow, run, Step Execution, AgentRun, and bridge state; provider, bridge, endpoint, host, runner, credential, and profile identities stay server-side. The native application is the primary renderer, and ordinary messages use the scoped facade rather than Temporal or `SubmitChatInstruction`. The bridge-event routes `GET /api/omnigent/bridge-sessions/{bridge_session_id}/events` and `/stream` are read-only diagnostic APIs, not a second composer.
 
 For terminal work the transcript is read-only. `GET /api/executions/{workflowId}/captured-evidence` returns MoonMind artifact refs, never provider paths. `POST /api/executions/{workflowId}/continue` is admitted only from a terminal source with a stable `idempotencyKey`; it pins the source run and selected evidence under `relationshipType = linked_continuation`, resolves fresh authority through the ordinary create path, and never mutates the source. `GET .../continuations?direction=outbound|inbound` lists the relationship from either side.
 
 ### 15.1 Serving the native UI through MoonMind-scoped routes
 
-MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page views share the scoped facade, credentials, and policy. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. After provider cleanup, reads use the captured final snapshot. Stored item payloads are flattened into the native API representation while retaining item identities, ordering, and cursors; already-flat captures remain readable.
+MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page (**Open in Omnigent**) views share the scoped facade, credentials, and policy, so neither can bypass MoonMind authority. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. After provider cleanup, reads use the captured final snapshot. Stored item payloads are flattened into the native API representation while retaining item identities, ordering, and cursors; already-flat captures remain readable.
 
 `window.__MOONMIND_OMNIGENT_CHAT__` carries only the binding id, scoped API and WebSocket bases, presentation mode, read-only state, filtered capabilities with disabled reasons, labels, and a compatibility version, never a provider session id, upstream URL, host id, credential, profile, or workspace authority.
 
-The document CSP uses `default-src 'none'`, same-origin sources for scripts, styles, images, fonts, and media, `connect-src 'self'`, `object-src 'none'`, `worker-src 'none'`, and a nonce or exact hash for the inline bootstrap rather than `unsafe-inline`, `unsafe-eval`, wildcards, or external origins. CSP complements URL mapping because `connect-src` neither scopes same-origin paths nor governs asset loading, and it blocks absolute external URLs that rebasing leaves. Embedded documents allow `frame-ancestors 'self'`; full-page refuses framing. Documents are `no-store` with `Vary: Cookie` so one caller's bootstrap cannot leak to another; hashed assets are privately cacheable.
+Served responses carry the CSP from `native_ui_security_headers` (`moonmind/omnigent/native_ui.py`): `frame-ancestors 'self'` when embedded and `'none'` (with `X-Frame-Options: DENY`) full-page, `base-uri 'self'`, `form-action 'self'`, `connect-src 'self'`, and `worker-src 'none'`. `connect-src 'self'` keeps fetch, XHR, SSE, and WebSocket traffic on the MoonMind origin, blocking absolute upstream or external URLs that rebasing leaves; it neither scopes same-origin paths nor governs asset loading, so URL mapping (§4.2) remains the boundary. Documents are `no-store` with `Vary: Cookie` so one caller's bootstrap cannot leak to another; hashed assets are privately cacheable.
 
-`OMNIGENT_NATIVE_UI_ENABLED` (default enabled) and the bridge enable flag are the only serving gates; disabling either fails closed with `omnigent_native_chat_unavailable` and the read-only fallback. The server image or build identity is provenance, not compatibility, so updating to a rebuilt image needs no version pin. Compatibility is the scoped contract: each native request is classified against the versioned route map and unsupported operations fail closed, and the adapter validates the bound session and transcript reads before announcing readiness, so an incompatible build falls back to the read-only surface. Readiness reports serving state under `compatibilityDiagnostics.nativeUi`; §20.5 qualification evidence is release evidence, not a runtime gate.
+`OMNIGENT_NATIVE_UI_ENABLED` (default enabled) and the bridge enable flag are the only serving gates; disabling either fails closed with `omnigent_native_chat_unavailable` and the read-only fallback. The server image or build identity is provenance, not compatibility, so updating to a rebuilt image needs no version pin. Compatibility is the scoped contract (§4.2): the adapter validates the bound session and transcript reads before announcing readiness, so an incompatible build falls back to the read-only surface. Readiness reports serving state under `compatibilityDiagnostics.nativeUi`; §20.5 qualification evidence is release evidence, not a runtime gate.
 
 ---
 
@@ -286,11 +270,11 @@ Authentication is layered: the MoonMind user is authorized by MoonMind, the scop
 
 ## 18. Module boundaries
 
-Bridge code lives in `moonmind/omnigent/` rather than a parallel package: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), and `native_ui_compat.py` (compatibility map). Schemas are in `moonmind/schemas/omnigent_bridge_models.py`. When a native binding exists, the native application replaces the custom MoonMind transcript and composer as the primary Chat; the MoonMind projection serves diagnostics, history, and compatibility fallback.
+Bridge code lives in `moonmind/omnigent/` rather than a parallel package: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), and `native_ui_compat.py` (compatibility map). Its request and response models are defined in the router. When a native binding exists, the native application replaces the custom MoonMind transcript and composer as the primary Chat; the MoonMind projection serves diagnostics, history, and compatibility fallback.
 
 ## 19. Non-goals
 
-The bridge does not fork the Omnigent host, recreate the native Chat UI, expose the upstream server to bypass authorization, turn provider ids or states into Workflow ids or states, make provider resources authoritative over artifacts, let native controls override policy, skip outbound scanning, or blindly repost first messages.
+Beyond the §2 principles, the bridge does not turn provider ids or states into Workflow ids or states, let native controls override policy, skip outbound scanning, or blindly repost first messages.
 
 ---
 
@@ -298,24 +282,24 @@ The bridge does not fork the Omnigent host, recreate the native Chat UI, expose 
 
 ### 20.1 Unit and policy tests
 
-Unit tests cover configuration, authorization and substitution rejection, capability intersection, audit validation, credential separation, high-security scanning, first-message reconciliation, normalization, and the served adapter's constants, sends, and rebasing.
+Unit tests pin the policy rules of §§6–17 and the served adapter's browser constants, sends, and rebasing (§4.2).
 
 ### 20.2 Fake Omnigent server tests
 
-These cover bootstrap, message and stream flow, queued turns, approvals, resources, terminals, reconnect, substitution attempts, policy denials, scan blocks, first-message retries, child sessions, and terminal evidence.
+A fake server exercises the same policies across message, stream, approval, resource, terminal, reconnect, and first-message-retry flows without a real host.
 
 ### 20.3 Browser journey tests
 
-Browser journeys show that `/workflows/{workflowId}/chat` opens the bound native session through the scoped facade; hidden controls are also rejected by direct API calls; full-page view keeps the boundary; altered bindings cannot reach other sessions; terminal Chat is read-only with no second composer; the real adapter handles socket states and reconnects; required assets load before readiness; failures recover visibly while optional denials stay nonfatal; and stale readiness signals or replacement bindings cannot revive frames or duplicate mutations.
+Browser journeys prove the boundary from the user's side: `/workflows/{workflowId}/chat` opens only the bound session, hidden controls are also rejected by direct API calls, altered bindings reach nothing else, terminal Chat has no second composer, and stale readiness signals or replacement bindings cannot revive frames or duplicate mutations.
 
 ### 20.4 Stock host smoke tests
 
-Smoke tests against a real unchanged host verify registration, capabilities, session creation, harness launch, messaging, stream capture, snapshots, harvest, credential separation, no duplicate first message, and cleanup and audit evidence.
+Smoke tests against a real unchanged host verify the create-to-cleanup lifecycle, credential separation, no duplicate first message, and audit evidence.
 
 ### 20.5 Native Workflow Chat rollout gate
 
-Native Workflow Chat support is qualified by a protected browser-to-stock-host matrix with one journey per claimed support combination; unclaimed combinations appear as `unsupported` with a code-owned reason. Each journey creates a live conversation through `/api/executions` and Temporal and covers scoped transports, resources, authority and security denials (including cross-user and cross-workflow), terminal evidence, linked continuation, and release-last cleanup against an unchanged digest-pinned host. Evidence is bound to the exact support-combination identity, and the recorded `supportCombinationKey` must recompute from it, so evidence from one credential authority or host image cannot qualify another.
+Native Workflow Chat support is qualified by a protected browser-to-stock-host matrix with one journey per claimed support combination; unclaimed combinations appear as `unsupported` with a code-owned reason. Each journey creates a live conversation through `/api/executions` and Temporal and exercises the §20.3 boundaries (including cross-workflow denials), resources, terminal evidence, linked continuation, and release-last cleanup against an unchanged digest-pinned host. Evidence is bound to the exact support-combination identity, and the recorded `supportCombinationKey` must recompute from it, so evidence from one credential authority or host image cannot qualify another.
 
 Every source record carries an observation timestamp, image digests, and one server-owned correlation envelope: `workflowId`, `chatBindingId`, `bridgeSessionId`, `providerSessionId`, and `browserTraceId`. All records in a row share the envelope, and every record's request ids resolve to the row's browser trace. The record kinds and their required facts are defined and validated in `moonmind/omnigent/workflow_chat_acceptance.py`. Each `facadeRequests` record correlates to the bound `providerSessionId`.
 
-The resulting `moonmind.omnigent.workflow-chat-acceptance/v2` artifact is bound to a source commit, compatibility profile, image and bundle digests, scenario and route-inventory versions, and a freshness window, and holds SHA-256 bindings for case evidence, source records, conformance reports, the operator timeline, and secret-scan results for every raw channel. A bare pass flag, repository-only test, unresolved ref, mutable tag, stale report, self-asserted scan, or omitted combination does not qualify. The builder validates against `--expected-commit`, the provider gate requires the same commit through `MOONMIND_OMNIGENT_SOURCE_COMMIT`, and `test_live_native_workflow_chat_release_matrix` is the release gate.
+The resulting `moonmind.omnigent.workflow-chat-acceptance/v2` artifact binds the source commit, compatibility profile, digests, scenario and route-inventory versions, and a freshness window, with SHA-256 bindings for every evidence channel, including secret-scan results for each raw channel. A bare pass flag, repository-only test, unresolved ref, mutable tag, stale report, self-asserted scan, or omitted combination does not qualify. The builder validates against `--expected-commit`, the provider gate requires the same commit through `MOONMIND_OMNIGENT_SOURCE_COMMIT`, and `test_live_native_workflow_chat_release_matrix` is the release gate.

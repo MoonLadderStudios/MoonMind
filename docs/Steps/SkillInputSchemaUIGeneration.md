@@ -2,9 +2,7 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Proposed  
 **Owners:** MoonMind Engineering (Workflow Platform + UI)  
-**Updated:** 2026-09-06  
 **Audience:** Skill/catalog, schema-form, API, and runtime contributors  
 **Authority:** Shared Skill schema ingestion, form generation, validation handoff, and staleness behavior. Input Schema Guidance owns binding-key semantics and Workflow Publishing owns publication policy.  
 **Owning Surface:** Skill input-contract source adapters and shared schema renderer  

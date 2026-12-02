@@ -1,9 +1,7 @@
 # Workflow Artifact System Design
 
 **Document Class:** Canonical declarative
-Status: Draft 
 Owners: MoonMind Platform 
-Last updated: 2026-10-06
 
 ## Related docs
 

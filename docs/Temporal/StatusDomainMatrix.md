@@ -1,8 +1,6 @@
 # Status Domain Matrix
 
-Status: Normative
 Owners: MoonMind Platform
-Last updated: 2026-11-05
 
 This document is the canonical cross-domain matrix for MoonMind status tokens. It names the owner, value set, storage/API surface, and conversion boundary for each status domain so downstream cleanup can make domain-specific changes without treating similarly named tokens as interchangeable.
 

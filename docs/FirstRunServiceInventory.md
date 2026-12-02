@@ -9,7 +9,6 @@ on-demand. Optional, init, one-shot, and on-demand containers are not part of
 the default steady-state stack.
 
 **Document Class:** Canonical declarative
-**Status:** Current
 **Audience:** First-run operators validating what `docker compose up -d` starts
 **Authority:** Derived from the canonical `docker-compose.yaml` with
 non-sensitive default configuration. On any conflict, the Compose file wins.

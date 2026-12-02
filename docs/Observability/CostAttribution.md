@@ -1,8 +1,6 @@
 # Usage and Cost Attribution
 
-Status: Draft
 Owners: MoonMind Platform
-Last updated: 2026-07-14
 
 MoonMind records model usage at the provider-request and step-attempt boundary. These records are durable operational evidence, not provider invoices. Estimates may differ from billed amounts.
 

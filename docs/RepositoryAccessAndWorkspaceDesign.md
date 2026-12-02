@@ -2,14 +2,13 @@
 
 **Document Class:** Canonical declarative  
 **Viewpoint:** System / Feature Design View  
-**Status:** Proposed  
 **Audience:** Workflow and runtime authors, integration authors, security reviewers, operators, and dashboard contributors  
 **Scope:** Optional repository access, connection-bound authentication, durable workspace results, and independently authorized publication  
 **Owning Surface:** Workflow admission, repository access, workspace materialization, publishing, Secrets System, and runtime integration boundaries  
 **Related Docs:** [MoonMind Architecture](MoonMindArchitecture.md), [Workflow Architecture](Workflows/WorkflowArchitecture.md), [Lore VCS Integration](Workflows/LoreVcsIntegrationDesign.md), [Workflow Publishing](Workflows/WorkflowPublishing.md), [Workspace Locators](Workflows/WorkspaceLocators.md), [Secrets System](Security/SecretsSystem.md), [Provider Profiles](Security/ProviderProfiles.md), [Omnigent Harness Platform](Omnigent/OmnigentHarnessPlatformDesign.md), [OpenCode Host](Omnigent/OpenCodeHost.md), [MoonSpec Document Model](Workflows/MoonSpecDocumentModel.md), [Create Page](UI/CreatePage.md), [Input Schema Guidance](Steps/InputSchemaGuidance.md), [Single-User Application Design](SingleUserApplicationDesign.md)  
 **Related Implementation:** [`repository_contract.py`](../moonmind/workflows/executions/repository_contract.py), [`workspace_intent.py`](../moonmind/omnigent/workspace_intent.py), [`repository_connections.py`](../api_service/services/repository_connections.py), [`moonmind/auth/`](../moonmind/auth/), [`moonmind/publish/`](../moonmind/publish/), [`moonmind/omnigent/host_services/`](../moonmind/omnigent/host_services/), and [`SecretsService`](../api_service/services/secrets.py)
 
-This document describes the intended design for multi-connection repository access and workspace decoupling. Much of it is implemented; it is not by itself evidence that a particular API or deployment supports a behavior. The single-context publication contract is owned by Workflow Publishing, and the Single-User Application Design governs operator admission and instance resources. Execution, repository, and secret-use restrictions apply without a human-account or tenant model.
+The single-context publication contract is owned by Workflow Publishing, and the Single-User Application Design governs operator admission and instance resources. Execution, repository, and secret-use restrictions apply without a human-account or tenant model.
 
 ## Overview
 
@@ -19,9 +18,9 @@ A repository, GitHub, a PAT, and a pull request are each one option (workspace s
 
 ## 1. Purpose and ownership
 
-### DOC-REQ-001 Repository-independent work is a complete product path
+### Repository-independent work is a complete product path
 
-A supported execution can produce, download, and continue useful work without selecting a repository or configuring a GitHub PAT. Private access and remote mutation need suitable repository authority, which is not necessarily a PAT; public reads can use explicitly anonymous access; publication can be requested with execution or later from saved results.
+Private access and remote mutation need suitable repository authority, which is not necessarily a PAT; public reads can use explicitly anonymous access; publication can be requested with execution or later from saved results.
 
 There is one consumer boundary for repository authentication. PATs and expiring installation credentials differ behind acquisition and delivery adapters rather than throughout cloning, hosting-service tools, agent launch, publishing, and recovery, so new providers add capabilities without consumers resuming global token discovery.
 
@@ -38,7 +37,7 @@ There is one consumer boundary for repository authentication. PATs and expiring 
 | Publication intent, candidates, remote mutation, evidence | UserWorkflow compiler, publisher, and provider adapters |
 | Image acquisition | Registry authentication; source credentials are never a fallback |
 
-This view does not duplicate the Secrets System parser, Lore source-authority rules, Skill semantics, or provider-specific evidence schemas. A deployment lacking a qualified artifact-preservation path rejects an incompatible None/scratch execution before mutation rather than discarding work or granting a recovery push.
+A deployment lacking a qualified artifact-preservation path rejects an incompatible None/scratch execution before mutation rather than discarding work or granting a recovery push.
 
 ### INV-001 Authority is never inferred from an available credential
 
@@ -48,7 +47,7 @@ Model authentication, repository reads, local mutation, repository mutation, art
 
 ## 2. Product behavior
 
-### DOC-REQ-002 Workspace source and publication are independent choices
+### Workspace source and publication are independent choices
 
 | User objective | Workspace and access |
 | --- | --- |
@@ -80,9 +79,7 @@ Existing-workspace materialization checks the recorded owner workflow and step b
 
 A saved-work retry retains its admitted local-source snapshot from the verified predecessor checkpoint for the same workflow and logical step, even when the provider pool selects a different account. Account rotation resolves the new account’s model and configuration without reopening the original source directory.
 
-The source `repository` exists only for a repository source; provenance inside an imported artifact is evidence, not a live binding, and a publication destination is another role of the same target type. The authored `repository` compiles to the runtime `repositoryTarget` and worker `publishMode` is a compilation result, so conflicting aliases are rejected before external access. An omitted branch requests the remote default, and preparation records the observed branch and revision rather than assuming `main`.
-
-Same-repository work presents one repository and one branch, and Skill/Preset arguments bind to that context. A managed PR uses the authored base and a generated head; existing-PR work derives head/base from its validated PR target. Discovery cannot replace an explicitly selected base with a repository default.
+The source `repository` exists only for a repository source; provenance inside an imported artifact is evidence, not a live binding, and a publication destination is another role of the same target type. The authored `repository` compiles to the runtime `repositoryTarget` and worker `publishMode` is a compilation result, so conflicting aliases are rejected before external access. Branch defaults, context binding, and managed or existing-PR head/base follow [Workflow Publishing](Workflows/WorkflowPublishing.md#4-repository-and-branch-context).
 
 ### CONTRACT-003 Authentication intent precedes acquisition
 
@@ -102,9 +99,7 @@ Explicit None forbids repository publication in the scoped tree, not all side ef
 
 ### INV-002 Explicit publication intent is preserved
 
-[Workflow Publishing](Workflows/WorkflowPublishing.md) defines one authored selection per workflow or batch: `default`, `none`, `branch`, `pr`, or `pr_with_merge_automation`. Omission and `default` display as Auto. Compiled worker modes are `none`, `branch`, `pr`, and Skill-owned `auto`; PR-and-merge compiles to PR plus automation configuration.
-
-An explicit `none` cannot silently become Auto or authorize descendant push/merge, and historical literal `auto` keeps its recorded Skill-owned meaning. A coordinator may compile its own publication to None while forwarding the frozen scope's intent to children, checked against parent authority at child admission. Retries and helper defaults cannot re-resolve admitted intent.
+[Workflow Publishing](Workflows/WorkflowPublishing.md) owns the one authored selection per workflow or batch and its compiled worker modes. An explicit `none` cannot silently become Auto or authorize descendant push/merge, and historical literal `auto` keeps its recorded Skill-owned meaning. A coordinator may compile its own publication to None while forwarding the frozen scope's intent to children, checked against parent authority at child admission. Retries and helper defaults cannot re-resolve admitted intent.
 
 ## 4. Repository connections and routing
 
@@ -124,7 +119,7 @@ Repository assignments allow many repositories per connection and several connec
 
 Raw values stay in the Secrets System and trusted delivery boundaries. Acquisition supports expiring issuance independently of PAT lifetime, and consumers use returned scope and expiry rather than hardcoded lifetimes. OAuth/device enrollment and SSH can be additional adapters; SSH transport does not grant issue or PR authority.
 
-GitHub.com is the default endpoint. Enterprise API hosts are trusted only through the deployment's comma-delimited `GITHUB_TRUSTED_API_HOSTS` setting, never enrollment input. Installation links use `/apps/<slug>/installations/new` on GitHub.com and `/github-apps/<slug>/installations/new` on Enterprise Server, and `allowedOperations` are validated before setup so an invalid operation cannot fail after installation. The Omnigent path verifies the admitted endpoint and repository before acquisition and keeps that host in `gh` config, Git helpers, and probes; attachments carry only non-secret host metadata, so an execution cannot authorize another host through its repository URL.
+GitHub.com is the default endpoint. Enterprise API hosts are trusted only through the deployment's comma-delimited `GITHUB_TRUSTED_API_HOSTS` setting, never enrollment input. App `allowedOperations` are validated before setup so an invalid operation cannot fail after installation. The Omnigent path verifies the admitted endpoint and repository before acquisition and keeps that host in `gh` config, Git helpers, and probes; attachments carry only non-secret host metadata, so an execution cannot authorize another host through its repository URL.
 
 ### CONTRACT-007 Selection is deterministic for each declared role
 
@@ -170,9 +165,9 @@ Transport and hosting adapters consume admitted access and authenticated executi
 
 The Omnigent path verifies the stored execution plan before linking inputs to a Step Execution, and snapshot reads carry that execution's admitted scope, so a known artifact ref does not grant unrelated reads. Branch and PR publication acquire the selected `destination_write` binding before remote access and validate the workspace origin; missing or revoked authority fails before publication without falling back to ambient credentials. Plans without repository snapshots keep their existing credential path.
 
-Server-side readers and PR operations in `GitHubService` (pull-request and target reads, ancestry checks, merges, retargets, pr-resolver and merge-automation readiness, review requests) use the connection admitted for the owning run: its recorded `connectionRef`, or for routed runs the collaboration (else source) binding of its frozen plan. Child workflows act for the nearest recorded run on their Temporal parent chain. When that root is a Temporal-started scheduled workflow with no API source row, its authority is recovered from that exact run's immutable start input after validating the workflow type and user/system ownership; Visibility parameters and the schedule's current target never authorize repository access, and no canonical row is backfilled. A chain with no verifiable admitted root fails, and an omitted reference means `repository-connection:git-default`. The endpoint is trusted before any credential is read, a PR URL is read only through the connection serving its host, and App connections acquire exactly the operation needed (`merge_request`, `review_request`, `security_read`, or `read`). Runs with frozen access verify the snapshot and current assignment before resolving a credential. A failed selection reports the operation unavailable and sends no request.
+Server-side readers and PR operations in `GitHubService`, including merges, retargets, and resolver and merge-automation readiness, use the connection admitted for the owning run: its recorded `connectionRef`, or for routed runs the collaboration (else source) binding of its frozen plan. Child workflows act for the nearest recorded run on their Temporal parent chain. When that root is a Temporal-started scheduled workflow with no API source row, its authority is recovered from that exact run's immutable start input after validating the workflow type and user/system ownership; Visibility parameters and the schedule's current target never authorize repository access, and no canonical row is backfilled. A chain with no verifiable admitted root fails, and an omitted reference means `repository-connection:git-default`. The endpoint is trusted before any credential is read, a PR URL is read only through the connection serving its host, and App connections acquire exactly the operation needed (`merge_request`, `review_request`, `security_read`, or `read`). Runs with frozen access verify the snapshot and current assignment before resolving a credential. A failed selection reports the operation unavailable and sends no request.
 
-Issue collaboration (claims, labels, comments, search) uses the default connection's `issues` operation through `GitHubService.resolve_github_token`; Source Control grants `issues` with the other publishing operations, and a denied operation reports unavailable without substituting another account's token.
+Issue collaboration (claims, labels, comments, search) uses the default connection's `issues` operation through `GitHubService.resolve_github_token`; a denied operation reports unavailable without substituting another account's token.
 
 Managed clones scope credential-helper responses to the admitted HTTPS repository. Git's HTTP clone transport rejects redirects rather than implicitly admitting a different repository. Git LFS uses its own download transport; Git's redirect setting is not a confinement guarantee for LFS transfers. A moved repository must be selected again through admission. These transport checks do not confine a broad credential against arbitrary agent code.
 
@@ -208,9 +203,9 @@ A self-contained saved result restores under artifact authorization without its 
 
 ### CONTRACT-012 Saved work is an immutable artifact-backed result
 
-The saved-work manifest is a compact index of verified artifact and checkpoint evidence, reusing an existing checkpoint archive where suitable. It records identity and provenance (schema, workflow/run/step/attempt, source identity), content (snapshot ref, file manifest, digest, report), optional Git exports (baseline/head, binary-safe delta, history/bundle refs), completeness and scan evidence, and ownership and retention. It holds no token, connection handle, or approval; publication records reference its digest rather than editing it.
+The saved-work manifest ([`saved_work_models.py`](../moonmind/schemas/saved_work_models.py)) is a compact index of verified artifact and checkpoint evidence, reusing an existing checkpoint archive where suitable: provenance, content identity, optional Git exports, completeness and scan evidence, and retention. It holds no token, connection handle, or approval; publication records reference its digest rather than editing it.
 
-Managed capture links committed objects as `output.checkpoint`; sandbox capture retains checkpoint objects as recovery evidence and indexes the same archive as a full snapshot under `checkpoint.saved_work`. Both bind the owning run in its Temporal namespace and expose the saved-work manifest last. A failed save preserves recoverable objects without claiming a committed saved result. Listing metadata carries a path-free `saved_work_summary` (formats with part IDs, exclusion counts, limitations, scan disposition, retention handle). Sandbox snapshots enable separately admitted additive publication without inventing Git baselines or deletion claims. Saved Results defaults snapshot-only captures to additive publication while retaining an operator’s explicit strategy. Provisional captures remain recovery evidence until the runtime is stopped; replay reconciles the owning run’s verified artifact identities before creating another saved result. Sandbox archives reject unsupported submodule gitlinks and retain the workspace rather than claim a complete snapshot that omits their contents.
+Managed capture links committed objects as `output.checkpoint`; sandbox capture retains checkpoint objects as recovery evidence and indexes the same archive as a full snapshot under `checkpoint.saved_work`. Both bind the owning run in its Temporal namespace and expose the saved-work manifest last. A failed save preserves recoverable objects without claiming a committed saved result. Listing metadata carries a path-free `saved_work_summary`. Sandbox snapshots enable separately admitted additive publication without inventing Git baselines or deletion claims. Saved Results defaults snapshot-only captures to additive publication while retaining an operator’s explicit strategy. Provisional captures remain recovery evidence until the runtime is stopped; replay reconciles the owning run’s verified artifact identities before creating another saved result. Sandbox archives reject unsupported submodule gitlinks and retain the workspace rather than claim a complete snapshot that omits their contents.
 
 ### QUALITY-004 Portable outputs are useful, bounded, and honest
 
@@ -269,7 +264,7 @@ Diagnostics name the failing boundary: model eligibility, workspace preparation,
 
 ## 11. Credential-independent model compute
 
-### DOC-REQ-003 The model default remains independent of repository setup
+### The model default remains independent of repository setup
 
 The credentialless OpenCode route keeps the `opencode-zen-free` identity and `none@1` materializer, separate from keyed profiles, and explicit operator choices are preserved. `OPENCODE_API_KEY` does not turn an anonymous execution into a paid one. Readiness proves the selected profile and runtime's capabilities; a shared image or seeded row alone is not evidence the path works.
 
@@ -283,17 +278,17 @@ Startup needs no `.env`, source PAT, or model key beyond documented infrastructu
 
 ## 12. Operator experience
 
-### DOC-REQ-004 Setup exposes choices without exposing credential plumbing
+### Setup exposes choices without exposing credential plumbing
 
-The creation view presents workspace source, saved results, one publication selection, Runtime, and one Profile; scratch and anonymous reads have no mandatory GitHub dialog. The task-create request admits every compiler source kind through `payload.workspace.workspaceSource`, compiled against the selected runtime before scheduling; Create authors only scratch and repository sources. For repository work, Skill/Preset settings do not repeat repository, branch, or publish-mode controls. Creation and Workflow Detail always show resolved identity, label anonymous source and no publication as such, and ignore stale lookup responses.
+The creation view presents workspace source, saved results, one publication selection, Runtime, and one Profile; scratch and anonymous reads have no mandatory GitHub dialog. The task-create request admits every compiler source kind through `payload.workspace.workspaceSource`, compiled against the selected runtime before scheduling; Create authors only scratch and repository sources. Creation and Workflow Detail always show resolved identity, label anonymous source and no publication as such, and ignore stale lookup responses.
 
-Settings → Providers & Secrets → Source Control supports a named PAT connection or verified App installation through one lifecycle ([Settings Configuration Pages](UI/SettingsPage.md) §7.1.0). PAT setup creates a Managed Secret in the connection's own transaction, and App signing material also stays in the Secrets System. Actor, owner, repositories, health, and expiry are prominent; revisions and per-operation routing are progressively disclosed.
+Settings → Providers & Secrets → Source Control manages PAT and App connections through one lifecycle ([Source Control connections](UI/SettingsPage.md#711-source-control-connections)); PAT values and App signing material stay in the Secrets System.
 
-App enrollment ([`repository_connections.py`](../api_service/api/routers/repository_connections.py)) binds App, signing key, endpoint, account, repositories, and operations at `POST /api/v1/repository-connections/github-app/begin`, which requires a nonempty `permittedRepositories` list so enrollment never grants installation-wide authority. The `.../callback` accepts only `state`, `installationId`, and `connectionId`; the server validates state, expiry, and caller before touching secrets or GitHub, then verifies each repository through the JWT-authenticated installation endpoint and persists only confirmed names. Pending state is process-local, so a restart needs a new begin.
+App enrollment ([`repository_connections.py`](../api_service/api/routers/repository_connections.py)) requires a nonempty `permittedRepositories` list at `begin`, so enrollment never grants installation-wide authority. The callback accepts only `state`, `installationId`, and `connectionId`; the server validates state, expiry, and caller before touching secrets or GitHub, then verifies each repository through the JWT-authenticated installation endpoint and persists only confirmed names. Pending state is process-local, so a restart needs a new begin.
 
-### DOC-REQ-005 Results distinguish saving from publishing
+### Results distinguish saving from publishing
 
-One result section in Workflow Detail exposes reports, downloads, completeness, retention, Continue working, and Publish Saved Work. Saved-but-not-published is a successful save state, not a credential failure. Compute, save, publication, and cleanup status are separately inspectable, and blocked publication offers publication-only recovery without another model run. The displayed authored selection is not replaced by a coordinator's derived None or a resolver's internal Auto.
+One result section in Workflow Detail exposes reports, downloads, completeness, retention, Continue working, and Publish Saved Work. Saved-but-not-published is a successful save state, not a credential failure. Compute, save, publication, and cleanup status are separately inspectable, and blocked publication offers publication-only recovery without another model run.
 
 ## 13. Scope boundaries and rationale
 
@@ -304,5 +299,3 @@ This design does not add arbitrary host mounts, all repository providers, user-s
 ### QUALITY-009 Existing authorities keep the design maintainable
 
 Extending `RepositoryConnection` avoids a duplicate Source Control domain; binding clients to admitted roles avoids per-call PAT plumbing and token probing; separating revision from issuance supports both rotation and short-lived refresh; artifact-first saved work preserves output without GitHub; one publisher for immediate and deferred publication keeps verification and recovery consistent; and runtime-specific delivery reuses qualified brokers instead of one token-file mechanism.
-
-Repository-independent work never enters credential resolution, authenticated operations follow one admitted authority chain, saved work outlives hosts and credentials, and new authentication adapters satisfy the same boundary without PAT-specific consumer changes.

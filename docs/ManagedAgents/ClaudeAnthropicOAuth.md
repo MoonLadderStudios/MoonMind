@@ -1,6 +1,5 @@
 # Claude Anthropic OAuth in Settings
 
-**Status:** Desired state  
 **Scope:** Dashboard Settings -> Providers & Secrets -> Provider Profiles  
 **Target OAuth profile:** `claude_anthropic`
 
@@ -295,7 +294,7 @@ the browser terminal.
 
 - `docs/ManagedAgents/OAuthTerminal.md`
 - `docs/Security/ProviderProfiles.md`
-- `docs/UI/SettingsTab.md`
+- `docs/UI/SettingsPage.md`
 - `docs/Temporal/ManagedAndExternalAgentExecutionModel.md`
 
 ## 11. Omnigent execution semantics

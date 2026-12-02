@@ -1,8 +1,6 @@
 # Workflow Cancellation
 
-Status: Active  
-Owners: MoonMind Engineering  
-Last Updated: 2026-03-24
+Owners: MoonMind Engineering
 
 ## 1. Purpose
 

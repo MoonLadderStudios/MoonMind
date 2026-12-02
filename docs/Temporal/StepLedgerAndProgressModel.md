@@ -1,9 +1,7 @@
 # Step Ledger and Progress Model
 
 **Document Class:** Module Contract Specification
-Status: Normative  
-Owners: MoonMind Platform + Dashboard  
-Last updated: 2026-06-13
+Owners: MoonMind Platform + Dashboard
 
 ## 1. Purpose
 

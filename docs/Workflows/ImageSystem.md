@@ -1,9 +1,7 @@
 # Workflow Image Input System
 
 **Document Class:** Module Contract Specification
-Status: Proposed
 Owners: MoonMind Engineering
-Last updated: 2026-04-16
 
 ## 1. Purpose
 

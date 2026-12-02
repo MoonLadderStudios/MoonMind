@@ -1,6 +1,6 @@
 # Tool and Plan Execution
 
-**Status:** Implemented execution owners, with supported paths verified at their actual boundaries. The detailed contract is [Execution Tool and Plan Contracts](SkillAndPlanContracts.md); instruction bundles belong to the [Skill System](../Steps/SkillSystem.md).
+The detailed contract is [Execution Tool and Plan Contracts](SkillAndPlanContracts.md); instruction bundles belong to the [Skill System](../Steps/SkillSystem.md).
 
 MoonMind is a single-operator application. A plan coordinates ordinary deterministic operations and agent work through the same Step Execution ledger. It does not need a second dispatcher, a tool-specific scheduler, or human roles.
 

@@ -1,7 +1,5 @@
 # Technical Design: OpenClaw Gateway (Streaming External Agent)
 
-Status: **Implemented as streaming-gateway external provider**
-Last updated: 2026-03-30
 Related:
 - [`./ExternalAgentIntegrationSystem.md`](./ExternalAgentIntegrationSystem.md)
 - [`./AddingExternalProvider.md`](./AddingExternalProvider.md)
