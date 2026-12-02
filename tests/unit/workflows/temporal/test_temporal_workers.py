@@ -577,6 +577,11 @@ def test_build_worker_activity_bindings_registers_workload_run_on_agent_runtime_
                 oauth_runner_bindings[0].task_queue
                 == settings.temporal.activity_agent_runtime_task_queue
             )
+            # No workflow ever scheduled the Docker sidecar activity, so the
+            # worker must not register a path that launches privileged sidecars.
+            assert "agent_runtime.ensure_docker_sidecar" not in {
+                binding.activity_type for binding in bindings
+            }
         finally:
             await session.close()
             await engine.dispose()

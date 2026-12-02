@@ -21,7 +21,6 @@ from moonmind.schemas.managed_session_models import (
     InterruptCodexManagedSessionTurnRequest,
     LaunchCodexManagedSessionRequest,
     ManagedGitHubCredentialDescriptor,
-    ManagedSessionEnsureDockerSidecarRequest,
     PublishCodexManagedSessionArtifactsRequest,
     SendCodexManagedSessionTurnRequest,
     SteerCodexManagedSessionTurnRequest,
@@ -195,99 +194,6 @@ def test_controller_session_end_cleanup_removes_moonmind_skill_projections(
     assert not gemini_projection.is_symlink()
     assert (workspace / ".agents").is_dir()
 
-
-@pytest.mark.asyncio
-async def test_pre_cutover_sidecar_activity_can_finish_after_worker_upgrade(
-    tmp_path: Path,
-) -> None:
-    workspace_root = tmp_path / "agent_jobs"
-    store = ManagedSessionStore(tmp_path / "session-store")
-    store.save(
-        CodexManagedSessionRecord(
-            sessionId="legacy-session",
-            sessionEpoch=1,
-            agentRunId="legacy-run",
-            containerId="legacy-agent",
-            threadId="legacy-thread",
-            runtimeId="codex_cli",
-            imageRef="legacy-agent:1",
-            controlUrl="docker-exec://legacy-agent",
-            status="ready",
-            workspacePath=str(workspace_root / "legacy-run" / "repo"),
-            sessionWorkspacePath=str(workspace_root / "legacy-run" / "session"),
-            artifactSpoolPath=str(workspace_root / "legacy-run" / "artifacts"),
-            startedAt="2026-08-04T12:00:00Z",
-            metadata={
-                "dockerNetwork": "moonmind_default",
-                "capabilities": {
-                    "docker": {
-                        "allowed": True,
-                        "state": "not_started",
-                        "mode": "sidecar-dind",
-                    }
-                },
-            },
-        )
-    )
-    commands: list[tuple[str, ...]] = []
-
-    async def _fake_runner(
-        command: tuple[str, ...],
-        *,
-        input_text: str | None = None,
-        env: dict[str, str] | None = None,
-    ) -> tuple[int, str, str]:
-        del input_text, env
-        commands.append(command)
-        if command[:2] == ("docker", "inspect"):
-            target = command[-1]
-            return (
-                (0, "{}", "")
-                if target == "legacy-agent"
-                else (1, "", "No such container")
-            )
-        if command[:3] == ("docker", "volume", "create"):
-            return 0, command[-1], ""
-        if command[:2] == ("docker", "run"):
-            return 0, "legacy-sidecar-id\n", ""
-        if "info" in command:
-            return 0, '"27.5.1"\n', ""
-        if command[-5:-2] == ("volume", "inspect", "--format"):
-            return 1, "", "No such volume"
-        if command[-2:] == ("compose", "version"):
-            return 0, "Docker Compose version v2", ""
-        if "volume" in command and "create" in command:
-            return 0, "agent_workspaces", ""
-        raise AssertionError(f"unexpected command: {command}")
-
-    controller = DockerCodexManagedSessionController(
-        workspace_volume_name="agent_workspaces",
-        codex_volume_name="codex_auth_volume",
-        workspace_root=str(workspace_root),
-        session_store=store,
-        command_runner=_fake_runner,
-        ready_poll_interval_seconds=0,
-    )
-
-    result = await controller.ensure_docker_sidecar(
-        ManagedSessionEnsureDockerSidecarRequest(
-            sessionId="legacy-session",
-            sessionEpoch=1,
-            containerId="legacy-agent",
-            threadId="legacy-thread",
-            composeRequired=True,
-        )
-    )
-
-    assert result.state == "ready"
-    assert result.compose_available is True
-    assert any(
-        command[:2] == ("docker", "run") and "--privileged" in command
-        for command in commands
-    )
-    stored = store.load("legacy-session")
-    assert stored is not None
-    assert stored.metadata["capabilities"]["docker"]["state"] == "ready"
 
 @pytest.mark.asyncio
 async def test_default_command_runner_clears_supplemental_groups_when_uid_changes(

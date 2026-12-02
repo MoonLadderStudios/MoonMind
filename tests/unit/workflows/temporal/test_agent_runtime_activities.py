@@ -42,7 +42,6 @@ from moonmind.schemas.managed_session_models import (
     CodexManagedSessionSummary,
     CodexManagedSessionTurnResponse,
     LaunchCodexManagedSessionRequest,
-    ManagedSessionEnsureDockerSidecarResponse,
 )
 from moonmind.schemas.temporal_activity_models import (
     AgentRuntimeCancelInput,
@@ -1990,32 +1989,6 @@ async def test_launch_session_injects_declared_non_secret_environment(
     else:
         assert declared not in launched_request.environment
 
-
-async def test_pre_cutover_ensure_sidecar_activity_remains_executable() -> None:
-    controller = AsyncMock()
-    controller.ensure_docker_sidecar = AsyncMock(
-        return_value=ManagedSessionEnsureDockerSidecarResponse(
-            state="ready",
-            dockerHost="unix:///var/run/moonmind-docker/docker.sock",
-            composeAvailable=True,
-            daemon={"ready": True, "version": "27.0.0"},
-        )
-    )
-    activities = TemporalAgentRuntimeActivities(session_controller=controller)
-
-    result = await activities.agent_runtime_ensure_docker_sidecar(
-        {
-            "sessionId": "sess-old",
-            "sessionEpoch": 1,
-            "containerId": "container-old",
-            "composeRequired": True,
-        }
-    )
-
-    assert result.state == "ready"
-    assert result.compose_available is True
-    validated = controller.ensure_docker_sidecar.await_args.args[0]
-    assert validated.session_id == "sess-old"
 
 async def test_launch_session_uses_github_descriptor_for_managed_secret_store(
     monkeypatch: pytest.MonkeyPatch,

@@ -103,7 +103,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `agent_runtime.capture_workspace_checkpoint` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.cleanup_managed_runtime_files` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.clear_session` | `agent_runtime` | `mm.activity.agent_runtime` |
-| `agent_runtime.ensure_docker_sidecar` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.evaluate_terminal_evidence` | `agent_runtime` | `mm.activity.agent_runtime.control` |
 | `agent_runtime.export_initial_source` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.fetch_result` | `agent_runtime` | `mm.activity.agent_runtime` |

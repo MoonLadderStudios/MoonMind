@@ -14,7 +14,6 @@ INPUTS = (
     ".dockerignore",
     "pyproject.toml",
     "poetry.lock",
-    "api_service/docker/moonmind-docker-wrapper.sh",
     "api_service/docker/cache_temporal_test_server.py",
     "docker/docker-proxy/start.py",
     "docker/docker-proxy/LICENSE.socket-proxy",

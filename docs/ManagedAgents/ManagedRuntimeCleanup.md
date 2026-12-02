@@ -152,9 +152,12 @@ observability:
 
 ### 6.2 Pre-cutover managed session Docker sidecar volumes
 
-New sessions do not create these volumes. This resource class exists only so the
-reconciler can safely retire graph/socket volumes from sessions that started
-before the Docker Backend Service cutover.
+Nothing creates sidecars or their volumes any more. This resource class, the
+terminate-time sidecar removal, and the nested-daemon image prune in
+`tools/cleanup-docker-space.sh` exist only to retire leftovers from sessions that
+started before the Docker Backend Service cutover. Remove them once supported
+hosts hold no `moonmind.kind=session-docker-sidecar` containers and reconcile's
+`scanned_volumes` stays at zero.
 
 ```yaml
 kind: CleanupResourceClass

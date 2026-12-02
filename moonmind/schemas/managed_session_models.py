@@ -448,56 +448,6 @@ class ManagedGitHubCredentialDescriptor(BaseModel):
         return self
 
 
-ManagedSessionDockerCapabilityMode = Literal[
-    "sidecar-dind",
-    "sidecar-dind-rootless",
-]
-ManagedSessionDockerState = Literal[
-    "not_allowed",
-    "not_started",
-    "starting",
-    "ready",
-    "failed",
-]
-
-
-class ManagedSessionEnsureDockerSidecarRequest(BaseModel):
-    """Replay-compatible request retained for pre-cutover workflow histories."""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    session_id: NonBlankStr = Field(..., alias="sessionId")
-    session_epoch: int = Field(..., alias="sessionEpoch", ge=1)
-    container_id: NonBlankStr = Field(..., alias="containerId")
-    thread_id: NonBlankStr | None = Field(None, alias="threadId")
-    reason: NonBlankStr | None = Field(None, alias="reason")
-    compose_required: bool = Field(False, alias="composeRequired")
-
-
-class ManagedSessionDockerDaemonStatus(BaseModel):
-    """Observed readiness for a replay-compatible Docker sidecar."""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    ready: bool = Field(False, alias="ready")
-    version: str = Field("", alias="version")
-
-
-class ManagedSessionEnsureDockerSidecarResponse(BaseModel):
-    """Replay-compatible result for already-scheduled sidecar Activities."""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    state: ManagedSessionDockerState = Field(..., alias="state")
-    docker_host: str | None = Field(None, alias="dockerHost")
-    mode: ManagedSessionDockerCapabilityMode = Field("sidecar-dind", alias="mode")
-    compose_available: bool = Field(False, alias="composeAvailable")
-    daemon: ManagedSessionDockerDaemonStatus = Field(
-        default_factory=ManagedSessionDockerDaemonStatus,
-        alias="daemon",
-    )
-    metadata: dict[str, Any] = Field(default_factory=dict, alias="metadata")
-
 class LaunchCodexManagedSessionRequest(_CodexManagedSessionRemoteContract):
     """Launch contract for a workflow-scoped remote Codex session container."""
 
@@ -1271,11 +1221,6 @@ __all__ = [
     "ManagedSessionRuntimeId",
     "ManagedGitHubCredentialDescriptor",
     "ManagedGitHubCredentialSource",
-    "ManagedSessionDockerCapabilityMode",
-    "ManagedSessionDockerDaemonStatus",
-    "ManagedSessionDockerState",
-    "ManagedSessionEnsureDockerSidecarRequest",
-    "ManagedSessionEnsureDockerSidecarResponse",
     "ManagedSessionContainerBackend",
     "ManagedSessionWorkloadMode",
     "MANAGED_SESSION_CONTROL_ACTIONS",
