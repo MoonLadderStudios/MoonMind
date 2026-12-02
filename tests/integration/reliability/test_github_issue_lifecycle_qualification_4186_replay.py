@@ -34,7 +34,10 @@ from moonmind.workflows.temporal.github_issue_continuation import (
     route_continuation,
 )
 from moonmind.workflows.temporal.github_issue_finalization import choose_disposition
-from moonmind.workflows.temporal.github_issue_lifecycle import interpret_issue
+from moonmind.workflows.temporal.github_issue_lifecycle import (
+    attempt_evidence_blocks_admission,
+    interpret_issue,
+)
 
 REPLAY_ID = "github-issue-lifecycle-26row-4186"
 REPO = "MoonLadderStudios/MoonMind"
@@ -137,7 +140,9 @@ def test_observed_contenders_quiesce_conservatively() -> None:
 def test_incomplete_scan_never_reports_clean_repository() -> None:
     scan = recon.merge_scan_results(examined=100, repaired=2, pages_exhausted=True, requests_exhausted=True)
     assert scan["status"] == "partial"
-    assert recon.reconciliation_blocks_admission(scan) is True
+    gate = {"reconciliationAdmissionAllowed": scan["admissionAllowed"]}
+    assert attempt_evidence_blocks_admission(gate) is True
     outage = recon.merge_scan_results(examined=0, transport_error="outage")
     assert outage["status"] == "unknown"
-    assert recon.reconciliation_blocks_admission(outage) is True
+    gate = {"reconciliationAdmissionAllowed": outage["admissionAllowed"]}
+    assert attempt_evidence_blocks_admission(gate) is True

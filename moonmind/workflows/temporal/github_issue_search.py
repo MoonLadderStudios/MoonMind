@@ -23,6 +23,7 @@ from moonmind.workflows.temporal.github_issue_claim_lease import (
 from moonmind.workflows.temporal.github_issue_lifecycle import (
     ELIGIBLE_SETTLED_STATES,
     SETTLED_RECOVERY_NEEDED,
+    STATUS_IN_PROGRESS,
     attempt_evidence_blocks_admission,
     interpret_issue,
 )
@@ -250,14 +251,6 @@ def _declared_dependencies(
     )
 
 
-def declared_dependencies(
-    body: str, repository: str, *, parent_epic: bool = False
-) -> dict[tuple[str, int], str]:
-    """Declared dependency scopes, retaining start-blocking precedence."""
-
-    return _declared_dependencies(body, repository, parent_epic=parent_epic).scopes
-
-
 def _observed_prerequisite_state(payload: Mapping[str, Any]) -> str:
     github_state = str(payload["state"])
     if "pull_request" not in payload or github_state != "closed":
@@ -271,30 +264,6 @@ def _observed_prerequisite_state(payload: Mapping[str, Any]) -> str:
             pass
     # Closing a PR without merging, or missing merge evidence, cannot satisfy it.
     return github_state
-
-
-def declared_prerequisites(
-    body: str, repository: str, *, parent_epic: bool = False
-) -> list[tuple[str, int]]:
-    """References that must be resolved before implementation can start."""
-    return [
-        key
-        for key, scope in declared_dependencies(
-            body, repository, parent_epic=parent_epic
-        ).items()
-        if scope == PREREQUISITE_SCOPE_START
-    ]
-
-
-def declared_completion_dependencies(
-    body: str, repository: str
-) -> list[tuple[str, int]]:
-    """References that gate acceptance or closure, not the start of work."""
-    return [
-        key
-        for key, scope in declared_dependencies(body, repository).items()
-        if scope == PREREQUISITE_SCOPE_COMPLETION
-    ]
 
 
 async def check_prerequisites(
@@ -460,7 +429,7 @@ def _is_complete_open_reference(payload: Any, repository: str) -> bool:
 
 _IN_PROGRESS_LABELS = frozenset(
     {
-        "status: in-progress",
+        STATUS_IN_PROGRESS,
         "status:in-progress",
         "status/in-progress",
         "status_in-progress",

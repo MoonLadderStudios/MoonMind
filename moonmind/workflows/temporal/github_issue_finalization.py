@@ -37,9 +37,8 @@ Contract summary:
   cleanup never introduces merge authority (Req 7).
 
 This module reuses (never duplicates) the portable semantics owned
-elsewhere: lifecycle transitions in ``github_issue_lifecycle``, attempt
-release gating in ``github_issue_attempt``, and admission/child ownership
-in ``github_issue_admission``.
+elsewhere: lifecycle transitions in ``github_issue_lifecycle`` and
+admission/child ownership in ``github_issue_admission``.
 """
 
 from __future__ import annotations
@@ -608,67 +607,6 @@ def render_terminal_comment(
 
 
 # ---------------------------------------------------------------------------
-# Req 5: objective state vs execution result
-# ---------------------------------------------------------------------------
-
-AUXILIARY_FAILURE_KINDS = frozenset({"preservation", "status_synchronization", "publication", "cleanup"})
-
-
-def separate_objective_from_execution(
-    *,
-    execution_outcome: str = "",
-    objective_verified: bool = False,
-    auxiliary_failures: Sequence[Any] | None = None,
-) -> dict[str, Any]:
-    """Keep objective state separate from execution result (Req 5).
-
-    A verified implementation/merge is never re-bought because final
-    reporting failed; auxiliary failures are distinguished, not merged into
-    the primary outcome.
-    """
-    aux = [_string(item).lower().replace("-", "_") for item in (auxiliary_failures or []) if _string(item)]
-    unknown_aux = [item for item in aux if item not in AUXILIARY_FAILURE_KINDS]
-    if objective_verified:
-        return {
-            "rebuyImplementation": False,
-            "reasonCode": "objective_preserved",
-            "summary": (
-                f"Objective already verified; execution outcome {execution_outcome or 'unknown'} "
-                "does not re-buy implementation. Remaining work is "
-                + (", ".join(aux) if aux else "final reporting")
-                + "."
-            ),
-            "auxiliaryFailures": aux,
-            "unknownAuxiliaryKinds": unknown_aux,
-        }
-    return {
-        "rebuyImplementation": True,
-        "reasonCode": "objective_unverified",
-        "summary": (
-            f"Objective unverified and execution outcome is {execution_outcome or 'unknown'}; "
-            "remaining requirements stay open."
-        ),
-        "auxiliaryFailures": aux,
-        "unknownAuxiliaryKinds": unknown_aux,
-    }
-
-
-def partial_pr_justifies_code_review(*, gates_satisfied: bool, pr_url_verified: bool) -> dict[str, Any]:
-    """A partial PR alone never justifies code-review (Req 5)."""
-    if gates_satisfied and pr_url_verified:
-        return {
-            "allowed": True,
-            "reasonCode": "gates_satisfied",
-            "summary": "Controlling gates satisfied with a verified PR; code-review is justified.",
-        }
-    return {
-        "allowed": False,
-        "reasonCode": "partial_pr_insufficient",
-        "summary": "A partial PR alone does not justify code-review when controlling gates are unsatisfied.",
-    }
-
-
-# ---------------------------------------------------------------------------
 # Req 6: abrupt termination / disconnect / unknown mutation
 # ---------------------------------------------------------------------------
 
@@ -718,48 +656,6 @@ def record_pending_sync(*, reason: str = "", workspace_retained: bool = True) ->
         ),
         "workspaceRetained": bool(workspace_retained),
     }
-
-
-def should_abandon_for_successor(*, intended_from_settled: str, observed_settled: str) -> dict[str, Any]:
-    """Never knowingly overwrite an observed successor's status (Req 6).
-
-    Thin adapter over the #4176 ``should_abandon_retry`` boundary.
-    """
-    from moonmind.workflows.temporal import github_issue_lifecycle as _lifecycle
-
-    observed = _lifecycle.interpret_issue(
-        {"state": "open", "labels": [_settled_to_label(observed_settled)] if _settled_to_label(observed_settled) else []}
-    )
-    # When the observed settled string is already a lifecycle settled state,
-    # interpret directly instead of round-tripping through a label.
-    if not _settled_to_label(observed_settled) and _string(observed_settled) in {
-        _lifecycle.SETTLED_AVAILABLE,
-        _lifecycle.SETTLED_IN_PROGRESS,
-        _lifecycle.SETTLED_RECOVERY_NEEDED,
-        _lifecycle.SETTLED_CODE_REVIEW,
-        _lifecycle.SETTLED_NEEDS_ATTENTION,
-        _lifecycle.SETTLED_CLOSED,
-        _lifecycle.SETTLED_BLOCKED_MIXED,
-        _lifecycle.SETTLED_BLOCKED_UNKNOWN,
-        _lifecycle.SETTLED_BLOCKED_OPEN_DONE,
-    }:
-        from dataclasses import replace as _replace
-
-        observed = _replace(observed, settled=_string(observed_settled))
-    abandon, reason = _lifecycle.should_abandon_retry(
-        intended_from_settled=intended_from_settled, observed=observed
-    )
-    return {"abandon": bool(abandon), "reason": reason}
-
-
-def _settled_to_label(settled: str) -> str:
-    mapping = {
-        "in_progress": "status: in-progress",
-        "recovery_needed": "status: recovery-needed",
-        "code_review": "status: code-review",
-        "needs_attention": "status: needs-attention",
-    }
-    return mapping.get(_string(settled), "")
 
 
 # ---------------------------------------------------------------------------
@@ -1058,7 +954,6 @@ __all__ = [
     "ABRUPT_OUTCOME_ALIASES",
     "ADMITTED_SAVE_METHODS",
     "APPROVED_TRUE_TOKENS",
-    "AUXILIARY_FAILURE_KINDS",
     "COMPLETION_PARENT_PR_AND_MERGE",
     "COMPLETION_PR_ONLY",
     "CONTROLLING_TERMINAL_OUTCOMES",
@@ -1080,14 +975,11 @@ __all__ = [
     "confirm_writer_stop",
     "execution_event_for_controlling_outcome",
     "normalize_execution_event",
-    "partial_pr_justifies_code_review",
     "plan_failed_attempt_finalization",
     "preserve_authoritative_output",
     "record_pending_sync",
     "render_terminal_comment",
     "route_completion_handoff",
-    "separate_objective_from_execution",
     "settle_shared_mutations",
-    "should_abandon_for_successor",
     "should_finalize_controlling_attempt",
 ]

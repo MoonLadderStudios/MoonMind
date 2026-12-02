@@ -4,7 +4,7 @@
 **Viewpoint:** Module Contract Specification
 **Owners:** MoonMind Engineering
 **Audience:** Operators and contributors wiring repository events to presets
-**Authority:** Opt-in event admission and durable delivery receipt for one repository event. App enrollment stays with the repository-connections surface, preset semantics stay with the preset catalog, and the `@mm` command language stays with its owning vocabulary.
+**Authority:** Opt-in event admission and durable delivery receipt for one repository event. App enrollment stays with the repository-connections surface and preset semantics stay with the preset catalog.
 **Owning Surface:** `POST /api/v1/github/events` ingress, `github_event_delivery_receipts` receipt table, existing Temporal execution admission
 **Related Docs:** [Skill PR Resolver](SkillGithubPrResolver.md), [Docker Compose Update](../Steps/DockerComposeUpdateSystem.md)
 **Related Implementation:** `moonmind/workflows/adapters/github_event_delivery.py`, `api_service/api/routers/github_event_webhook.py`, `api_service/services/github_event_dispatch.py`, `api_service/db/models.py::GitHubEventDeliveryReceipt`, `tests/unit/workflows/adapters/test_github_event_delivery.py`, `tests/unit/api/routers/test_github_event_webhook_3967.py`

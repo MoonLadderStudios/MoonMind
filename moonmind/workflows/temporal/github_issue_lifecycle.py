@@ -341,13 +341,8 @@ def attempt_evidence_blocks_admission(attempt_context: Mapping[str, Any] | None)
 
     When the context carries the reconciler's admission gate
     (``reconciliationAdmissionAllowed: False`` or ``reconciliationBlocked:
-    True``, built by ``github_issue_reconciliation.admission_context_from_scan``
-    from the persisted last scan), an incomplete or failed reconciliation
-    scan blocks new admission until the next successful run. Activity
-    boundaries thread the persisted scan into the candidate context with one
-    ``admission_context_from_scan`` call; Search, Implement, and continuation
-    all route through this function so the gate is enforced on every shared
-    admission path.
+    True``, from a reconciliation scan's ``admissionAllowed``), an incomplete
+    or failed scan blocks admission.
     """
     context = attempt_context or {}
     for key in (
@@ -388,72 +383,6 @@ def attempt_evidence_blocks_admission(attempt_context: Mapping[str, Any] | None)
         if retry_state.get("blocked"):
             return True
     return False
-
-
-def is_selectable_candidate(
-    issue: Mapping[str, Any],
-    attempt_context: Mapping[str, Any] | None = None,
-) -> tuple[bool, LifecycleInterpretation]:
-    """Return ``(selectable, interpretation)`` for Search and Implement admission.
-
-    Only Available issues are fresh-implementation candidates and only
-    Recovery-needed issues are continuation candidates, and neither is
-    selectable while unresolved active-attempt evidence contradicts the label.
-    """
-    interpretation = interpret_issue(issue)
-    if interpretation.settled not in ELIGIBLE_SETTLED_STATES:
-        return False, interpretation
-    if attempt_evidence_blocks_admission(attempt_context):
-        return False, interpretation
-    return True, interpretation
-
-
-def preserved_work_continuation(
-    *,
-    repository: str,
-    issue_number: int,
-    lineage_validated: bool,
-    lineage_pr_url: Any = "",
-    lineage_pr_head: Any = "",
-    lineage_pr_base: Any = "",
-    lineage_saved_branch: Any = "",
-    lineage_saved_sha: Any = "",
-    candidate_basis: Any = "attempt_lineage+github_read",
-    github_pr: Mapping[str, Any] | None = None,
-    gate_evidence: Mapping[str, Any] | None = None,
-    implementation_complete: bool = False,
-    verification_current: bool = False,
-    writable: bool = True,
-) -> dict[str, Any]:
-    """Route validated preserved-work evidence to its continuation phase.
-
-    Production lifecycle consumption of the portable prior-work
-    discovery/routing boundary (``github_issue_continuation``): recovery-needed
-    admission passes the validated attempt lineage and the direct GitHub PR
-    read, and receives the typed discovery result plus same-PR phase routing.
-    Deterministic and side-effect-free; GitHub reads stay at the trusted
-    Activity/service boundary.
-    """
-    from moonmind.workflows.temporal import (
-        github_issue_continuation as _continuation,
-    )
-
-    return _continuation.plan_issue_continuation(
-        repository=repository,
-        issue_number=issue_number,
-        lineage_validated=lineage_validated,
-        lineage_pr_url=lineage_pr_url,
-        lineage_pr_head=lineage_pr_head,
-        lineage_pr_base=lineage_pr_base,
-        lineage_saved_branch=lineage_saved_branch,
-        lineage_saved_sha=lineage_saved_sha,
-        candidate_basis=candidate_basis,
-        github_pr=github_pr,
-        gate_evidence=gate_evidence,
-        implementation_complete=implementation_complete,
-        verification_current=verification_current,
-        writable=writable,
-    )
 
 
 _SETTLED_TO_LABEL: dict[str, str | None] = {
@@ -860,12 +789,6 @@ def should_abandon_retry(
     return False, ""
 
 
-# Backwards-compatible alias kept for the previous scattered helper name.
-def canonical_status_labels() -> frozenset[str]:
-    """Return the canonical open-issue status labels (one policy entrypoint)."""
-    return CANONICAL_OPEN_LABELS
-
-
 __all__ = [
     "STATUS_IN_PROGRESS",
     "STATUS_RECOVERY_NEEDED",
@@ -904,11 +827,8 @@ __all__ = [
     "is_workflow_status_like",
     "interpret_issue",
     "attempt_evidence_blocks_admission",
-    "is_selectable_candidate",
-    "preserved_work_continuation",
     "plan_transition",
     "plan_label_mutation",
     "classify_mutation_outcome",
     "should_abandon_retry",
-    "canonical_status_labels",
 ]

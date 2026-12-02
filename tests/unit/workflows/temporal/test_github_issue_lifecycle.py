@@ -27,11 +27,13 @@ from moonmind.workflows.temporal.github_issue_lifecycle import (
     attempt_evidence_blocks_admission,
     classify_mutation_outcome,
     interpret_issue,
-    is_selectable_candidate,
     is_workflow_status_like,
     plan_label_mutation,
     plan_transition,
     should_abandon_retry,
+)
+from moonmind.workflows.temporal.github_issue_search import (
+    is_lifecycle_selectable_candidate,
 )
 from moonmind.workflows.temporal.story_output_tools import update_github_issue_status
 from tests.unit.workflows.skills import test_acceptance_contract as acceptance_helpers
@@ -91,8 +93,8 @@ def _bind_verified_target(service, candidate):
 def test_lifecycle_settled_states(labels: list[str], state: str, expected_settled: str, selectable: bool) -> None:
     interpretation = interpret_issue({"state": state, "labels": labels})
     assert interpretation.settled == expected_settled
-    ok, _ = is_selectable_candidate({"state": state, "labels": labels})
-    assert ok is selectable
+    issue = {"state": state, "labels": labels}
+    assert is_lifecycle_selectable_candidate(issue) is selectable
 
 
 def test_ordinary_labels_are_independent_of_state_machine() -> None:
@@ -283,15 +285,15 @@ def test_obsolete_retry_abandoned_on_successor_hold_or_conflict() -> None:
 ])
 def test_unresolved_attempt_evidence_blocks_despite_missing_label(context: dict[str, Any]) -> None:
     assert attempt_evidence_blocks_admission(context) is True
-    ok, _ = is_selectable_candidate({"state": "open", "labels": []}, context)
-    assert ok is False
+    unlabelled = {"state": "open", "labels": []}
+    assert is_lifecycle_selectable_candidate(unlabelled, context) is False
 
 
 def test_no_attempt_evidence_keeps_available_selectable() -> None:
     assert attempt_evidence_blocks_admission(None) is False
     assert attempt_evidence_blocks_admission({}) is False
-    ok, _ = is_selectable_candidate({"state": "open", "labels": []}, None)
-    assert ok is True
+    unlabelled = {"state": "open", "labels": []}
+    assert is_lifecycle_selectable_candidate(unlabelled, None) is True
 
 
 def test_linked_retry_history_blocks_admission_when_budget_is_spent() -> None:
@@ -311,8 +313,8 @@ def test_linked_retry_history_blocks_admission_when_budget_is_spent() -> None:
         "retryPolicy": {"maxAttempts": 2, "lineageRef": "policy-v1"},
     }
     assert attempt_evidence_blocks_admission(blocked_context) is True
-    ok, _ = is_selectable_candidate({"state": "open", "labels": []}, blocked_context)
-    assert ok is False
+    unlabelled = {"state": "open", "labels": []}
+    assert is_lifecycle_selectable_candidate(unlabelled, blocked_context) is False
     allowed_context: dict[str, Any] = {
         "linked_attempts": linked,
         "retry_policy": {"maxAttempts": 5, "lineageRef": "policy-v1"},

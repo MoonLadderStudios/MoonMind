@@ -1154,13 +1154,12 @@ def plan_issue_continuation(
 ) -> dict[str, Any]:
     """Discover trusted existing work and route it to its remaining phase.
 
-    Admission-boundary entrypoint consumed by the issue lifecycle
-    (``github_issue_lifecycle.preserved_work_continuation``): the caller passes
-    the validated attempt lineage and the direct GitHub PR read, and receives
-    the typed discovery result plus same-PR phase routing. Routing applies to
-    trusted open PRs; every other trusted outcome (saved-branch-only, merged,
-    fresh) is carried by the discovery ``nextAction`` and needs no same-PR
-    routing. Deterministic and side-effect-free.
+    The caller passes the validated attempt lineage and the direct GitHub PR
+    read, and receives the typed discovery result plus same-PR phase routing.
+    Routing applies to trusted open PRs; every other trusted outcome
+    (saved-branch-only, merged, fresh) is carried by the discovery
+    ``nextAction`` and needs no same-PR routing. Deterministic and
+    side-effect-free.
     """
     discovery = discover_existing_work(
         repository=repository,

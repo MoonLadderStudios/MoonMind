@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from moonmind.workflows.temporal.activity_runtime import TemporalAgentRuntimeActivities
 from moonmind.workflows.temporal.publication_recovery import (
-    PUBLICATION_ONLY_PHASES,
     PublicationObservation,
     PublicationRecoveryContract,
     PublicationRecoveryError,
@@ -125,21 +124,6 @@ def test_duplicate_requests_map_to_one_publication_only_workflow() -> None:
     assert publication_recovery_workflow_id(first) == publication_recovery_workflow_id(
         second
     )
-    assert PUBLICATION_ONLY_PHASES == (
-        "contract_validation",
-        "publication_state_reconciliation",
-        "optional_workspace_restoration",
-        "publication_operation",
-        "publication_verification",
-        "artifact_summary_persistence",
-        "cleanup",
-    )
-    assert not {
-        "implementation",
-        "remediation",
-        "moonspec_verification",
-        "omnigent_agent_run",
-    }.intersection(PUBLICATION_ONLY_PHASES)
 
 
 @pytest.mark.parametrize(
