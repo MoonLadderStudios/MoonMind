@@ -2307,7 +2307,7 @@ async def test_create_execution_rejects_elevated_user_remediation_of_system_targ
 
 @pytest.mark.asyncio
 async def test_create_execution_rejects_admin_auto_while_release_gate_is_closed(
-    tmp_path, mock_client_adapter, monkeypatch
+    tmp_path, mock_client_adapter
 ):
     async with temporal_db(tmp_path) as session:
         owner_id = uuid4()
@@ -2322,10 +2322,6 @@ async def test_create_execution_rejects_admin_auto_while_release_gate_is_closed(
             failure_policy=None,
             initial_parameters=_valid_user_workflow_parameters(),
             idempotency_key=None,
-        )
-        monkeypatch.delenv(
-            "MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF",
-            raising=False,
         )
 
         with pytest.raises(

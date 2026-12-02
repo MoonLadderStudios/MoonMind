@@ -292,10 +292,6 @@ def test_api_host_port_mapping_and_optional_env_file_for_mm_969():
     assert api_env["MOONMIND_DEPLOYMENT_PROJECT_NAME"] == (
         "${MOONMIND_DEPLOYMENT_PROJECT_NAME:-${COMPOSE_PROJECT_NAME:-moonmind}}"
     )
-    assert api_env["MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF"] == (
-        "${MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF:-"
-        "/workspace/cutover/remediation-release.json}"
-    )
     # Release-support evidence the Omnigent catalog reads must have a working
     # default in the canonical deployment (MoonLadderStudios/MoonMind#3710):
     # without one, every catalog response permanently reports the support

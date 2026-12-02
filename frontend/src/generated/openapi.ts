@@ -10257,10 +10257,6 @@ export interface components {
             cutover: {
                 [key: string]: unknown;
             };
-            /** Remediationrelease */
-            remediationRelease: {
-                [key: string]: unknown;
-            };
             /** Admissionreadiness */
             admissionReadiness: {
                 [key: string]: unknown;
