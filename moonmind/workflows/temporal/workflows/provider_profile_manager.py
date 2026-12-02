@@ -2249,13 +2249,12 @@ class MoonMindProviderProfileManagerWorkflow:
             return None
         if not self._workflow_patch_enabled(PROVIDER_RESET_DEADLINE_PATCH):
             return None
+        reset_deadline = _snapshot_time(reset_at)
         try:
             seconds = int(retry_after)
-            if seconds > 0:
-                return now + timedelta(seconds=seconds)
+            return now + timedelta(seconds=seconds) if seconds > 0 else reset_deadline
         except (TypeError, ValueError, OverflowError):
-            pass
-        return _snapshot_time(reset_at)
+            return reset_deadline
 
     def _report_scope_throttle(
         self,

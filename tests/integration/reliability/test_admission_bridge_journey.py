@@ -20,6 +20,7 @@ from moonmind.omnigent.bridge_store import (
 )
 from moonmind.omnigent.harness_platform.stores import DbExecutionPlanStore
 from moonmind.omnigent.runtime_bindings import DbRuntimeBindingStore, stable_binding_id
+from moonmind.schemas.agent_runtime_models import AgentRunResult
 from tests.support.isolated_postgres import isolated_postgres
 from tests.unit.omnigent.test_generic_platform_production_services import _plan
 from tests.unit.workflows.temporal.workflows.test_agent_run_omnigent_capacity_admission import (
@@ -146,7 +147,11 @@ async def test_lost_ack_keeps_one_admission_across_runtime_and_bridge(
                         raise TimeoutError(
                             "captured heartbeat acknowledgement loss after provider completion"
                         )
-                    return response.json()
+                    turn = response.json()
+                    return AgentRunResult(
+                        summary=turn["summary"],
+                        metadata={"omnigentSessionId": turn["sessionId"]},
+                    ).model_dump(mode="json", by_alias=True)
 
             run = Run([])
             _capture_release_signals(monkeypatch, run)
@@ -168,6 +173,7 @@ async def test_lost_ack_keeps_one_admission_across_runtime_and_bridge(
                 assert not any(name == "release_slot" for name, _ in run.signals)
                 result, _ = await execute()
                 assert result["summary"] == "same turn completed"
+                assert result["metadata"]["omnigentSessionId"] == "controlled-session"
                 assert run.executions[0] == run.executions[1]
             else:
                 # The unchanged guard reproduces the original production fault.
