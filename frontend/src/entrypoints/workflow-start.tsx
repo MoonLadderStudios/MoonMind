@@ -512,7 +512,6 @@ interface DashboardConfig {
       branches?: string;
       branchResolve?: string;
       branchMetadata?: string;
-      issues?: string;
     };
   };
   features?: {

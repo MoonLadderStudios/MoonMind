@@ -27,10 +27,6 @@ from moonmind.schemas.temporal_artifact_models import (
     CreateArtifactRequest,
     CreateArtifactResponse,
     LinkArtifactRequest,
-    PinArtifactRequest,
-    PresignDownloadResponse,
-    PresignUploadPartRequest,
-    PresignUploadPartResponse,
 )
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.temporal.artifacts import (
@@ -327,32 +323,6 @@ async def upload_artifact_content(
         ),
     )
 
-@router.post(
-    "/api/artifacts/{artifact_id}/presign-upload-part",
-    response_model=PresignUploadPartResponse,
-)
-async def presign_artifact_upload_part(
-    artifact_id: str,
-    payload: PresignUploadPartRequest,
-    principal: str = Depends(_resolve_principal),
-    service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
-) -> PresignUploadPartResponse:
-    try:
-        grant = await service.presign_upload_part(
-            artifact_id=artifact_id,
-            principal=principal,
-            part_number=payload.part_number,
-        )
-    except Exception as exc:  # pragma: no cover - mapped below
-        _raise_temporal_artifact_http(exc)
-        raise
-    return PresignUploadPartResponse(
-        part_number=grant.part_number,
-        url=grant.url,
-        expires_at=grant.expires_at,
-        required_headers=grant.required_headers,
-    )
-
 @router.post("/api/artifacts/{artifact_id}/complete", response_model=ArtifactRefModel)
 async def complete_artifact_upload(
     artifact_id: str,
@@ -454,26 +424,6 @@ async def get_artifact_metadata(
         download_url=download_url,
         download_expires_at=download_expires_at,
     )
-
-
-@router.post(
-    "/api/artifacts/{artifact_id}/presign-download",
-    response_model=PresignDownloadResponse,
-)
-async def presign_artifact_download(
-    artifact_id: str,
-    service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
-    *,
-    access: ArtifactAccessContext = Depends(get_artifact_access),
-) -> PresignDownloadResponse:
-    try:
-        _artifact, expires_at, url = await service.presign_download(
-            artifact_id=artifact_id, access=access
-        )
-    except Exception as exc:  # pragma: no cover - mapped below
-        _raise_temporal_artifact_http(exc)
-        raise
-    return PresignDownloadResponse(url=url, expires_at=expires_at)
 
 
 _INERT_INLINE_CONTENT_TYPES = frozenset(
@@ -626,59 +576,6 @@ async def list_execution_artifacts(
         _raise_temporal_artifact_http(exc)
         raise
     return ArtifactListResponse(artifacts=serialized)
-
-
-@router.post("/api/artifacts/{artifact_id}/pin", response_model=ArtifactMetadataModel)
-async def pin_artifact(
-    artifact_id: str,
-    payload: PinArtifactRequest,
-    principal: str = Depends(_resolve_principal),
-    service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
-    *,
-    access: ArtifactAccessContext = Depends(get_artifact_access),
-) -> ArtifactMetadataModel:
-    try:
-        await service.pin(
-            artifact_id=artifact_id,
-            principal=principal,
-            reason=payload.reason,
-        )
-        artifact, links, pinned, read_policy = await service.get_metadata(
-            artifact_id=artifact_id, access=access
-        )
-    except Exception as exc:  # pragma: no cover - mapped below
-        _raise_temporal_artifact_http(exc)
-        raise
-    return _serialize_metadata(
-        artifact=artifact,
-        links=links,
-        pinned=pinned,
-        read_policy=read_policy,
-    )
-
-
-@router.delete("/api/artifacts/{artifact_id}/pin", response_model=ArtifactMetadataModel)
-async def unpin_artifact(
-    artifact_id: str,
-    principal: str = Depends(_resolve_principal),
-    service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
-    *,
-    access: ArtifactAccessContext = Depends(get_artifact_access),
-) -> ArtifactMetadataModel:
-    try:
-        await service.unpin(artifact_id=artifact_id, principal=principal)
-        artifact, links, pinned, read_policy = await service.get_metadata(
-            artifact_id=artifact_id, access=access
-        )
-    except Exception as exc:  # pragma: no cover - mapped below
-        _raise_temporal_artifact_http(exc)
-        raise
-    return _serialize_metadata(
-        artifact=artifact,
-        links=links,
-        pinned=pinned,
-        read_policy=read_policy,
-    )
 
 
 @router.delete("/api/artifacts/{artifact_id}", response_model=ArtifactMetadataModel)

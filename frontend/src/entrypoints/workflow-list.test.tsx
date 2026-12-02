@@ -953,36 +953,29 @@ describe('Workflows Entrypoint', () => {
     expect(updatedCell.textContent).toBe('1h ago');
   });
 
-  it('does not query or render operational metrics on the workflow overview', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith('/api/executions/metrics?')) {
-        throw new Error('Workflows should not request operational metrics.');
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          items: [
-            {
-              taskId: 'task-123',
-              source: 'temporal',
-              title: 'Example task',
-              status: 'completed',
-              state: 'completed',
-              rawState: 'completed',
-              createdAt: '2026-03-28T00:00:00Z',
-            },
-          ],
-        }),
-      } as Response);
-    });
+  it('does not render operational metrics on the workflow overview', async () => {
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        items: [
+          {
+            taskId: 'task-123',
+            source: 'temporal',
+            title: 'Example task',
+            status: 'completed',
+            state: 'completed',
+            rawState: 'completed',
+            createdAt: '2026-03-28T00:00:00Z',
+          },
+        ],
+      }),
+    } as Response);
 
     renderWithClient(<WorkflowListPage payload={mockPayload} />);
 
     await screen.findAllByText('Example task');
     expect(screen.queryByLabelText('Operational metrics')).toBeNull();
     expect(screen.queryByText('Operational metrics are unavailable.')).toBeNull();
-    expect(fetchSpy.mock.calls.some(([url]) => String(url).startsWith('/api/executions/metrics?'))).toBe(false);
   });
 
   it('surfaces intervention requests in list rows and status filters', async () => {

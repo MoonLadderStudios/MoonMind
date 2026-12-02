@@ -17,6 +17,7 @@ from moonmind.workflows.temporal.service import (
     TemporalExecutionNotFoundError,
     TemporalExecutionService,
 )
+from tests.helpers.integration_monitoring import seed_integration_monitoring
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
 
@@ -65,19 +66,15 @@ async def test_callback_first_completion_uses_single_terminal_path(
                 initial_parameters={},
                 idempotency_key=None,
             )
-            configured = await service.configure_integration_monitoring(
+            configured = await seed_integration_monitoring(
+                service,
                 workflow_id=created.workflow_id,
                 integration_name="openclaw",
                 correlation_id="corr-callback",
                 external_operation_id="task-callback",
-                normalized_status="running",
                 provider_status="in_progress",
-                callback_supported=True,
                 callback_correlation_key="cb-callback",
-                recommended_poll_seconds=10,
                 external_url="https://openclaw.example.test/tasks/task-callback",
-                provider_summary={},
-                result_refs=[],
             )
             assert configured.state is MoonMindWorkflowState.AWAITING_EXTERNAL
 
@@ -97,84 +94,6 @@ async def test_callback_first_completion_uses_single_terminal_path(
             assert completed.awaiting_external is False
             assert completed.integration_state["normalized_status"] == "completed"
             assert "art_callback" in completed.artifact_refs
-
-
-async def test_polling_fallback_and_continue_as_new_preserve_monitoring_identity(
-    tmp_path: Path,
-) -> None:
-    async with _db(tmp_path) as maker:
-        async with maker() as session:
-            service = TemporalExecutionService(
-                session,
-                integration_poll_initial_seconds=5,
-                integration_poll_max_seconds=20,
-                integration_poll_jitter_ratio=0.0,
-                run_continue_as_new_wait_cycle_threshold=2,
-                client_adapter=AsyncMock(
-                    start_workflow=AsyncMock(
-                        side_effect=lambda *_args, **_kwargs: SimpleNamespace(
-                            run_id=str(uuid4())
-                        )
-                    ),
-                    namespace_retention_seconds=AsyncMock(return_value=86400),
-                    describe_workflow=AsyncMock(return_value=None),
-                ),
-            )
-            created = await service.create_execution(
-                workflow_type="MoonMind.UserWorkflow",
-                owner_id=uuid4(),
-                title="Poll path",
-                input_artifact_ref=None,
-                plan_artifact_ref="artifact://plan/2",
-                manifest_artifact_ref=None,
-                failure_policy=None,
-                initial_parameters={},
-                idempotency_key=None,
-            )
-            configured = await service.configure_integration_monitoring(
-                workflow_id=created.workflow_id,
-                integration_name="openclaw",
-                correlation_id="corr-poll",
-                external_operation_id="task-poll",
-                normalized_status="queued",
-                provider_status="pending",
-                callback_supported=False,
-                callback_correlation_key=None,
-                recommended_poll_seconds=None,
-                external_url=None,
-                provider_summary={},
-                result_refs=[],
-            )
-            original_run_id = configured.run_id
-
-            waiting = await service.record_integration_poll(
-                workflow_id=created.workflow_id,
-                normalized_status="running",
-                provider_status="in_progress",
-                observed_at=None,
-                recommended_poll_seconds=None,
-                external_url=None,
-                provider_summary={"stage": "provider"},
-                result_refs=[],
-                completed_wait_cycles=2,
-            )
-            finished = await service.record_integration_poll(
-                workflow_id=created.workflow_id,
-                normalized_status="completed",
-                provider_status="completed",
-                observed_at=None,
-                recommended_poll_seconds=None,
-                external_url=None,
-                provider_summary={"stage": "provider"},
-                result_refs=["art_result"],
-                completed_wait_cycles=0,
-            )
-
-            assert waiting.run_id != original_run_id
-            assert waiting.integration_state["correlation_id"] == "corr-poll"
-            assert waiting.integration_state["external_operation_id"] == "task-poll"
-            assert finished.integration_state["normalized_status"] == "completed"
-            assert "art_result" in finished.artifact_refs
 
 
 async def test_duplicate_reordered_and_invalid_callbacks_are_safe(
@@ -205,19 +124,14 @@ async def test_duplicate_reordered_and_invalid_callbacks_are_safe(
                 initial_parameters={},
                 idempotency_key=None,
             )
-            await service.configure_integration_monitoring(
+            await seed_integration_monitoring(
+                service,
                 workflow_id=created.workflow_id,
                 integration_name="openclaw",
                 correlation_id="corr-safe",
                 external_operation_id="task-safe",
-                normalized_status="running",
                 provider_status="running",
-                callback_supported=True,
                 callback_correlation_key="cb-safe",
-                recommended_poll_seconds=5,
-                external_url=None,
-                provider_summary={},
-                result_refs=[],
             )
 
             first = await service.ingest_integration_callback(
@@ -308,30 +222,26 @@ async def test_failure_and_cancel_paths_keep_integration_status_compact(
                 initial_parameters={},
                 idempotency_key=None,
             )
-            await service.configure_integration_monitoring(
+            await seed_integration_monitoring(
+                service,
                 workflow_id=created.workflow_id,
                 integration_name="openclaw",
                 correlation_id="corr-failure",
                 external_operation_id="task-failure",
-                normalized_status="running",
                 provider_status="in_progress",
-                callback_supported=False,
-                callback_correlation_key=None,
-                recommended_poll_seconds=5,
-                external_url=None,
-                provider_summary={},
-                result_refs=[],
+                callback_correlation_key="cb-failure",
             )
-            failed = await service.record_integration_poll(
-                workflow_id=created.workflow_id,
-                normalized_status="failed",
-                provider_status="failed",
-                observed_at=None,
-                recommended_poll_seconds=None,
-                external_url=None,
-                provider_summary={"reason": "provider_500"},
-                result_refs=[],
-                completed_wait_cycles=0,
+            failed = await service.ingest_integration_callback(
+                integration_name="openclaw",
+                callback_correlation_key="cb-failure",
+                payload={
+                    "event_type": "failed",
+                    "provider_event_id": "evt-failed",
+                    "normalized_status": "failed",
+                    "provider_status": "failed",
+                    "provider_summary": {"reason": "provider_500"},
+                },
+                payload_artifact_ref=None,
             )
 
             assert failed.memo["error_category"] == "integration_error"

@@ -41,8 +41,6 @@ from moonmind.mcp.skills_on_demand_registry import (
     SkillsOnDemandToolRegistry,
 )
 from moonmind.mcp.tool_registry import (
-    ResourceListResponse,
-    ResourceMetadata,
     ToolArgumentsValidationError,
     ToolCallRequest,
     ToolCallResponse,
@@ -147,17 +145,6 @@ _skills_on_demand_registry = SkillsOnDemandToolRegistry(
 _remediation_registry = RemediationToolRegistry()
 _jira_registry: JiraToolRegistry | None = None
 _jira_service: JiraToolService | None = None
-
-_resources = (
-    ResourceMetadata(
-        uri="moonmind://mcp/tools",
-        name="tool-catalog",
-        description=(
-            "Registered MoonMind tool catalog, available through GET /mcp/tools."
-        ),
-        mime_type="application/json",
-    ),
-)
 
 if settings.atlassian.jira.jira_tool_enabled:
     _jira_service = JiraToolService(atlassian_settings=settings.atlassian)
@@ -730,14 +717,6 @@ async def handle_streamable_http_get(request: Request) -> Response:
             },
         )
     return Response(status_code=status.HTTP_405_METHOD_NOT_ALLOWED)
-
-
-@router.get("/resources", response_model=ResourceListResponse)
-async def list_resources(
-    _caller: McpCaller = Depends(get_mcp_caller),
-) -> ResourceListResponse:
-    """Return MoonMind MCP resource definitions."""
-    return ResourceListResponse(resources=_resources)
 
 
 @router.get("/tools", response_model=ToolListResponse)

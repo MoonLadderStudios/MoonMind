@@ -925,11 +925,11 @@ Response:
 
 ### Get metadata
 
-`GET /artifacts/{artifact_id}`
+`GET /artifacts/{artifact_id}`; `include_download=true` adds a download URL when raw access is allowed.
 
-### Presign download
+### Download
 
-`POST /artifacts/{artifact_id}/presign-download`
+`GET /artifacts/{artifact_id}/download`
 
 ### Link artifact to execution
 
@@ -938,11 +938,6 @@ Response:
 ### List artifacts for an execution
 
 `GET /executions/{namespace}/{workflow_id}/{run_id}/artifacts?...`
-
-### Pin / unpin
-
-* `POST /artifacts/{artifact_id}/pin`
-* `DELETE /artifacts/{artifact_id}/pin`
 
 ### Delete
 
@@ -1002,7 +997,7 @@ They should not expose provider-shaped or runtime-shaped large payloads directly
 
 The artifact platform should expose:
 
-* a stable HTTP contract for create/presign/complete/get/list/link/pin/delete
+* a stable HTTP contract for create/upload/complete/get/download/list/link/delete
 * a stable versioned `ArtifactRef` schema
 * retention classes with link-type-based defaults
 * preview/redaction support

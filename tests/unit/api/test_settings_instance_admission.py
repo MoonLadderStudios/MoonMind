@@ -96,8 +96,10 @@ async def test_real_admission_boot_catalog_save_and_stale_client(instance):
         assert accepted.status_code == 200, accepted.text
         # A fresh override starts at version one. Both clients then read the
         # same saved version before one commits its next change.
-        current = await client.get(f"/api/v1/settings/effective/{descriptor['key']}")
-        change["expected_versions"][descriptor["key"]] = current.json()["value_version"]
+        current = await client.get("/api/v1/settings/effective")
+        change["expected_versions"][descriptor["key"]] = current.json()["values"][
+            descriptor["key"]
+        ]["value_version"]
         newer = await client.patch(
             "/api/v1/settings",
             json={
@@ -109,8 +111,8 @@ async def test_real_admission_boot_catalog_save_and_stale_client(instance):
         stale = await client.patch("/api/v1/settings", json=change)
         assert stale.status_code == 409, stale.text
         assert stale.json()["error"] == "version_conflict"
-        effective = await client.get(f"/api/v1/settings/effective/{descriptor['key']}")
-        assert effective.json()["value"] == "pr"
+        effective = await client.get("/api/v1/settings/effective")
+        assert effective.json()["values"][descriptor["key"]]["value"] == "pr"
 
 
 @pytest.mark.asyncio

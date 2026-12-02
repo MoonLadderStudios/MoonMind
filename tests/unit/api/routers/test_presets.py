@@ -277,8 +277,6 @@ def test_list_templates_returns_404_when_catalog_disabled() -> None:
     ("POST", "/api/presets"),
     ("POST", "/api/presets/save-from-workflow"),
     ("POST", "/api/presets/demo:expand"),
-    ("POST", "/api/presets/demo:favorite"),
-    ("DELETE", "/api/presets/demo:favorite"),
     ("PUT", "/api/presets/demo/review"),
     ("DELETE", "/api/presets/demo"),
 ])

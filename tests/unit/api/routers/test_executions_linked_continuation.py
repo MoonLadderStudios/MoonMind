@@ -1,10 +1,10 @@
 """Router-boundary tests for terminal captured evidence + linked continuation.
 
-MoonLadderStudios/MoonMind#3641. Exercises the real ``continue_in_new_workflow``,
-``get_workflow_captured_evidence``, and ``list_execution_continuations`` handlers
-with a real in-memory session and the linked-continuation repository, proving the
-terminal gate, evidence authorization, source pinning, idempotency, and
-bidirectional relationship display without mutating the source.
+MoonLadderStudios/MoonMind#3641. Exercises the real ``continue_in_new_workflow``
+and ``get_workflow_captured_evidence`` handlers with a real in-memory session and
+the linked-continuation repository, proving the terminal gate, evidence
+authorization, source pinning, idempotency, and source-side relationship display
+without mutating the source.
 """
 
 from __future__ import annotations
@@ -679,57 +679,6 @@ async def test_captured_evidence_projects_authorized_refs(monkeypatch) -> None:
     assert {"final_snapshot", "capture_manifest", "finish_summary", "output_artifact"} <= kinds
     refs = {item.artifact_ref for item in result.items}
     assert "art_final" in refs and "art_output" in refs
-
-
-@pytest.mark.asyncio
-async def test_list_continuations_outbound_and_inbound(monkeypatch) -> None:
-    engine, sessions = await _database()
-    user = SimpleNamespace(id=uuid4())
-    await _seed_canonical(sessions, owner_id=str(user.id))
-    _patch_collaborators(monkeypatch)
-    service = _FakeService()
-
-    async with sessions() as session:
-        created = await ex.continue_in_new_workflow(
-            workflow_id="mm:source",
-            payload=_payload(),
-            service=service,  # type: ignore[arg-type]
-            session=session,
-            user=user,
-            _submit_enabled=None,
-        )
-    destination_id = created.destination_workflow_id
-
-    async def _owned(*, service, workflow_id, user, allow_historical=False):  # noqa: ANN001
-        return TemporalExecutionRecord(
-            workflow_id=workflow_id, run_id="r", state=MoonMindWorkflowState.COMPLETED
-        )
-
-    monkeypatch.setattr(ex, "_get_owned_execution", _owned)
-
-    async with sessions() as session:
-        outbound = await ex.list_execution_continuations(
-            workflow_id="mm:source",
-            direction="outbound",
-            service=service,  # type: ignore[arg-type]
-            session=session,
-            user=user,
-        )
-    assert outbound.direction == "outbound"
-    assert [i.destination_workflow_id for i in outbound.items] == [destination_id]
-    assert outbound.items[0].relationship_type == "linked_continuation"
-
-    async with sessions() as session:
-        inbound = await ex.list_execution_continuations(
-            workflow_id=destination_id,
-            direction="inbound",
-            service=service,  # type: ignore[arg-type]
-            session=session,
-            user=user,
-        )
-    assert inbound.direction == "inbound"
-    assert [i.source_workflow_id for i in inbound.items] == ["mm:source"]
-    await engine.dispose()
 
 
 @pytest.mark.asyncio

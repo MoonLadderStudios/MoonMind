@@ -317,19 +317,6 @@ class SqlLinkedContinuationRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_for_destination(
-        self, destination_workflow_id: str
-    ) -> WorkflowLinkedContinuationRecord | None:
-        """The linked-continuation record whose destination is this workflow."""
-
-        stmt = select(WorkflowLinkedContinuationRecord).where(
-            WorkflowLinkedContinuationRecord.destination_workflow_id
-            == destination_workflow_id,
-            WorkflowLinkedContinuationRecord.reserved_at.is_not(None),
-        )
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
-
 
 __all__ = [
     "RELATIONSHIP_TYPE_LINKED_CONTINUATION",

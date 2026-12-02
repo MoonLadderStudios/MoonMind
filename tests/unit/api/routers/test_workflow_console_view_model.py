@@ -81,10 +81,6 @@ def test_build_runtime_config_contains_expected_keys(monkeypatch) -> None:
         == "/api/artifacts/{artifactId}"
     )
     assert (
-        config["sources"]["temporal"]["artifactPresignDownload"]
-        == "/api/artifacts/{artifactId}/presign-download"
-    )
-    assert (
         config["sources"]["temporal"]["artifactDownload"]
         == "/api/artifacts/{artifactId}/download"
     )
@@ -893,7 +889,6 @@ def test_build_runtime_config_temporal_routes_are_fixed(monkeypatch) -> None:
         "artifacts": "/api/executions/{namespace}/{workflowId}/{temporalRunId}/artifacts",
         "artifactCreate": "/api/artifacts",
         "artifactMetadata": "/api/artifacts/{artifactId}",
-        "artifactPresignDownload": "/api/artifacts/{artifactId}/presign-download",
         "artifactDownload": "/api/artifacts/{artifactId}/download",
     }
     config["sources"]["temporal"]["list"] = "/changed"

@@ -317,43 +317,6 @@ class SettingsValidationResponse(BaseModel):
     issues_by_key: dict[str, list[SettingValidationIssue]] = Field(default_factory=dict)
 
 
-class SettingsPreviewValue(BaseModel):
-    value: Any = None
-    source: str
-    value_version: int = 1
-    activation_state: SettingActivationState
-
-
-class SettingsPreviewDiff(BaseModel):
-    key: str
-    before: SettingsPreviewValue
-    after: SettingsPreviewValue
-    redacted: bool = False
-
-
-class SettingsDependencyWarning(BaseModel):
-    key: str
-    dependency_key: str | None = None
-    message: str
-    details: dict[str, Any] = Field(default_factory=dict)
-
-
-class SettingsReloadRequirement(BaseModel):
-    key: str
-    apply_mode: SettingApplyMode
-    requires_reload: bool = False
-    requires_worker_restart: bool = False
-    requires_process_restart: bool = False
-    applies_to: list[str] = Field(default_factory=list)
-    completion_guidance: str | None = None
-
-
-class SettingsPreviewResponse(SettingsValidationResponse):
-    diffs: list[SettingsPreviewDiff] = Field(default_factory=list)
-    dependency_warnings: list[SettingsDependencyWarning] = Field(default_factory=list)
-    reload_requirements: list[SettingsReloadRequirement] = Field(default_factory=list)
-
-
 class SettingsError(BaseModel):
     error: str
     message: str
@@ -391,41 +354,6 @@ class SettingsChangeEvent(BaseModel):
     changed_at: datetime
     affected_systems: list[str] = Field(default_factory=list)
     refresh_targets: list[str] = Field(default_factory=list)
-
-
-class SettingsRecentChange(BaseModel):
-    event_type: str
-    reason: str | None = None
-    redacted: bool = False
-    created_at: datetime | None = None
-
-
-class SettingsDiagnosticRead(BaseModel):
-    key: str
-    value: Any = None
-    default_value: Any = None
-    source: str
-    source_explanation: str
-    inheritance_state: str = "inherited"
-    apply_mode: SettingApplyMode
-    activation_state: SettingActivationState
-    active: bool
-    pending_value: Any = None
-    affected_process_or_worker: str | None = None
-    completion_guidance: str | None = None
-    read_only: bool = False
-    read_only_reason: str | None = None
-    requires_reload: bool = False
-    requires_worker_restart: bool = False
-    requires_process_restart: bool = False
-    applies_to: list[str] = Field(default_factory=list)
-    value_version: int = 1
-    diagnostics: list[SettingDiagnostic] = Field(default_factory=list)
-    recent_change: SettingsRecentChange | None = None
-
-
-class SettingsDiagnosticsResponse(BaseModel):
-    values: dict[str, SettingsDiagnosticRead]
 
 
 _SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
@@ -1226,100 +1154,6 @@ class SettingsCatalogService:
         )
         return self._validation_response(issues=context["issues"])
 
-    async def preview_changes(
-        self,
-        *,
-        changes: dict[str, Any],
-        expected_versions: dict[str, int] | None = None,
-        confirmation: str | None = None,
-    ) -> SettingsPreviewResponse:
-        context = await self._validate_preview_context(
-            changes=changes,
-            expected_versions=expected_versions,
-            confirmation=confirmation,
-        )
-        issues: list[SettingValidationIssue] = context["issues"]
-        entries: dict[str, SettingRegistryEntry] = context["entries"]
-        current_resolved: dict[str, tuple[Any, str, int, bool]] = context[
-            "current_resolved"
-        ]
-        proposed_values: dict[str, Any] = context["proposed_values"]
-
-        diffs: list[SettingsPreviewDiff] = []
-        reload_requirements: list[SettingsReloadRequirement] = []
-        for key in changes:
-            entry = entries.get(key)
-            if entry is None:
-                continue
-            before_value, before_source, before_version, _override_present = (
-                current_resolved[key]
-            )
-            after_value = proposed_values.get(key)
-            redacted = self._should_redact_preview_value(entry, before_value) or (
-                self._should_redact_preview_value(entry, after_value)
-            )
-            before_activation = self._activation_metadata(entry, before_value)
-            after_activation = self._activation_metadata(
-                entry,
-                after_value,
-                pending_activation=True,
-            )
-            diffs.append(
-                SettingsPreviewDiff(
-                    key=key,
-                    before=SettingsPreviewValue(
-                        value=None if redacted else before_value,
-                        source=before_source,
-                        value_version=before_version,
-                        activation_state=before_activation["activation_state"],
-                    ),
-                    after=SettingsPreviewValue(
-                        value=None if redacted else after_value,
-                        source="instance_preview",
-                        value_version=before_version,
-                        activation_state=after_activation["activation_state"],
-                    ),
-                    redacted=redacted,
-                )
-            )
-            if (
-                entry.apply_mode != "immediate"
-                or entry.requires_reload
-                or entry.requires_worker_restart
-                or entry.requires_process_restart
-            ):
-                reload_requirements.append(
-                    SettingsReloadRequirement(
-                        key=key,
-                        apply_mode=entry.apply_mode,
-                        requires_reload=entry.requires_reload,
-                        requires_worker_restart=entry.requires_worker_restart,
-                        requires_process_restart=entry.requires_process_restart,
-                        applies_to=list(entry.applies_to),
-                        completion_guidance=after_activation["completion_guidance"],
-                    )
-                )
-
-        dependency_warnings = [
-            SettingsDependencyWarning(
-                key=issue.key,
-                dependency_key=issue.details.get("dependency_key"),
-                message=issue.message,
-                details=issue.details,
-            )
-            for issue in issues
-            if issue.code == "dependency_not_satisfied"
-        ]
-        validation = self._validation_response(issues=issues)
-        return SettingsPreviewResponse(
-            accepted=validation.accepted,
-            issues=validation.issues,
-            issues_by_key=validation.issues_by_key,
-            diffs=diffs,
-            dependency_warnings=dependency_warnings,
-            reload_requirements=reload_requirements,
-        )
-
     async def _validate_preview_context(
         self,
         *,
@@ -1821,107 +1655,6 @@ class SettingsCatalogService:
             )
         await self._session.commit()
 
-    async def diagnostics(
-        self,
-        *,
-        key: str | None = None,
-    ) -> SettingsDiagnosticsResponse:
-        entries = list(self._registry)
-        if key is not None:
-            if key not in self._entries_by_key:
-                raise KeyError(key)
-            entries = [self._entries_by_key[key]]
-
-        overrides = await self._get_effective_overrides(
-            keys=[entry.key for entry in entries],
-        )
-        resolved = {
-            entry.key: (
-                entry,
-                self._resolve_value_from_overrides(
-                    entry,
-                    overrides=overrides,
-                ),
-            )
-            for entry in entries
-        }
-        await self._prime_managed_secret_statuses(data[0] for _entry, data in resolved.values())
-        await self._prime_provider_profile_statuses(
-            data[0]
-            for entry, data in resolved.values()
-            if entry.key == "workflow.default_provider_profile_ref"
-        )
-        proposed_values = {entry.key: data[0] for entry, data in resolved.values()}
-        validation_by_key: dict[str, list[SettingValidationIssue]] = {}
-        for issue in self._validate_values(
-            proposed_values,
-            boundary="readiness_diagnostics",
-        ):
-            validation_by_key.setdefault(issue.key, []).append(issue)
-        recent_changes = await self._recent_changes([entry.key for entry in entries])
-        values = {}
-        for entry, data in resolved.values():
-            diagnostics = list(
-                self._diagnostics_for_override(
-                    entry,
-                    data[0],
-                    data[3],
-                    boundary="readiness_diagnostics",
-                )
-            )
-            existing_codes = {diagnostic.code for diagnostic in diagnostics}
-            diagnostics.extend(
-                self._diagnostic_from_validation_issue(issue)
-                for issue in validation_by_key.get(entry.key, [])
-                if not self._diagnostic_code_present(issue.code, existing_codes)
-            )
-            metadata = self._effective_metadata(entry, data[0], data[1], data[3], diagnostics)
-            if metadata["read_only"]:
-                diagnostics.append(
-                    SettingDiagnostic(
-                        code="read_only_setting",
-                        message=metadata["read_only_reason"] or f"{entry.key} is read-only.",
-                        severity="warning",
-                    )
-                )
-            if entry.requires_reload:
-                diagnostics.append(
-                    SettingDiagnostic(
-                        code="requires_reload",
-                        message=f"{entry.key} requires reload after changes.",
-                        severity="info",
-                    )
-                )
-            if entry.requires_worker_restart or entry.requires_process_restart:
-                diagnostics.append(
-                    SettingDiagnostic(
-                        code="requires_restart",
-                        message=f"{entry.key} requires restart after changes.",
-                        severity="info",
-                    )
-                )
-            values[entry.key] = SettingsDiagnosticRead(
-                key=entry.key,
-                value=None if entry.audit.redact else data[0],
-                default_value=entry.default_value,
-                source=metadata["source"],
-                source_explanation=metadata["source_explanation"],
-                inheritance_state=metadata["inheritance_state"],
-                **self._activation_metadata(entry, data[0]),
-                read_only=metadata["read_only"],
-                read_only_reason=metadata["read_only_reason"],
-                requires_reload=entry.requires_reload,
-                requires_worker_restart=entry.requires_worker_restart,
-                requires_process_restart=entry.requires_process_restart,
-                applies_to=list(entry.applies_to),
-                value_version=data[2],
-                diagnostics=diagnostics,
-                recent_change=recent_changes.get(entry.key),
-            )
-        if key is None:
-            values.update(await self._deprecated_override_diagnostics())
-        return SettingsDiagnosticsResponse(values=values)
-
     def _validate_apply_modes(self) -> None:
         self._validate_migration_rules()
         for entry in self._registry:
@@ -2204,47 +1937,6 @@ class SettingsCatalogService:
         return issue_code == "secret_ref_unresolved" and (
             "unresolved_secret_ref" in existing_codes
         )
-
-    async def _deprecated_override_diagnostics(
-        self,
-    ) -> dict[str, SettingsDiagnosticRead]:
-        deprecated_rules = [
-            rule
-            for rule in self._migration_rules
-            if rule.state in {"deprecated", "removed"}
-        ]
-        if self._session is None or not deprecated_rules:
-            return {}
-        overrides = await self._get_effective_overrides(
-            keys=[rule.old_key for rule in deprecated_rules],
-        )
-        values: dict[str, SettingsDiagnosticRead] = {}
-        for rule in deprecated_rules:
-            row = overrides.get(rule.old_key)
-            if row is not None and not row.is_reset:
-                values[rule.old_key] = SettingsDiagnosticRead(
-                    key=rule.old_key,
-                    source="deprecated_override",
-                    source_explanation=rule.message,
-                    apply_mode="immediate",
-                    activation_state="active",
-                    active=True,
-                    diagnostics=[
-                        SettingDiagnostic(
-                            code="setting_deprecated_override",
-                            message=rule.message,
-                            severity="warning",
-                            details={
-                                "old_key": rule.old_key,
-                                "state": rule.state,
-                                "value_version": row.value_version,
-                                "schema_version": row.schema_version,
-                            },
-                        )
-                    ],
-                    recent_change=None,
-                )
-        return values
 
     async def _prime_managed_secret_statuses(self, values: Iterable[Any]) -> None:
         if self._session is None:
@@ -3887,33 +3579,6 @@ class SettingsCatalogService:
                 severity="error",
             )
         return None
-
-    async def _recent_changes(
-        self, keys: list[str]
-    ) -> dict[str, SettingsRecentChange]:
-        if self._session is None or not keys:
-            return {}
-        result = await self._session.execute(
-            select(SettingsAuditEvent)
-            .where(
-                SettingsAuditEvent.user_id.is_(None),
-                SettingsAuditEvent.workspace_id.is_(None),
-                SettingsAuditEvent.key.in_(keys),
-                SettingsAuditEvent.event_type != "settings.override.rejected",
-            )
-            .order_by(desc(SettingsAuditEvent.created_at))
-        )
-        output: dict[str, SettingsRecentChange] = {}
-        for row in result.scalars().all():
-            if row.key in output:
-                continue
-            output[row.key] = SettingsRecentChange(
-                event_type=row.event_type,
-                reason=row.reason,
-                redacted=row.redacted,
-                created_at=row.created_at,
-            )
-        return output
 
     def _audit_read_model(
         self,

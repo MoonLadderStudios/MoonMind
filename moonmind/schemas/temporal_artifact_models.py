@@ -116,23 +116,6 @@ class CompleteArtifactPartModel(BaseModel):
     part_number: int
     etag: str
 
-class PresignUploadPartRequest(BaseModel):
-    """Request payload for multipart part presign."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    part_number: int = Field(..., ge=1)
-
-class PresignUploadPartResponse(BaseModel):
-    """Response payload for multipart part presign."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    part_number: int
-    url: str
-    expires_at: datetime
-    required_headers: dict[str, str] = Field(default_factory=dict)
-
 class CompleteArtifactRequest(BaseModel):
     """Request body for multipart completion compatibility."""
 
@@ -152,13 +135,6 @@ class LinkArtifactRequest(BaseModel):
     label: Optional[str] = None
     created_by_activity_type: Optional[str] = None
     created_by_worker: Optional[str] = None
-
-class PinArtifactRequest(BaseModel):
-    """Request body for explicit artifact pinning."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    reason: Optional[str] = None
 
 class ArtifactMetadataModel(BaseModel):
     """Expanded metadata model returned by artifact metadata endpoints."""
@@ -343,11 +319,3 @@ class ArtifactSessionControlResponse(BaseModel):
     control_event_ref: str | None = Field(None, alias="controlEventRef")
     completed_at: datetime | None = Field(None, alias="completedAt")
     projection: ArtifactSessionProjectionModel
-
-class PresignDownloadResponse(BaseModel):
-    """Presigned-download response payload."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    url: str
-    expires_at: datetime

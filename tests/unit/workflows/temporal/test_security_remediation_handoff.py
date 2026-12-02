@@ -1,11 +1,20 @@
 """Selected security evidence crosses the existing remediation boundary intact."""
 
 import hashlib
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
+from api_service.db.models import (
+    MoonMindWorkflowState,
+    TemporalExecutionCanonicalRecord,
+    TemporalExecutionOwnerType,
+    TemporalExecutionRemediationLink,
+    TemporalWorkflowType,
+)
 from moonmind.security.assessments import Comparison
 from moonmind.workflows.temporal import remediation_context
 from moonmind.workflows.temporal.artifacts import (
@@ -13,6 +22,35 @@ from moonmind.workflows.temporal.artifacts import (
     ArtifactDependency,
 )
 from tests.unit.security.test_assessment_comparison import compare, report
+
+
+def _canonical(workflow_id: str, title: str) -> TemporalExecutionCanonicalRecord:
+    return TemporalExecutionCanonicalRecord(
+        workflow_id=workflow_id,
+        run_id=f"run-{workflow_id}",
+        workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+        entry="user_workflow",
+        owner_id=str(uuid4()),
+        owner_type=TemporalExecutionOwnerType.USER,
+        state=MoonMindWorkflowState.EXECUTING,
+        parameters={"workflow": {"instructions": title}},
+        memo={"title": title},
+    )
+
+
+def _link(remediation_id: str, target_id: str, *, age_minutes: int):
+    stamp = datetime(2026, 10, 17, 12, 0, tzinfo=UTC) - timedelta(minutes=age_minutes)
+    return TemporalExecutionRemediationLink(
+        remediation_workflow_id=remediation_id,
+        remediation_run_id=f"run-{remediation_id}",
+        target_workflow_id=target_id,
+        target_run_id=f"run-{target_id}",
+        mode="snapshot",
+        authority_mode="approval_gated",
+        status="executing",
+        created_at=stamp,
+        updated_at=stamp,
+    )
 
 
 def comparison_service():
@@ -499,7 +537,6 @@ async def test_context_publication_rejects_unproven_or_historical_sources(
         TemporalArtifactService,
         TemporalArtifactStateError,
     )
-    from tests.unit.api.routers.test_remediation_collection import _canonical, _link
     from tests.unit.workflows.temporal.test_remediation_context import temporal_db
 
     async with temporal_db(tmp_path) as session:

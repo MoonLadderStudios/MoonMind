@@ -3536,30 +3536,6 @@ class PresetCatalogService:
         else:
             await self._session.flush()
 
-    async def clear_favorite(
-        self,
-        *,
-        slug: str,
-    ) -> None:
-
-        template = await self._get_instance_template(
-            slug=_normalize_slug(slug),
-            include_inactive=True,
-        )
-        await self._session.execute(
-            delete(PresetFavorite).where(
-                PresetFavorite.user_id.is_(None),
-                PresetFavorite.template_id == template.id,
-            )
-        )
-        await self._session.commit()
-        logger.info(
-            "preset_catalog.unfavorite",
-            extra={
-                "slug": slug,
-            },
-        )
-
     async def record_recent(
         self,
         *,

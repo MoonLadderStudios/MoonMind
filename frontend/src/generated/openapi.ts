@@ -48,26 +48,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/mcp/resources": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Resources
-         * @description Return MoonMind MCP resource definitions.
-         */
-        get: operations["list_resources_mcp_resources_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/mcp/tools": {
         parameters: {
             query?: never;
@@ -856,26 +836,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/oauth-sessions/history/{profile_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session History
-         * @description Return the session history for a given profile.
-         */
-        get: operations["get_session_history_api_v1_oauth_sessions_history__profile_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/oauth-sessions/{session_id}/reconnect": {
         parameters: {
             query?: never;
@@ -1339,40 +1299,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/settings/effective/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Effective Setting */
-        get: operations["get_effective_setting_api_v1_settings_effective__key__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/settings/diagnostics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Settings Diagnostics */
-        get: operations["get_settings_diagnostics_api_v1_settings_diagnostics_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/settings/validate": {
         parameters: {
             query?: never;
@@ -1384,23 +1310,6 @@ export interface paths {
         put?: never;
         /** Validate Settings */
         post: operations["validate_settings_api_v1_settings_validate_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/settings/preview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Preview Settings */
-        post: operations["preview_settings_api_v1_settings_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1659,26 +1568,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/executions/remediations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Remediation Collection
-         * @description List only remediation relationships whose two executions are visible.
-         */
-        get: operations["list_remediation_collection_api_executions_remediations_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/executions/{workflow_id}/remediations": {
         parameters: {
             query?: never;
@@ -1690,23 +1579,6 @@ export interface paths {
         get: operations["list_execution_remediations_api_executions__workflow_id__remediations_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/remediation/checkpoint-branches": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Create Remediation Checkpoint Branch */
-        post: operations["create_remediation_checkpoint_branch_api_executions__workflow_id__remediation_checkpoint_branches_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1782,23 +1654,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/executions/metrics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Execution Metrics */
-        get: operations["get_execution_metrics_api_executions_metrics_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/executions/facets": {
         parameters: {
             query?: never;
@@ -1859,23 +1714,6 @@ export interface paths {
         };
         /** Describe Execution Steps */
         get: operations["describe_execution_steps_api_executions__workflow_id__steps_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/checkpoints": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Execution Checkpoints */
-        get: operations["list_execution_checkpoints_api_executions__workflow_id__checkpoints_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1953,23 +1791,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/executions/{workflow_id}/checkpoint-branches/{branch_id}/turns/{branch_turn_id}/launch": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Launch Checkpoint Branch Turn */
-        post: operations["launch_checkpoint_branch_turn_api_executions__workflow_id__checkpoint_branches__branch_id__turns__branch_turn_id__launch_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/executions/{workflow_id}/checkpoint-branches/{branch_id}/continue": {
         parameters: {
             query?: never;
@@ -1998,33 +1819,6 @@ export interface paths {
         put?: never;
         /** Fork Checkpoint Branch */
         post: operations["fork_checkpoint_branch_api_executions__workflow_id__checkpoint_branches__branch_id__fork_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/checkpoint-branches/comparison-preview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Preview Candidate Comparison
-         * @description Preview comparison-requested candidate generation without side effects.
-         *
-         *     MoonLadderStudios/MoonMind#2215: a request to compare saved results never
-         *     authorizes new inference, and requested runs reuse ordinary branch
-         *     admission with explicit bounded configurations, one shared source intent,
-         *     and the existing provider/resource budgets. The preview performs no
-         *     writes, launches no work, and expands no candidate matrix, so duplicate or
-         *     interrupted previews cannot duplicate completed compute.
-         */
-        post: operations["preview_candidate_comparison_api_executions__workflow_id__checkpoint_branches_comparison_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2221,32 +2015,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/executions/{workflow_id}/continuations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Execution Continuations
-         * @description List durable linked-continuation relationships for a Workflow (#3641 §6).
-         *
-         *     ``outbound`` lists the linked continuations created *from* this Workflow (the
-         *     source-side view); ``inbound`` names the source this Workflow was continued
-         *     *from* (the continuation-side view). Both directions keep the original and
-         *     new terminal outcomes distinct and only surface relationships whose two
-         *     executions remain visible to the caller.
-         */
-        get: operations["list_execution_continuations_api_executions__workflow_id__continuations_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/executions/{workflow_id}/update": {
         parameters: {
             query?: never;
@@ -2258,40 +2026,6 @@ export interface paths {
         put?: never;
         /** Update Execution */
         post: operations["update_execution_api_executions__workflow_id__update_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/integration": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Configure Integration Monitoring */
-        post: operations["configure_integration_monitoring_api_executions__workflow_id__integration_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/integration/poll": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Record Integration Poll */
-        post: operations["record_integration_poll_api_executions__workflow_id__integration_poll_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2326,23 +2060,6 @@ export interface paths {
         put?: never;
         /** Cancel Execution */
         post: operations["cancel_execution_api_executions__workflow_id__cancel_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/executions/{workflow_id}/reschedule": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Reschedule Execution */
-        post: operations["reschedule_execution_api_executions__workflow_id__reschedule_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4440,26 +4157,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/github/issues": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Dashboard Github Issues
-         * @description List GitHub issues through MoonMind so browsers never call GitHub directly.
-         */
-        get: operations["list_dashboard_github_issues_api_github_issues_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/skills/imports": {
         parameters: {
             query?: never;
@@ -4474,26 +4171,6 @@ export interface paths {
          * @description Create a new local skill from an uploaded zip bundle.
          */
         post: operations["create_skill_import_api_skills_imports_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/workflows/skills/upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upload Dashboard Skill Zip
-         * @description Create a new local skill from an uploaded zip bundle.
-         */
-        post: operations["upload_dashboard_skill_zip_api_workflows_skills_upload_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4587,24 +4264,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/presets/{slug}:favorite": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Favorite Template */
-        post: operations["favorite_template_api_presets__slug__favorite_post"];
-        /** Unfavorite Template */
-        delete: operations["unfavorite_template_api_presets__slug__favorite_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/artifacts": {
         parameters: {
             query?: never;
@@ -4633,23 +4292,6 @@ export interface paths {
         /** Upload Artifact Content */
         put: operations["upload_artifact_content_api_artifacts__artifact_id__content_put"];
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/artifacts/{artifact_id}/presign-upload-part": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Presign Artifact Upload Part */
-        post: operations["presign_artifact_upload_part_api_artifacts__artifact_id__presign_upload_part_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4711,23 +4353,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/artifacts/{artifact_id}/presign-download": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Presign Artifact Download */
-        post: operations["presign_artifact_download_api_artifacts__artifact_id__presign_download_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/artifacts/{artifact_id}/download": {
         parameters: {
             query?: never;
@@ -4774,24 +4399,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/artifacts/{artifact_id}/pin": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Pin Artifact */
-        post: operations["pin_artifact_api_artifacts__artifact_id__pin_post"];
-        /** Unpin Artifact */
-        delete: operations["unpin_artifact_api_artifacts__artifact_id__pin_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5431,11 +5038,6 @@ export interface components {
              */
             collision_policy: "reject" | "new_version";
         };
-        /** Body_upload_dashboard_skill_zip_api_workflows_skills_upload_post */
-        Body_upload_dashboard_skill_zip_api_workflows_skills_upload_post: {
-            /** File */
-            file: string;
-        };
         /** BootstrapOpencodeRequest */
         BootstrapOpencodeRequest: {
             /** Apikey */
@@ -5918,105 +5520,6 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * CheckpointBranchComparisonPreviewCandidate
-         * @description One explicit comparison candidate for a generation preview.
-         *
-         *     A candidate either reuses an existing completed branch (``branchId``) or
-         *     describes a requested new run through ordinary admission bounds. The
-         *     preview never launches work itself (MoonLadderStudios/MoonMind#2215).
-         */
-        CheckpointBranchComparisonPreviewCandidate: {
-            /** Candidateid */
-            candidateId: string;
-            /** Branchid */
-            branchId?: string | null;
-            /** Sourceintentref */
-            sourceIntentRef?: string | null;
-            /** Maxbudgetusd */
-            maxBudgetUsd?: number | null;
-            /** Workspacepolicy */
-            workspacePolicy?: ("continue_from_previous_execution" | "restore_pre_execution" | "apply_previous_execution_diff_to_clean_baseline" | "start_from_last_passed_commit" | "fresh_branch_from_source") | null;
-            /** Runtimecontextpolicy */
-            runtimeContextPolicy?: "fresh_agent_run" | null;
-            /** Providerprofileref */
-            providerProfileRef?: string | null;
-            /** Model */
-            model?: string | null;
-            /** Effort */
-            effort?: string | null;
-        };
-        /**
-         * CheckpointBranchComparisonPreviewRequest
-         * @description Bounded preview for comparison-requested candidate generation.
-         *
-         *     Comparing saved results never authorizes new inference: with
-         *     ``allowNewRuns`` false every candidate must name its existing branch.
-         *     Requested runs reuse ordinary branch admission with explicit bounded
-         *     configurations and one shared source intent. Cartesian expansion across
-         *     model/provider/effort grids is rejected, not expanded
-         *     (MoonLadderStudios/MoonMind#2215).
-         */
-        CheckpointBranchComparisonPreviewRequest: {
-            /** Objective */
-            objective: string;
-            /**
-             * Rubricid
-             * @default checkpoint-branch-gates
-             */
-            rubricId: string;
-            /**
-             * Allownewruns
-             * @default false
-             */
-            allowNewRuns: boolean;
-            /** Candidates */
-            candidates: components["schemas"]["CheckpointBranchComparisonPreviewCandidate"][];
-        };
-        /** CheckpointBranchComparisonPreviewResponse */
-        CheckpointBranchComparisonPreviewResponse: {
-            /** Workflowid */
-            workflowId: string;
-            /** Objective */
-            objective: string;
-            /** Rubricid */
-            rubricId: string;
-            /** Selectedruncount */
-            selectedRunCount: number;
-            /** Reuseexistingcount */
-            reuseExistingCount: number;
-            /**
-             * Willlaunchnewwork
-             * @default false
-             */
-            willLaunchNewWork: boolean;
-            /**
-             * Authorizesnewinference
-             * @default false
-             */
-            authorizesNewInference: boolean;
-            /**
-             * Nocartesianexpansion
-             * @default true
-             */
-            noCartesianExpansion: boolean;
-            /** Creationpath */
-            creationPath?: string[];
-            /** Costdeltas */
-            costDeltas?: {
-                [key: string]: unknown;
-            };
-            /** Privacychanges */
-            privacyChanges?: string[];
-            /** Authoritychanges */
-            authorityChanges?: string[];
-            /** Candidates */
-            candidates?: {
-                [key: string]: unknown;
-            }[];
-            /** Previewdigest */
-            previewDigest: string;
-        };
         /** CheckpointBranchContinueRequest */
         CheckpointBranchContinueRequest: {
             /** Label */
@@ -6279,20 +5782,6 @@ export interface components {
             /** Idempotencykey */
             idempotencyKey: string;
         };
-        /**
-         * CheckpointBranchTurnLaunchRequest
-         * @description Operator intent for launching an already-persisted branch turn.
-         *
-         *     Runtime identities and evidence are deliberately absent.  The branch-turn
-         *     execution owner allocates them after validating the persisted source
-         *     authority (MoonLadderStudios/MoonMind#3621).
-         */
-        CheckpointBranchTurnLaunchRequest: {
-            /** Idempotencykey */
-            idempotencyKey: string;
-            /** Expectedbranchheadversion */
-            expectedBranchHeadVersion?: number | null;
-        };
         /** CheckpointBranchTurnListResponse */
         CheckpointBranchTurnListResponse: {
             /** Items */
@@ -6351,11 +5840,6 @@ export interface components {
             /** Verifierartifactref */
             verifierArtifactRef: string;
         };
-        /** CheckpointListResponse */
-        CheckpointListResponse: {
-            /** Items */
-            items?: components["schemas"]["CheckpointSummaryModel"][];
-        };
         /** CheckpointPolicy */
         CheckpointPolicy: {
             /** Capture */
@@ -6374,21 +5858,6 @@ export interface components {
              * @enum {string}
              */
             promotion: "deny" | "verified" | "approval";
-        };
-        /** CheckpointSummaryModel */
-        CheckpointSummaryModel: {
-            /** Checkpointref */
-            checkpointRef: string;
-            /** Checkpointboundary */
-            checkpointBoundary: string;
-            /** Runid */
-            runId?: string | null;
-            /** Logicalstepid */
-            logicalStepId?: string | null;
-            /** Executionordinal */
-            executionOrdinal?: number | null;
-            /** Checkpointdigest */
-            checkpointDigest?: string | null;
         };
         /** ClaudeManualAuthCommitRequest */
         ClaudeManualAuthCommitRequest: {
@@ -6525,39 +5994,6 @@ export interface components {
         CompleteArtifactRequest: {
             /** Parts */
             parts?: components["schemas"]["CompleteArtifactPartModel"][];
-        };
-        /**
-         * ConfigureIntegrationMonitoringRequest
-         * @description Request payload for starting Temporal-side external monitoring.
-         */
-        ConfigureIntegrationMonitoringRequest: {
-            /** Integrationname */
-            integrationName: string;
-            /** Correlationid */
-            correlationId?: string | null;
-            /** Externaloperationid */
-            externalOperationId: string;
-            /**
-             * Normalizedstatus
-             * @enum {string}
-             */
-            normalizedStatus: "queued" | "running" | "completed" | "failed" | "canceled" | "unknown";
-            /** Providerstatus */
-            providerStatus?: string | null;
-            /** Callbacksupported */
-            callbackSupported: boolean;
-            /** Callbackcorrelationkey */
-            callbackCorrelationKey?: string | null;
-            /** Recommendedpollseconds */
-            recommendedPollSeconds?: number | null;
-            /** Externalurl */
-            externalUrl?: string | null;
-            /** Providersummary */
-            providerSummary?: {
-                [key: string]: unknown;
-            };
-            /** Resultrefs */
-            resultRefs?: string[];
         };
         /** ConnectionActionRequest */
         ConnectionActionRequest: {
@@ -7161,48 +6597,6 @@ export interface components {
              * @default true
              */
             inconclusive: boolean;
-        };
-        /**
-         * DashboardIssueListResponse
-         * @description Dashboard response containing GitHub issue options for one repository.
-         */
-        DashboardIssueListResponse: {
-            /** Items */
-            items?: components["schemas"]["DashboardIssueOption"][];
-            /** Error */
-            error?: string | null;
-        };
-        /**
-         * DashboardIssueOption
-         * @description Serializable GitHub issue option exposed to dashboard clients.
-         */
-        DashboardIssueOption: {
-            /** Repository */
-            repository: string;
-            /** Number */
-            number: number;
-            /**
-             * Title
-             * @default
-             */
-            title: string;
-            /**
-             * Body
-             * @default
-             */
-            body: string;
-            /**
-             * Url
-             * @default
-             */
-            url: string;
-            /**
-             * State
-             * @default
-             */
-            state: string;
-            /** Labels */
-            labels?: string[];
         };
         /**
          * DashboardSkillInputContractResponse
@@ -8433,98 +7827,6 @@ export interface components {
             cycleRecords?: components["schemas"]["ExecutionMergeAutomationReviewCycleModel"][];
         } & {
             [key: string]: unknown;
-        };
-        /**
-         * ExecutionMetricsCostModel
-         * @description Cost aggregates for runs that publish bounded cost metadata.
-         */
-        ExecutionMetricsCostModel: {
-            /**
-             * Totalestimateusd
-             * @default 0
-             */
-            totalEstimateUsd: number;
-            /** Averageestimateusd */
-            averageEstimateUsd?: number | null;
-            /**
-             * Observedcount
-             * @default 0
-             */
-            observedCount: number;
-        };
-        /**
-         * ExecutionMetricsDurationModel
-         * @description Run-duration aggregates for the operational metrics dashboard.
-         */
-        ExecutionMetricsDurationModel: {
-            /** Averageseconds */
-            averageSeconds?: number | null;
-            /** Medianseconds */
-            medianSeconds?: number | null;
-            /** Minseconds */
-            minSeconds?: number | null;
-            /** Maxseconds */
-            maxSeconds?: number | null;
-            /**
-             * Observedcount
-             * @default 0
-             */
-            observedCount: number;
-        };
-        /**
-         * ExecutionMetricsResponse
-         * @description Operational run metrics for MoonMind dashboards.
-         */
-        ExecutionMetricsResponse: {
-            /**
-             * Totalruns
-             * @default 0
-             */
-            totalRuns: number;
-            /**
-             * Completedruns
-             * @default 0
-             */
-            completedRuns: number;
-            /**
-             * Failedruns
-             * @default 0
-             */
-            failedRuns: number;
-            /**
-             * Canceledruns
-             * @default 0
-             */
-            canceledRuns: number;
-            /**
-             * Terminalruns
-             * @default 0
-             */
-            terminalRuns: number;
-            /** Successrate */
-            successRate?: number | null;
-            /** Objectivemetrics */
-            objectiveMetrics?: {
-                [key: string]: unknown;
-            } | null;
-            duration?: components["schemas"]["ExecutionMetricsDurationModel"];
-            cost?: components["schemas"]["ExecutionMetricsCostModel"];
-            /**
-             * Samplesize
-             * @default 0
-             */
-            sampleSize: number;
-            /**
-             * Countmode
-             * @default exact
-             * @enum {string}
-             */
-            countMode: "exact" | "estimated_or_unknown";
-            /**
-             * Refreshedat
-             * Format: date-time
-             */
-            refreshedAt: string;
         };
         /**
          * ExecutionModel
@@ -9935,42 +9237,6 @@ export interface components {
             /** Created By Worker */
             created_by_worker?: string | null;
         };
-        /** LinkedContinuationLinksResponseModel */
-        LinkedContinuationLinksResponseModel: {
-            /**
-             * Direction
-             * @enum {string}
-             */
-            direction: "inbound" | "outbound";
-            /** Items */
-            items?: components["schemas"]["LinkedContinuationSummaryModel"][];
-        };
-        /**
-         * LinkedContinuationSummaryModel
-         * @description One durable linked-continuation relationship for source/target display.
-         */
-        LinkedContinuationSummaryModel: {
-            /** Relationshiptype */
-            relationshipType: string;
-            /** Sourceworkflowid */
-            sourceWorkflowId: string;
-            /** Sourcerunid */
-            sourceRunId: string;
-            /** Destinationworkflowid */
-            destinationWorkflowId: string;
-            /** Destinationrunid */
-            destinationRunId?: string | null;
-            /** Status */
-            status?: string | null;
-            /** Title */
-            title?: string | null;
-            /** Createdby */
-            createdBy?: string | null;
-            /** Boundedpurpose */
-            boundedPurpose?: string | null;
-            /** Createdat */
-            createdAt?: string | null;
-        };
         /**
          * ManagedAgentRateLimitPolicy
          * @description Rate limit handling policy for a managed agent provider profile.
@@ -10525,14 +9791,6 @@ export interface components {
             endpointRef?: string | null;
         };
         /**
-         * PinArtifactRequest
-         * @description Request body for explicit artifact pinning.
-         */
-        PinArtifactRequest: {
-            /** Reason */
-            reason?: string | null;
-        };
-        /**
          * PolicyAuthoringDocument
          * @description Write contract; recorded policies retain their historical read model.
          */
@@ -10607,36 +9865,6 @@ export interface components {
          * @enum {string}
          */
         PolicyState: "draft" | "active" | "disabled" | "deprecated" | "superseded";
-        /**
-         * PollIntegrationRequest
-         * @description Request payload for polling updates while awaiting external completion.
-         */
-        PollIntegrationRequest: {
-            /**
-             * Normalizedstatus
-             * @enum {string}
-             */
-            normalizedStatus: "queued" | "running" | "completed" | "failed" | "canceled" | "unknown";
-            /** Providerstatus */
-            providerStatus?: string | null;
-            /** Observedat */
-            observedAt?: string | null;
-            /** Recommendedpollseconds */
-            recommendedPollSeconds?: number | null;
-            /** Externalurl */
-            externalUrl?: string | null;
-            /** Providersummary */
-            providerSummary?: {
-                [key: string]: unknown;
-            };
-            /** Resultrefs */
-            resultRefs?: string[];
-            /**
-             * Completedwaitcycles
-             * @default 1
-             */
-            completedWaitCycles: number;
-        };
         /**
          * PreservedStepProvenanceModel
          * @description Source execution provenance for a preserved step row.
@@ -10752,11 +9980,6 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * PresetFavoriteRequestSchema
-         * @description Favorite toggle payload.
-         */
-        PresetFavoriteRequestSchema: Record<string, never>;
         /**
          * PresetInputSchema
          * @description Input definition used by presets.
@@ -11046,46 +10269,6 @@ export interface components {
             workflowPublish?: {
                 [key: string]: unknown;
             } | null;
-        };
-        /**
-         * PresignDownloadResponse
-         * @description Presigned-download response payload.
-         */
-        PresignDownloadResponse: {
-            /** Url */
-            url: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-        };
-        /**
-         * PresignUploadPartRequest
-         * @description Request payload for multipart part presign.
-         */
-        PresignUploadPartRequest: {
-            /** Part Number */
-            part_number: number;
-        };
-        /**
-         * PresignUploadPartResponse
-         * @description Response payload for multipart part presign.
-         */
-        PresignUploadPartResponse: {
-            /** Part Number */
-            part_number: number;
-            /** Url */
-            url: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /** Required Headers */
-            required_headers?: {
-                [key: string]: string;
-            };
         };
         /** ProfileCreate */
         ProfileCreate: {
@@ -12542,38 +11725,6 @@ export interface components {
             /** Createdat */
             createdAt?: string | null;
         };
-        /** RemediationCheckpointBranchRepairRequest */
-        RemediationCheckpointBranchRepairRequest: {
-            /** Checkpointref */
-            checkpointRef: string;
-            instructions: components["schemas"]["CheckpointBranchInstructionsModel"];
-            /** Idempotencykey */
-            idempotencyKey: string;
-            /** Label */
-            label?: string | null;
-            /**
-             * Workspacepolicy
-             * @default apply_previous_execution_diff_to_clean_baseline
-             * @enum {string}
-             */
-            workspacePolicy: "apply_previous_execution_diff_to_clean_baseline" | "start_from_last_passed_commit" | "fresh_branch_from_source";
-            /**
-             * Runtimecontextpolicy
-             * @default fresh_agent_run
-             * @constant
-             */
-            runtimeContextPolicy: "fresh_agent_run";
-            /** Gitworkbranch */
-            gitWorkBranch?: string | null;
-            /** Maxbudgetusd */
-            maxBudgetUsd?: number | null;
-            /** Providerprofileref */
-            providerProfileRef?: string | null;
-            /** Agentprofile */
-            agentProfile?: {
-                [key: string]: unknown;
-            } | null;
-        };
         /** RemediationCheckpointBranchTurnLinkModel */
         RemediationCheckpointBranchTurnLinkModel: {
             /** Branchturnid */
@@ -12616,74 +11767,6 @@ export interface components {
             comparisonArtifacts?: {
                 [key: string]: string;
             };
-        };
-        /** RemediationCollectionItemModel */
-        RemediationCollectionItemModel: {
-            /** Remediationworkflowid */
-            remediationWorkflowId: string;
-            /** Title */
-            title: string;
-            /** Status */
-            status: string;
-            /**
-             * Attentionrequired
-             * @default false
-             */
-            attentionRequired: boolean;
-            /** Targetworkflowid */
-            targetWorkflowId: string;
-            /** Targettitle */
-            targetTitle: string;
-            /** Authoritymode */
-            authorityMode: string;
-            /** Mode */
-            mode: string;
-            /** Latestactionsummary */
-            latestActionSummary?: string | null;
-            /** Deliverystatus */
-            deliveryStatus?: string | null;
-            /** Resolution */
-            resolution?: string | null;
-            /** Securityfinding */
-            securityFinding?: {
-                [key: string]: string;
-            } | null;
-            /**
-             * Createdat
-             * Format: date-time
-             */
-            createdAt: string;
-            /**
-             * Updatedat
-             * Format: date-time
-             */
-            updatedAt: string;
-        };
-        /** RemediationCollectionResponseModel */
-        RemediationCollectionResponseModel: {
-            /** Items */
-            items: components["schemas"]["RemediationCollectionItemModel"][];
-            /**
-             * Unavailablecount
-             * @default 0
-             */
-            unavailableCount: number;
-            /** Unavailableitems */
-            unavailableItems?: components["schemas"]["RemediationCollectionUnavailableItemModel"][];
-        };
-        /**
-         * RemediationCollectionUnavailableItemModel
-         * @description A link that could not be loaded; compact, without raw error text.
-         */
-        RemediationCollectionUnavailableItemModel: {
-            /** Remediationworkflowid */
-            remediationWorkflowId: string;
-            /** Targetworkflowid */
-            targetWorkflowId: string;
-            /** Code */
-            code: string;
-            /** Message */
-            message: string;
         };
         /** RemediationLifecycleArtifactModel */
         RemediationLifecycleArtifactModel: {
@@ -13021,17 +12104,6 @@ export interface components {
             /** Requiredevidencemethods */
             requiredEvidenceMethods?: ("deterministic_check" | "enquiry" | "evidence" | "observation")[] | null;
         };
-        /**
-         * RescheduleExecutionRequest
-         * @description Request payload for rescheduling a deferred execution.
-         */
-        RescheduleExecutionRequest: {
-            /**
-             * Scheduledfor
-             * Format: date-time
-             */
-            scheduledFor: string;
-        };
         /** ResourceLimits */
         ResourceLimits: {
             /**
@@ -13051,28 +12123,6 @@ export interface components {
             gpu?: components["schemas"]["WorkloadGpuRequest"] | null;
             /** Shmsize */
             shmSize?: string | null;
-        };
-        /**
-         * ResourceListResponse
-         * @description Resource discovery response envelope.
-         */
-        ResourceListResponse: {
-            /** Resources */
-            resources?: components["schemas"]["ResourceMetadata"][];
-        };
-        /**
-         * ResourceMetadata
-         * @description Resource definition payload returned by discovery endpoint.
-         */
-        ResourceMetadata: {
-            /** Uri */
-            uri: string;
-            /** Name */
-            name: string;
-            /** Description */
-            description?: string | null;
-            /** Mimetype */
-            mimeType?: string | null;
         };
         /** ResourcePolicy */
         ResourcePolicy: {
@@ -15061,26 +14111,6 @@ export interface operations {
             };
         };
     };
-    list_resources_mcp_resources_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ResourceListResponse"];
-                };
-            };
-        };
-    };
     list_tools_mcp_tools_get: {
         parameters: {
             query?: never;
@@ -16630,39 +15660,6 @@ export interface operations {
             };
         };
     };
-    get_session_history_api_v1_oauth_sessions_history__profile_id__get: {
-        parameters: {
-            query?: {
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                profile_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     reconnect_oauth_session_api_v1_oauth_sessions__session_id__reconnect_post: {
         parameters: {
             query?: never;
@@ -17512,102 +16509,7 @@ export interface operations {
             };
         };
     };
-    get_effective_setting_api_v1_settings_effective__key__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_settings_diagnostics_api_v1_settings_diagnostics_get: {
-        parameters: {
-            query?: {
-                key?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     validate_settings_api_v1_settings_validate_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SettingsProposalRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    preview_settings_api_v1_settings_preview_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -18250,26 +17152,6 @@ export interface operations {
             };
         };
     };
-    list_remediation_collection_api_executions_remediations_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RemediationCollectionResponseModel"];
-                };
-            };
-        };
-    };
     list_execution_remediations_api_executions__workflow_id__remediations_get: {
         parameters: {
             query?: {
@@ -18290,41 +17172,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemediationLinksResponseModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_remediation_checkpoint_branch_api_executions__workflow_id__remediation_checkpoint_branches_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RemediationCheckpointBranchRepairRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CheckpointBranchModel"];
                 };
             };
             /** @description Validation Error */
@@ -18559,75 +17406,6 @@ export interface operations {
             };
         };
     };
-    get_execution_metrics_api_executions_metrics_get: {
-        parameters: {
-            query?: {
-                workflowType?: string | null;
-                ownerType?: string | null;
-                state?: string | null;
-                stateIn?: string | null;
-                stateNotIn?: string | null;
-                ownerId?: string | null;
-                entry?: string | null;
-                repo?: string | null;
-                repoExact?: string | null;
-                repoIn?: string | null;
-                repoNotIn?: string | null;
-                integration?: string | null;
-                targetRuntime?: string | null;
-                targetRuntimeIn?: string | null;
-                targetRuntimeNotIn?: string | null;
-                targetSkillIn?: string | null;
-                targetSkillNotIn?: string | null;
-                /** @description Repeat for each exact Provider Profile ID; commas are literal. */
-                providerProfileIdIn?: string[] | null;
-                /** @description Repeat for each exact excluded Provider Profile ID; commas are literal. */
-                providerProfileIdNotIn?: string[] | null;
-                providerProfileIn?: string | null;
-                providerProfileNotIn?: string | null;
-                providerProfileStateIn?: string | null;
-                providerProfileStateNotIn?: string | null;
-                providerProfileBlank?: string | null;
-                scheduledFrom?: string | null;
-                scheduledTo?: string | null;
-                scheduledBlank?: string | null;
-                updatedFrom?: string | null;
-                updatedTo?: string | null;
-                createdFrom?: string | null;
-                createdTo?: string | null;
-                finishedFrom?: string | null;
-                finishedTo?: string | null;
-                finishedBlank?: string | null;
-                scope?: string | null;
-                source?: string | null;
-                sampleSize?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecutionMetricsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_execution_facets_api_executions_facets_get: {
         parameters: {
             query: {
@@ -18783,37 +17561,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StepLedgerSnapshotModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_execution_checkpoints_api_executions__workflow_id__checkpoints_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CheckpointListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -18995,43 +17742,6 @@ export interface operations {
             };
         };
     };
-    launch_checkpoint_branch_turn_api_executions__workflow_id__checkpoint_branches__branch_id__turns__branch_turn_id__launch_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-                branch_id: string;
-                branch_turn_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CheckpointBranchTurnLaunchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CheckpointBranchTurnModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     continue_checkpoint_branch_api_executions__workflow_id__checkpoint_branches__branch_id__continue_post: {
         parameters: {
             query?: never;
@@ -19091,41 +17801,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CheckpointBranchModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    preview_candidate_comparison_api_executions__workflow_id__checkpoint_branches_comparison_preview_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CheckpointBranchComparisonPreviewRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CheckpointBranchComparisonPreviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -19449,39 +18124,6 @@ export interface operations {
             };
         };
     };
-    list_execution_continuations_api_executions__workflow_id__continuations_get: {
-        parameters: {
-            query?: {
-                direction?: string;
-            };
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LinkedContinuationLinksResponseModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     update_execution_api_executions__workflow_id__update_post: {
         parameters: {
             query?: never;
@@ -19504,76 +18146,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateExecutionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    configure_integration_monitoring_api_executions__workflow_id__integration_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfigureIntegrationMonitoringRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecutionModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    record_integration_poll_api_executions__workflow_id__integration_poll_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PollIntegrationRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecutionModel"];
                 };
             };
             /** @description Validation Error */
@@ -19637,41 +18209,6 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["CancelExecutionRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecutionModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reschedule_execution_api_executions__workflow_id__reschedule_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                workflow_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RescheduleExecutionRequest"];
             };
         };
         responses: {
@@ -24308,38 +22845,6 @@ export interface operations {
             };
         };
     };
-    list_dashboard_github_issues_api_github_issues_get: {
-        parameters: {
-            query: {
-                repository: string;
-                q?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DashboardIssueListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     create_skill_import_api_skills_imports_post: {
         parameters: {
             query?: never;
@@ -24360,41 +22865,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillImportResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upload_dashboard_skill_zip_api_workflows_skills_upload_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_upload_dashboard_skill_zip_api_workflows_skills_upload_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
                 };
             };
             /** @description Validation Error */
@@ -24638,72 +23108,6 @@ export interface operations {
             };
         };
     };
-    favorite_template_api_presets__slug__favorite_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PresetFavoriteRequestSchema"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    unfavorite_template_api_presets__slug__favorite_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PresetFavoriteRequestSchema"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     create_artifact_api_artifacts_post: {
         parameters: {
             query?: never;
@@ -24755,41 +23159,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactRefModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    presign_artifact_upload_part_api_artifacts__artifact_id__presign_upload_part_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                artifact_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PresignUploadPartRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PresignUploadPartResponse"];
                 };
             };
             /** @description Validation Error */
@@ -24936,37 +23305,6 @@ export interface operations {
             };
         };
     };
-    presign_artifact_download_api_artifacts__artifact_id__presign_download_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                artifact_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PresignDownloadResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     download_artifact_api_artifacts__artifact_id__download_get: {
         parameters: {
             query?: {
@@ -25059,72 +23397,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    pin_artifact_api_artifacts__artifact_id__pin_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                artifact_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PinArtifactRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArtifactMetadataModel"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    unpin_artifact_api_artifacts__artifact_id__pin_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                artifact_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArtifactMetadataModel"];
                 };
             };
             /** @description Validation Error */

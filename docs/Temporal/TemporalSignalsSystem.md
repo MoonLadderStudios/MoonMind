@@ -253,6 +253,8 @@ Required behavior:
 - remain deterministic and replay-safe,
 - not be used as a generic replacement for recurring schedule editing.
 
+No MoonMind API sends `reschedule`. The handler stays registered because an older deferred run's history may record the signal, and that history cannot replay its timer without it.
+
 ### Explicit non-signal control surface
 
 `Pause`, `Resume`, and `Approve` stay on the workflow-update path rather than the generic signal path because they represent acknowledged control mutations. Operators cancel through `/api/executions/{id}/cancel`, which requests Temporal workflow cancellation; the workflow registers no `Cancel` update.

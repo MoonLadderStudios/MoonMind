@@ -2846,66 +2846,6 @@ class SignalExecutionRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict, alias="payload")
     payload_artifact_ref: Optional[str] = Field(None, alias="payloadArtifactRef")
 
-class ConfigureIntegrationMonitoringRequest(BaseModel):
-    """Request payload for starting Temporal-side external monitoring."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    integration_name: str = Field(..., alias="integrationName", min_length=1)
-    correlation_id: Optional[str] = Field(None, alias="correlationId")
-    external_operation_id: str = Field(..., alias="externalOperationId", min_length=1)
-    normalized_status: NormalizedIntegrationStatus = Field(
-        ..., alias="normalizedStatus"
-    )
-    provider_status: Optional[str] = Field(None, alias="providerStatus")
-    callback_supported: bool = Field(..., alias="callbackSupported")
-    callback_correlation_key: Optional[str] = Field(
-        None, alias="callbackCorrelationKey"
-    )
-    recommended_poll_seconds: Optional[int] = Field(
-        None, alias="recommendedPollSeconds", ge=1
-    )
-    external_url: Optional[str] = Field(None, alias="externalUrl")
-    provider_summary: dict[str, Any] = Field(
-        default_factory=dict, alias="providerSummary"
-    )
-    result_refs: list[str] = Field(default_factory=list, alias="resultRefs")
-
-    @field_validator("provider_summary", mode="after")
-    @classmethod
-    def _validate_provider_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_compact_temporal_mapping(
-            value,
-            field_name="providerSummary",
-        )
-
-class PollIntegrationRequest(BaseModel):
-    """Request payload for polling updates while awaiting external completion."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    normalized_status: NormalizedIntegrationStatus = Field(
-        ..., alias="normalizedStatus"
-    )
-    provider_status: Optional[str] = Field(None, alias="providerStatus")
-    observed_at: Optional[datetime] = Field(None, alias="observedAt")
-    recommended_poll_seconds: Optional[int] = Field(
-        None, alias="recommendedPollSeconds", ge=1
-    )
-    external_url: Optional[str] = Field(None, alias="externalUrl")
-    provider_summary: dict[str, Any] = Field(
-        default_factory=dict, alias="providerSummary"
-    )
-    result_refs: list[str] = Field(default_factory=list, alias="resultRefs")
-    completed_wait_cycles: int = Field(1, alias="completedWaitCycles", ge=0)
-
-    @field_validator("provider_summary", mode="after")
-    @classmethod
-    def _validate_provider_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_compact_temporal_mapping(
-            value,
-            field_name="providerSummary",
-        )
 
 class IntegrationCallbackRequest(BaseModel):
     """Generic provider callback payload resolved through correlation storage."""
@@ -2982,12 +2922,6 @@ class CancelExecutionRequest(BaseModel):
     reason: Optional[str] = Field(None, alias="reason")
     graceful: bool = Field(True, alias="graceful")
 
-class RescheduleExecutionRequest(BaseModel):
-    """Request payload for rescheduling a deferred execution."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    scheduled_for: datetime = Field(..., alias="scheduledFor")
 
 class ExecutionActionCapabilityModel(BaseModel):
     """State-aware Temporal action visibility returned to the dashboard."""
@@ -4216,53 +4150,6 @@ class ExecutionListResponse(BaseModel):
     degraded_count: bool = Field(False, alias="degradedCount")
     refreshed_at: datetime | None = Field(None, alias="refreshedAt")
 
-class ExecutionMetricsDurationModel(BaseModel):
-    """Run-duration aggregates for the operational metrics dashboard."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    average_seconds: float | None = Field(None, alias="averageSeconds", ge=0)
-    median_seconds: float | None = Field(None, alias="medianSeconds", ge=0)
-    min_seconds: float | None = Field(None, alias="minSeconds", ge=0)
-    max_seconds: float | None = Field(None, alias="maxSeconds", ge=0)
-    observed_count: int = Field(0, alias="observedCount", ge=0)
-
-
-class ExecutionMetricsCostModel(BaseModel):
-    """Cost aggregates for runs that publish bounded cost metadata."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    total_estimate_usd: float = Field(0.0, alias="totalEstimateUsd", ge=0)
-    average_estimate_usd: float | None = Field(
-        None, alias="averageEstimateUsd", ge=0
-    )
-    observed_count: int = Field(0, alias="observedCount", ge=0)
-
-
-class ExecutionMetricsResponse(BaseModel):
-    """Operational run metrics for MoonMind dashboards."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    total_runs: int = Field(0, alias="totalRuns", ge=0)
-    completed_runs: int = Field(0, alias="completedRuns", ge=0)
-    failed_runs: int = Field(0, alias="failedRuns", ge=0)
-    canceled_runs: int = Field(0, alias="canceledRuns", ge=0)
-    terminal_runs: int = Field(0, alias="terminalRuns", ge=0)
-    success_rate: float | None = Field(None, alias="successRate", ge=0, le=1)
-    objective_metrics: dict[str, Any] | None = Field(None, alias="objectiveMetrics")
-    duration: ExecutionMetricsDurationModel = Field(
-        default_factory=ExecutionMetricsDurationModel, alias="duration"
-    )
-    cost: ExecutionMetricsCostModel = Field(
-        default_factory=ExecutionMetricsCostModel, alias="cost"
-    )
-    sample_size: int = Field(0, alias="sampleSize", ge=0)
-    count_mode: Literal["exact", "estimated_or_unknown"] = Field(
-        "exact", alias="countMode"
-    )
-    refreshed_at: datetime = Field(..., alias="refreshedAt")
 
 class ExecutionFacetItemModel(BaseModel):
     """One value bucket returned by an execution list facet query."""

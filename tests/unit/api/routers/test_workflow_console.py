@@ -169,7 +169,6 @@ def test_workflow_console_api_routes_are_workflow_native() -> None:
     assert "/api/dashboard/config" not in route_paths
     assert "/api/ui/info" in route_paths
     assert "/api/workflows/skills" in route_paths
-    assert "/api/workflows/skills/upload" in route_paths
 
 
 def test_dashboard_destination_registry_matches_registered_spa_routes() -> None:
@@ -1356,37 +1355,6 @@ Use this bundle.
 """
 
 
-def test_upload_dashboard_skill_zip_saves_valid_bundle(
-    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "api_service.api.routers.workflow_console.settings.workflow.skills_local_mirror_root",
-        str(tmp_path),
-    )
-
-    payload = _skill_zip(
-        {
-            "zip-skill/SKILL.md": VALID_SKILL_MARKDOWN,
-            "zip-skill/scripts/check.sh": "#!/usr/bin/env bash\nexit 0\n",
-            "zip-skill/references/context.md": "Reference material.\n",
-        }
-    )
-
-    response = client.post(
-        "/api/workflows/skills/upload",
-        files={"file": ("zip-skill.zip", payload, "application/zip")},
-    )
-
-    assert response.status_code == 201
-    assert response.json() == {"status": "success", "skill": "zip-skill"}
-    assert (tmp_path / "zip-skill" / "SKILL.md").read_text(
-        encoding="utf-8"
-    ) == VALID_SKILL_MARKDOWN
-    assert (tmp_path / "zip-skill" / "scripts" / "check.sh").is_file()
-    assert (tmp_path / "zip-skill" / "references" / "context.md").is_file()
-    assert not list(tmp_path.glob(".skill-upload-*"))
-
-
 def test_skill_import_api_saves_valid_bundle_with_result_metadata(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1428,6 +1396,7 @@ def test_skill_import_api_saves_valid_bundle_with_result_metadata(
     ) == VALID_SKILL_MARKDOWN
     assert (tmp_path / "zip-skill" / "assets" / "icon.txt").is_file()
     assert (tmp_path / "zip-skill" / "notes.txt").is_file()
+    assert not list(tmp_path.glob(".skill-upload-*"))
 
 
 def test_skill_import_api_rejects_missing_frontmatter(
@@ -1584,7 +1553,7 @@ description: Original skill.
     assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == original_markdown
 
 
-def test_upload_dashboard_skill_zip_rejects_invalid_root_skill_filename(
+def test_skill_import_api_rejects_invalid_root_skill_filename(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -1593,7 +1562,7 @@ def test_upload_dashboard_skill_zip_rejects_invalid_root_skill_filename(
     )
 
     response = client.post(
-        "/api/workflows/skills/upload",
+        "/api/skills/imports",
         files={
             "file": (
                 "my skill.zip",
@@ -1608,7 +1577,7 @@ def test_upload_dashboard_skill_zip_rejects_invalid_root_skill_filename(
     assert not list(tmp_path.iterdir())
 
 
-def test_upload_dashboard_skill_zip_rejects_invalid_top_level_directory(
+def test_skill_import_api_rejects_invalid_top_level_directory(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -1617,7 +1586,7 @@ def test_upload_dashboard_skill_zip_rejects_invalid_top_level_directory(
     )
 
     response = client.post(
-        "/api/workflows/skills/upload",
+        "/api/skills/imports",
         files={
             "file": (
                 "bundle.zip",
@@ -1632,7 +1601,7 @@ def test_upload_dashboard_skill_zip_rejects_invalid_top_level_directory(
     assert not list(tmp_path.iterdir())
 
 
-def test_upload_dashboard_skill_zip_rejects_missing_skill_markdown(
+def test_skill_import_api_rejects_missing_skill_markdown(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -1641,7 +1610,7 @@ def test_upload_dashboard_skill_zip_rejects_missing_skill_markdown(
     )
 
     response = client.post(
-        "/api/workflows/skills/upload",
+        "/api/skills/imports",
         files={
             "file": (
                 "broken.zip",
@@ -1656,7 +1625,7 @@ def test_upload_dashboard_skill_zip_rejects_missing_skill_markdown(
     assert not (tmp_path / "broken").exists()
 
 
-def test_upload_dashboard_skill_zip_rejects_path_traversal(
+def test_skill_import_api_rejects_path_traversal(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -1665,7 +1634,7 @@ def test_upload_dashboard_skill_zip_rejects_path_traversal(
     )
 
     response = client.post(
-        "/api/workflows/skills/upload",
+        "/api/skills/imports",
         files={
             "file": (
                 "unsafe.zip",

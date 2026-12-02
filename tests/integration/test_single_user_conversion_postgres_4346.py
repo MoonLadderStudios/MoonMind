@@ -594,9 +594,9 @@ async def test_postgres_refused_upgrade_keeps_settings_closed_until_resolved(
             changed = await client.patch("/api/v1/settings", json={
                 "changes": {token: "db://operator-new"}})
             assert changed.status_code == 200, changed.text
-            value = await client.get(f"/api/v1/settings/effective/{token}")
+            value = await client.get("/api/v1/settings/effective")
             assert value.status_code == 200, value.text
-            assert value.json()["value"] == "db://operator-new", value.text
+            assert value.json()["values"][token]["value"] == "db://operator-new", value.text
     finally:
         main.app.dependency_overrides.clear()
         main.app.dependency_overrides.update(previous)
@@ -1363,16 +1363,21 @@ async def test_postgres_instance_routes_need_no_virtual_person(pg_maker, monkeyp
                 "steps": [{"instructions": "Keep this custom step."}]})
             assert from_workflow.status_code == 201, from_workflow.text
             assert "scope" not in from_workflow.json()
-            favorite = await client.post("/api/presets/instance-authored:favorite",
-                                         json={})
-            assert favorite.status_code == 204, favorite.text
+        # Saving from a workflow favorites that preset; store an instance
+        # favorite for the authored one so conversion must retain both rows.
+        async with pg_maker() as db:
+            authored = (await db.execute(select(Preset).where(
+                Preset.slug == "instance-authored"))).scalar_one()
+            db.add(PresetFavorite(template_id=authored.id, user_id=None))
+            await db.commit()
         # Replay the production conversion owner and read via new API/DB sessions.
         async with pg_maker() as db:
             assert (await run_guarded_upgrade(db, operator_authorized=True)).published
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost:7000") as restarted:
-            value = await restarted.get("/api/v1/settings/effective/integrations.github.token_ref")
+            value = await restarted.get("/api/v1/settings/effective")
             assert value.status_code == 200, value.text
-            assert value.json()["value"] == "db://instance-binding"
+            assert value.json()["values"]["integrations.github.token_ref"]["value"] == (
+                "db://instance-binding")
             catalog = await restarted.get("/api/presets")
             assert catalog.status_code == 200, catalog.text
             assert {p["slug"] for p in catalog.json()["items"]} == {

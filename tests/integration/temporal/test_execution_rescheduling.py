@@ -1,11 +1,10 @@
-"""Rescheduling reaches the registered parent and performs the requested step."""
+"""A reschedule signal recorded by a deferred run still moves its start time."""
 
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner
 
-from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.temporal.workflows.run import MoonMindUserWorkflow
 from tests.integration.workflows.temporal.workflows.test_run import (
     _running_user_workflow,
@@ -26,9 +25,8 @@ async def test_create_deferred_reschedule_verify():
     ) as (handle, calls):
         assert (await handle.query("get_status"))["state"] == "scheduled"
         assert calls["children"] == []
-        adapter = TemporalClientAdapter(client=context["client"])
-        await adapter.send_reschedule_signal(
-            handle.id, datetime.now(UTC) - timedelta(minutes=30)
+        await handle.signal(
+            "reschedule", (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
         )
         assert (await handle.result())["status"] == "success"
         assert len(calls["children"]) == 1

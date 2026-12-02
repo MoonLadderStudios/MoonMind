@@ -81,37 +81,7 @@ async def test_mm657_catalog_contract_exposes_all_documented_sections(
     assert operations.json()["categories"]
 
 
-async def test_mm657_validate_and_preview_do_not_commit_or_audit(
-    settings_http_api_db, monkeypatch
-):
-    # The shipped catalog has no worker_reload setting; preview one of our own.
-    from api_service.api.routers import settings as settings_router
-    from api_service.services.settings_catalog import (
-        _REGISTRY,
-        SettingRegistryEntry,
-        SettingsCatalogService,
-    )
-
-    reload_entry = SettingRegistryEntry(
-        key="test.worker_reload_mode",
-        title="Worker Reload Mode",
-        category="Test",
-        section="user-workspace",
-        value_type="enum",
-        ui="select",
-        default_value="permissive",
-        apply_mode="worker_reload",
-        requires_reload=True,
-        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
-        applies_to=("workflow_runtime",),
-        order=99,
-    )
-
-    def _factory(*args, **kwargs):
-        kwargs.setdefault("registry", (*_REGISTRY, reload_entry))
-        return SettingsCatalogService(*args, **kwargs)
-
-    monkeypatch.setattr(settings_router, "SettingsCatalogService", _factory)
+async def test_mm657_validate_does_not_commit_or_audit(settings_http_api_db):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
@@ -122,28 +92,12 @@ async def test_mm657_validate_and_preview_do_not_commit_or_audit(
                 "expected_versions": {"workflow.default_publish_mode": 1},
             },
         )
-        preview = await client.post(
-            "/api/v1/settings/preview",
-            json={
-                "changes": {"test.worker_reload_mode": "allowlist"},
-                "expected_versions": {"test.worker_reload_mode": 1},
-            },
-        )
-        publish_mode = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode",
-        )
-        reload_setting = await client.get(
-            "/api/v1/settings/effective/test.worker_reload_mode",
-        )
+        effective = await client.get("/api/v1/settings/effective")
 
     assert validate.status_code == 200
     assert validate.json()["accepted"] is True
-    assert preview.status_code == 200
-    assert preview.json()["accepted"] is True
-    assert preview.json()["diffs"][0]["after"]["value"] == "allowlist"
-    assert preview.json()["reload_requirements"][0]["key"] == "test.worker_reload_mode"
-    assert publish_mode.json()["value"] != "branch"
-    assert reload_setting.json()["value"] != "allowlist"
+    publish_mode = effective.json()["values"]["workflow.default_publish_mode"]
+    assert publish_mode["value"] != "branch"
     assert await _row_counts(settings_http_api_db) == (0, 0)
 
 
@@ -153,18 +107,8 @@ async def test_mm657_all_api_families_are_contract_covered(settings_http_api_db)
     ) as client:
         catalog = await client.get("/api/v1/settings/catalog")
         effective_all = await client.get("/api/v1/settings/effective")
-        effective_one = await client.get(
-            "/api/v1/settings/effective/workflow.default_publish_mode"
-        )
         validate = await client.post(
             "/api/v1/settings/validate",
-            json={
-                "changes": {"workflow.default_publish_mode": "branch"},
-                "expected_versions": {"workflow.default_publish_mode": 1},
-            },
-        )
-        preview = await client.post(
-            "/api/v1/settings/preview",
             json={
                 "changes": {"workflow.default_publish_mode": "branch"},
                 "expected_versions": {"workflow.default_publish_mode": 1},
@@ -184,9 +128,7 @@ async def test_mm657_all_api_families_are_contract_covered(settings_http_api_db)
 
     assert catalog.status_code == 200
     assert effective_all.status_code == 200
-    assert effective_one.status_code == 200
     assert validate.status_code == 200
-    assert preview.status_code == 200
     assert update.status_code == 200
     assert reset.status_code == 200
     assert audit.status_code == 200
@@ -225,14 +167,14 @@ async def test_mm659_failed_write_produces_redacted_audit_event(
     assert "ghp_raw_plaintext" not in audit.text
 
 
-async def test_mm657_validate_preview_structured_errors_and_redaction(
+async def test_mm657_validate_structured_errors_and_redaction(
     settings_http_api_db,
 ):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         denied = await client.post(
-            "/api/v1/settings/preview",
+            "/api/v1/settings/validate",
             json={
                 "changes": {"workflow.default_publish_mode": "branch"},
             },
@@ -242,7 +184,7 @@ async def test_mm657_validate_preview_structured_errors_and_redaction(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         missing_ref = await client.post(
-            "/api/v1/settings/preview",
+            "/api/v1/settings/validate",
             json={
                 "changes": {"integrations.github.token_ref": "db://missing-token"},
                 "expected_versions": {"integrations.github.token_ref": 1},
@@ -284,7 +226,6 @@ async def test_mm657_validate_preview_structured_errors_and_redaction(
     assert missing_ref.json()["issues_by_key"]["integrations.github.token_ref"][0][
         "code"
     ] == "secret_ref_unresolved"
-    assert missing_ref.json()["diffs"][0]["redacted"] is True
     assert "missing-token" not in missing_ref.text
     assert invalid_key.status_code == 404
     assert invalid_key.json()["error"] == "setting_not_exposed"
@@ -297,7 +238,7 @@ async def test_mm657_validate_preview_structured_errors_and_redaction(
     assert requires_confirmation.json()["error"] == "requires_confirmation"
 
 
-async def test_mm664_restored_reference_diagnostics_surface_broken_resources(
+async def test_mm664_restored_reference_effective_values_surface_broken_resources(
     settings_http_api_db,
 ):
     async with settings_http_api_db() as session:
@@ -320,9 +261,7 @@ async def test_mm664_restored_reference_diagnostics_surface_broken_resources(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        missing_refs = await client.get(
-            "/api/v1/settings/diagnostics",
-        )
+        missing_refs = await client.get("/api/v1/settings/effective")
 
     assert missing_refs.status_code == 200
     missing_values = missing_refs.json()["values"]
@@ -362,12 +301,7 @@ async def test_mm664_restored_reference_diagnostics_surface_broken_resources(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        oauth_gap = await client.get(
-            "/api/v1/settings/diagnostics",
-            params={
-                "key": "workflow.default_provider_profile_ref",
-            },
-        )
+        oauth_gap = await client.get("/api/v1/settings/effective")
 
     assert oauth_gap.status_code == 200
     oauth_profile = oauth_gap.json()["values"]["workflow.default_provider_profile_ref"]
@@ -395,12 +329,6 @@ async def test_new_work_defaults_save_reload_conflict_and_reset(settings_http_ap
         validated = await client.post("/api/v1/settings/validate", json=proposal)
         assert validated.status_code == 200
         assert validated.json()["accepted"] is True
-        preview = await client.post("/api/v1/settings/preview", json=proposal)
-        assert preview.status_code == 200
-        assert all(
-            row["after"]["activation_state"] == "active"
-            for row in preview.json()["diffs"]
-        )
         saved = await client.patch("/api/v1/settings", json=proposal)
         assert saved.status_code == 200
         for key in keys:
@@ -432,15 +360,14 @@ async def test_new_work_defaults_save_reload_conflict_and_reset(settings_http_ap
         }
         assert rows[keys[0]]["effective_value"] == "codex_cli"
         assert rows[keys[1]]["effective_value"] is None
+        effective = await client.get("/api/v1/settings/effective")
+        assert effective.status_code == 200
         for key in keys:
-            effective = await client.get(f"/api/v1/settings/effective/{key}")
-            assert effective.status_code == 200
+            value = effective.json()["values"][key]
             assert (
-                effective.json()["activation_state"]
-                == rows[key]["activation_state"]
-                == "active"
+                value["activation_state"] == rows[key]["activation_state"] == "active"
             )
-            assert effective.json()["pending_value"] is None
+            assert value["pending_value"] is None
             reset = await client.delete(f"/api/v1/settings/{key}")
             assert reset.status_code == 200
             assert reset.json()["source"] != "instance_override"

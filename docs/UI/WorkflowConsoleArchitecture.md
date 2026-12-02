@@ -158,7 +158,6 @@ The runtime config exposes MoonMind API endpoint templates (defined in `moonmind
       "artifacts": "/api/executions/{namespace}/{workflowId}/{temporalRunId}/artifacts",
       "artifactCreate": "/api/artifacts",
       "artifactMetadata": "/api/artifacts/{artifactId}",
-      "artifactPresignDownload": "/api/artifacts/{artifactId}/presign-download",
       "artifactDownload": "/api/artifacts/{artifactId}/download"
     }
   }

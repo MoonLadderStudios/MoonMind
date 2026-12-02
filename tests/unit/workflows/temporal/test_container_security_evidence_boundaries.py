@@ -585,14 +585,12 @@ async def test_native_container_outputs_use_generic_operator_download_after_pare
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
-            assert (
+            metadata = (
                 await client.get(f"/api/artifacts/{ref}?include_download=true")
-            ).json()["raw_access_allowed"]
+            ).json()
+            assert metadata["raw_access_allowed"] and metadata["download_url"]
             response = await client.get(f"/api/artifacts/{ref}/download")
             assert response.status_code == 200 and response.content == native
-            assert (
-                await client.post(f"/api/artifacts/{ref}/presign-download")
-            ).status_code == 200
         app.dependency_overrides[router.get_artifact_access] = lambda: access_for_test(
             "workflow:foreign"
         )._with_verified_inputs([ref])

@@ -9,8 +9,6 @@ from moonmind.mcp.skills_on_demand_registry import (
     SkillsOnDemandToolRegistry,
 )
 from moonmind.mcp.tool_registry import (
-    ResourceListResponse,
-    ResourceMetadata,
     ToolArgumentsValidationError,
     ToolCallRequest,
     ToolCallResponse,
@@ -24,8 +22,6 @@ __all__ = [
     "JiraToolRegistry",
     "SkillsOnDemandToolExecutionContext",
     "SkillsOnDemandToolRegistry",
-    "ResourceListResponse",
-    "ResourceMetadata",
     "ToolArgumentsValidationError",
     "ToolCallRequest",
     "ToolCallResponse",

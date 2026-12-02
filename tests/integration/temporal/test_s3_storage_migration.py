@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
-import httpx
 import pytest
 from botocore.exceptions import ClientError
 
@@ -82,13 +81,8 @@ def test_adapter_transfer_range_checksum_and_public_download(stores, tmp_path, m
         upload = old.create_multipart_upload(storage_key=key, content_type="application/octet-stream")
         parts = []
         for number, part in enumerate((payload[:5 * 1024 * 1024], payload[5 * 1024 * 1024:]), 1):
-            url, headers = old.presign_upload_part(storage_key=key, upload_id=upload, part_number=number, expires_in_seconds=60)
-            # Match the artifact clients' raw HTTP body; urllib adds an
-            # unsigned form Content-Type to bytes, invalidating S3 v2 signing.
-            with httpx.Client(trust_env=False) as client:
-                response = client.put(url, content=part, headers=headers, timeout=30)
-                assert response.status_code == 200, response.text[:200]
-                parts.append({"part_number": number, "etag": response.headers["ETag"]})
+            etag = old.upload_multipart_part(storage_key=key, upload_id=upload, part_number=number, payload=part)
+            parts.append({"part_number": number, "etag": etag})
         old.complete_multipart_upload(storage_key=key, upload_id=upload, parts=parts)
     else:
         source.put_object(Bucket=bucket, Key=key, Body=payload, Metadata={"sha256": digest.hex()},

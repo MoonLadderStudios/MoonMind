@@ -233,7 +233,7 @@ The timer changes when admitted work begins, not what repository, profile, or pu
 
 ### 6.3 API contract
 
-The supported reschedule endpoint sends the validated scheduledFor value to the owning workflow signal. The backend rejects wrong-owner, stale, unsupported, or already-started requests according to the lifecycle contract. A successful timing update is not an accepted publication-policy edit.
+MoonMind exposes no endpoint that changes a deferred run's start time. The workflow keeps its `reschedule` signal handler so an older deferred run whose history records that signal still replays.
 
 ## 7. Search Attributes for Scheduling
 

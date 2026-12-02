@@ -1,6 +1,6 @@
 # Model Context Protocol in MoonMind
 
-MoonMind exposes one canonical Model Context Protocol transport at `/mcp`, plus small JSON helper endpoints for tool and resource discovery. The retired Gemini chat-style `/context` endpoint is not part of this contract.
+MoonMind exposes one canonical Model Context Protocol transport at `/mcp`, plus small JSON helper endpoints for tool discovery and invocation. The retired Gemini chat-style `/context` endpoint is not part of this contract.
 
 ## Surfaces
 
@@ -8,7 +8,6 @@ MoonMind exposes one canonical Model Context Protocol transport at `/mcp`, plus 
 | --- | --- | --- |
 | MCP Streamable HTTP | `POST /mcp` | JSON-RPC 2.0 endpoint for `initialize`, `ping`, `tools/list`, and `tools/call`. |
 | MCP server stream probe | `GET /mcp` | Requires `Accept: text/event-stream`; returns `405 Method Not Allowed` when present or `406 Not Acceptable` when absent. MoonMind does not emit server-initiated SSE messages. |
-| Resource discovery | `GET /mcp/resources` | Lists MCP-facing resources. |
 | Tool discovery helper | `GET /mcp/tools` | Lists tool names, descriptions, and JSON Schemas. |
 | Tool invocation helper | `POST /mcp/tools/call` | Invokes one immediate-call tool with a JSON `arguments` object. |
 
@@ -84,7 +83,7 @@ Example tool call:
 
 ## JSON helper endpoints
 
-`GET /mcp/resources` advertises the `moonmind://mcp/tools` tool catalog resource. `GET /mcp/tools` returns registered tool metadata. Depending on deployment settings, the catalog can include container-job, Jira, skills-on-demand, remediation, and governed Temporal executable tools. The latter require workflow submission and return `execution_tool_requires_task_submission` if directly invoked.
+`GET /mcp/tools` returns registered tool metadata. MoonMind exposes no MCP resources: `initialize` advertises only the tools capability. Depending on deployment settings, the catalog can include container-job, Jira, skills-on-demand, remediation, and governed Temporal executable tools. The latter require workflow submission and return `execution_tool_requires_task_submission` if directly invoked.
 
 `POST /mcp/tools/call` accepts a tool name and arguments:
 

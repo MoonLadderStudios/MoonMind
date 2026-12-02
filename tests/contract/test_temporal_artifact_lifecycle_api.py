@@ -60,22 +60,12 @@ def _build_app() -> tuple[FastAPI, AsyncMock]:
         app.dependency_overrides[dependency] = lambda: OperatorAdmission(via="loopback")
     return app, service
 
-def test_pin_unpin_delete_contracts() -> None:
+def test_delete_contract() -> None:
     app, service = _build_app()
     artifact = _artifact()
     service.get_metadata.return_value = (artifact, [], True, _policy(artifact))
 
     with TestClient(app) as client:
-        pin_response = client.post(
-            f"/api/artifacts/{artifact.artifact_id}/pin", json={"reason": "keep"}
-        )
-        assert pin_response.status_code == 200
-        ArtifactMetadataModel.model_validate(pin_response.json())
-
-        unpin_response = client.delete(f"/api/artifacts/{artifact.artifact_id}/pin")
-        assert unpin_response.status_code == 200
-        ArtifactMetadataModel.model_validate(unpin_response.json())
-
         delete_response = client.delete(f"/api/artifacts/{artifact.artifact_id}")
         assert delete_response.status_code == 200
         ArtifactMetadataModel.model_validate(delete_response.json())

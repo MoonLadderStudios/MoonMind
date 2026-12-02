@@ -14,7 +14,6 @@ from api_service.api.schemas import (
     PresetCreateRequestSchema,
     PresetExpandRequestSchema,
     PresetExpandResponseSchema,
-    PresetFavoriteRequestSchema,
     PresetListResponseSchema,
     PresetResponseSchema,
     PresetReviewRequestSchema,
@@ -235,40 +234,6 @@ async def review_template(
     except Exception as exc:  # pragma: no cover - thin API mapping
         raise _map_service_error(exc) from exc
     return PresetResponseSchema.model_validate(result)
-
-
-@router.post("/{slug}:favorite", status_code=status.HTTP_204_NO_CONTENT)
-async def favorite_template(
-    slug: str,
-    payload: PresetFavoriteRequestSchema,
-    service: PresetCatalogService = Depends(_get_catalog_service),
-) -> Response:
-    ensure_preset_catalog_enabled()
-
-    try:
-        await service.set_favorite(
-            slug=slug,
-        )
-    except Exception as exc:  # pragma: no cover - thin API mapping
-        raise _map_service_error(exc) from exc
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.delete("/{slug}:favorite", status_code=status.HTTP_204_NO_CONTENT)
-async def unfavorite_template(
-    slug: str,
-    payload: PresetFavoriteRequestSchema,
-    service: PresetCatalogService = Depends(_get_catalog_service),
-) -> Response:
-    ensure_preset_catalog_enabled()
-
-    try:
-        await service.clear_favorite(
-            slug=slug,
-        )
-    except Exception as exc:  # pragma: no cover - thin API mapping
-        raise _map_service_error(exc) from exc
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)

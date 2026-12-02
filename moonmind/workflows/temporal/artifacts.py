@@ -485,15 +485,6 @@ class ArtifactUploadDescriptor:
     required_headers: dict[str, str]
 
 @dataclass(slots=True, frozen=True)
-class ArtifactUploadPartDescriptor:
-    """Presigned one-part multipart upload descriptor."""
-
-    part_number: int
-    url: str
-    expires_at: datetime
-    required_headers: dict[str, str]
-
-@dataclass(slots=True, frozen=True)
 class ArtifactReadPolicy:
     """Resolved read policy metadata for UI-safe reads."""
 
@@ -987,18 +978,6 @@ class TemporalArtifactStore:
             "multipart upload is not supported by storage backend"
         )
 
-    def presign_upload_part(
-        self,
-        *,
-        storage_key: str,
-        upload_id: str,
-        part_number: int,
-        expires_in_seconds: int,
-    ) -> tuple[str, dict[str, str]]:
-        raise TemporalArtifactValidationError(
-            "multipart upload is not supported by storage backend"
-        )
-
     def upload_multipart_part(
         self,
         *,
@@ -1405,27 +1384,6 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         if not upload_id:
             raise TemporalArtifactStateError("multipart upload initialization failed")
         return str(upload_id)
-
-    def presign_upload_part(
-        self,
-        *,
-        storage_key: str,
-        upload_id: str,
-        part_number: int,
-        expires_in_seconds: int,
-    ) -> tuple[str, dict[str, str]]:
-        url = self._client.generate_presigned_url(
-            "upload_part",
-            Params={
-                "Bucket": self._bucket,
-                "Key": storage_key,
-                "UploadId": upload_id,
-                "PartNumber": part_number,
-            },
-            ExpiresIn=expires_in_seconds,
-            HttpMethod="PUT",
-        )
-        return self._rewrite_presigned_url(url), {}
 
     def upload_multipart_part(
         self,
@@ -5179,45 +5137,6 @@ class TemporalArtifactService:
             artifact_id=artifact_id,
             principal=principal,
             parts=parts,
-        )
-
-    async def presign_upload_part(
-        self,
-        *,
-        artifact_id: str,
-        principal: str,
-        part_number: int,
-    ) -> ArtifactUploadPartDescriptor:
-        artifact = await self._repository.get_artifact(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
-
-        if artifact.status is not db_models.TemporalArtifactStatus.PENDING_UPLOAD:
-            raise TemporalArtifactStateError("artifact upload is already finalized")
-        if artifact.upload_mode is not db_models.TemporalArtifactUploadMode.MULTIPART:
-            raise TemporalArtifactStateError("artifact is not in multipart upload mode")
-        if not artifact.upload_id:
-            raise TemporalArtifactStateError("multipart upload session is missing")
-        if part_number < 1:
-            raise TemporalArtifactValidationError("part_number must be >= 1")
-
-        url, required_headers = self._store.presign_upload_part(
-            storage_key=artifact.storage_key,
-            upload_id=artifact.upload_id,
-            part_number=part_number,
-            expires_in_seconds=self._presign_ttl_seconds,
-        )
-        expires_at = datetime.now(UTC) + timedelta(seconds=self._presign_ttl_seconds)
-        logger.info(
-            "Temporal artifact presign_upload_part principal=%s artifact_id=%s part=%s",
-            principal,
-            artifact_id,
-            part_number,
-        )
-        return ArtifactUploadPartDescriptor(
-            part_number=part_number,
-            url=url,
-            expires_at=expires_at,
-            required_headers=required_headers,
         )
 
     async def complete(

@@ -106,9 +106,9 @@ async def test_local_first_walkthrough_runs_end_to_end(local_first_db):
                 }
                 assert descriptor["source_explanation"]
 
-        inherited = await client.get(f"/api/v1/settings/effective/{TOKEN_KEY}")
+        inherited = await client.get("/api/v1/settings/effective")
         assert inherited.status_code == 200, inherited.text
-        inherited_body = inherited.json()
+        inherited_body = inherited.json()["values"][TOKEN_KEY]
 
         # --- §2 Managed secret creation (§14.1, §22.2) ---
         created = await client.post(
@@ -185,10 +185,10 @@ async def test_local_first_walkthrough_runs_end_to_end(local_first_db):
         )
         assert stale.status_code == 409, stale.text
         assert stale.json()["error"] == "version_conflict"
-        after_stale = await client.get(f"/api/v1/settings/effective/{TOKEN_KEY}")
+        after_stale = await client.get("/api/v1/settings/effective")
         assert after_stale.status_code == 200, after_stale.text
         for field in ("value", "source", "value_version"):
-            assert after_stale.json()[field] == reset_body[field]
+            assert after_stale.json()["values"][TOKEN_KEY][field] == reset_body[field]
 
         reset_usage = await client.get(f"/api/v1/secrets/{LOCAL_SECRET_SLUG}/usage")
         assert reset_usage.status_code == 200, reset_usage.text
