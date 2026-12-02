@@ -703,6 +703,51 @@ def test_sandbox_worker_compose_egress_is_restricted_for_mm_785():
     assert "acl connection_limit maxconn 128" in squid_config
     assert expected_proxy_domains <= set(squid_config.split())
 
+
+PROVIDER_AUTH_VOLUMES = {"codex_auth_volume", "claude_auth_volume"}
+PROVIDER_AUTH_INIT_SERVICES = {"codex-auth-init", "claude-auth-init"}
+PROVIDER_CLI_ENVIRONMENT = {
+    "CODEX_VOLUME_PATH",
+    "CODEX_HOME",
+    "CODEX_CONFIG_HOME",
+    "CODEX_CONFIG_PATH",
+    "CLAUDE_HOME",
+    "CLAUDE_VOLUME_PATH",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_API_KEY",
+    "MOONMIND_CODEX_MODEL",
+    "MOONMIND_CODEX_EFFORT",
+    "MOONMIND_CLAUDE_MODEL",
+    "MOONMIND_CLAUDE_EFFORT",
+}
+
+
+def _named_volume_sources(service: dict) -> set[str]:
+    return {
+        str(entry).split(":", 1)[0]
+        for entry in service.get("volumes") or []
+        if ":" in str(entry)
+    }
+
+
+def test_sandbox_worker_holds_no_provider_credentials():
+    # The sandbox runs repository-derived commands, and sandbox.run_command
+    # hands its whole environment to them. No handler on that fleet reads
+    # the provider auth homes, API keys or model defaults; the agent-runtime
+    # fleet that launches the CLIs keeps them.
+    services = _load_compose()["services"]
+    sandbox = services["temporal-worker-sandbox"]
+
+    assert PROVIDER_AUTH_VOLUMES.isdisjoint(_named_volume_sources(sandbox))
+    assert PROVIDER_CLI_ENVIRONMENT.isdisjoint(_env_map(sandbox["environment"]))
+    assert PROVIDER_AUTH_INIT_SERVICES.isdisjoint(sandbox["depends_on"])
+
+    agent_runtime = services["temporal-worker-agent-runtime"]
+    assert PROVIDER_AUTH_VOLUMES <= _named_volume_sources(agent_runtime)
+    assert PROVIDER_CLI_ENVIRONMENT <= set(_env_map(agent_runtime["environment"]))
+    assert PROVIDER_AUTH_INIT_SERVICES <= set(agent_runtime["depends_on"])
+
+
 def test_temporal_persistence_and_visibility_environment_defaults():
     compose = _load_compose()
     services = compose["services"]
