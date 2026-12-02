@@ -836,29 +836,6 @@ const readyOmnigentCatalog = {
   supportGateReasons: [],
   compatibilityDiagnostics: {},
   cutover: {},
-  remediationRelease: {
-    policyVersion: "moonmind.operator-remediation-release/v1",
-    matrixVersion: "operator-remediation-support-matrix/v1",
-    manualDiagnosisSupported: true,
-    manualMutationSupported: true,
-    autonomousRolloutAuthorized: false,
-    advisory: true,
-    promotionAllowed: false,
-    manualPromotionAllowed: false,
-    rollbackRequired: false,
-    generatedAt: "2026-08-13T00:00:00Z",
-    expiresAt: "2026-08-20T00:00:00Z",
-    telemetry: {
-      schemaVersion: "moonmind.operator-remediation-telemetry/v1",
-      groups: {},
-    },
-    alerts: [{
-      code: "autonomous_rollout_gate_closed",
-      severity: "warning",
-      operatorAction: "keep_autonomous_mutation_disabled",
-    }],
-    blockers: ["autonomous_rollout_gate_closed"],
-  },
   admissionReadiness: {},
 } satisfies components["schemas"]["OmnigentCodexCatalogReadiness"];
 const readyAgentProfiles = [{

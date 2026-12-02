@@ -172,24 +172,6 @@ const readyOmnigentCatalog = {
   ineligibleProviderProfiles: [],
   hostModes: ['on_demand_docker'],
   gateReasons: [],
-  remediationRelease: {
-    policyVersion: 'moonmind.operator-remediation-release/v1',
-    matrixVersion: 'operator-remediation-support-matrix/v1',
-    manualDiagnosisSupported: false,
-    manualMutationSupported: false,
-    autonomousRolloutAuthorized: false,
-    promotionAllowed: false,
-    manualPromotionAllowed: false,
-    rollbackRequired: false,
-    expiresAt: null,
-    telemetry: {},
-    alerts: [{
-      code: 'remediation_release_evidence_missing',
-      severity: 'warning',
-      operatorAction: 'collect_optional_live_support_evidence',
-    }],
-    blockers: ['autonomous_rollout_gate_closed'],
-  },
 };
 
 const uiInfo = {
@@ -369,7 +351,6 @@ beforeEach(() => {
 afterEach(async () => {
   cleanupRender?.();
   cleanupRender = null;
-  readyOmnigentCatalog.remediationRelease.autonomousRolloutAuthorized = false;
   fetchSpy.mockRestore();
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -435,8 +416,6 @@ describe('routed remediation operator journey', () => {
 
   for (const viewport of [DESKTOP, MOBILE]) {
     it(`recovers authored Create after acknowledgment loss and inspects its lifecycle at ${viewport.width}px`, async () => {
-      // Even a positive optional report cannot grant autonomous authority.
-      readyOmnigentCatalog.remediationRelease.autonomousRolloutAuthorized = viewport === DESKTOP;
       await page.viewport(viewport.width, viewport.height);
       const { unmount } = renderWithClient(<DashboardApp payload={payload} />);
       cleanupRender = unmount;

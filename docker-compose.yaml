@@ -154,7 +154,6 @@ services:
       # MoonLadderStudios/MoonMind#3931: retired phase switches removed; new work
       # uses the one shared selection boundary.
       - MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF=${MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF:-/workspace/cutover/promotion.json}
-      - MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF=${MOONMIND_OMNIGENT_REMEDIATION_RELEASE_EVIDENCE_REF:-/workspace/cutover/remediation-release.json}
       # Release-support evidence the catalog reads for the deployed commit
       # (MoonLadderStudios/MoonMind#3710). These default to the durable
       # evidence directory mounted below, so `tools/materialize_omnigent_evidence.py`
