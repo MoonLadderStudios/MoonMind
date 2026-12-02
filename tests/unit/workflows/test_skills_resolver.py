@@ -40,44 +40,10 @@ def skills_mirror(tmp_path, monkeypatch):
     )
     return mirror, legacy
 
-def test_resolve_run_skill_selection_uses_global_defaults(skills_mirror, monkeypatch):
-    mirror, _ = skills_mirror
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "allowlist",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        ("auto",),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
-        "auto",
-        raising=False,
-    )
-
-    resolved = resolve_run_skill_selection(run_id="run-1", context={})
-
-    assert resolved.selection_source == "global_default"
-    assert [skill.skill_name for skill in resolved.skills] == ["auto"]
-    assert resolved.skills[0].source_uri == (mirror / "auto").resolve().as_uri()
-
-def test_resolve_run_skill_selection_permissive_mode_discovers_local_skills(
+def test_resolve_run_skill_selection_global_default_discovers_local_skills(
     skills_mirror, monkeypatch
 ):
     mirror, legacy = skills_mirror
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "permissive",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        ("auto",),
-        raising=False,
-    )
     monkeypatch.setattr(
         "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
         "auto",
@@ -202,52 +168,21 @@ def test_resolve_run_skill_selection_requires_source(monkeypatch, tmp_path):
             context={"skill_selection": ["missing"]},
         )
 
-def test_list_available_skill_names_permissive_mode_discovers_local_roots(
+def test_list_available_skill_names_discovers_local_roots(
     skills_mirror, monkeypatch
 ):
     monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "permissive",
-        raising=False,
-    )
-    monkeypatch.setattr(
         "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
         "auto",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        ("auto",),
         raising=False,
     )
 
     assert list_available_skill_names() == ("auto", "docs-lint", "legacy")
 
-def test_list_available_skill_names_allowlist_filters_unlisted_local_skills(
-    skills_mirror, monkeypatch
-):
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "allowlist",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
-        "auto",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        ("auto", "legacy"),
-        raising=False,
-    )
-
-    assert list_available_skill_names() == ("auto", "legacy")
-
 def test_list_available_skill_names_default_skill_without_local_mirror(
     monkeypatch, tmp_path
 ):
-    """When default_skill has no local mirror, it should still appear via allowed_skills."""
+    """A default_skill without a local mirror is not listed."""
     empty_root = tmp_path / "empty"
     empty_root.mkdir(parents=True)
 
@@ -262,18 +197,8 @@ def test_list_available_skill_names_default_skill_without_local_mirror(
         raising=False,
     )
     monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "permissive",
-        raising=False,
-    )
-    monkeypatch.setattr(
         "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
         "auto",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        (),
         raising=False,
     )
 
@@ -321,18 +246,8 @@ def test_list_available_skill_names_resolves_relative_roots_from_repo_root(
         raising=False,
     )
     monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "permissive",
-        raising=False,
-    )
-    monkeypatch.setattr(
         "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
         "auto",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        (),
         raising=False,
     )
 
@@ -372,18 +287,8 @@ def test_list_available_skill_names_falls_back_to_cwd_when_repo_root_mirror_miss
         raising=False,
     )
     monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.skill_policy_mode",
-        "permissive",
-        raising=False,
-    )
-    monkeypatch.setattr(
         "moonmind.workflows.skills.resolver.settings.workflow.default_skill",
         "auto",
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "moonmind.workflows.skills.resolver.settings.workflow.allowed_skills",
-        (),
         raising=False,
     )
 

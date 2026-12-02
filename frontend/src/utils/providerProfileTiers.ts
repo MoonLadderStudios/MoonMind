@@ -247,6 +247,14 @@ function familyDisplayName(tier: ProviderProfileTierDraft, capabilities: Provide
   return family ? family.charAt(0).toUpperCase() + family.slice(1) : '';
 }
 
+export function automaticTierModelLabel(resolution: ReturnType<typeof tierFamilyResolution>): string {
+  if (resolution?.status === 'resolved' && resolution.model) {
+    return `Latest automatically · currently ${resolution.model}`;
+  }
+  if (resolution?.status === 'unavailable') return 'Latest automatically · unavailable for this profile';
+  return 'Latest automatically';
+}
+
 /** Accessible row summary such as "Opus — Latest automatically · currently claude-opus-5-5". */
 export function tierModeLabel(
   tier: ProviderProfileTierDraft,
@@ -260,12 +268,7 @@ export function tierModeLabel(
     const status = resolution?.status && !['available', 'pinned'].includes(resolution.status) ? ` · ${resolution.status}` : '';
     return `${name} — Pinned to ${tier.model ?? ''}${status}`;
   }
-  if (!resolution) return `${name} — Latest automatically`;
-  if (resolution.status === 'unavailable' || !resolution.model) {
-    return `${name} — Latest automatically · unavailable for this profile`;
-  }
-  const unverified = resolution.status === 'unverified' ? ' (not yet observed)' : '';
-  return `${name} — Latest automatically · currently ${resolution.model}${unverified}`;
+  return `${name} — ${automaticTierModelLabel(resolution)}`;
 }
 
 /** Build tier drafts from a backend-supplied tier policy. */

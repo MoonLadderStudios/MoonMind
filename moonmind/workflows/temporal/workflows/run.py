@@ -344,7 +344,7 @@ from moonmind.workflows.temporal.step_ledger import (
     upsert_step_check,
     validate_preserved_dependency_outputs,
 )
-from moonmind.workflows.temporal.title_search import tokenize_title
+from moonmind.workflows.temporal.title_search import title_search_terms
 
 
 class DependencyFailureError(ValueError):
@@ -1552,7 +1552,26 @@ RUN_ASSESSMENT_SCOPE_AUTHORITY_PATCH = "run-assessment-scope-authority-v1"
 # scoped work stays refused without the scope, and fan-out stays refused.
 RUN_ASSESSMENT_UNSCOPED_JOB_STEPS_PATCH = "run-assessment-unscoped-job-steps-v1"
 #: Job kinds whose derived plan authority is unscoped (security_plan.job_authority).
-_UNSCOPED_ASSESSMENT_JOB_KINDS = frozenset({"repository-scan", "image-assessment"})
+#: No recorded history names ``endpoint-assessment``: plans could not before.
+_UNSCOPED_ASSESSMENT_JOB_KINDS = frozenset(
+    {"repository-scan", "image-assessment", "endpoint-assessment"}
+)
+
+
+def _live_endpoint_hint(hint: Mapping[str, Any]) -> bool:
+    """A live host endpoint step needs the scope; offline ones do not.
+
+    No recorded history can name one: the endpoint contract refused a
+    ``host`` target before it existed, so recorded decisions are unchanged.
+    """
+    admission = hint.get("admission")
+    return (
+        hint.get("kind") == "endpoint-assessment"
+        and isinstance(admission, Mapping)
+        and admission.get("target") == "host"
+    )
+
+
 # Tool steps receive the run's runtime selection so issue search can check
 # provider capacity before claiming work. Replay-gated so histories that
 # recorded the old tool Activity arguments keep replaying them.
@@ -24836,6 +24855,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 and self._workflow_patch_enabled(
                     RUN_ASSESSMENT_UNSCOPED_JOB_STEPS_PATCH
                 )
+                and not _live_endpoint_hint(hint)
             )
             # Run parameters are the operator's admission; step inputs, Skills
             # and model output cannot set or widen this scope.
@@ -28013,17 +28033,18 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     self._owner_id,
                 )
             )
-        title_tokens = tokenize_title(self._title)
-        if title_tokens:
-            # mm_title is a KeywordList of the title's word tokens. Temporal SQL
-            # visibility supports neither LIKE nor substring matching, so
-            # operators word-match titles via KeywordList membership
-            # (`mm_title = "word"`). Keep tokenization identical to the
-            # executions list endpoint (see title_search).
+        title_terms = title_search_terms(self._title)
+        if title_terms:
+            # mm_title is a KeywordList of the title's word tokens and "g:"
+            # trigrams. Temporal SQL visibility supports neither LIKE nor
+            # substring matching, so the Title filter matches by KeywordList
+            # membership (see title_search). Core checks only the command type
+            # of a search-attribute upsert on replay, so changing these values
+            # needs no patch gate.
             pairs.append(
                 SearchAttributePair(
                     SearchAttributeKey.for_keyword_list("mm_title"),
-                    title_tokens,
+                    title_terms,
                 )
             )
         if self._repo:

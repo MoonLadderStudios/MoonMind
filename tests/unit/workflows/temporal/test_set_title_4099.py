@@ -29,6 +29,7 @@ from moonmind.workflows.temporal.service import (
     TemporalExecutionService,
     TemporalExecutionValidationError,
 )
+from moonmind.workflows.temporal.title_search import title_search_terms
 
 
 def _valid_user_workflow_parameters() -> dict[str, object]:
@@ -185,13 +186,20 @@ async def test_set_title_repairs_memo_provenance_revision_and_tokens(
         assert updated.memo["titleProvenance"] == "user_explicit"
         assert updated.memo["titleRevision"] == 1
         assert updated.memo["titleBase"] == "GitHub Issue Search and Implement"
-        assert updated.search_attributes["mm_title"] == [
+        assert updated.search_attributes["mm_title"][:5] == [
             "my",
             "manually",
             "chosen",
             "workflow",
             "title",
         ]
+        # MoonLadderStudios/MoonMind#5478: SetTitle rewrites the trigrams too,
+        # dropping those of the previous title.
+        assert updated.search_attributes["mm_title"] == title_search_terms(
+            "My manually chosen workflow title"
+        )
+        assert "g:man" in updated.search_attributes["mm_title"]
+        assert "g:git" not in updated.search_attributes["mm_title"]
         mock_client_adapter.update_workflow.assert_awaited_once()
         args = mock_client_adapter.update_workflow.await_args.args
         assert args[1] == "SetTitle"

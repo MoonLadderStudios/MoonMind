@@ -1514,13 +1514,14 @@ def build_runtime_config(
     *,
     default_runtime_override: str | None = None,
     default_provider_profile_ref: str | None = None,
+    default_publish_mode_override: str | None = None,
 ) -> dict[str, Any]:
     """Build runtime config consumed by dashboard JavaScript.
 
-    ``default_runtime_override`` and ``default_provider_profile_ref`` come
-    from the per-request effective settings (user/workspace overrides resolved
-    by ``SettingsCatalogService``). When omitted, behavior matches the legacy
-    env+settings-only resolution.
+    ``default_runtime_override``, ``default_provider_profile_ref`` and
+    ``default_publish_mode_override`` come from the per-request effective
+    settings (user/workspace overrides resolved by ``SettingsCatalogService``).
+    When omitted, behavior matches the legacy env+settings-only resolution.
     """
 
     supported_runtimes = _build_supported_runtimes()
@@ -1564,7 +1565,14 @@ def build_runtime_config(
         or DEFAULT_REPOSITORY
     )
     default_publish_mode = (
-        str(settings.workflow.default_publish_mode or "").strip().lower() or "pr"
+        str(
+            default_publish_mode_override
+            or settings.workflow.default_publish_mode
+            or ""
+        )
+        .strip()
+        .lower()
+        or "pr"
     )
     repository_options = _build_repository_options(
         include_credential_discovery=_is_create_page_path(initial_path)
@@ -1696,6 +1704,7 @@ async def resolve_dashboard_runtime_config(
     is unavailable or the settings catalog cannot be reached. Settings consumed:
 
     - ``workflow.default_runtime``
+    - ``workflow.default_publish_mode``
     - ``workflow.default_provider_profile_ref`` (falls back to the deployment
       environment). Refs are dropped when their diagnostics indicate the
       profile is missing or disabled, so the frontend can fall back to its
@@ -1714,12 +1723,19 @@ async def resolve_dashboard_runtime_config(
 
     runtime_override: str | None = None
     profile_ref: str | None = None
+    publish_mode: str | None = None
 
     try:
         service = SettingsCatalogService(session=session)
         runtime_eff = await service.effective_value_async("workflow.default_runtime")
         if isinstance(runtime_eff.value, str) and runtime_eff.value.strip():
             runtime_override = runtime_eff.value.strip()
+
+        publish_eff = await service.effective_value_async(
+            "workflow.default_publish_mode"
+        )
+        if isinstance(publish_eff.value, str) and publish_eff.value.strip():
+            publish_mode = publish_eff.value.strip()
 
         profile_eff = await service.effective_value_async(
             "workflow.default_provider_profile_ref"
@@ -1744,12 +1760,14 @@ async def resolve_dashboard_runtime_config(
         )
         runtime_override = None
         profile_ref = None
+        publish_mode = None
 
     return await asyncio.to_thread(
         build_runtime_config,
         initial_path,
         default_runtime_override=runtime_override,
         default_provider_profile_ref=profile_ref,
+        default_publish_mode_override=publish_mode,
     )
 
 

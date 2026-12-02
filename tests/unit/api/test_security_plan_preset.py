@@ -49,7 +49,11 @@ def test_create_inputs_are_a_subject_type_and_catalog_fed_standards():
     schema = preset["annotations"]["inputSchema"]
     assert set(schema["properties"]) == {"subject_type", "standards", "network_exports"}
     # Only subjects an installed journey honours.
-    assert schema["properties"]["subject_type"]["enum"] == ["application", "network"]
+    assert schema["properties"]["subject_type"]["enum"] == [
+        "application",
+        "endpoint",
+        "network",
+    ]
     # Each export's provenance is the operator's structured statement.
     export = schema["properties"]["network_exports"]["items"]
     assert set(export["required"]) == {

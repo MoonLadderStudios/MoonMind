@@ -86,7 +86,8 @@ it('opens the security plan from its start link and chooses standards from the c
   expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
 
   const subject = within(step).getByLabelText('Subject type') as HTMLSelectElement;
-  expect(Array.from(subject.options).map((option) => option.value).filter(Boolean)).toEqual(['application', 'network']);
+  // Endpoints and networks are choices now that MoonMind assesses them offline.
+  expect(Array.from(subject.options).map((option) => option.value).filter(Boolean)).toEqual(['application', 'endpoint', 'network']);
   // A network plan's exports and their provenance are structured items, not JSON.
   expect(within(step).getByRole('button', { name: 'Add Network exports item' })).toBeTruthy();
   const standards = await within(step).findByRole('listbox', { name: 'Standards' }) as HTMLSelectElement;

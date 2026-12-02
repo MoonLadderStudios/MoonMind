@@ -1245,8 +1245,12 @@ def _validate_supplied_runtime_command(
                 f"{field_name} conflicts with backend runtime command normalization"
             )
 
-def _normalize_publish_mode(value: object) -> str:
-    candidate = (_clean_optional_str(value) or _default_publish_mode()).lower()
+def _normalize_publish_mode(value: object, *, default: object = None) -> str:
+    candidate = (
+        _clean_optional_str(value)
+        or _clean_optional_str(default)
+        or _default_publish_mode()
+    ).lower()
     if candidate not in SUPPORTED_PUBLISH_MODES:
         supported = ", ".join(sorted(SUPPORTED_PUBLISH_MODES))
         raise WorkflowContractError(f"publish.mode must be one of: {supported}")
@@ -1418,8 +1422,13 @@ def resolve_publish_mode_for_skill(
     diagnostics: list[dict[str, object]] | None = None,
     publish_metadata: Mapping[str, Any] | None = None,
     side_effect_metadata: Mapping[str, Any] | None = None,
+    default_mode: object = None,
 ) -> str:
-    """Resolve publish mode for a skill while enforcing skill publish constraints."""
+    """Resolve publish mode for a skill while enforcing skill publish constraints.
+
+    ``default_mode`` is the admission's saved Default Publish Mode; it replaces
+    the environment default wherever an omitted mode falls back to it.
+    """
 
     normalized_skill_id = _normalize_skill_id(skill_id)
     auto_publish_source = _auto_publish_capability_source(
@@ -1438,7 +1447,7 @@ def resolve_publish_mode_for_skill(
             diagnostics.append(_auto_publish_fallback_diagnostic(normalized_skill_id))
         if requested_mode is None:
             return "auto"
-        publish_mode = _normalize_publish_mode(requested_mode)
+        publish_mode = _normalize_publish_mode(requested_mode, default=default_mode)
         if publish_mode == "auto":
             return "auto"
         if publish_mode == "none":
@@ -1460,7 +1469,7 @@ def resolve_publish_mode_for_skill(
     if is_non_repository:
         if requested_mode is None:
             return "none"
-        publish_mode = _normalize_publish_mode(requested_mode)
+        publish_mode = _normalize_publish_mode(requested_mode, default=default_mode)
         if (
             allow_repository_publish
             or normalized_skill_id in _REPOSITORY_PUBLISH_COMPATIBLE_SIDE_EFFECT_SKILLS
@@ -1472,7 +1481,7 @@ def resolve_publish_mode_for_skill(
                 f"'{normalized_skill_id}'"
             )
         return "none"
-    publish_mode = _normalize_publish_mode(requested_mode)
+    publish_mode = _normalize_publish_mode(requested_mode, default=default_mode)
     if publish_mode == "auto":
         raise WorkflowContractError(
             "task.publish.mode='auto' requires an auto-publish-capable skill "

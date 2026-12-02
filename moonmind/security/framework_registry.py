@@ -11,14 +11,26 @@ from pathlib import Path
 
 
 def pack_subjects(pack) -> tuple[str, ...]:
-    """Subjects a pack's plan can select: network when it tags network rows."""
-    if pack.requirements and all(
-        list(row.subject_types) == ["network"] for row in pack.requirements
-    ):
-        return ("network",)
-    if any("network" in row.subject_types for row in pack.requirements):
-        return ("application", "network")
-    return ("application",)
+    """Subjects a pack's plan can select, from the subjects its rows are tagged with.
+
+    A pack whose every requirement names only endpoint or network subjects is
+    for those subjects; any other pack also plans an application.
+    """
+    tagged = {
+        subject
+        for row in pack.requirements
+        for subject in row.subject_types
+        if subject in {"endpoint", "network"}
+    }
+    only = bool(pack.requirements) and all(
+        row.subject_types and set(row.subject_types) <= {"endpoint", "network"}
+        for row in pack.requirements
+    )
+    return tuple(
+        subject
+        for subject in ("application", "endpoint", "network")
+        if subject in tagged or (subject == "application" and not only)
+    )
 
 
 def subject_availability(*supported):
@@ -44,6 +56,7 @@ INSTALLED_PACK_IDS = (
     "soc2-readiness",
     "ukgc-rts-security",
     "owasp-asvs-l1",
+    "endpoint-best-practices",
     "network-best-practices",
 )
 # Separately licensed packs live with their license and notice.

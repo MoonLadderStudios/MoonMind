@@ -391,6 +391,35 @@ async def test_retired_scope_write_path_persists_nothing(settings_api_db):
 
 
 @pytest.mark.asyncio
+async def test_removed_skill_policy_mode_is_not_offered(settings_api_db):
+    """MoonLadderStudios/MoonMind#5514: nothing enforced it, so it is not offered."""
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        catalog = await client.get("/api/v1/settings/catalog")
+        write = await client.patch(
+            "/api/v1/settings",
+            json={
+                "changes": {"skills.policy_mode": "allowlist"},
+                "expected_versions": {"skills.policy_mode": 1},
+            },
+        )
+
+    assert catalog.status_code == 200
+    keys = {
+        item["key"] for items in catalog.json()["categories"].values() for item in items
+    }
+    assert "workflow.default_publish_mode" in keys
+    assert "skills.policy_mode" not in keys
+    assert write.status_code == 423
+    _assert_settings_error_envelope(
+        write.json(), error="read_only_setting", key="skills.policy_mode"
+    )
+    assert "removed" in write.json()["message"]
+    assert await _settings_override_count(settings_api_db) == 0
+
+
+@pytest.mark.asyncio
 async def test_patch_workspace_setting_persists_override(settings_api_db):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
@@ -511,11 +540,11 @@ async def test_version_conflict_returns_error_and_does_not_partially_persist(set
             json={
                 "changes": {
                     "workflow.default_publish_mode": "branch",
-                    "skills.policy_mode": "permissive",
+                    "workflow.default_runtime": "codex_cli",
                 },
                 "expected_versions": {
                     "workflow.default_publish_mode": 1,
-                    "skills.policy_mode": 1,
+                    "workflow.default_runtime": 1,
                 },
             },
         )
@@ -524,25 +553,25 @@ async def test_version_conflict_returns_error_and_does_not_partially_persist(set
             json={
                 "changes": {
                     "workflow.default_publish_mode": "none",
-                    "skills.policy_mode": "allowlist",
+                    "workflow.default_runtime": "claude_code",
                 },
                 "expected_versions": {
                     "workflow.default_publish_mode": 99,
-                    "skills.policy_mode": 1,
+                    "workflow.default_runtime": 2,
                 },
             },
         )
         publish_mode = await client.get(
             "/api/v1/settings/effective/workflow.default_publish_mode",
         )
-        policy = await client.get(
-            "/api/v1/settings/effective/skills.policy_mode",
+        runtime = await client.get(
+            "/api/v1/settings/effective/workflow.default_runtime",
         )
 
     assert conflict.status_code == 409
     assert conflict.json()["error"] == "version_conflict"
     assert publish_mode.json()["value"] == "branch"
-    assert policy.json()["value"] == "permissive"
+    assert runtime.json()["value"] == "codex_cli"
 
 
 @pytest.mark.asyncio
@@ -809,31 +838,53 @@ async def test_mm657_validate_returns_structured_issues_without_echoing_secret(
 
 @pytest.mark.asyncio
 async def test_mm657_preview_returns_diff_warnings_reload_and_no_commit(
-    settings_api_db,
+    settings_api_db, monkeypatch
 ):
+    # The shipped catalog has no worker_reload setting; preview one of our own.
+    reload_entry = SettingRegistryEntry(
+        key="test.worker_reload_mode",
+        title="Worker Reload Mode",
+        category="Test",
+        section="user-workspace",
+        value_type="enum",
+        ui="select",
+        default_value="permissive",
+        apply_mode="worker_reload",
+        requires_reload=True,
+        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
+        applies_to=("workflow_runtime",),
+        order=1,
+    )
+
+    def _factory(*args, **kwargs):
+        kwargs["registry"] = (reload_entry,)
+        kwargs["env"] = {}
+        return SettingsCatalogService(*args, **kwargs)
+
+    monkeypatch.setattr(settings_router, "SettingsCatalogService", _factory)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         response = await client.post(
             "/api/v1/settings/preview",
             json={
-                "changes": {"skills.policy_mode": "allowlist"},
-                "expected_versions": {"skills.policy_mode": 1},
+                "changes": {"test.worker_reload_mode": "allowlist"},
+                "expected_versions": {"test.worker_reload_mode": 1},
             },
         )
         effective = await client.get(
-            "/api/v1/settings/effective/skills.policy_mode",
+            "/api/v1/settings/effective/test.worker_reload_mode",
         )
 
     assert response.status_code == 200
     body = response.json()
     assert body["accepted"] is True
     diff = body["diffs"][0]
-    assert diff["key"] == "skills.policy_mode"
+    assert diff["key"] == "test.worker_reload_mode"
     assert diff["before"]["value"] != diff["after"]["value"]
     assert diff["after"]["value"] == "allowlist"
     assert diff["redacted"] is False
-    assert body["reload_requirements"][0]["key"] == "skills.policy_mode"
+    assert body["reload_requirements"][0]["key"] == "test.worker_reload_mode"
     assert body["reload_requirements"][0]["requires_reload"] is True
     assert body["dependency_warnings"] == []
     assert effective.json()["value"] != "allowlist"
@@ -1450,10 +1501,17 @@ async def test_framework_catalog_lists_installed_readiness_and_skill(settings_ap
         "pci-dss-readiness",
         "ukgc-rts-security",
         "owasp-asvs-l1",
+        "endpoint-best-practices",
         "network-best-practices",
         "web-api-methodology",
     }
     assert packs["web-api-methodology"]["requirementCount"] == 6
+    # Endpoints are hosts: the web/API methodology plans an application only,
+    # and general endpoint best practices plan an endpoint only.
+    assert not packs["web-api-methodology"]["subjects"]["endpoint"]["available"]
+    endpoint = packs["endpoint-best-practices"]["subjects"]
+    assert endpoint["endpoint"]["available"]
+    assert not endpoint["application"]["available"]
     # General best practices for networks: original statements, network plans only.
     network = packs["network-best-practices"]
     assert network["available"] and network["license"].startswith("Apache-2.0")

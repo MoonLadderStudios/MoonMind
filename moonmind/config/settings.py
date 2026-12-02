@@ -621,39 +621,6 @@ class WorkflowSettings(BaseSettings):
         ),
         description="Default skill identifier for run-scoped skill resolution.",
     )
-    skill_policy_mode: str = Field(
-        "permissive",
-        validation_alias=AliasChoices(
-            "WORKFLOW_SKILL_POLICY_MODE",
-            "MOONMIND_SKILL_POLICY_MODE",
-            "SKILL_POLICY_MODE",
-        ),
-        description="Skill policy mode. 'permissive' allows any resolvable skill; 'allowlist' enforces allowed skills list.",
-        json_schema_extra={
-            "moonmind": {
-                "expose": True,
-                "key": "skills.policy_mode",
-                "section": "user-workspace",
-                "category": "Skills",
-                "ui": "select",
-                "type": "enum",
-                "requires_reload": True,
-                "apply_mode": "worker_reload",
-                "title": "Skill Policy Mode",
-                "options": [("permissive", "Permissive"), ("allowlist", "Allowlist")],
-                "applies_to": ["workflow_runtime", "skills"],
-                "order": 30,
-            }
-        },
-    )
-    allowed_skills: Annotated[tuple[str, ...], NoDecode] = Field(
-        ("auto",),
-        validation_alias=AliasChoices(
-            "WORKFLOW_ALLOWED_SKILLS",
-            "MOONMIND_ALLOWED_SKILLS",
-        ),
-        description="Allowlisted skills that can be selected for workflow stages.",
-    )
     skills_cache_root: str = Field(
         "var/skill_cache",
         validation_alias=AliasChoices("WORKFLOW_SKILLS_CACHE_ROOT"),
@@ -738,30 +705,6 @@ class WorkflowSettings(BaseSettings):
         return value
 
 
-    @field_validator("allowed_skills", mode="before")
-    @classmethod
-    def _split_allowed_skills(
-        cls, value: Optional[str | Sequence[str]]
-    ) -> tuple[str, ...]:
-        """Allow comma-delimited strings for skill allowlists."""
-
-        if value is None:
-            return ()
-
-        if isinstance(value, str):
-            raw_items: Sequence[object] = value.split(",")
-        elif isinstance(value, Sequence) and not isinstance(
-            value, (bytes, bytearray, str)
-        ):
-            raw_items = value
-        else:
-            raw_items = (value,)
-
-        items = [str(item).strip() for item in raw_items if str(item).strip()]
-        if not items:
-            return ()
-        return tuple(dict.fromkeys(items))
-
     @field_validator("agent_job_attachment_allowed_content_types", mode="before")
     @classmethod
     def _normalize_attachment_types(
@@ -786,16 +729,6 @@ class WorkflowSettings(BaseSettings):
             if text:
                 normalized.append(text)
         return tuple(dict.fromkeys(normalized))
-
-    @field_validator("skill_policy_mode", mode="before")
-    @classmethod
-    def _normalize_skill_policy_mode(cls, value: object) -> str:
-        """Normalize skill policy mode and reject unknown values."""
-
-        normalized = str(value or "").strip().lower() or "permissive"
-        if normalized not in {"permissive", "allowlist"}:
-            raise ValueError("skill_policy_mode must be one of: permissive, allowlist")
-        return normalized
 
     @field_validator("default_runtime", mode="before")
     @classmethod
@@ -857,22 +790,11 @@ class WorkflowSettings(BaseSettings):
         """Normalize run-scoped skill selection after settings load."""
 
         super().model_post_init(__context)
-        # Ensure tuples are deduplicated even when env provided sequences
-        self.allowed_skills = tuple(dict.fromkeys(self.allowed_skills or ()))
-
         if isinstance(self.default_skill, str):
             self.default_skill = self.default_skill.strip() or "auto"
 
         if not self.default_skill:
             self.default_skill = "auto"
-        if (
-            self.skill_policy_mode == "allowlist"
-            and self.default_skill
-            and self.default_skill not in self.allowed_skills
-        ):
-            self.allowed_skills = tuple(
-                dict.fromkeys((*self.allowed_skills, self.default_skill))
-            )
         if not self.codex_model:
             self.codex_model = "gpt-5.5"
         if not self.codex_effort:

@@ -22,6 +22,7 @@ from pydantic import (
 from moonmind.provider_profiles.template_renderer import SENSITIVE_ENVIRONMENT_KEY_PATTERN
 from moonmind.schemas.repository_scanner_models import (
     CloudAssessment,
+    EndpointAssessment,
     FeedRefresh,
     ImageAssessment,
     NetworkConfigAssessment,
@@ -479,10 +480,17 @@ class WorkloadProfileSelection(ContractModel):
     service_inventory: ServiceInventoryOptions | None = Field(
         None, alias="serviceInventory"
     )
+    # A live host's read-only OpenSCAP evaluation (``target: host`` only).
+    endpoint_assessment: EndpointAssessment | None = Field(
+        None, alias="endpointAssessment"
+    )
 
     @model_serializer(mode="wrap")
     def _legacy_native_shape(self, handler):
         value = handler(self)
+        if self.endpoint_assessment is None:
+            value.pop("endpointAssessment", None)
+            value.pop("endpoint_assessment", None)
         if self.service_inventory is None:
             value.pop("serviceInventory", None)
             value.pop("service_inventory", None)
@@ -505,6 +513,9 @@ class ContainerJobSpec(ContractModel):
     tls_assessment: TLSAssessment | None = Field(None, alias="tlsAssessment")
     web_assessment: WebAssessment | None = Field(None, alias="webAssessment")
     cloud_assessment: CloudAssessment | None = Field(None, alias="cloudAssessment")
+    endpoint_assessment: EndpointAssessment | None = Field(
+        None, alias="endpointAssessment"
+    )
     network_config_assessment: NetworkConfigAssessment | None = Field(
         None, alias="networkConfigAssessment"
     )
@@ -616,6 +627,7 @@ class ContainerJobSpec(ContractModel):
                 or self.tls_assessment is not None
                 or self.web_assessment is not None
                 or self.cloud_assessment is not None
+                or self.endpoint_assessment is not None
                 or self.network_config_assessment is not None
             ):
                 raise ValueError(
@@ -651,6 +663,9 @@ class ContainerJobSpec(ContractModel):
             ):
                 raise ValueError("egress proxy environment is deployment-owned")
         from moonmind.security.cloud_assessments import validate_cloud_assessment_job
+        from moonmind.security.endpoint_assessments import (
+            validate_endpoint_assessment_job,
+        )
         from moonmind.security.image_assessments import validate_image_assessment_job
         from moonmind.security.network_configs import validate_network_config_job
         from moonmind.security.repository_scanners import validate_scanner_job
@@ -664,6 +679,7 @@ class ContainerJobSpec(ContractModel):
         validate_image_assessment_job(self)
         validate_web_assessment_job(self)
         validate_cloud_assessment_job(self)
+        validate_endpoint_assessment_job(self)
         validate_network_config_job(self)
         return self
 
@@ -824,7 +840,7 @@ class WorkloadCredentialAuthorization(ContractModel):
     assessment_ref: str = Field(alias="assessmentRef", pattern=_REF_PATTERN)
     profile_ref: str = Field(alias="profileRef", pattern=_REF_PATTERN)
     slot: str = Field(pattern=_REF_PATTERN)
-    purpose: Literal["cloud_inventory", "application_auth"]
+    purpose: Literal["cloud_inventory", "application_auth", "host_inspection"]
     credential_ref: str = Field(alias="credentialRef", max_length=1024)
     account: str = Field(max_length=255)
     expires_at: datetime = Field(alias="expiresAt")

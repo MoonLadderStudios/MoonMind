@@ -100,8 +100,7 @@ Use `schemaVersion: declared-framework-pack/v1` with:
   `deterministic_check`, `enquiry`, `evidence` or `observation`; optional
   `evidenceTypes` further describes needed material. Requirements can also retain
   their own `sources`, `module`, `subjectTypes` and responsibility descriptions;
-  a security plan with a `network` subject selects only requirements whose
-  `subjectTypes` include `network`.
+  an `endpoint` or `network` plan keeps only rows tagged with its subject.
 - `externalClaim` on a requirement names a pack external claim: the requirement is
   external-only, declares no checks, and its plan names who can close it.
   `organisationalEvidence` lists requests (`id`, `category`, `purpose`,

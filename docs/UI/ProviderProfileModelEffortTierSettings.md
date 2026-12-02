@@ -237,14 +237,13 @@ Harness and Provider, so until both are chosen, or while capabilities are
 unavailable, it offers only `Runtime default` and the saved value rather than a
 guessed list. Custom entry is available only when capabilities allow it.
 
-A tier with a `family` replaces `Runtime default` with `Latest automatically ·
-currently <model>`. Choosing any concrete version pins that row, including the
-version it already resolves to; `Use latest automatically` (accessible name
-`Use latest automatically for Tier N`) returns a pinned row to family tracking.
-Below the controls the row states its mode, for example `Opus — Latest
-automatically · currently claude-opus-5-5`, `Opus — Pinned to claude-opus-5`, or
-`Opus — Latest automatically · unavailable for this profile` with the backend's
-reason. A resolution not yet observed for the profile reads `(not yet observed)`.
+A family tier shows `Latest automatically` while its model is unverified.
+The selector and tier summary add `currently <model>` once the backend resolves
+the family from the profile's catalog. An unavailable family shows
+`unavailable for this profile` with the backend's reason below the controls.
+Choosing a concrete version pins that tier, even if it is the current version.
+`Use latest automatically` (accessible name `Use latest automatically for Tier N`)
+restores family tracking.
 Effort, label, default, duplicate, and remove edits never change a row's mode.
 
 | Value | Display |

@@ -129,12 +129,9 @@ def _describe(entry, pack, now):
         entry["reason"] = f"{error}. Register an operative edition."
     else:
         entry["available"] = True
+        # An endpoint is a host; the web/API methodology plans an application's
+        # HTTP(S) interfaces, not a host.
         entry["subjects"] = subject_availability(*pack_subjects(pack))
-        if skill:
-            entry["subjects"]["endpoint"] = {
-                "available": True,
-                "scope": "HTTP(S) interfaces in the retained web/API application plan.",
-            }
     return entry
 
 

@@ -58,9 +58,8 @@ from moonmind.security.security_plan import (
 )
 
 CONTEXT_SCHEMA = "security-plan-context/v1"
-# Subjects an installed planning journey honours. Endpoint joins when its
-# assessment owner lands.
-SUBJECT_TYPES = ("application", "network")
+# Subjects an installed planning journey honours.
+SUBJECT_TYPES = ("application", "endpoint", "network")
 DRAFT_PATH = "artifacts/security-plan/draft.json"
 WEB_API_PACK_ID = "web-api-methodology"
 
@@ -303,6 +302,22 @@ def planning_context(
         "jobKinds": list(JOB_KINDS),
         "draftPath": DRAFT_PATH,
     }
+    if subject_type == "endpoint":
+        from moonmind.security.endpoint_assessments import (
+            GENERAL_PROFILE,
+            PLAN_REQUIRED_INPUTS,
+            SHIPPED_DATASTREAMS,
+            UNSUPPORTED_PLATFORMS,
+        )
+
+        document["endpoint"] = {
+            "jobKind": "endpoint-assessment",
+            "targets": ["rootfs", "image", "results", "host"],
+            "datastreams": list(SHIPPED_DATASTREAMS),
+            "generalProfile": GENERAL_PROFILE,
+            "unsupportedPlatforms": list(UNSUPPORTED_PLATFORMS),
+            "requiredInputs": list(PLAN_REQUIRED_INPUTS),
+        }
     if subject_type == "network":
         from moonmind.security.network_configs import (
             REQUIRED_INPUTS,
@@ -456,6 +471,21 @@ def operator_points(
 ) -> list[OpenPoint]:
     """Questions only the operator can answer, raised instead of waiting."""
     points = []
+    if plan.subject.type == "endpoint" and not any(
+        job.kind == "endpoint-assessment" for job in plan.jobs
+    ):
+        points.append(
+            OpenPoint(
+                kind="operator_question",
+                text=(
+                    "Which root filesystem, image archive or OpenSCAP results does "
+                    "this endpoint plan assess? Upload it as an artifact of the saved "
+                    "environment. MoonMind reaches a live host only when a saved "
+                    "authorization admits it with a pinned host key and a "
+                    "host-inspection grant."
+                ),
+            )
+        )
     if plan.subject.type == "network" and not network_exports:
         points.append(
             OpenPoint(

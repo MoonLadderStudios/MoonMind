@@ -82,8 +82,36 @@ async def test_mm657_catalog_contract_exposes_all_documented_sections(
 
 
 async def test_mm657_validate_and_preview_do_not_commit_or_audit(
-    settings_http_api_db,
+    settings_http_api_db, monkeypatch
 ):
+    # The shipped catalog has no worker_reload setting; preview one of our own.
+    from api_service.api.routers import settings as settings_router
+    from api_service.services.settings_catalog import (
+        _REGISTRY,
+        SettingRegistryEntry,
+        SettingsCatalogService,
+    )
+
+    reload_entry = SettingRegistryEntry(
+        key="test.worker_reload_mode",
+        title="Worker Reload Mode",
+        category="Test",
+        section="user-workspace",
+        value_type="enum",
+        ui="select",
+        default_value="permissive",
+        apply_mode="worker_reload",
+        requires_reload=True,
+        options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
+        applies_to=("workflow_runtime",),
+        order=99,
+    )
+
+    def _factory(*args, **kwargs):
+        kwargs.setdefault("registry", (*_REGISTRY, reload_entry))
+        return SettingsCatalogService(*args, **kwargs)
+
+    monkeypatch.setattr(settings_router, "SettingsCatalogService", _factory)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
@@ -97,15 +125,15 @@ async def test_mm657_validate_and_preview_do_not_commit_or_audit(
         preview = await client.post(
             "/api/v1/settings/preview",
             json={
-                "changes": {"skills.policy_mode": "allowlist"},
-                "expected_versions": {"skills.policy_mode": 1},
+                "changes": {"test.worker_reload_mode": "allowlist"},
+                "expected_versions": {"test.worker_reload_mode": 1},
             },
         )
         publish_mode = await client.get(
             "/api/v1/settings/effective/workflow.default_publish_mode",
         )
-        skill_policy = await client.get(
-            "/api/v1/settings/effective/skills.policy_mode",
+        reload_setting = await client.get(
+            "/api/v1/settings/effective/test.worker_reload_mode",
         )
 
     assert validate.status_code == 200
@@ -113,9 +141,9 @@ async def test_mm657_validate_and_preview_do_not_commit_or_audit(
     assert preview.status_code == 200
     assert preview.json()["accepted"] is True
     assert preview.json()["diffs"][0]["after"]["value"] == "allowlist"
-    assert preview.json()["reload_requirements"][0]["key"] == "skills.policy_mode"
+    assert preview.json()["reload_requirements"][0]["key"] == "test.worker_reload_mode"
     assert publish_mode.json()["value"] != "branch"
-    assert skill_policy.json()["value"] != "allowlist"
+    assert reload_setting.json()["value"] != "allowlist"
     assert await _row_counts(settings_http_api_db) == (0, 0)
 
 

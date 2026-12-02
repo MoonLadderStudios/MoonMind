@@ -122,9 +122,10 @@ def test_installed_pack_pins_edition_dates_and_reports_rights_unverified():
     assert claims["source-review"]["status"] == "Unverified"
     entry = next(item for item in readiness_catalog() if item["id"] == PACK_ID)
     assert entry["subjects"]["application"] == {"available": True}
-    # Requirement 1's network security controls are tagged for network plans.
+    # Requirement 1's network security controls are tagged for network plans,
+    # and host configuration controls for endpoint plans.
     assert entry["subjects"]["network"] == {"available": True}
-    assert not entry["subjects"]["endpoint"]["available"]
+    assert entry["subjects"]["endpoint"] == {"available": True}
     assert {r.id for r in current.requirements if "network" in r.subject_types} == {
         r.id for r in current.requirements if r.id.startswith("1.")
     }

@@ -74,7 +74,7 @@ async def test_worker_reload_subscriber_infers_soft_reload_for_worker_reload_mod
     subscriber = WorkerReloadSubscriber()
 
     event = _event(
-        key="skills.policy_mode",
+        key="hypothetical.worker_reload_setting",
         apply_mode="worker_reload",
         affected_systems=("workflow_runtime", "skills"),
         refresh_targets=("settings_catalog", "worker_reloaders"),
@@ -86,7 +86,7 @@ async def test_worker_reload_subscriber_infers_soft_reload_for_worker_reload_mod
     intent = subscriber.pending_intents[-1]
     assert isinstance(intent, WorkerReloadIntent)
     assert intent.intent == "soft_reload"
-    assert intent.key == "skills.policy_mode"
+    assert intent.key == "hypothetical.worker_reload_setting"
     assert intent.apply_mode == "worker_reload"
     assert intent.refresh_target == "worker_reloaders"
     assert intent.affected_systems == ("workflow_runtime", "skills")
@@ -119,7 +119,7 @@ async def test_worker_reload_subscriber_invokes_on_reload_hook_when_set():
     subscriber = WorkerReloadSubscriber(on_reload=hook)
 
     event = _event(
-        key="skills.policy_mode",
+        key="hypothetical.worker_reload_setting",
         apply_mode="worker_reload",
         affected_systems=("workflow_runtime", "skills"),
         refresh_targets=("worker_reloaders",),

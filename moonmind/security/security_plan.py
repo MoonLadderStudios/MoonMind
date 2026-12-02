@@ -27,6 +27,7 @@ from moonmind.schemas.container_job_models import WorkloadProfileSelection
 from moonmind.schemas.repository_scanner_models import (
     CLOUD_ACTION_CLASS,
     CloudAssessment,
+    EndpointAssessment,
     ImageAssessment,
     NetworkConfigAssessment,
     RepositoryScan,
@@ -75,6 +76,8 @@ from moonmind.security.web_api_methodology import (
 )
 from moonmind.security.workload_profiles import (
     CLOUD_ASSESSMENT_PROFILE_REF,
+    ENDPOINT_ACTION_CLASS,
+    ENDPOINT_HOST_PROFILE_REF,
     TLS_ACTION_CLASS,
     TLS_ASSESSMENT_PROFILE_REF,
     WEB_ASSESSMENT_PROFILE_REF,
@@ -121,6 +124,7 @@ JOB_KINDS = (
     "tls-assessment",
     "dns-assessment",
     "service-inventory",
+    "endpoint-assessment",
     "network-config",
 )
 #: Job input fields bound at launch from a saved authorization and its grants.
@@ -278,6 +282,7 @@ class AuthorityTarget(Contract):
         "cloud_account",
         "dns_names",
         "network_hosts",
+        "endpoint_host",
     ]
     ref: Text
     routes: list[WebRoute] = Field(default_factory=list, exclude_if=_empty)
@@ -701,6 +706,7 @@ def native_job(kind: str, value: Mapping):
         "cloud-assessment": CloudAssessment,
         "web-assessment": WebAssessment,
         "tls-assessment": TLSAssessment,
+        "endpoint-assessment": EndpointAssessment,
         "network-config": NetworkConfigAssessment,
     }[kind]
     if kind == "cloud-assessment":
@@ -709,6 +715,12 @@ def native_job(kind: str, value: Mapping):
         )
     if kind == "web-assessment" and isinstance(value.get("identity"), dict):
         value["identity"] = {**value["identity"], "credentialRef": _PLACEHOLDER_REF}
+    if kind == "endpoint-assessment" and value.get("target") == "host":
+        # A live host's assessment and host-inspection credential are bound
+        # at launch from the saved authorization.
+        value.update(
+            credentialRef=_PLACEHOLDER_REF, assessmentRef=_PLACEHOLDER_ASSESSMENT
+        )
     try:
         return model.model_validate(value), {}, None
     except ValidationError as exc:
@@ -756,6 +768,45 @@ def job_authority(kind: str, model, facts, scope=None) -> JobAuthority:
             targets=[
                 AuthorityTarget(kind="artifact", ref=export.artifact_ref)
                 for export in model.exports
+            ],
+            max_job_seconds=_job_seconds(kind, model),
+        )
+    if kind == "endpoint-assessment" and model.target == "host":
+        # A live host runs only inside an admitted scope: its host target,
+        # the native reach to its one port, and a host-inspection grant.
+        host = model.host
+        return JobAuthority(
+            scoped=True,
+            profile_refs=[ENDPOINT_HOST_PROFILE_REF],
+            action_classes=[ENDPOINT_ACTION_CLASS],
+            targets=[
+                AuthorityTarget(
+                    kind="endpoint_host",
+                    ref=host.authority,
+                    names=[host.address],
+                    ports=[host.port],
+                    exclusions=list(model.skip_rule_ids),
+                ),
+                AuthorityTarget(
+                    kind="network_hosts",
+                    ref="native",
+                    names=[host.address],
+                    ports=[host.port],
+                ),
+            ],
+            credential_purposes=["host_inspection"],
+            network_refs=[model.egress_policy_ref],
+            max_job_seconds=_job_seconds(kind, model),
+        )
+    if kind == "endpoint-assessment":
+        # Captured artifacts of the saved environment, evaluated with no
+        # network: no profile, action class, credential purpose or egress.
+        return JobAuthority(
+            scoped=False,
+            targets=[
+                AuthorityTarget(kind="artifact", ref=ref)
+                for ref in (model.input_artifact_ref, model.tailoring_artifact_ref)
+                if ref
             ],
             max_job_seconds=_job_seconds(kind, model),
         )
@@ -1230,13 +1281,12 @@ def validate_security_plan(
             continue
         derived = expected.requirements[index]
         if (
-            plan.subject.type == "network"
-            and not selected_for_subject(requirement, plan.subject.type)
+            not selected_for_subject(requirement, plan.subject.type)
             and row.applicability != "not_applicable"
         ):
             errors.append(
                 f"{label}.applicability: the standard does not tag this requirement "
-                "for a network subject; mark it not applicable"
+                f"for a {plan.subject.type} subject; mark it not applicable"
             )
         for field, alias in (
             ("title", "title"),
@@ -1423,6 +1473,65 @@ def _authority_text(authority: JobAuthority | None) -> str:
     return "; ".join(parts)
 
 
+def _endpoint_sections(plan: SecurityPlan) -> list[str]:
+    """Planned endpoint checks and the inputs an endpoint plan needs."""
+    from moonmind.security.endpoint_assessments import (
+        OBSERVATION_STATEMENTS,
+        PLAN_REQUIRED_INPUTS,
+    )
+
+    lines = ["", "### Planned endpoint checks"]
+    jobs = [job for job in plan.jobs if job.kind == "endpoint-assessment"]
+    for job in jobs:
+        value = job.input
+        rules = value.get("ruleIds") or []
+        host = value.get("host") if isinstance(value.get("host"), dict) else {}
+        if value.get("target") == "host":
+            what = (
+                f"evaluates {_safe(value.get('profile'))} from "
+                f"{_safe(value.get('datastream'))} on the live host "
+                f"{_safe(host.get('address'))} port {_safe(host.get('port', 22))} "
+                f"over SSH (pinned host key, "
+                + ("sudo -n" if host.get("elevated") else "no elevation")
+                + "), inside a reviewed authorization with a host_inspection grant"
+            )
+        elif value.get("target") == "results":
+            what = (
+                f"imports operator-produced OpenSCAP results "
+                f"{_safe(value.get('inputArtifactRef'))}"
+            )
+        else:
+            what = (
+                f"evaluates {_safe(value.get('profile'))} from "
+                f"{_safe(value.get('datastream'))} offline against the "
+                f"{_safe(value.get('target'))} {_safe(value.get('inputArtifactRef'))}"
+            )
+        lines.append(
+            f"- Job {_safe(job.id)} {what} for endpoint {_safe(value.get('asset'))}; "
+            + (
+                f"requires {len(rules)} named rules to pass or fail."
+                if rules
+                else "reports every rule the profile selects."
+            )
+        )
+    if not jobs:
+        lines.append("- None: no endpoint-assessment job is planned.")
+    lines += [
+        (
+            "- Each rule is reported with its result: pass and fail are evidence; "
+            "every other result is a coverage state with its reason, and errors or "
+            "unevaluated required rules leave the run partial."
+        ),
+        f"- {OBSERVATION_STATEMENTS['offline-copy']}",
+        f"- {OBSERVATION_STATEMENTS['operator-supplied']}",
+        f"- {OBSERVATION_STATEMENTS['live-host']}",
+        "",
+        "### Required inputs",
+    ]
+    lines += [f"- {text}" for text in PLAN_REQUIRED_INPUTS]
+    return lines
+
+
 def _network_sections(plan: SecurityPlan) -> list[str]:
     """Planned checks, review procedures and the inputs a network plan needs."""
     from moonmind.security.network_configs import (
@@ -1539,6 +1648,8 @@ def render_security_plan(plan: SecurityPlan, *, plan_ref: str | None = None) -> 
         )
     if not plan.jobs:
         lines.append("- No planned jobs.")
+    if subject.type == "endpoint":
+        lines += _endpoint_sections(plan)
     if subject.type == "network":
         lines += _network_sections(plan)
     lines += ["", "### Open points"]

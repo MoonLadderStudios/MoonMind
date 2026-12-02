@@ -136,10 +136,11 @@ plan and retained reports.
 
 The `security-plan` preset is the Security workspace's start action, and goals
 that name a security plan select it. The operator picks a subject type
-(`application`, or `network` for [exported configurations](NetworkConfigAssessment.md);
-endpoint journeys have not landed), a saved environment through the assessment
-picker, and standards from the catalog. A network plan also names each export's
-artifact, device, export time and supplier. The run holds
+(`application`, an [`endpoint`](EndpointAssessment.md#planning-an-endpoint)
+assessed offline, or `network` for [exported configurations](NetworkConfigAssessment.md)),
+a saved environment through the assessment picker, and standards from the
+catalog. A network plan also names each export's artifact, device, export time
+and supplier. The run holds
 no assessment scope, credential, egress grant or job reservation, and launches
 no scanner, cloud, web or network job.
 
@@ -182,8 +183,9 @@ same preset; both expand it through the one preset compiler. Expansion reads
 the retained `security.plan` artifact with the operator's authority and
 derives, in order:
 
-- each `repository-scan`, `image-assessment`, `web-assessment` and
-  `cloud-assessment` job as its existing technical preset's step with the
+- each `repository-scan`, `image-assessment`, `endpoint-assessment`,
+  `web-assessment` and `cloud-assessment` job as its existing technical
+  preset's step with the
   plan's job input, so each keeps its readiness check, budget, admission and
   native evidence;
 - each `network-config` job as a `container.run_job` step with its typed job.
@@ -194,9 +196,9 @@ derives, in order:
 - one concluding `security.assess` over the plan's standards as
   `frameworkPacks`, bound by `planRun: {planRef, planIdentity, excluded}`.
 
-Web and cloud jobs need the selected authorization's assessment reference
-(`assessment_ref`), and cloud jobs or test identities the granted
-`credentialRef` (`launch_bindings`). A registry image job's bound
+Web, cloud and live endpoint jobs need the selected authorization's assessment
+reference (`assessment_ref`), and cloud jobs, live endpoint hosts or test
+identities the granted `credentialRef` (`launch_bindings`). A registry image job's bound
 `credentialRef` becomes its `targetCredentialRef`; without one it reads the
 registry anonymously. A job without them, a kind with no
 launchable step, or one the operator lists in `excluded_jobs` is not launched
@@ -207,9 +209,9 @@ review covers the whole run. Its digest covers every derived step, so a
 changed plan or authorization needs a fresh review, and an unchanged rerun or
 schedule keeps the reviewed authority.
 
-In a scoped run, repository and image job steps run without the assessment
-scope, as they do alone, because the container-job owner refuses those scans
-inside one. They can only lose authority, and no step of a scoped run can fan
+In a scoped run, repository, image and offline endpoint job steps run without
+the assessment scope, as they do alone, because the container-job owner
+refuses those scans inside one; a live endpoint step keeps it. They can only lose authority, and no step of a scoped run can fan
 out.
 
 Each job step writes a `security-plan-job/v1` outcome record that the agent

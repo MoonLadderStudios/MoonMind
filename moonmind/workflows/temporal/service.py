@@ -156,7 +156,7 @@ from moonmind.workflows.temporal.runtime.managed_session_store import (
     TERMINAL_MANAGED_SESSION_STATUSES,
     ManagedSessionStore,
 )
-from moonmind.workflows.temporal.title_search import tokenize_title
+from moonmind.workflows.temporal.title_search import title_search_terms
 
 if TYPE_CHECKING:
     from api_service.services.omnigent_execution_plan_service import (
@@ -2775,9 +2775,9 @@ class TemporalExecutionService:
         if target_skill:
             search_attributes["mm_target_skill"] = target_skill
         if resolved_title:
-            title_tokens = tokenize_title(resolved_title)
-            if title_tokens:
-                search_attributes["mm_title"] = title_tokens
+            title_terms = title_search_terms(resolved_title)
+            if title_terms:
+                search_attributes["mm_title"] = title_terms
         if workflow_type_enum is TemporalWorkflowType.USER_WORKFLOW:
             # MoonLadderStudios/MoonMind#4640: one recorded Provider Profile
             # projection feeds list rows (memo) and filters/facets (Search
@@ -6305,9 +6305,9 @@ class TemporalExecutionService:
         record.memo = memo
         self._touch(record)
         attrs = dict(record.search_attributes or {})
-        title_tokens = tokenize_title(next_state.display_title)
-        if title_tokens:
-            attrs["mm_title"] = title_tokens
+        title_terms = title_search_terms(next_state.display_title)
+        if title_terms:
+            attrs["mm_title"] = title_terms
         else:
             attrs.pop("mm_title", None)
         record.search_attributes = attrs

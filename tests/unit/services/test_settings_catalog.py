@@ -254,6 +254,30 @@ def _assert_reload_requirement(response, *, key: str) -> None:
     assert requirement.applies_to
 
 
+# The shipped catalog has no worker_reload setting; these tests keep covering
+# the apply mode with a registry entry of their own.
+_WORKER_RELOAD_KEY = "test.worker_reload_mode"
+
+
+def _worker_reload_registry() -> tuple[SettingRegistryEntry, ...]:
+    return (
+        SettingRegistryEntry(
+            key=_WORKER_RELOAD_KEY,
+            title="Worker Reload Mode",
+            category="Test",
+            section="user-workspace",
+            value_type="enum",
+            ui="select",
+            default_value="permissive",
+            apply_mode="worker_reload",
+            requires_reload=True,
+            options=(("permissive", "Permissive"), ("allowlist", "Allowlist")),
+            applies_to=("workflow_runtime", "skills"),
+            order=30,
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_default_harness_runtime_alias_is_canonical_on_read_and_write(
     settings_session_maker,
@@ -392,11 +416,6 @@ async def test_mm656_references_policy_boundaries_and_atomicity(settings_session
                 allowed_operation_modes_during_maintenance=("normal",),
             ),
         )
-        await service.apply_overrides(
-            changes={"skills.policy_mode": "permissive"},
-            expected_versions={"skills.policy_mode": 1},
-        )
-
         invalid_cases = [
             (
                 {"integrations.github.token_ref": "env://MISSING"},
@@ -463,13 +482,13 @@ async def test_mm656_references_policy_boundaries_and_atomicity(settings_session
             await service.apply_overrides(
                 changes={
                     "workflow.default_publish_mode": "branch",
-                    "skills.policy_mode": "allowlist",
+                    "workflow.default_runtime": "codex_cli",
                 },
                 expected_versions={
                     "workflow.default_publish_mode": valid.values[
                         "workflow.default_publish_mode"
                     ].value_version,
-                    "skills.policy_mode": 2,
+                    "workflow.default_runtime": 1,
                 },
             )
         _assert_validation_issue(
@@ -480,11 +499,10 @@ async def test_mm656_references_policy_boundaries_and_atomicity(settings_session
         unchanged = await service.effective_value_async(
             "workflow.default_publish_mode"
         )
-        skill_policy = await service.effective_value_async(
-            "skills.policy_mode"
-        )
+        runtime = await service.effective_value_async("workflow.default_runtime")
         assert unchanged.value == "none"
-        assert skill_policy.value != "allowlist"
+        assert runtime.value != "codex_cli"
+        assert runtime.value_version == 1
 
 
 @pytest.mark.asyncio
@@ -681,15 +699,15 @@ async def test_mm657_preview_changes_reports_diffs_reload_and_no_commit(
     settings_session_maker,
 ):
     async with settings_session_maker() as settings_session:
-        service = SettingsCatalogService(env={}, session=settings_session)
+        service = SettingsCatalogService(
+            env={}, session=settings_session, registry=_worker_reload_registry()
+        )
 
         response = await service.preview_changes(
-            changes={"skills.policy_mode": "allowlist"},
-            expected_versions={"skills.policy_mode": 1},
+            changes={_WORKER_RELOAD_KEY: "allowlist"},
+            expected_versions={_WORKER_RELOAD_KEY: 1},
         )
-        persisted = await service.effective_value_async(
-            "skills.policy_mode"
-        )
+        persisted = await service.effective_value_async(_WORKER_RELOAD_KEY)
         rows = (
             await settings_session.execute(select(SettingsOverride))
         ).scalars().all()
@@ -697,10 +715,10 @@ async def test_mm657_preview_changes_reports_diffs_reload_and_no_commit(
 
     assert response.accepted is True
     assert response.issues == []
-    assert response.diffs[0].key == "skills.policy_mode"
+    assert response.diffs[0].key == _WORKER_RELOAD_KEY
     assert response.diffs[0].before.value != response.diffs[0].after.value
     assert response.diffs[0].after.value == "allowlist"
-    _assert_reload_requirement(response, key="skills.policy_mode")
+    _assert_reload_requirement(response, key=_WORKER_RELOAD_KEY)
     assert response.dependency_warnings == []
     assert persisted.value != "allowlist"
     assert rows == []
@@ -1874,11 +1892,11 @@ async def test_async_list_and_batch_write_avoid_per_key_override_queries(
         await service.apply_overrides(
             changes={
                 "workflow.default_publish_mode": "branch",
-                "skills.policy_mode": "allowlist",
+                "workflow.default_runtime": "codex_cli",
             },
             expected_versions={
                 "workflow.default_publish_mode": 1,
-                "skills.policy_mode": 1,
+                "workflow.default_runtime": 1,
             },
         )
 
@@ -1891,18 +1909,18 @@ async def test_async_list_and_batch_write_avoid_per_key_override_queries(
         updated = await service.apply_overrides(
             changes={
                 "workflow.default_publish_mode": "none",
-                "skills.policy_mode": "permissive",
+                "workflow.default_runtime": "claude_code",
             },
             expected_versions={
                 "workflow.default_publish_mode": 2,
-                "skills.policy_mode": 2,
+                "workflow.default_runtime": 2,
             },
         )
 
     assert listed.values["workflow.default_publish_mode"].value == "branch"
-    assert listed.values["skills.policy_mode"].value == "allowlist"
+    assert listed.values["workflow.default_runtime"].value == "codex_cli"
     assert updated.values["workflow.default_publish_mode"].value == "none"
-    assert updated.values["skills.policy_mode"].value == "permissive"
+    assert updated.values["workflow.default_runtime"].value == "claude_code"
 
 
 @pytest.mark.asyncio
@@ -1954,11 +1972,11 @@ async def _version_conflict_is_atomic(settings_session):
     await service.apply_overrides(
         changes={
             "workflow.default_publish_mode": "branch",
-            "skills.policy_mode": "allowlist",
+            "workflow.default_runtime": "codex_cli",
         },
         expected_versions={
             "workflow.default_publish_mode": 1,
-            "skills.policy_mode": 1,
+            "workflow.default_runtime": 1,
         },
     )
 
@@ -1966,22 +1984,20 @@ async def _version_conflict_is_atomic(settings_session):
         await service.apply_overrides(
             changes={
                 "workflow.default_publish_mode": "none",
-                "skills.policy_mode": "permissive",
+                "workflow.default_runtime": "claude_code",
             },
             expected_versions={
                 "workflow.default_publish_mode": 99,
-                "skills.policy_mode": 1,
+                "workflow.default_runtime": 2,
             },
         )
 
     publish_mode = await service.effective_value_async(
         "workflow.default_publish_mode"
     )
-    skill_policy = await service.effective_value_async(
-        "skills.policy_mode"
-    )
+    runtime = await service.effective_value_async("workflow.default_runtime")
     assert publish_mode.value == "branch"
-    assert skill_policy.value == "allowlist"
+    assert runtime.value == "codex_cli"
 
 
 @pytest.mark.asyncio
@@ -2419,23 +2435,23 @@ async def test_async_catalog_keeps_reload_setting_pending_until_reload(
     settings_session_maker,
 ):
     async with settings_session_maker() as settings_session:
-        service = SettingsCatalogService(env={}, session=settings_session)
+        service = SettingsCatalogService(
+            env={}, session=settings_session, registry=_worker_reload_registry()
+        )
         await service.apply_overrides(
-            changes={"skills.policy_mode": "allowlist"},
-            expected_versions={"skills.policy_mode": 1},
+            changes={_WORKER_RELOAD_KEY: "allowlist"},
+            expected_versions={_WORKER_RELOAD_KEY: 1},
         )
 
         catalog = await service.catalog_async(
             section="user-workspace",
         )
-        effective = await service.effective_value_async(
-            "skills.policy_mode",
-        )
+        effective = await service.effective_value_async(_WORKER_RELOAD_KEY)
 
     skill_policy = next(
         item
-        for item in catalog.categories["Skills"]
-        if item.key == "skills.policy_mode"
+        for item in catalog.categories["Test"]
+        if item.key == _WORKER_RELOAD_KEY
     )
     assert skill_policy.apply_mode == "worker_reload"
     assert skill_policy.activation_state == "pending_reload"
@@ -2951,7 +2967,7 @@ def test_settings_registry_default_uses_catalog_key_ledger():
 
 def test_settings_registry_default_registry_passes_ledger_check():
     registry = SettingsRegistry(_REGISTRY)
-    assert len(registry.entries) == 8
+    assert len(registry.entries) == 7
     assert "security.assessment_authorizations" in {
         entry.key for entry in registry.entries
     }
@@ -3108,7 +3124,7 @@ def test_workflow_settings_has_moonmind_expose_metadata():
 
     assert "workflow.default_runtime" in exposed_keys
     assert "workflow.default_publish_mode" in exposed_keys
-    assert "skills.policy_mode" in exposed_keys
+    assert "skills.policy_mode" not in exposed_keys
     assert "skills.canary_percent" not in exposed_keys
     assert "live_sessions.default_enabled" not in exposed_keys
 
@@ -3183,8 +3199,8 @@ async def test_apply_overrides_does_not_dispatch_when_validation_fails(
         )
         with pytest.raises(SettingsValidationError):
             await service.apply_overrides(
-                changes={"skills.policy_mode": 999},
-                expected_versions={"skills.policy_mode": 1},
+                changes={"workflow.default_publish_mode": 999},
+                expected_versions={"workflow.default_publish_mode": 1},
             )
 
     assert published == []
@@ -3302,31 +3318,41 @@ async def test_reset_generation_does_not_report_pending_override(
 
 
 @pytest.mark.asyncio
-async def test_removed_skills_canary_override_does_not_block_settings(
-    settings_session_maker,
+@pytest.mark.parametrize(
+    ("removed_key", "saved_value"),
+    [("skills.canary_percent", 25), ("skills.policy_mode", "allowlist")],
+)
+async def test_removed_skill_setting_override_does_not_block_settings(
+    settings_session_maker, removed_key, saved_value
 ):
     async with settings_session_maker() as session:
         session.add(
             SettingsOverride(
-                key="skills.canary_percent", value_json=25, value_version=3,
+                key=removed_key, value_json=saved_value, value_version=3,
             )
         )
         await session.commit()
         service = SettingsCatalogService(env={}, session=session)
+        catalog = await service.catalog_async()
+        assert removed_key not in {
+            descriptor.key
+            for descriptors in catalog.categories.values()
+            for descriptor in descriptors
+        }
         values = await service.effective_values_async()
-        assert "skills.canary_percent" not in values.values
+        assert removed_key not in values.values
         saved = await service.apply_overrides(
-            changes={"skills.policy_mode": "allowlist"},
-            expected_versions={"skills.policy_mode": 1},
+            changes={"workflow.default_publish_mode": "branch"},
+            expected_versions={"workflow.default_publish_mode": 1},
         )
-        assert saved.values["skills.policy_mode"].value == "allowlist"
+        assert saved.values["workflow.default_publish_mode"].value == "branch"
         diagnostics = await service.diagnostics()
-        retired = diagnostics.values["skills.canary_percent"]
+        retired = diagnostics.values[removed_key]
         assert retired.source == "deprecated_override"
         assert retired.diagnostics[0].details["state"] == "removed"
         with pytest.raises(SettingsValidationError) as exc:
             await service.apply_overrides(
-                changes={"skills.canary_percent": 50},
-                expected_versions={"skills.canary_percent": 3},
+                changes={removed_key: saved_value},
+                expected_versions={removed_key: 3},
             )
         assert exc.value.issues[0].code == "setting_not_exposed"
