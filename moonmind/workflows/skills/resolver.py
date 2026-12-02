@@ -1,12 +1,10 @@
-"""Per-run skill selection and source resolution."""
+"""Skill name validation and local mirror source resolution."""
 
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -15,42 +13,9 @@ from moonmind.config.settings import settings
 logger = logging.getLogger(__name__)
 
 class SkillResolutionError(ValueError):
-    """Raised when a run skill selection cannot be resolved."""
+    """Raised when a skill name or source cannot be resolved."""
 
 _SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-
-@dataclass(frozen=True, slots=True)
-class ResolvedSkill:
-    """Resolved runtime metadata for one selected skill."""
-
-    skill_name: str
-    source_uri: str
-    content_hash: str | None = None
-    signature: str | None = None
-
-@dataclass(frozen=True, slots=True)
-class RunSkillSelection:
-    """Effective per-run skill selection used by the materializer."""
-
-    run_id: str
-    selection_source: str
-    skills: tuple[ResolvedSkill, ...]
-
-    def to_payload(self) -> dict[str, Any]:
-        """Return a serializable payload for logs and context metadata."""
-
-        return {
-            "selectionSource": self.selection_source,
-            "skills": [
-                {
-                    "name": skill.skill_name,
-                    "sourceUri": skill.source_uri,
-                    "contentHash": skill.content_hash,
-                    "signature": skill.signature,
-                }
-                for skill in self.skills
-            ],
-        }
 
 def validate_skill_name(skill_name: str) -> str:
     """Validate and normalize a skill name for filesystem-safe use."""
@@ -67,58 +32,6 @@ def validate_skill_name(skill_name: str) -> str:
             f"Invalid skill name '{skill_name}': only letters, digits, underscores, and dashes are allowed"
         )
     return normalized
-
-def _normalize_skill_entry(raw: object) -> dict[str, str | None]:
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            raise SkillResolutionError("Skill entry cannot be blank")
-        if ":" in text:
-            raise SkillResolutionError(
-                "Skill entries must use skill names only; semantic versions are not supported"
-            )
-        return {
-            "skill_name": validate_skill_name(text),
-            "source_uri": None,
-            "content_hash": None,
-            "signature": None,
-        }
-
-    if isinstance(raw, Mapping):
-        skill_name = str(raw.get("skill_name") or raw.get("name") or "")
-        if not skill_name.strip():
-            raise SkillResolutionError("Skill entry is missing skill_name")
-        if "version" in raw:
-            raise SkillResolutionError(
-                "Skill entries must not include semantic version fields"
-            )
-        source_uri = (
-            str(raw.get("source_uri") or raw.get("sourceUri") or "").strip() or None
-        )
-        content_hash = (
-            str(raw.get("content_hash") or raw.get("contentHash") or "").strip() or None
-        )
-        signature = str(raw.get("signature") or "").strip() or None
-        return {
-            "skill_name": validate_skill_name(skill_name),
-            "source_uri": source_uri,
-            "content_hash": content_hash,
-            "signature": signature,
-        }
-
-    raise SkillResolutionError(f"Unsupported skill entry type: {type(raw)!r}")
-
-def _normalize_skill_selection(raw: object) -> list[dict[str, str | None]]:
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        parts = [item.strip() for item in raw.split(",") if item.strip()]
-        return [_normalize_skill_entry(item) for item in parts]
-    if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray, str)):
-        return [_normalize_skill_entry(item) for item in raw]
-    raise SkillResolutionError(
-        "Skill selection must be a sequence or comma-delimited string"
-    )
 
 def _file_uri(path: Path) -> str:
     return path.resolve().as_uri()
@@ -287,117 +200,8 @@ def list_available_skill_names() -> tuple[str, ...]:
     # 3) Filter by source resolvability.
     discovered: list[str] = []
     for skill_name in candidates:
-        try:
-            _resolve_source_uri(
-                skill_name=skill_name,
-                declared_source=None,
-                source_overrides=None,
-            )
-        except SkillResolutionError:
+        if _resolve_local_source(skill_name) is None:
             continue
-
         discovered.append(skill_name)
 
     return tuple(discovered)
-
-def _resolve_source_uri(
-    *,
-    skill_name: str,
-    declared_source: str | None,
-    source_overrides: Mapping[str, object] | None,
-) -> str:
-    if declared_source:
-        return declared_source
-
-    if source_overrides:
-        raw = source_overrides.get(skill_name)
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-        if isinstance(raw, Mapping):
-            uri = str(raw.get("source_uri") or raw.get("sourceUri") or "").strip()
-            if uri:
-                return uri
-
-    local_source = _resolve_local_source(skill_name)
-    if local_source:
-        return local_source
-
-    raise SkillResolutionError(
-        f"No source URI resolved for skill '{skill_name}'. "
-        "Provide skill_sources override or configure a local mirror root."
-    )
-
-def resolve_run_skill_selection(
-    *,
-    run_id: str,
-    context: Mapping[str, Any],
-) -> RunSkillSelection:
-    """Resolve the effective skill set for a workflow run."""
-
-    job_override = context.get("skill_selection")
-    queue_profile = context.get("queue_skill_selection")
-
-    if job_override:
-        raw_selection = job_override
-        selection_source = "job_override"
-    elif queue_profile:
-        raw_selection = queue_profile
-        selection_source = "queue_profile"
-    else:
-        default = settings.workflow.default_skill
-        auto_selection: list[str] = []
-        if default:
-            auto_selection.append(default)
-        auto_selection.extend(_discover_local_skill_names())
-        raw_selection = tuple(dict.fromkeys(auto_selection))
-        selection_source = "global_default"
-
-    normalized = _normalize_skill_selection(raw_selection)
-    if not normalized:
-        raise SkillResolutionError("Resolved skill selection is empty")
-
-    source_overrides = context.get("skill_sources")
-    if source_overrides is not None and not isinstance(source_overrides, Mapping):
-        raise SkillResolutionError("skill_sources must be a mapping when provided")
-
-    resolved: list[ResolvedSkill] = []
-    seen_names: set[str] = set()
-
-    for entry in normalized:
-        skill_name = validate_skill_name(str(entry["skill_name"] or ""))
-        if skill_name in seen_names:
-            raise SkillResolutionError(
-                f"Duplicate skill name '{skill_name}' in resolved selection"
-            )
-
-        source_uri = _resolve_source_uri(
-            skill_name=skill_name,
-            declared_source=entry.get("source_uri"),
-            source_overrides=(
-                source_overrides if isinstance(source_overrides, Mapping) else None
-            ),
-        )
-
-        # Basic URI sanity check so we fail fast on malformed values.
-        if "://" in source_uri:
-            parsed = urlparse(source_uri)
-            if not parsed.scheme:
-                raise SkillResolutionError(
-                    f"Invalid source URI for skill '{skill_name}': {source_uri}"
-                )
-
-        resolved.append(
-            ResolvedSkill(
-                skill_name=skill_name,
-                source_uri=source_uri,
-                content_hash=entry.get("content_hash"),
-                signature=entry.get("signature"),
-            )
-        )
-        seen_names.add(skill_name)
-
-    return RunSkillSelection(
-        run_id=run_id,
-        selection_source=selection_source,
-        skills=tuple(resolved),
-    )

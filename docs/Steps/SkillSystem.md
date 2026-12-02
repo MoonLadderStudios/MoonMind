@@ -129,15 +129,24 @@ because it invokes an LLM or agent-related activity, a Skill step is not
 resolved from the executable Tool registry, and runtime adapters do not treat
 runtime commands as Skills.
 
-### 4.1 Compatibility terminology
+### 4.1 Owning modules and compatibility terminology
 
-Some contracts still contain older terms: `tool.type = "skill"`,
-`SkillDefinition` as an alias for `ToolDefinition`, `SkillInvocation` as an
-alias for `Step`, `selectedSkill`, and `selectedSkillArgs`. Authoring surfaces,
-docs, and API contracts use `ToolDefinition` for executable tools,
-`AgentSkillDefinition` for agent skills, `type: "tool"` / `type: "skill"` for
-steps, and `runtimeSelection.kind = "agent_skill"` only where an internal
-runtime-selection adapter needs that shape.
+Each responsibility has one module under one name. In
+`moonmind/workflows/skills/`, `tool_plan_contracts.py` defines `ToolDefinition`,
+`Step`, and the plan contracts; `tool_registry.py` builds the pinned registry
+snapshot; `plan_validation.py` validates plans against it; and
+`tool_dispatcher.py` routes Tool steps to handlers. `resolver.py` validates
+Skill names and finds local mirror sources, `run_projection.py` loads resolved
+snapshots and builds the activation summary, and `workspace_links.py` owns the
+`.agents/skills` alias. `moonmind/services/skill_materialization.py` is the
+only materializer.
+
+Some wire contracts keep older terms: `tool.type = "skill"`, `selectedSkill`,
+and `selectedSkillArgs`. Authoring surfaces, docs, and API contracts use
+`ToolDefinition` for executable tools, `AgentSkillDefinition` for agent skills,
+`type: "tool"` / `type: "skill"` for steps, and `runtimeSelection.kind =
+"agent_skill"` only where an internal runtime-selection adapter needs that
+shape.
 
 ---
 
@@ -383,7 +392,7 @@ safely, a compatibility alias for the active set (§14.4).
 ### 12.2 Local Overlay and Active Set
 
 `.agents/skills/local` is a local-only source input, not the active runtime
-projection. The runtime-visible active tree is a projection of the resolved active snapshot, not a mutable merge of checked-in repo folders.
+projection.
 
 ### 12.3 Mutation Rule
 
@@ -410,10 +419,6 @@ The system supports several delivery modes because runtimes differ:
 ---
 
 ## 14. Managed Runtime Injection Model
-
-For managed coding runtimes, MoonMind uses one injection model: a compact
-activation summary inline, plus a read-only full active Skill bundle at the
-materialized `visiblePath`, backed by a run-scoped MoonMind-owned store.
 
 ### 14.1 Managed Runtime Sequence
 

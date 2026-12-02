@@ -250,7 +250,7 @@ from moonmind.workflows.skills.approval_policy import (
     review_gate_verdict_made_progress,
     terminal_disposition_for_gate_stop,
 )
-from moonmind.workflows.skills.skill_plan_contracts import parse_plan_definition
+from moonmind.workflows.skills.tool_plan_contracts import parse_plan_definition
 from moonmind.workflows.skills.tool_definitions import (
     validate_machine_tool_authority,
     validate_tool_dispatch_authority,

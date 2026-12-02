@@ -311,17 +311,6 @@ async def test_materializer_reports_structured_alias_projection_diagnostics(
             "status": "skipped",
             "workspace": str(tmp_path),
         },
-        {
-            "activeVisiblePath": str(
-                tmp_path / "runtime" / "skills_active" / "active_snap"
-            ),
-            "aliasPath": str(tmp_path / ".gemini" / "skills"),
-            "event": "skill_projection_alias_skipped",
-            "reason": None,
-            "snapshotId": "active_snap",
-            "status": "skipped",
-            "workspace": str(tmp_path),
-        },
     ]
 
 
@@ -509,7 +498,7 @@ async def test_materializer_refuses_to_clear_symlinked_active_dir(tmp_path: Path
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 @pytest.mark.asyncio
-async def test_materializer_does_not_block_on_incompatible_gemini_skills_path(
+async def test_materializer_leaves_repo_local_gemini_skills_untouched(
     tmp_path: Path,
 ):
     gemini_skill = tmp_path / ".gemini" / "skills"
@@ -534,49 +523,41 @@ async def test_materializer_does_not_block_on_incompatible_gemini_skills_path(
     assert visible_dir.is_symlink()
     assert result.workspace_paths == [str(visible_dir)]
     compatibility = result.metadata["compatibilityPaths"]
-    assert compatibility["geminiSkillsPath"] == str(gemini_skill)
-    assert compatibility["geminiSkillsAvailable"] is False
-    assert compatibility["geminiSkillsStatus"] == "skipped"
-    assert "geminiSkillsError" not in compatibility
+    assert not [key for key in compatibility if key.startswith("gemini")]
+    assert [
+        diagnostic["aliasPath"]
+        for diagnostic in result.metadata["projectionDiagnostics"]
+    ] == [str(visible_dir)]
     assert (
         gemini_skill / "SKILL.md"
     ).read_text(encoding="utf-8") == "local gemini skill"
 
 
 @pytest.mark.asyncio
-async def test_materializer_creates_gemini_projection_only_for_gemini_runtime(
+@pytest.mark.parametrize("runtime_id", ["codex_cli", "gemini"])
+async def test_materializer_projects_no_gemini_alias_for_any_runtime(
     tmp_path: Path,
+    runtime_id: str,
 ):
     materializer = AgentSkillMaterializer(
         str(tmp_path), access=access_for_test("system")
     )
     skillset = ResolvedSkillSet(
-        snapshot_id="gemini_snap",
+        snapshot_id="no_gemini_snap",
         resolved_at=datetime.now(tz=UTC),
         skills=[],
     )
 
-    codex_result = await materializer.materialize(
+    result = await materializer.materialize(
         resolved_skillset=skillset,
-        runtime_id="codex_cli",
+        runtime_id=runtime_id,
         mode=RuntimeMaterializationMode.WORKSPACE_MOUNTED,
     )
 
+    assert (tmp_path / ".agents" / "skills").is_symlink()
     assert not (tmp_path / ".gemini").exists()
-    assert codex_result.metadata["compatibilityPaths"]["geminiSkillsStatus"] == "skipped"
-
-    gemini_result = await materializer.materialize(
-        resolved_skillset=skillset,
-        runtime_id="gemini",
-        mode=RuntimeMaterializationMode.WORKSPACE_MOUNTED,
-    )
-
-    gemini_skills = tmp_path / ".gemini" / "skills"
-    assert gemini_skills.is_symlink()
-    assert gemini_skills.resolve() == (
-        tmp_path / "runtime" / "skills_active" / "gemini_snap"
-    ).resolve()
-    assert gemini_result.metadata["compatibilityPaths"]["geminiSkillsAvailable"] is True
+    compatibility = result.metadata["compatibilityPaths"]
+    assert not [key for key in compatibility if key.startswith("gemini")]
 
 @pytest.mark.asyncio
 async def test_materializer_hybrid_returns_compact_metadata_without_skill_body(

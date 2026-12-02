@@ -14,7 +14,7 @@ from moonmind.workflows.skills.artifact_store import InMemoryArtifactStore
 from moonmind.workflows.skills.deployment_tools import (
     build_deployment_update_tool_definition_payload,
 )
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.skills.tool_plan_contracts import (
     ToolResult,
     parse_tool_definition,
@@ -62,7 +62,7 @@ async def test_observer_recovers_receipt_after_lost_heartbeats(
     receipt = tmp_path / "result.json"
     attempts = []
     mutations = []
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     heartbeat = activity.heartbeat
 
     def lose_observer_connection(*details):

@@ -169,12 +169,10 @@ class AgentSkillMaterializer:
 
                 try:
                     require_agents_link = not self._is_repo_authored_skills_dir(alias_dir)
-                    require_gemini_link = self._runtime_needs_gemini_projection(runtime_id)
                     links = ensure_shared_skill_links(
                         run_root=self.workspace_root,
                         skills_active_path=active_dir,
                         require_agents_link=require_agents_link,
-                        require_gemini_link=require_gemini_link,
                         owned_roots=(active_dir.parent, active_dir),
                         owner_uid=self.projection_owner_uid,
                         owner_gid=self.projection_owner_gid,
@@ -208,13 +206,9 @@ class AgentSkillMaterializer:
                 links = SkillWorkspaceLinks(
                     skills_active_path=active_dir,
                     agents_skills_path=alias_dir,
-                    gemini_skills_path=self.workspace_root / ".gemini" / "skills",
                     agents_skills_available=False,
                     agents_skills_status="skipped",
                     agents_skills_error=alias_skipped_reason,
-                    gemini_skills_available=False,
-                    gemini_skills_status="skipped",
-                    gemini_skills_error=alias_skipped_reason,
                 )
 
             manifest_content["visible_path"] = str(visible_path)
@@ -233,14 +227,9 @@ class AgentSkillMaterializer:
                 "agentsSkillsAvailable": links.agents_skills_available,
                 "agentsSkillsPath": str(links.agents_skills_path),
                 "agentsSkillsStatus": links.agents_skills_status,
-                "geminiSkillsAvailable": links.gemini_skills_available,
-                "geminiSkillsPath": str(links.gemini_skills_path),
-                "geminiSkillsStatus": links.gemini_skills_status,
             }
             if links.agents_skills_error:
                 compatibility_paths["agentsSkillsError"] = links.agents_skills_error
-            if links.gemini_skills_error:
-                compatibility_paths["geminiSkillsError"] = links.gemini_skills_error
             projection_diagnostics = [
                 self._alias_projection_diagnostic(
                     alias_path=links.agents_skills_path,
@@ -248,13 +237,6 @@ class AgentSkillMaterializer:
                     visible_path=visible_path,
                     snapshot_id=resolved_skillset.snapshot_id,
                     reason=alias_skipped_reason or links.agents_skills_error,
-                ),
-                self._alias_projection_diagnostic(
-                    alias_path=links.gemini_skills_path,
-                    status=links.gemini_skills_status,
-                    visible_path=visible_path,
-                    snapshot_id=resolved_skillset.snapshot_id,
-                    reason=links.gemini_skills_error,
                 ),
             ]
             result.metadata.update(
@@ -356,11 +338,6 @@ class AgentSkillMaterializer:
         if visible_dir.is_symlink():
             return False
         return not visible_dir.exists() or visible_dir.is_dir()
-
-    @staticmethod
-    def _runtime_needs_gemini_projection(runtime_id: str) -> bool:
-        normalized = str(runtime_id or "").strip().lower()
-        return normalized == "gemini"
 
     @staticmethod
     def _verify_payload_digest(entry: Any, payload: bytes) -> None:

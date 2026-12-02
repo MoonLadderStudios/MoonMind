@@ -32,13 +32,12 @@ from moonmind.workflows.agent_skills.agent_skills_activities import (
 )
 from moonmind.workflows.skills.artifact_store import InMemoryArtifactStore
 from moonmind.workflows.skills.deployment_tools import DEPLOYMENT_UPDATE_TOOL_NAME
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
-from moonmind.workflows.skills.skill_plan_contracts import SkillResult
-from moonmind.workflows.skills.skill_registry import (
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
+from moonmind.workflows.skills.tool_plan_contracts import ToolFailure, ToolResult
+from moonmind.workflows.skills.tool_registry import (
     create_registry_snapshot,
-    parse_skill_registry,
+    parse_tool_registry,
 )
-from moonmind.workflows.skills.tool_plan_contracts import ToolFailure
 from moonmind.workflows.temporal import activity_runtime as activity_runtime_module
 from moonmind.workflows.temporal.activity_catalog import (
     AGENT_RUNTIME_FLEET,
@@ -1133,7 +1132,7 @@ async def test_plan_validate_accepts_temporal_registry_artifact_ids(tmp_path: Pa
             registry_payload = _registry_payload()
 
             snapshot = create_registry_snapshot(
-                skills=parse_skill_registry(registry_payload),
+                skills=parse_tool_registry(registry_payload),
                 artifact_store=InMemoryArtifactStore(),
             )
             plan_payload = _plan_payload(
@@ -1437,7 +1436,7 @@ async def test_default_skill_registry_payload_uses_curated_deployment_tool_defin
     assert input_schema["additionalProperties"] is False
     assert input_schema["properties"]["image"]["additionalProperties"] is False
 
-    parsed = parse_skill_registry(payload)
+    parsed = parse_tool_registry(payload)
     assert [tool.name for tool in parsed] == [
         DEPLOYMENT_UPDATE_TOOL_NAME
     ]
@@ -1477,7 +1476,7 @@ async def test_default_skill_registry_payload_routes_jira_preset_brief_to_integr
         "schedule_to_close_seconds": 120,
     }
 
-    parsed = parse_skill_registry(payload)
+    parsed = parse_tool_registry(payload)
     assert parsed[0].required_capabilities == ("integration:jira",)
     route = build_default_activity_catalog().resolve_skill(parsed[0])
     assert route.fleet == INTEGRATIONS_FLEET
@@ -1511,7 +1510,7 @@ async def test_default_skill_registry_payload_routes_jira_status_update_to_integ
         "schedule_to_close_seconds": 120,
     }
 
-    parsed = parse_skill_registry(payload)
+    parsed = parse_tool_registry(payload)
     assert parsed[0].required_capabilities == ("integration:jira",)
     route = build_default_activity_catalog().resolve_skill(parsed[0])
     assert route.fleet == INTEGRATIONS_FLEET
@@ -1697,10 +1696,10 @@ async def test_skill_execute_loads_registry_snapshot_from_temporal_artifact(
                 content_type="application/json",
             )
 
-            dispatcher = SkillActivityDispatcher()
+            dispatcher = ToolActivityDispatcher()
             dispatcher.register_skill(
                 skill_name="repo.run_tests",
-                handler=lambda inputs, _context: SkillResult(
+                handler=lambda inputs, _context: ToolResult(
                     status="COMPLETED",
                     outputs={"ok": inputs["repo_ref"].endswith("#main")},
                     progress={"percent": 100},
@@ -1745,10 +1744,10 @@ async def test_skill_execute_uses_bound_artifact_service_when_not_passed(
                 content_type="application/json",
             )
 
-            dispatcher = SkillActivityDispatcher()
+            dispatcher = ToolActivityDispatcher()
             dispatcher.register_skill(
                 skill_name="repo.run_tests",
-                handler=lambda inputs, _context: SkillResult(
+                handler=lambda inputs, _context: ToolResult(
                     status="COMPLETED",
                     outputs={"ok": inputs["repo_ref"].endswith("#main")},
                 ),
@@ -2183,7 +2182,7 @@ async def test_build_activity_bindings_filters_to_requested_fleet(tmp_path: Path
                 artifact_activities=TemporalArtifactActivities(service),
                 plan_activities=TemporalPlanActivities(artifact_service=service),
                 skill_activities=TemporalSkillActivities(
-                    dispatcher=SkillActivityDispatcher()
+                    dispatcher=ToolActivityDispatcher()
                 ),
                 sandbox_activities=TemporalSandboxActivities(artifact_service=service),
                 integration_activities=TemporalIntegrationActivities(
@@ -2583,15 +2582,15 @@ async def test_build_activity_bindings_injected_skill_handler_uses_request_mappi
 async def test_build_activity_bindings_mm_tool_execute_handler_supports_keyword_payload(
     tmp_path: Path,
 ):
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     captured_context: dict[str, object] = {}
 
     def _run_tests_handler(
         inputs: Mapping[str, object],
         context: Mapping[str, object] | None,
-    ) -> SkillResult:
+    ) -> ToolResult:
         captured_context.update(dict(context or {}))
-        return SkillResult(
+        return ToolResult(
             status="COMPLETED",
             outputs={"ok": str(inputs["repo_ref"]).endswith("#main")},
         )
@@ -2601,7 +2600,7 @@ async def test_build_activity_bindings_mm_tool_execute_handler_supports_keyword_
         handler=_run_tests_handler,
     )
     snapshot = create_registry_snapshot(
-        skills=parse_skill_registry(_registry_payload()),
+        skills=parse_tool_registry(_registry_payload()),
         artifact_store=InMemoryArtifactStore(),
     )
 
@@ -2656,17 +2655,17 @@ async def test_tool_activity_heartbeats_during_pending_handler(method) -> None:
 
     from temporalio.testing import ActivityEnvironment
 
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     heartbeat_seen = asyncio.Event()
 
     async def slow_handler(inputs, context):
         # Represents a pending image pull or detached-owner observation.
         await asyncio.wait_for(heartbeat_seen.wait(), timeout=1)
-        return SkillResult(status="COMPLETED", outputs={"ok": True})
+        return ToolResult(status="COMPLETED", outputs={"ok": True})
 
     dispatcher.register_skill(skill_name="repo.run_tests", handler=slow_handler)
     snapshot = create_registry_snapshot(
-        skills=parse_skill_registry(_registry_payload()),
+        skills=parse_tool_registry(_registry_payload()),
         artifact_store=InMemoryArtifactStore(),
     )
     activities = TemporalSkillActivities(dispatcher=dispatcher)
@@ -2689,7 +2688,7 @@ async def test_tool_activity_heartbeats_during_pending_handler(method) -> None:
 
 
 async def test_mm_tool_execute_preserves_tool_failure_envelope(monkeypatch) -> None:
-    dispatcher = SkillActivityDispatcher()
+    dispatcher = ToolActivityDispatcher()
     leaked_token = "ghp_toolfailuretoken1234567890abcd"
     # Deployment secrets can coincide with ordinary service-name words.
     # This wire-envelope test owns the secret used by its real redactor.
@@ -2704,7 +2703,7 @@ async def test_mm_tool_execute_preserves_tool_failure_envelope(monkeypatch) -> N
     def _failing_handler(
         _inputs: dict[str, object],
         _context: dict[str, object] | None,
-    ) -> SkillResult:
+    ) -> ToolResult:
         raise ToolFailure(
             error_code="DEPLOYMENT_RUNNER_UNSAFE",
             message=(
@@ -2724,7 +2723,7 @@ async def test_mm_tool_execute_preserves_tool_failure_envelope(monkeypatch) -> N
         handler=_failing_handler,
     )
     snapshot = create_registry_snapshot(
-        skills=parse_skill_registry(_registry_payload()),
+        skills=parse_tool_registry(_registry_payload()),
         artifact_store=InMemoryArtifactStore(),
     )
     activities = TemporalSkillActivities(dispatcher=dispatcher)
@@ -2771,7 +2770,7 @@ async def test_build_activity_bindings_does_not_mutate_sandbox_method_signatures
                 TemporalArtifactRepository(session),
                 store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
             )
-            dispatcher = SkillActivityDispatcher()
+            dispatcher = ToolActivityDispatcher()
             sandbox_activities = TemporalSandboxActivities(
                 artifact_service=service,
                 workspace_root=tmp_path,

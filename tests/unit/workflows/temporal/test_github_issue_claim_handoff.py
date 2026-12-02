@@ -20,10 +20,10 @@ from api_service.db.models import Base
 from moonmind.omnigent.workspace_artifacts import WorkspaceArtifactProjector
 from moonmind.workflows.adapters.github_service import GitHubService
 from moonmind.workflows.skills.artifact_store import InMemoryArtifactStore
-from moonmind.workflows.skills.skill_dispatcher import SkillActivityDispatcher
-from moonmind.workflows.skills.skill_registry import (
+from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
+from moonmind.workflows.skills.tool_registry import (
     create_registry_snapshot,
-    parse_skill_registry,
+    parse_tool_registry,
 )
 from moonmind.workflows.temporal import story_output_tools as tools
 from moonmind.workflows.temporal.activity_runtime import (
@@ -139,7 +139,7 @@ async def journey(tmp_path, monkeypatch):
                 TemporalArtifactRepository(session),
                 store=LocalTemporalArtifactStore(tmp_path / "store"),
             )
-            dispatcher = SkillActivityDispatcher()
+            dispatcher = ToolActivityDispatcher()
             tools.register_story_output_tool_handlers(dispatcher)
             names = [
                 tools.GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME,
@@ -147,7 +147,7 @@ async def journey(tmp_path, monkeypatch):
                 tools.GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME,
             ]
             snapshot = create_registry_snapshot(
-                skills=parse_skill_registry(
+                skills=parse_tool_registry(
                     {"skills": [_default_registry_skill_payload(name=n) for n in names]}
                 ),
                 artifact_store=InMemoryArtifactStore(),

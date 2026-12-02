@@ -248,21 +248,24 @@ from moonmind.workflows.skills.run_projection import (
     prepend_skill_activation_summary,
     step_execution_artifact_access,
 )
-from moonmind.workflows.skills.skill_dispatcher import execute_skill_activity
-from moonmind.workflows.skills.skill_plan_contracts import (
+from moonmind.workflows.skills.tool_dispatcher import execute_tool_activity
+from moonmind.workflows.skills.tool_plan_contracts import (
+    REVIEW_VERDICTS,
     ActivityExecutionContext,
     ActivityInvocationEnvelope,
     CompactActivityResult,
     ObservabilitySummary,
     PlanDefinition,
-    SkillResult,
+    ToolFailure,
+    ToolResult,
     parse_plan_definition,
 )
-from moonmind.workflows.skills.skill_registry import (
-    SkillRegistrySnapshot,
+from moonmind.workflows.skills.tool_registry import (
+    ToolRegistryError,
+    ToolRegistrySnapshot,
     compute_registry_digest,
     create_registry_snapshot,
-    parse_skill_registry,
+    parse_tool_registry,
 )
 from moonmind.workflows.skills.tool_definitions import (
     default_registry_tool_payload as _default_registry_skill_payload,
@@ -271,8 +274,6 @@ from moonmind.workflows.skills.tool_definitions import (
     validate_machine_tool_authority,
     validate_tool_dispatch_authority,
 )
-from moonmind.workflows.skills.tool_plan_contracts import REVIEW_VERDICTS, ToolFailure
-from moonmind.workflows.skills.tool_registry import ToolRegistryError
 from moonmind.workflows.skills.workspace_links import cleanup_moonmind_skill_projections
 from moonmind.workflows.temporal.activity_catalog import TemporalActivityCatalog
 from moonmind.workflows.temporal.artifacts import (
@@ -602,7 +603,7 @@ _MANAGED_SESSION_TELEMETRY_KEYS: tuple[str, ...] = (
 
 HeartbeatCallback = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 PlanGenerator = Callable[
-    [Any, Mapping[str, Any], SkillRegistrySnapshot | None],
+    [Any, Mapping[str, Any], ToolRegistrySnapshot | None],
     Mapping[str, Any] | PlanDefinition | Awaitable[Mapping[str, Any] | PlanDefinition],
 ]
 SessionContractT = TypeVar("SessionContractT", bound=BaseModel)
@@ -1467,7 +1468,7 @@ def _temporal_snapshot_from_payload(
     payload: Mapping[str, Any],
     *,
     artifact_locator: str,
-) -> SkillRegistrySnapshot:
+) -> ToolRegistrySnapshot:
     raw_skills: Any
     if "tools" in payload:
         raw_skills = payload.get("tools")
@@ -1480,14 +1481,14 @@ def _temporal_snapshot_from_payload(
         skills = ()
         digest = compute_registry_digest(skills=skills)
     else:
-        skills = parse_skill_registry(payload)
+        skills = parse_tool_registry(payload)
         digest_only = create_registry_snapshot(
             skills=skills,
             artifact_store=InMemoryArtifactStore(),
         )
         digest = digest_only.digest
 
-    return SkillRegistrySnapshot(
+    return ToolRegistrySnapshot(
         digest=digest,
         artifact_ref=artifact_locator,
         skills=skills,
@@ -2303,7 +2304,7 @@ class TemporalPlanActivities:
                 access=ArtifactAccessContext.for_activity(principal="system"),
             )
 
-        snapshot: SkillRegistrySnapshot | None = None
+        snapshot: ToolRegistrySnapshot | None = None
         if registry_snapshot_ref is not None:
             registry_payload = await _read_json_artifact(
                 self._artifact_service,
@@ -2620,13 +2621,13 @@ class TemporalSkillActivities:
         self,
         *,
         invocation_payload: Mapping[str, Any],
-        registry_snapshot: SkillRegistrySnapshot | None = None,
+        registry_snapshot: ToolRegistrySnapshot | None = None,
         registry_snapshot_ref: ArtifactRef | str | None = None,
         artifact_service: TemporalArtifactService | None = None,
         principal: str | None = None,
         context: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
-    ) -> SkillResult:
+    ) -> ToolResult:
         from temporalio import activity
 
         pending = self._execute_skill_invocation(
@@ -2658,13 +2659,13 @@ class TemporalSkillActivities:
         self,
         *,
         invocation_payload: Mapping[str, Any],
-        registry_snapshot: SkillRegistrySnapshot | None = None,
+        registry_snapshot: ToolRegistrySnapshot | None = None,
         registry_snapshot_ref: ArtifactRef | str | None = None,
         artifact_service: TemporalArtifactService | None = None,
         principal: str | None = None,
         context: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
-    ) -> SkillResult:
+    ) -> ToolResult:
         resolved_snapshot = registry_snapshot
         resolved_artifact_service = artifact_service or self._artifact_service
         if resolved_snapshot is None:
@@ -2732,7 +2733,7 @@ class TemporalSkillActivities:
                 )
 
         try:
-            result = await execute_skill_activity(
+            result = await execute_tool_activity(
                 invocation_payload=invocation_payload,
                 registry_snapshot=resolved_snapshot,
                 dispatcher=self._dispatcher,
@@ -2795,13 +2796,13 @@ class TemporalSkillActivities:
         self,
         *,
         invocation_payload: Mapping[str, Any],
-        registry_snapshot: SkillRegistrySnapshot | None = None,
+        registry_snapshot: ToolRegistrySnapshot | None = None,
         registry_snapshot_ref: ArtifactRef | str | None = None,
         artifact_service: TemporalArtifactService | None = None,
         principal: str | None = None,
         context: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
-    ) -> SkillResult:
+    ) -> ToolResult:
         """Canonical tool-execution alias for mm.skill.execute."""
 
         return await self.mm_skill_execute(
