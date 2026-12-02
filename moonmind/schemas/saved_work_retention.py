@@ -21,16 +21,14 @@ Rules enforced here:
 - Signed-download TTLs are bounded by artifact/use/security policy and carry
   honest revocation limitations: disabling UI state does not retract an
   already-issued URL unless the serving boundary enforces it.
-- Quotas distinguish shared physical bytes from per-owner logical charges so
-  concurrent capture/use admission stays bounded without double-billing or
-  unlimited logical references.
+- Default quotas distinguish shared physical bytes from per-owner logical
+  charges; the artifact service enforces them against live usage.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable, Literal, Mapping, Sequence
 
@@ -291,92 +289,3 @@ def resolve_download_ttl_seconds(
     if restricted_content:
         ttl = min(ttl, SAVED_WORK_MAX_DOWNLOAD_TTL_SECONDS)
     return ttl, SAVED_WORK_DOWNLOAD_REVOCATION_LIMITATIONS
-
-
-@dataclass(slots=True)
-class SavedWorkQuotaLedger:
-    """Per-scope quota accounting separating logical and physical bytes.
-
-    Shared physical bytes (deduplicated blobs) and per-owner logical charges
-    (each retained reference) are different measures: one physical blob may
-    back many logical owners, so admission checks both dimensions and never
-    double-bills shared bytes against a single scope.
-    """
-
-    quotas: dict[str, int] = field(
-        default_factory=lambda: dict(SAVED_WORK_DEFAULT_QUOTAS)
-    )
-    logical_bytes_used: dict[str, int] = field(default_factory=dict)
-    physical_bytes_used: dict[str, int] = field(default_factory=dict)
-    live_claims_used: dict[str, int] = field(default_factory=dict)
-
-    def check_and_reserve(
-        self,
-        *,
-        scope: str,
-        logical_bytes: int = 0,
-        physical_bytes: int = 0,
-        claims: int = 0,
-    ) -> dict[str, int]:
-        """Reserve capacity or raise with an explicit quota verdict."""
-        scope = str(scope or "").strip()
-        if not scope:
-            raise ValueError("SAVED_WORK_QUOTA_SCOPE: quota scope must not be blank")
-        if min(logical_bytes, physical_bytes, claims) < 0:
-            raise ValueError("SAVED_WORK_QUOTA_SHAPE: quota charges are non-negative")
-        logical_after = self.logical_bytes_used.get(scope, 0) + logical_bytes
-        physical_after = self.physical_bytes_used.get(scope, 0) + physical_bytes
-        claims_after = self.live_claims_used.get(scope, 0) + claims
-        if logical_after > self.quotas["max_logical_bytes_per_scope"]:
-            raise ValueError(
-                "SAVED_WORK_QUOTA_LOGICAL: scope "
-                f"{scope!r} exceeds logical quota "
-                f"({logical_after} > {self.quotas['max_logical_bytes_per_scope']})"
-            )
-        if physical_after > self.quotas["max_physical_bytes_per_scope"]:
-            raise ValueError(
-                "SAVED_WORK_QUOTA_PHYSICAL: scope "
-                f"{scope!r} exceeds physical quota "
-                f"({physical_after} > {self.quotas['max_physical_bytes_per_scope']})"
-            )
-        if claims_after > self.quotas["max_live_use_claims_per_scope"]:
-            raise ValueError(
-                "SAVED_WORK_QUOTA_CLAIMS: scope "
-                f"{scope!r} exceeds live-claim quota "
-                f"({claims_after} > {self.quotas['max_live_use_claims_per_scope']})"
-            )
-        self.logical_bytes_used[scope] = logical_after
-        self.physical_bytes_used[scope] = physical_after
-        self.live_claims_used[scope] = claims_after
-        return {
-            "scope": scope,
-            "logicalBytesUsed": logical_after,
-            "physicalBytesUsed": physical_after,
-            "liveClaimsUsed": claims_after,
-        }
-
-    def release(
-        self,
-        *,
-        scope: str,
-        logical_bytes: int = 0,
-        physical_bytes: int = 0,
-        claims: int = 0,
-    ) -> dict[str, int]:
-        """Release a previous reservation without going negative."""
-        scope = str(scope or "").strip()
-        self.logical_bytes_used[scope] = max(
-            0, self.logical_bytes_used.get(scope, 0) - max(0, logical_bytes)
-        )
-        self.physical_bytes_used[scope] = max(
-            0, self.physical_bytes_used.get(scope, 0) - max(0, physical_bytes)
-        )
-        self.live_claims_used[scope] = max(
-            0, self.live_claims_used.get(scope, 0) - max(0, claims)
-        )
-        return {
-            "scope": scope,
-            "logicalBytesUsed": self.logical_bytes_used[scope],
-            "physicalBytesUsed": self.physical_bytes_used[scope],
-            "liveClaimsUsed": self.live_claims_used[scope],
-        }

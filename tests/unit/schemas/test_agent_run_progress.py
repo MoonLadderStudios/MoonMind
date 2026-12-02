@@ -21,7 +21,6 @@ from moonmind.schemas.agent_run_progress import (
     FORBIDDEN_PROGRESS_INFRASTRUCTURE,
     MAX_PROGRESS_SUMMARY_CHARS,
     PROGRESS_REPAIR_ACTIVITY,
-    AgentRunProgressEmitter,
     AgentRunProgressProjection,
     RolloverSnapshot,
     apply_agent_run_progress,
@@ -619,44 +618,6 @@ def test_progress_step_lookup_finds_owning_step_row():
     assert progress_step_logical_id_for_child([], "child-wf-1") is None
 
 
-def test_emitter_retry_reconciles_as_duplicate_without_repeating_work():
-    """Same-revision retry after accepted delivery is a duplicate (#1088 R7).
-
-    The emitter keeps the pending revision until positive delivery; the
-    parent reconciles a redelivered revision as a duplicate, so transient
-    delivery failure recovers through the existing bounded path without
-    rerunning agent work.
-    """
-
-    from moonmind.schemas.agent_run_progress import AgentRunProgressEmitter
-
-    emitter = AgentRunProgressEmitter(
-        agent_run_workflow_id="child-wf-1",
-        source_workflow_id="parent-wf-1",
-        source_run_id="parent-run-1",
-        step_execution_id="parent-wf-1:parent-run-1:step:execution:1",
-        source_generation="child-wf-1",
-        agent_run_run_id="child-run-A",
-    )
-    first = emitter.build(state="running", reason_code="running")
-    assert first["projectionRevision"] == 1
-    emitter.mark_delivered()
-    changed = emitter.build(
-        state="awaiting_feedback", reason_code="awaiting_feedback",
-        wait_code="feedback",
-    )
-    # Delivery fails: the same revision stays pending for a bounded retry.
-    retry = emitter.retry_pending()
-    assert retry is not None
-    assert retry["projectionRevision"] == changed["projectionRevision"]
-
-    state = _parent()
-    assert apply_agent_run_progress(state, changed).disposition == "accepted"
-    # The retry reconciles as a duplicate: no repeated work, same state.
-    assert apply_agent_run_progress(state, retry).disposition == "duplicate"
-    assert state["acceptedState"] == "awaiting_feedback"
-
-
 # --- REQ-A4: Step mapping without provider/harness branches ---------------
 
 def test_single_reducer_maps_all_waits_and_states():
@@ -752,38 +713,6 @@ def test_terminal_progress_disagreement_cannot_reopen():
 
 
 # --- REQ-A6: delivery overhead, retry, closure, repair ---------------------
-
-def test_emitter_coalesces_and_retries_same_revision():
-    emitter = AgentRunProgressEmitter(
-        agent_run_workflow_id="child-wf-1",
-        source_workflow_id="parent-wf-1",
-        source_run_id="parent-run-1",
-        step_execution_id="step-1",
-        source_generation="child-wf-1",
-        agent_run_run_id="child-run-A",
-    )
-    first = emitter.build(state="running", reason_code="running")
-    assert emitter.should_emit(first) is True
-    emitter.mark_delivered()
-    # Repeated observation with no meaningful change: suppressed.
-    repeat = emitter.build(state="running", reason_code="running")
-    assert repeat["projectionRevision"] == 2
-    assert emitter.should_emit(repeat) is False
-    # Meaningful change emits at the pending revision; a delivery failure
-    # keeps the same revision for a bounded retry.
-    changed = emitter.build(
-        state="awaiting_feedback", reason_code="awaiting_feedback",
-        wait_code="feedback",
-    )
-    assert emitter.should_emit(changed) is True
-    assert emitter.pending_revision == 2
-    retry = emitter.retry_pending()
-    assert retry is not None
-    assert retry["projectionRevision"] == 2
-    assert projection_digest(retry) == projection_digest(changed)
-    emitter.mark_delivered()
-    assert emitter.next_revision() == 3
-    assert emitter.retry_pending() is None
 
 
 def test_repair_read_uses_existing_activity_boundary_only():

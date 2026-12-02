@@ -93,5 +93,4 @@ Omnigent hosts and MoonMind managed sessions share the container-job and MCP
 tool contract but not execution ownership. The shared contract is owned from
 the ManagedAgents side by
 [`../ManagedAgents/DockerBackendService.md`](../ManagedAgents/DockerBackendService.md)
-§15; provider-native session semantics stay in their owning ManagedAgents docs
-(for example `CodexCliManagedSessions.md`, `ClaudeCodeManagedSessions.md`).
+§15; Codex session semantics stay in `CodexCliManagedSessions.md`.

@@ -12,7 +12,7 @@ Design summary (see the issue contract):
 * Strict versioned compact schema in the runtime/Temporal schema layer. The
   canonical value vocabulary is ``AgentRunState`` (reused, not redefined);
   the ``AgentRunStatus`` Pydantic response is never copied into the payload.
-* One deterministic emitter (child side) and one parent reducer. Each
+* One deterministic child-side builder and one parent reducer. Each
   logical revision binds to exactly one immutable payload digest. Same
   revision/same digest is a duplicate; same revision/different digest is a
   conflict that cannot overwrite accepted state; older revisions are
@@ -571,121 +571,6 @@ def build_progress_projection(
 
 
 # ---------------------------------------------------------------------------
-# Deterministic emitter (child side)
-# ---------------------------------------------------------------------------
-
-
-def _progress_signature(payload: Mapping[str, Any]) -> tuple[Any, ...]:
-    """Return the meaning signature used for delivery coalescing."""
-
-    return (
-        payload.get("state"),
-        payload.get("reasonCode"),
-        payload.get("waitCode"),
-        payload.get("attentionRequired"),
-        payload.get("summary"),
-        payload.get("diagnosticArtifactRef"),
-    )
-
-
-@dataclass
-class AgentRunProgressEmitter:
-    """Deterministic child-side emitter for one source generation.
-
-    Emits only meaningful state/reason changes: repeated observations with
-    an unchanged signature are coalesced so heartbeats, token-by-token
-    output, and provider events never grow parent history. A payload that
-    was built but not yet delivered stays pending and is retried at the
-    same revision. Parent closure or temporary delivery failure never
-    cancels agent work and never erases terminal evidence: the emitter
-    only moves the pending pointer on positive delivery.
-    """
-
-    agent_run_workflow_id: str
-    source_workflow_id: str
-    source_run_id: str
-    step_execution_id: str
-    source_generation: str
-    attempt_index: int = 0
-    agent_run_run_id: str | None = None
-    _next_revision: int = 1
-    _last_signature: tuple[Any, ...] | None = None
-    _pending: dict[str, Any] | None = None
-    _pending_digest: str | None = None
-
-    def build(
-        self,
-        *,
-        state: str,
-        reason_code: str = "none",
-        wait_code: str = "none",
-        summary: str | None = None,
-        attention_required: bool = False,
-        diagnostic_artifact_ref: str | None = None,
-    ) -> dict[str, Any]:
-        """Build (but do not yet acknowledge) the next revision payload."""
-
-        projection = build_progress_projection(
-            agent_run_workflow_id=self.agent_run_workflow_id,
-            source_workflow_id=self.source_workflow_id,
-            source_run_id=self.source_run_id,
-            step_execution_id=self.step_execution_id,
-            source_generation=self.source_generation,
-            projection_revision=self._next_revision,
-            state=state,
-            reason_code=reason_code,
-            wait_code=wait_code,
-            summary=summary,
-            attention_required=attention_required,
-            diagnostic_artifact_ref=diagnostic_artifact_ref,
-            agent_run_run_id=self.agent_run_run_id,
-            attempt_index=self.attempt_index,
-        )
-        payload = projection.canonical_dict()
-        self._pending = payload
-        self._pending_digest = projection_digest(payload)
-        return payload
-
-    def should_emit(self, payload: Mapping[str, Any] | None = None) -> bool:
-        """Return whether the candidate carries a meaningful change."""
-
-        candidate = payload if payload is not None else self._pending
-        if candidate is None:
-            return False
-        return _progress_signature(candidate) != self._last_signature
-
-    def mark_delivered(self) -> dict[str, Any] | None:
-        """Advance past the pending revision after positive delivery."""
-
-        if self._pending is None:
-            return None
-        self._last_signature = _progress_signature(self._pending)
-        self._next_revision = int(self._pending.get("projectionRevision", 0)) + 1
-        delivered, self._pending = self._pending, None
-        self._pending_digest = None
-        return delivered
-
-    def retry_pending(self) -> dict[str, Any] | None:
-        """Return the same pending revision for a bounded retry."""
-
-        return dict(self._pending) if self._pending is not None else None
-
-    @property
-    def pending_revision(self) -> int | None:
-        """Return the pending revision, if any."""
-
-        if self._pending is None:
-            return None
-        revision = self._pending.get("projectionRevision")
-        return int(revision) if revision is not None else None
-
-    def next_revision(self) -> int:
-        """Return the revision the next built payload will carry."""
-
-        return self._next_revision
-
-
-# ---------------------------------------------------------------------------
 # Parent reducer (UserWorkflow side)
 # ---------------------------------------------------------------------------
 
@@ -1216,7 +1101,6 @@ __all__ = [
     "PROGRESS_WAIT_CODES",
     "STEP_WAITING_REASONS",
     "TERMINAL_PROGRESS_STATES",
-    "AgentRunProgressEmitter",
     "AgentRunProgressProjection",
     "ProgressApplyOutcome",
     "RolloverSnapshot",

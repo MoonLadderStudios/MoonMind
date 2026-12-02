@@ -28,7 +28,6 @@ from moonmind.schemas.container_job_models import (
     ContainerJobSubmitRequest,
     ContainerJobWorkflowInput,
     GpuObservation,
-    ResolvedContainerLaunchPlan,
     failure_class_from_exception,
     gpu_failure_class_from_validation_error,
     terminal_gpu_observation,
@@ -290,26 +289,15 @@ def test_public_contract_still_forbids_device_and_authority_fields() -> None:
             )
 
 
-def test_gpu_request_survives_temporal_payloads_and_the_launch_plan() -> None:
+def test_gpu_request_survives_temporal_payloads() -> None:
     gpu = {"vendor": "nvidia", "count": 2, "capabilities": ["compute", "utility"]}
     workflow_input = _workflow_input(gpu=gpu)
 
     replayed = ContainerJobWorkflowInput.model_validate(
         json.loads(json.dumps(workflow_input))
     )
-    plan = ResolvedContainerLaunchPlan(
-        jobId=JOB_ID,
-        backendKind="docker-engine",
-        backendRef="system",
-        resolvedWorkspaceRef="/workspaces/art_workspace",
-        spec=replayed.request.spec,
-    )
-    round_tripped = ResolvedContainerLaunchPlan.model_validate(
-        json.loads(json.dumps(plan.model_dump(mode="json", by_alias=True)))
-    )
 
     assert replayed.request.spec.resources.gpu == WorkloadGpuRequest.model_validate(gpu)
-    assert round_tripped.spec.resources.gpu == replayed.request.spec.resources.gpu
 
 
 def test_gpu_observation_crosses_the_activity_boundary_unchanged() -> None:

@@ -556,25 +556,8 @@ async def test_signed_download_bounded_with_honest_revocation(
 async def test_quotas_bound_concurrent_admission_and_failed_saves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Logical/physical quotas bound admission; failed saves stay distinct."""
+    """Service quotas bound admission; failed saves stay distinct."""
     monkeypatch.setenv("AUTH_PROVIDER", "oidc")
-    ledger = retention.SavedWorkQuotaLedger(
-        quotas={
-            "max_logical_bytes_per_scope": 100,
-            "max_physical_bytes_per_scope": 100,
-            "max_live_use_claims_per_scope": 2,
-        }
-    )
-    # Shared physical bytes charge once physically, per reference logically.
-    ledger.check_and_reserve(scope="owner-1", logical_bytes=40, physical_bytes=40)
-    ledger.check_and_reserve(scope="owner-1", logical_bytes=40, physical_bytes=0)
-    with pytest.raises(ValueError, match="SAVED_WORK_QUOTA_LOGICAL"):
-        ledger.check_and_reserve(scope="owner-1", logical_bytes=40, physical_bytes=0)
-    ledger.release(scope="owner-1", logical_bytes=40)
-    ledger.check_and_reserve(scope="owner-1", claims=2)
-    with pytest.raises(ValueError, match="SAVED_WORK_QUOTA_CLAIMS"):
-        ledger.check_and_reserve(scope="owner-1", claims=1)
-
     async with temporal_db(tmp_path) as session_maker:
         async with session_maker() as session:
             service = _service(session, tmp_path)
