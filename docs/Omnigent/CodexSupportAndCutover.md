@@ -30,10 +30,8 @@ owned by [Runtime-Provider Rollout Policy](./RuntimeProviderRollout.md).
 > `MOONMIND_CODEX_OMNIGENT_DEPLOYED_PHASE` or `effective_phase()` /
 > `select_runtime()`. The surviving rollback controls for future admission are
 > the bounded direct-retirement cutoff `MOONMIND_CODEX_DIRECT_RETIRED_AT`
-> (`moonmind.omnigent.codex_cutover_drain`), the code-owned retirement class
-> (`moonmind.omnigent.cutover.assert_runtime_new_admission`), and the
-> deployment-owned rollback list
-> `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`. Lowering a retired phase value
+> (`moonmind.omnigent.codex_cutover_drain`) and the deployment-owned rollback
+> list `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`. Lowering a retired phase value
 > no longer rolls back new-work defaults; use the surviving controls. Phase
 > inputs below still serve the live catalog `cutover` diagnostic/evidence
 > projection and historical interpretation. They do not select new-work defaults.

@@ -4,9 +4,9 @@ Source issue: MoonLadderStudios/MoonMind#3931.
 
 This module is the single deployment-owned cutoff and bounded drain procedure
 the issue requires. It deliberately adds no rollout state machine: rollout
-authority stays in ``moonmind.omnigent.cutover`` (``CutoverPhase``) and
-retirement authority stays in ``moonmind.omnigent.legacy_retirement``
-(``RetirementClass``). This module only:
+authority stays in ``moonmind.omnigent.cutover`` (``CutoverPhase``), and new
+Omnigent work is stopped by the rollout policy's rollback control
+(``moonmind.omnigent.runtime_provider_rollout``). This module only:
 
 * names the one deployment-owned retirement instant
   (``MOONMIND_CODEX_DIRECT_RETIRED_AT``) that closes the direct lane to new
@@ -830,18 +830,17 @@ def verify_retained_branch_runtime(
 
 
 def cutover_authorities() -> dict[str, Any]:
-    """Name the three cutover authorities without adding a state machine.
+    """Name the cutover authorities without adding a state machine.
 
-    Rollout authority stays in ``moonmind.omnigent.cutover`` (``CutoverPhase``),
-    retirement authority stays in ``moonmind.omnigent.legacy_retirement``
-    (``RetirementClass``), and deployment-owned retirement of the direct lane
-    is exactly one instant (``MOONMIND_CODEX_DIRECT_RETIRED_AT``). This helper
-    records that settlement so overlapping switches converge on the single
-    cutoff instead of growing a competing phase machine.
+    Rollout authority stays in ``moonmind.omnigent.cutover`` (``CutoverPhase``)
+    and deployment-owned retirement of the direct lane is exactly one instant
+    (``MOONMIND_CODEX_DIRECT_RETIRED_AT``). This helper records that settlement
+    so overlapping switches converge on the single cutoff instead of growing a
+    competing phase machine.
     """
 
     return {
-        "authorities": ("rollout", "retirement", "deployment_cutoff"),
+        "authorities": ("rollout", "deployment_cutoff"),
         "deployment_cutoff_env": DEPLOYMENT_CUTOFF_ENV,
         "adds_state_machine": False,
     }

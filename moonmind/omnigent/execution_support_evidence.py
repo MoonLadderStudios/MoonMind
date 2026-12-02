@@ -184,12 +184,10 @@ def assert_protected_evidence_matches_plan(
     support_identity = getattr(plan_payload, "supportIdentity", None)
     if support_identity is None:
         raise ValueError("execution plan lacks exact support identity")
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     admission = getattr(plan_payload, "admissionAuthority", None)

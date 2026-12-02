@@ -377,9 +377,7 @@ def test_retained_branches_bind_to_runtime_mechanisms():
 def test_cutover_authorities_name_single_deployment_cutoff():
     authorities = cutover_authorities()
     assert authorities["deployment_cutoff_env"] == DEPLOYMENT_CUTOFF_ENV
-    assert "rollout" in authorities["authorities"]
-    assert "retirement" in authorities["authorities"]
-    assert "deployment_cutoff" in authorities["authorities"]
+    assert authorities["authorities"] == ("rollout", "deployment_cutoff")
     assert authorities["adds_state_machine"] is False
 
 

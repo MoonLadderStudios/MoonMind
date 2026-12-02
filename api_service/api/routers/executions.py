@@ -163,7 +163,6 @@ from moonmind.omnigent.bridge_store import (
     OmnigentBridgeSessionStore,
     _chat_binding_logical_step_id,
 )
-from moonmind.omnigent.cutover import assert_runtime_new_admission
 from moonmind.omnigent.native_ui import native_ui_unavailable_reason
 from moonmind.omnigent.settings import resolved_native_ui_serving_enabled
 from moonmind.omnigent.workspace_sources import (
@@ -9374,19 +9373,16 @@ async def _resolve_step_runtime_selections(
         if canonical_step_runtime:
             # A step override is new admission in its own right. The top-level
             # new-work selection only covers the workflow's runtime, so
-            # without this check an allowed top-level runtime plus a legacy
-            # ``steps[i].runtime.mode`` would keep creating new legacy work
-            # after the direct strategy's retirement class stopped admitting it.
-            # The deployment-owned direct-retirement cutoff
-            # (MoonLadderStudios/MoonMind#3931) applies here too so a per-step
-            # direct runtime cannot bypass the cutoff after it passes.
+            # without this check an allowed top-level runtime plus a direct
+            # ``steps[i].runtime.mode`` would bypass the deployment-owned
+            # direct-retirement cutoff (MoonLadderStudios/MoonMind#3931) after
+            # it passes.
             try:
                 from moonmind.omnigent.codex_cutover_drain import (
                     assert_new_admission_allowed,
                 )
 
                 assert_new_admission_allowed(canonical_step_runtime)
-                assert_runtime_new_admission(canonical_step_runtime)
             except ValueError as exc:
                 raise _invalid_workflow_request(
                     f"payload.workflow.steps[{index}].runtime.mode: {exc}"
@@ -12332,8 +12328,8 @@ async def _create_execution_from_workflow_request(
     # MoonLadderStudios/MoonMind#3931: ordinary new work uses the one shared
     # runtime-target selection boundary. The retired Codex phase/deployed-phase
     # switches never influence this path; the bounded direct-retirement cutoff
-    # and the code-owned retirement class remain the only admission authorities
-    # besides the shared policy.
+    # is the only admission authority besides the shared policy and its
+    # rollback control.
     agent_profile_selection = payload.get("agentProfile")
     if agent_profile_selection is None and isinstance(runtime_payload, Mapping):
         agent_profile_selection = runtime_payload.get("agentProfile")

@@ -78,7 +78,7 @@ closed and deployments migrate as described in
 | Credential cleanup (materializer teardown, ownership) | [`SharedHostImage.md`](./SharedHostImage.md) §4 (ownership) with launch-order detail in [`OmnigentHostOAuth.md`](./OmnigentHostOAuth.md) §13+ |
 | Session recovery (retry, checkpoint restore, terminal evidence) | [`PrimaryRuntimeProviderStrategy.md`](./PrimaryRuntimeProviderStrategy.md) §5.11 with transition decisions in [`OmnigentLifecycleReconciler.md`](./OmnigentLifecycleReconciler.md) §§3–5 |
 | Module packages and dependency direction | [`OmnigentModuleArchitecture.md`](./OmnigentModuleArchitecture.md) |
-| Retirement of duplicate architecture | Code-owned `moonmind/omnigent/legacy_retirement.py`, described in [`OmnigentModuleArchitecture.md`](./OmnigentModuleArchitecture.md) §5 |
+| Retirement of duplicate architecture | Code-owned register `moonmind/omnigent/legacy_retirement.py`, described in [`OmnigentModuleArchitecture.md`](./OmnigentModuleArchitecture.md) §5 |
 
 [`ContractOwnership.md`](./ContractOwnership.md) maps every `docs/Omnigent/`
 path and formerly duplicated section to its owner.

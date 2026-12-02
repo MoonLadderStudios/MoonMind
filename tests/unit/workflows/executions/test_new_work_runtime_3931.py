@@ -4,9 +4,8 @@ Source issue: MoonLadderStudios/MoonMind#3931.
 
 Ordinary new work (Workflow Create, schedules) resolves through the one
 shared selection boundary. The retired Codex phase/deployed-phase switches
-never influence the result; the bounded direct-retirement cutoff and the
-code-owned retirement class remain the only admission authorities besides
-the shared policy.
+never influence the result; the bounded direct-retirement cutoff is the
+only admission authority besides the shared policy and its rollback control.
 """
 
 from __future__ import annotations

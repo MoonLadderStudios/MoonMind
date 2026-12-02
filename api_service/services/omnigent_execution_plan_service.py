@@ -2297,12 +2297,10 @@ async def compile_and_persist_execution_plan(
             "Requested runtime target does not match the selected Profile's "
             "execution plan."
         )
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     # Execution evidence is policy-driven. MoonLadderStudios/MoonMind#4560:

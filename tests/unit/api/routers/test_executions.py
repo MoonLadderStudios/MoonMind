@@ -22387,45 +22387,23 @@ def _mm3788_legacy_recovery_parameters() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # MoonLadderStudios/MoonMind#3835 — a per-step runtime override is new admission
 # in its own right. The top-level ``select_runtime`` gate only covers the
-# workflow runtime, so a legacy ``steps[i].runtime.mode`` under an allowed
-# top-level runtime must not keep creating new legacy work.
+# workflow runtime, so a direct ``steps[i].runtime.mode`` under an allowed
+# top-level runtime must not bypass the direct-lane cutoff.
 # ---------------------------------------------------------------------------
 
 
-def _mm3835_reclassify_runtime_strategy(
-    monkeypatch: pytest.MonkeyPatch, runtime_id: str
-) -> None:
-    from moonmind.omnigent import legacy_retirement
-    from moonmind.omnigent.legacy_retirement import (
-        RetirementClass,
-        retirement_record_for_surface,
-    )
-
-    surface = f"runtime-strategy:{runtime_id}"
-    record = retirement_record_for_surface(surface)
-    assert record is not None, surface
-    closed = record.model_copy(
-        update={
-            "retirement_class": RetirementClass.NEW_ADMISSION_DISABLED,
-            "new_admission_source": "",
-        }
-    )
-    monkeypatch.setitem(legacy_retirement._INVENTORY_BY_ID, closed.path_id, closed)
-    monkeypatch.setitem(legacy_retirement._INVENTORY_BY_SURFACE, surface, closed)
-
-
 @pytest.mark.asyncio
-async def test_mm3835_step_runtime_override_is_held_to_the_retirement_class(
+async def test_mm3835_step_runtime_override_is_held_to_the_direct_lane_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _mm3835_reclassify_runtime_strategy(monkeypatch, "claude_code")
+    monkeypatch.setenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", "2026-01-01T00:00:00Z")
     steps = _normalize_task_steps(
         {
             "steps": [
                 {
                     "id": "review",
-                    "instructions": "Override to a retired runtime.",
-                    "runtime": {"mode": "claude_code"},
+                    "instructions": "Override to the retired direct lane.",
+                    "runtime": {"mode": "codex_cli"},
                 }
             ]
         }
@@ -22442,23 +22420,26 @@ async def test_mm3835_step_runtime_override_is_held_to_the_retirement_class(
 
     assert exc_info.value.status_code == 422
     assert exc_info.value.detail["code"] == "invalid_execution_request"
-    assert "runtime_new_admission_disabled:claude_code" in (
+    assert "codex_direct_retired_by_deployment_cutoff:codex_cli" in (
         exc_info.value.detail["message"]
     )
     assert "steps[0].runtime.mode" in exc_info.value.detail["message"]
 
 
 @pytest.mark.asyncio
-async def test_mm3835_step_runtime_override_is_allowed_while_the_class_admits() -> None:
-    """The gate stops admission only when the class says so."""
+async def test_mm3835_step_runtime_override_is_allowed_while_no_cutoff_applies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the deployment cutoff closes a direct step override."""
 
+    monkeypatch.delenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", raising=False)
     steps = _normalize_task_steps(
         {
             "steps": [
                 {
                     "id": "review",
-                    "instructions": "Override to a still-admitted runtime.",
-                    "runtime": {"mode": "claude_code"},
+                    "instructions": "Override to the still-open direct lane.",
+                    "runtime": {"mode": "codex_cli"},
                 }
             ]
         }
@@ -22466,13 +22447,13 @@ async def test_mm3835_step_runtime_override_is_allowed_while_the_class_admits() 
 
     await _resolve_step_runtime_selections(
         steps=steps,
-        task_runtime={"mode": "codex_cli"},
-        task_target_runtime="codex_cli",
+        task_runtime={"mode": "omnigent"},
+        task_target_runtime="omnigent",
         task_profile_id=None,
         session=None,
     )
 
-    assert steps[0]["runtime"]["mode"] == "claude_code"
+    assert steps[0]["runtime"]["mode"] == "codex_cli"
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ import inspect
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -26,9 +27,6 @@ from moonmind.omnigent.reconciler import (
     TerminalOutcome,
     classify_provider_status,
 )
-from moonmind.omnigent.session_supervisor_rollback import (
-    SUPERVISOR_ROLLBACK_POLICY_VERSION,
-)
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
     AgentRunResult,
@@ -36,6 +34,7 @@ from moonmind.schemas.agent_runtime_models import (
 )
 from moonmind.schemas.omnigent_session_models import (
     OMNIGENT_SESSION_FEATURE_GENERATION,
+    SUPERVISOR_ROLLBACK_POLICY_VERSION,
     OmnigentFailureAuthorityRequest,
     OmnigentPersistFailureRequest,
     OmnigentResolveIntentRequest,
@@ -1002,6 +1001,40 @@ async def test_plan_admission_rejects_mismatched_replay_authority(
         )
 
 
+_RETAINED_PLANS_DIR = (
+    Path(__file__).parents[3] / "fixtures/omnigent/retained_profile_bound_plans"
+)
+_RETAINED_PLANS = sorted(_RETAINED_PLANS_DIR.glob("*.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fixture", _RETAINED_PLANS, ids=lambda path: path.stem)
+async def test_persisted_plans_recording_the_v1_rollback_policy_still_read(
+    fixture: Path,
+) -> None:
+    """Plans persisted before the stop controls were folded keep reading."""
+
+    from moonmind.omnigent.harness_platform.execution_plan import (
+        OmnigentExecutionPlanEnvelope,
+    )
+
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    binding = document["request"]["omnigentExecutionPlan"]
+    persisted = OmnigentExecutionPlanEnvelope.model_validate_json(
+        document["artifacts"][binding["planArtifactRef"]]
+    )
+    assert persisted.payload.admissionAuthority.rollbackPolicyVersion == (
+        "moonmind.omnigent-session-supervisor-rollback/v1"
+    )
+    assert SUPERVISOR_ROLLBACK_POLICY_VERSION == (
+        "moonmind.omnigent-session-supervisor-rollback/v1"
+    )
+
+    await omnigent_session_activities._validate_plan_admission_authority(
+        persisted, access=ArtifactAccessContext.for_execution("workflow-1")
+    )
+
+
 @pytest.mark.asyncio
 async def test_plan_admission_rejects_mismatched_support_artifact(
     monkeypatch: pytest.MonkeyPatch,
@@ -1051,9 +1084,29 @@ async def test_plan_admission_rejects_mismatched_support_artifact(
         )
 
 
+# Stopping new work is decided when a plan is compiled. A recorded plan belongs
+# to work that is already running (or an interrupted Step's successor that kept
+# it), so no stop input may refuse its session admission.
+_NEW_WORK_STOPS = [
+    {"MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK": "stop_all_new_omnigent_work"},
+    {"MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK": "stop_new_generic_codex_admission"},
+    # Retired: startup rejects it, and it never reaches admission again.
+    {"OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE": "complete_stop"},
+]
+
+
+def _apply_new_work_stop(monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]) -> None:
+    from moonmind.config.settings import FeatureFlagsSettings, settings
+
+    for name, value in stop.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(settings, "feature_flags", FeatureFlagsSettings(_env_file=None))
+
+
 @pytest.mark.asyncio
-async def test_plan_admission_rejects_active_rollback_gate(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=lambda stop: str(stop))
+async def test_recorded_plan_admission_ignores_new_work_stops(
+    monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]
 ) -> None:
     plan = SimpleNamespace(
         payload=SimpleNamespace(
@@ -1094,18 +1147,17 @@ async def test_plan_admission_rejects_active_rollback_gate(
         lambda *_args: None,
     )
     monkeypatch.setattr(
+        omnigent_session_activities,
+        "_plan_capacity_authority",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
         "moonmind.omnigent.realizers.registry.get_default_registry",
         lambda: SimpleNamespace(require=lambda _ref: None),
     )
-    from moonmind.omnigent import session_supervisor_rollback
+    _apply_new_work_stop(monkeypatch, stop)
 
-    monkeypatch.setattr(
-        session_supervisor_rollback,
-        "rollback_mode_from_settings",
-        lambda _flags: "disable_new_admission",
-    )
-
-    with pytest.raises(ValueError, match="rollback generation blocks"):
+    decision = (
         await omnigent_session_activities.omnigent_evaluate_session_admission_activity(
             OmnigentSessionAdmissionRequest(
                 workflowId="workflow-1",
@@ -1115,25 +1167,18 @@ async def test_plan_admission_rejects_active_rollback_gate(
                 omnigentExecutionPlan=binding,
             ).model_dump(mode="json", by_alias=True)
         )
+    )
+
+    assert decision["reasonCode"] == "realizer_managed_lifecycle"
+    assert decision["executionRealizerRef"] == "generic-omnigent-host@1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("rollback_mode", "blocked"),
-    [
-        ("none", False),
-        ("disable_new_admission", True),
-        ("disable_new_selection", True),
-        ("chat_read_only", False),
-        ("revert_default_to_legacy", True),
-        ("complete_stop", True),
-    ],
-)
-async def test_reference_only_admission_follows_shared_rollback_control(
-    monkeypatch: pytest.MonkeyPatch, rollback_mode: str, blocked: bool
+@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=lambda stop: str(stop))
+async def test_reference_only_recorded_plan_admission_ignores_new_work_stops(
+    monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]
 ) -> None:
     import api_service.db.base as db_base
-    from moonmind.config.settings import FeatureFlagsSettings, settings
     from moonmind.omnigent.harness_platform.stores import DbExecutionPlanStore
 
     plan_ref = "omnigent-execution-plan:sha256:" + "a" * 64
@@ -1166,13 +1211,7 @@ async def test_reference_only_admission_follows_shared_rollback_control(
         yield profile_session
 
     monkeypatch.setattr(db_base, "async_session_maker", profile_sessions)
-    monkeypatch.setattr(
-        settings,
-        "feature_flags",
-        FeatureFlagsSettings(
-            _env_file=None, omnigent_session_supervisor_rollback_mode=rollback_mode
-        ),
-    )
+    _apply_new_work_stop(monkeypatch, stop)
     request = OmnigentSessionAdmissionRequest(
         workflowId="workflow-1",
         stepExecutionId="step-1",
@@ -1181,24 +1220,18 @@ async def test_reference_only_admission_follows_shared_rollback_control(
         executionPlanRef=plan_ref,
     ).model_dump(mode="json", by_alias=True)
 
-    if blocked:
-        with pytest.raises(ValueError, match="rollback generation blocks"):
-            await omnigent_session_activities.omnigent_evaluate_session_admission_activity(
-                request
-            )
-        profile_session.get.assert_not_awaited()
-    else:
-        decision = await (
-            omnigent_session_activities.omnigent_evaluate_session_admission_activity(
-                request
-            )
+    decision = (
+        await omnigent_session_activities.omnigent_evaluate_session_admission_activity(
+            request
         )
-        assert decision["admitted"] is False
-        assert decision["reasonCode"] == "realizer_managed_lifecycle"
-        assert decision["executionRealizerRef"] == "generic-omnigent-host@1"
-        assert decision["capacityProfiles"][0]["providerProfileRef"] == (
-            "provider-profile-1"
-        )
+    )
+
+    assert decision["admitted"] is False
+    assert decision["reasonCode"] == "realizer_managed_lifecycle"
+    assert decision["executionRealizerRef"] == "generic-omnigent-host@1"
+    assert decision["capacityProfiles"][0]["providerProfileRef"] == (
+        "provider-profile-1"
+    )
     load_plan.assert_awaited_once_with(plan_ref)
 
 
@@ -1235,24 +1268,6 @@ async def test_planless_admission_is_not_admitted_to_the_retired_supervisor_host
     assert decision["admissionMode"] == "enabled"
     assert decision["admittedFeatureGeneration"] == OMNIGENT_SESSION_FEATURE_GENERATION
     assert decision["executionRealizerRef"] is None
-
-
-@pytest.mark.asyncio
-async def test_planless_admission_follows_the_shared_rollback_control(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from moonmind.omnigent import session_supervisor_rollback
-
-    monkeypatch.setattr(
-        session_supervisor_rollback,
-        "rollback_mode_from_settings",
-        lambda _flags: "disable_new_admission",
-    )
-
-    with pytest.raises(ValueError, match="rollback generation blocks"):
-        await omnigent_session_activities.omnigent_evaluate_session_admission_activity(
-            _PLANLESS_ADMISSION
-        )
 
 
 @pytest.mark.asyncio

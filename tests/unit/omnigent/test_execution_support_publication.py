@@ -26,12 +26,10 @@ from moonmind.omnigent.execution_support_publication import (
     published_statuses,
     write_protected_support_index,
 )
-from moonmind.omnigent.session_supervisor_rollback import (
-    SUPERVISOR_ROLLBACK_POLICY_VERSION,
-)
 from moonmind.schemas.omnigent_session_models import (
     OMNIGENT_SESSION_COMPATIBILITY_VERSION,
     OMNIGENT_SESSION_FEATURE_GENERATION,
+    SUPERVISOR_ROLLBACK_POLICY_VERSION,
 )
 from tests.unit.omnigent.support_evidence_fixtures import (
     concurrency_record,

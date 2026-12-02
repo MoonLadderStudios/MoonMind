@@ -447,34 +447,6 @@ class RuntimeSelection:
         }
 
 
-def assert_runtime_new_admission(runtime_id: str) -> None:
-    """Reject a runtime whose code-owned retirement class stopped admitting.
-
-    The cutover phase is the *rollout* authority; the retirement class is the
-    *retirement* authority. Both must permit a runtime before it becomes a new
-    selection, and neither ever affects an already-recorded plan.
-
-    Every effective runtime must pass here, not only the workflow's top-level
-    selection: an authored per-step ``runtime.mode`` override is new admission
-    too, so API callers apply this check to each step runtime before persisting
-    the workflow.
-    """
-
-    if not runtime_id:
-        return
-    from moonmind.omnigent.legacy_retirement import (
-        LegacyAdmissionRejected,
-        assert_surface_admits_new_work,
-    )
-
-    try:
-        assert_surface_admits_new_work(f"runtime-strategy:{runtime_id}")
-    except LegacyAdmissionRejected as exc:
-        raise ValueError(
-            f"runtime_new_admission_disabled:{runtime_id}:{exc.reason_code}"
-        ) from exc
-
-
 def select_runtime(
     *,
     authored_runtime: str | None,
@@ -497,9 +469,7 @@ def select_runtime(
     not rewrite it (MoonLadderStudios/MoonMind#3988): a restored direct default
     stays direct instead of being promoted back to Omnigent.
 
-    The code-owned retirement class remains a separate authority and must
-    permit a runtime before it becomes a new selection (#3835). Neither it
-    nor this boundary ever affects an already-recorded plan.
+    This boundary never affects an already-recorded plan.
 
     The deployment-owned direct-retirement cutoff
     (MoonLadderStudios/MoonMind#3931,
@@ -517,7 +487,6 @@ def select_runtime(
     if explicit:
         explicit = normalize_runtime_id(explicit)
         assert_new_admission_allowed(explicit, env=env, now=now)
-        assert_runtime_new_admission(explicit)
         return RuntimeSelection(
             explicit,
             True,
@@ -546,9 +515,8 @@ def select_runtime(
     else:
         selected = "omnigent" if default == "codex_cli" and phase >= threshold else default
     # A configured default may not keep a direct runtime as a default target
-    # once its retirement class stops admitting new work (#3835 required work 2).
+    # once the deployment cutoff retires the direct lane (#3931).
     assert_new_admission_allowed(selected, env=env, now=now)
-    assert_runtime_new_admission(selected)
     return RuntimeSelection(
         selected,
         False,
@@ -947,7 +915,6 @@ __all__ = [
     "effective_phase",
     "PromotionDecision",
     "RuntimeSelection",
-    "assert_runtime_new_admission",
     "evaluate_promotion",
     "select_runtime",
 ]
