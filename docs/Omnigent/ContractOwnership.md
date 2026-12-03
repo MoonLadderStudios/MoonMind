@@ -22,8 +22,8 @@ its one surviving owner. Owners hold the contract; all other docs point.
 | 11 | Canonical turn-command boundary, admission, terminal meanings | `CanonicalTurnCommandBoundary.md` |
 | 12 | Lifecycle reconciler transition contract | `OmnigentLifecycleReconciler.md` |
 | 13 | Control-plane aggregates, concurrency/fencing, telemetry/timeline | `ControlPlaneAggregates.md`, `ControlPlaneConcurrencyAndFencing.md`, `OmnigentSemanticTelemetryAndTimeline.md` |
-| 14 | Selection/rollout controls: states, rows, canary, rollback, migration status | `RuntimeProviderRollout.md` |
-| 15 | Codex support evidence, active cutover diagnostic/evidence projection (phases retired for new-work admission), optional remediation observations and strict certification | `CodexSupportAndCutover.md` |
+| 14 | Selection/rollout controls: states, rows, canary, rollback | `RuntimeProviderRollout.md` |
+| 15 | Codex support evidence, direct-Codex compatibility and retirement drain, optional remediation observations and strict certification | `CodexSupportAndCutover.md` |
 | 16 | Codex create-to-host wire contract | `CodexCreateToHostContract.md` |
 | 17 | Codex product-path reconciliation | `NormalCodexProductPathReconciliation.md` |
 | 18 | Conformance tiers and live-smoke boundaries | `ConformanceAndLiveSmoke.md` |
@@ -59,7 +59,7 @@ Deliberately *not* merged (distinct responsibilities):
 - Run-owned vs profile-owned credential cleanup: never collapsed into one
   "delete credentials" instruction (`SharedHostImage.md` §4).
 - `CodexSupportAndCutover.md` vs `RuntimeProviderRollout.md`: the former owns
-  Codex evidence and the retained phase diagnostic projection; the latter owns the
+  Codex evidence and the direct-Codex retirement record; the latter owns the
   surviving selection/rollout controls and identifies retired configuration.
 - `CodexCreateToHostContract.md` vs
   `NormalCodexProductPathReconciliation.md`: the former owns the wire contract;
@@ -83,7 +83,7 @@ Deliberately *not* merged (distinct responsibilities):
 | `OmnigentModuleArchitecture.md` | Owner: packages, dependencies, retirement description | Current |
 | `OmnigentHarnessPlatformDesign.md` | Owner: target harness-platform model | Proposed (target, not shipped) |
 | `RuntimeProviderRollout.md` | Owner: selection and rollout controls | Implemented controls |
-| `CodexSupportAndCutover.md` | Owner: Codex rows, phases, remediation matrix | Exact evidence pending |
+| `CodexSupportAndCutover.md` | Owner: Codex support rows, direct-Codex retirement, remediation authority | Exact evidence pending |
 | `CodexCreateToHostContract.md` | Owner: create-to-host wire contract | Accepted; executable consumers own behavior coverage |
 | `NormalCodexProductPathReconciliation.md` | Owner: product-path reconciliation | Accepted; executable consumers own behavior coverage |
 | `AgentProfiles.md` | Owner: Profile identities and execution configurations | Current |

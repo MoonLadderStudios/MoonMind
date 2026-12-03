@@ -2102,7 +2102,6 @@ def test_compiled_plan_demotes_a_recorded_non_pass_support_row(
         encoding="utf-8",
     )
     monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(index))
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abcdef1234567890")
 
     # The row is genuinely resolved, so this is the recorded-outcome path and
     # not an index the probe silently failed to read.

@@ -6,13 +6,11 @@ selection data, never launch authority or provider/host secret material.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -45,10 +43,6 @@ from moonmind.config.container_backend_settings import (
     resolve_container_backend_settings,
 )
 from moonmind.config.settings import settings
-from moonmind.omnigent.conformance import (
-    ConformanceContractError,
-    validate_acceptance_manifest,
-)
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane.identities import (
     EGRESS_CLEANUP_AUTHORITY_KEY,
@@ -59,21 +53,12 @@ from moonmind.omnigent.control_plane.readiness import (
     evaluate_admission_readiness,
 )
 from moonmind.omnigent.control_plane.records import SUPPORTED_SCHEMA_VERSIONS
-from moonmind.omnigent.cutover import effective_phase
-from moonmind.omnigent.exact_artifact_conformance import (
-    ExactArtifactConformanceError,
-    assert_exact_artifact_evidence,
-)
 from moonmind.omnigent.execution_profiles import (
     POLICIES,
     PROFILES,
     resolve_policy_image_refs,
 )
 from moonmind.omnigent.harness_platform.harness_registry import harness_registration
-from moonmind.omnigent.live_verification_health import (
-    LiveVerificationHealthError,
-    assert_live_health_projection,
-)
 from moonmind.omnigent.settings import (
     build_omnigent_gate,
     generic_host_enabled,
@@ -102,15 +87,6 @@ _EVENT_OBSERVATION_TYPES = (
     "event_batch",
     "provider_event",
     "provider_event_batch",
-)
-_ACCEPTANCE_ROWS = (
-    "on_demand_policy_selected",
-    "repository_read_analysis",
-    "repository_mutation_publication",
-    "failed_credential_readiness_admission",
-    "failed_host_registration_readiness",
-    "active_cancellation_interruption",
-    "partial_start_cleanup_janitor",
 )
 
 
@@ -212,9 +188,7 @@ class OmnigentCodexCatalogReadiness(BaseModel):
     )
     host_modes: list[str] = Field(alias="hostModes")
     gate_reasons: list[GateReason] = Field(alias="gateReasons")
-    support_gate_reasons: list[GateReason] = Field(alias="supportGateReasons")
     compatibility_diagnostics: dict[str, Any] = Field(alias="compatibilityDiagnostics")
-    cutover: dict[str, Any]
     admission_readiness: dict[str, Any] = Field(alias="admissionReadiness")
 
     @field_validator("harness", "harnesses", mode="before")
@@ -398,10 +372,6 @@ _REASONS: dict[str, tuple[str, str]] = {
         "Configure the required enforced egress policy.",
         "/settings#omnigent",
     ),
-    "acceptance_evidence_unavailable": (
-        "Publish a current #3508 browser acceptance matrix for this source commit.",
-        "/settings#omnigent",
-    ),
     "omnigent_admission_readiness_failed": (
         "Omnigent runtime is not ready.",
         "/settings#omnigent",
@@ -409,14 +379,6 @@ _REASONS: dict[str, tuple[str, str]] = {
     "omnigent_capacity_wait": (
         "Omnigent capacity is fully utilized; new work waits for a free slot.",
         "/settings#provider-profiles",
-    ),
-    "exact_artifact_evidence_unavailable": (
-        "Publish current Tier-1 exact deployable-artifact conformance for this source commit.",
-        "/settings#omnigent",
-    ),
-    "live_verification_stale": (
-        "Restore fresh protected-live verification evidence before rollout.",
-        "/settings#omnigent",
     ),
     "workspace_resolver_unavailable": (
         "Restore the workflow workspace resolver.",
@@ -599,15 +561,6 @@ def _deployment_reasons(config: Any, bridge: dict[str, Any]) -> list[GateReason]
 
 
 @dataclass(frozen=True, slots=True)
-class SupportEvidence:
-    reasons: tuple[GateReason, ...] = ()
-    age: timedelta | None = None
-    server_digest: str | None = None
-    host_digest: str | None = None
-    ui_source_commit: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class ObservedDeploymentManifest:
     """Actual image/build identities captured by a production owner."""
 
@@ -649,146 +602,6 @@ def _parse_acceptance_bootstrap_evidence(
     if age < timedelta(0) or age > _MAX_BOOTSTRAP_EVIDENCE_AGE:
         return None
     return evidence
-
-
-def _support_evidence(
-    *,
-    bootstrap_evidence: AcceptanceBootstrapEvidence | None = None,
-    now: datetime | None = None,
-) -> SupportEvidence:
-    """Return release-support failures and bounded protected-evidence age.
-
-    Publication/readiness (#3508 / #3642) is only *supported* when the current
-    source commit is proven three ways, each fail-closed and each surfaced as a
-    distinct support reason rather than a hard blocker: the #3508 browser
-    acceptance matrix, the Tier-1 exact deployable-artifact conformance
-    (MoonLadderStudios/MoonMind#3710 AC10), and a fresh protected-live
-    verification projection. A code-only fix therefore cannot advertise
-    deployed acceptance/compatibility status until the exact deployable images
-    and the protected provider tier prove it.
-    """
-
-    if bootstrap_evidence is not None:
-        # The authenticated canary is itself producing the protected acceptance
-        # manifest. Its fresh, directly observed bounded manifest is the only
-        # supported bootstrap source before that durable manifest exists.
-        return SupportEvidence(
-            age=_evidence_age(
-                bootstrap_evidence.observed_at,
-                now=now or datetime.now(UTC),
-            ),
-            server_digest=bootstrap_evidence.server_image_ref_observed.rsplit("@", 1)[
-                1
-            ],
-            host_digest=bootstrap_evidence.host_image_ref_observed.rsplit("@", 1)[1],
-            ui_source_commit=bootstrap_evidence.ui_build_ref_observed,
-        )
-    source_commit = os.getenv("MOONMIND_SOURCE_COMMIT", "").strip()
-    reasons: list[GateReason] = []
-    age: timedelta | None = None
-    server_digest: str | None = None
-    host_digest: str | None = None
-    ui_source_commit: str | None = None
-
-    # --- #3508 browser acceptance matrix -------------------------------------
-    manifest_path = os.getenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", "").strip()
-    try:
-        if not manifest_path or not source_commit:
-            raise ConformanceContractError("acceptance evidence is not configured")
-        manifest_file = Path(manifest_path)
-        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict):
-            raise ConformanceContractError("acceptance manifest must be an object")
-        validate_acceptance_manifest(
-            manifest,
-            expected_commit=source_commit,
-            required_rows=_ACCEPTANCE_ROWS,
-            evidence_root=manifest_file.parent,
-        )
-    except (OSError, json.JSONDecodeError, ConformanceContractError):
-        reasons.append(_reason("acceptance_evidence_unavailable"))
-    else:
-        try:
-            generated_at = datetime.fromisoformat(
-                str(manifest["generatedAt"]).replace("Z", "+00:00")
-            )
-            if generated_at.tzinfo is None:
-                generated_at = generated_at.replace(tzinfo=UTC)
-            evidence_age = (now or datetime.now(UTC)) - generated_at
-        except (KeyError, TypeError, ValueError):
-            # The validator owns this field in production. A non-authoritative test
-            # double may omit it; validated evidence is still known-current.
-            evidence_age = timedelta(0)
-        images = (
-            manifest.get("images") if isinstance(manifest.get("images"), dict) else {}
-        )
-        age = evidence_age
-        server_digest = str(images.get("serverDigest") or "") or None
-        host_digest = str(images.get("hostDigest") or "") or None
-        ui_source_commit = str(manifest.get("sourceCommit") or "") or None
-
-    # --- Tier-1 exact deployable-artifact conformance (#3710 AC10) -----------
-    exact_path = os.getenv("MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE", "").strip()
-    try:
-        if not exact_path or not source_commit:
-            raise ExactArtifactConformanceError(
-                "exact-artifact evidence is not configured"
-            )
-        evidence = json.loads(Path(exact_path).read_text(encoding="utf-8"))
-        if not isinstance(evidence, dict):
-            raise ExactArtifactConformanceError(
-                "exact-artifact evidence must be an object"
-            )
-        assert_exact_artifact_evidence(evidence, expected_commit=source_commit)
-    except (OSError, json.JSONDecodeError, ExactArtifactConformanceError):
-        reasons.append(_reason("exact_artifact_evidence_unavailable"))
-
-    # --- Fresh protected-live verification projection ------------------------
-    # Revalidated at *consumption*, not just at publication: the versioned
-    # schema, the ready verdict, the deployed commit, the projection's own
-    # freshness window, and the acceptance expiry it inherits. A once-ready file
-    # must stop being accepted when its manifest expires or scheduled
-    # monitoring stops publishing.
-    projection_path = os.getenv("MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION", "").strip()
-    try:
-        if not projection_path or not source_commit:
-            raise LiveVerificationHealthError(
-                "live-verification projection is not configured"
-            )
-        projection = json.loads(Path(projection_path).read_text(encoding="utf-8"))
-        if not isinstance(projection, dict):
-            raise LiveVerificationHealthError(
-                "live-verification projection must be an object"
-            )
-        assert_live_health_projection(projection, expected_commit=source_commit)
-    except (
-        OSError,
-        json.JSONDecodeError,
-        LiveVerificationHealthError,
-        ConformanceContractError,
-    ):
-        reasons.append(_reason("live_verification_stale"))
-
-    return SupportEvidence(
-        reasons=tuple(reasons),
-        age=age,
-        server_digest=server_digest,
-        host_digest=host_digest,
-        ui_source_commit=ui_source_commit,
-    )
-
-
-def _support_reasons(*, acceptance_canary: bool = False) -> list[GateReason]:
-    """Compatibility shim for tests that still call the old helper.
-
-    The canonical helper is now :func:`_support_evidence`, which returns a
-    :class:`SupportEvidence` with age and digests. This shim preserves the
-    previous list-returning contract for existing tests.
-    """
-
-    if acceptance_canary:
-        return []
-    return list(_support_evidence(now=datetime.now(UTC)).reasons)
 
 
 def _observed_deployment_manifest(
@@ -996,19 +809,6 @@ def _policy_images_ready(policy: Any) -> bool:
     )
 
 
-def _images_match_support(
-    server_ref: object,
-    host_ref: object,
-    evidence: SupportEvidence,
-) -> bool:
-    return bool(
-        evidence.server_digest
-        and evidence.host_digest
-        and str(server_ref or "").endswith(evidence.server_digest)
-        and str(host_ref or "").endswith(evidence.host_digest)
-    )
-
-
 def _images_match_observed(
     server_ref: object,
     host_ref: object,
@@ -1073,12 +873,13 @@ async def get_omnigent_codex_catalog_readiness(
         now=now,
     )
     deployment_reasons = _deployment_reasons(config, bridge)
-    support_evidence = _support_evidence(
-        bootstrap_evidence=bootstrap_evidence,
-        now=now,
+    # The authenticated canary's directly observed bootstrap evidence is the only
+    # protected-live observation this projection receives.
+    protected_evidence_age = (
+        _evidence_age(bootstrap_evidence.observed_at, now=now)
+        if bootstrap_evidence is not None
+        else None
     )
-    support_reasons = list(support_evidence.reasons)
-    protected_evidence_age = support_evidence.age
     live_readiness = await _live_deployment_readiness()
     if (
         config.enabled
@@ -1492,17 +1293,8 @@ async def get_omnigent_codex_catalog_readiness(
         build_observation_age is not None
         and timedelta(0) <= build_observation_age <= _MAX_BUILD_OBSERVATION_AGE
     )
-    observed_build_matches_support = bool(
-        observed_deployment is not None
-        and _images_match_support(
-            observed_deployment.server_image_ref,
-            observed_deployment.host_image_ref,
-            support_evidence,
-        )
-    )
     exact_image_conformant = bool(
         build_observation_fresh
-        and observed_build_matches_support
         and (
             any(
                 _images_match_observed(
@@ -1535,19 +1327,15 @@ async def get_omnigent_codex_catalog_readiness(
             schema_compatible=schema_compatible,
             provider_snapshot_ready=snapshot_ready,
             event_transport_ready=event_transport_ready,
-            server_build_ready=(
-                build_observation_fresh and observed_build_matches_support
-            ),
+            # Build readiness reports a fresh runtime-owned attestation of the
+            # deployed images; no capability below compares source revisions.
+            server_build_ready=build_observation_fresh,
             ui_build_ready=bool(
                 build_observation_fresh
-                and observed_build_matches_support
                 and observed_deployment is not None
                 and observed_deployment.ui_build_ref
-                and support_evidence.ui_source_commit
             ),
-            host_build_ready=(
-                build_observation_fresh and observed_build_matches_support
-            ),
+            host_build_ready=build_observation_fresh,
             websocket_available=_websocket_runtime_available(),
             # /readyz proves the agent worker route and container backend.
             # The workflow route is checked separately through its registered
@@ -1648,7 +1436,6 @@ async def get_omnigent_codex_catalog_readiness(
             )
         }
     )
-    cutover_status = effective_phase()
     return OmnigentCodexCatalogReadiness(
         available=available,
         defaultExecutionProfileRef=next(iter(PROFILES)),
@@ -1657,9 +1444,7 @@ async def get_omnigent_codex_catalog_readiness(
         ineligibleProviderProfiles=ineligible,
         hostModes=sorted(set(available_modes)),
         gateReasons=top_reasons,
-        supportGateReasons=support_reasons,
         compatibilityDiagnostics=diagnostics,
-        cutover=cutover_status.as_dict(),
         admissionReadiness=admission.to_dict(),
     )
 

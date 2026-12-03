@@ -14,8 +14,8 @@ boundary and then enforces the two bounded admission authorities:
   :func:`moonmind.omnigent.codex_cutover_drain.assert_new_admission_allowed`),
   which closes the retired direct lane to new work while unset preserves it;
 * the code-owned retirement class
-  (:func:`moonmind.omnigent.cutover.assert_runtime_new_admission`), which
-  stops admitting runtimes whose retirement class closed them.
+  (:func:`moonmind.omnigent.legacy_retirement.assert_runtime_new_admission`),
+  which stops admitting runtimes whose retirement class closed them.
 
 The retired Codex phase/deployed-phase switches
 (``MOONMIND_CODEX_OMNIGENT_CUTOVER_PHASE`` /
@@ -59,7 +59,7 @@ def resolve_new_work_selection(
     from moonmind.omnigent.codex_cutover_drain import (
         assert_new_admission_allowed,
     )
-    from moonmind.omnigent.cutover import assert_runtime_new_admission
+    from moonmind.omnigent.legacy_retirement import assert_runtime_new_admission
     from moonmind.workflows.executions.runtime_target_selection import (
         resolve_runtime_target_selection,
     )

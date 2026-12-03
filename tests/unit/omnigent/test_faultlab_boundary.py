@@ -109,8 +109,9 @@ def test_runtime_validators_do_not_require_faultlab() -> None:
 def test_catalog_readiness_imports_from_runtime_not_tests() -> None:
     catalog = "api_service/api/routers/omnigent_catalog.py"
     imported = _imports(catalog)
-    assert "moonmind.omnigent.exact_artifact_conformance" in imported
-    assert "moonmind.omnigent.live_verification_health" in imported
+    # The CI-only conformance validators stay off the API import path.
+    assert "moonmind.omnigent.exact_artifact_conformance" not in imported
+    assert "moonmind.omnigent.live_verification_health" not in imported
     for name in imported:
         assert not name.startswith("tests"), (
             f"{catalog} imports test tree via {name}"

@@ -163,7 +163,7 @@ from moonmind.omnigent.bridge_store import (
     OmnigentBridgeSessionStore,
     _chat_binding_logical_step_id,
 )
-from moonmind.omnigent.cutover import assert_runtime_new_admission
+from moonmind.omnigent.legacy_retirement import assert_runtime_new_admission
 from moonmind.omnigent.native_ui import native_ui_unavailable_reason
 from moonmind.omnigent.settings import resolved_native_ui_serving_enabled
 from moonmind.omnigent.workspace_sources import (
