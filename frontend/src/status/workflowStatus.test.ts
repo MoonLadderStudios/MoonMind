@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   WORKFLOW_STATUS_KEYS,
-  WORKFLOW_STATUS_TRACEABILITY,
   formatWorkflowStatusLabel,
   isWorkflowLifecycleStatus,
   resolveWorkflowDisplayStatus,
@@ -129,9 +128,4 @@ describe('workflow status helpers', () => {
     });
   });
 
-  it('preserves adjacent execution-pill traceability', () => {
-    expect(WORKFLOW_STATUS_TRACEABILITY.jiraIssue).toBe('MM-488');
-    expect(WORKFLOW_STATUS_TRACEABILITY.relatedJiraIssues).toContain('MM-1073');
-    expect(WORKFLOW_STATUS_TRACEABILITY.relatedJiraIssues).toContain('MM-1083');
-  });
 });

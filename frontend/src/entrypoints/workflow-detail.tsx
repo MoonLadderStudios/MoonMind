@@ -8670,7 +8670,7 @@ function ExecutionHistoryPanel({
     })),
   ];
   return (
-    <section className="stack td-runs-region td-evidence-region" data-mm-issue="MM-772">
+    <section className="stack td-runs-region td-evidence-region">
       <h3>Execution History</h3>
       <div className="grid-2">
         <Card label="Current Run ID">

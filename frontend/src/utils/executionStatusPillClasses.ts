@@ -1,9 +1,4 @@
-import {
-  WORKFLOW_STATUS_TRACEABILITY,
-  workflowStatusPillProps,
-} from '../status/workflowStatus';
-
-export const EXECUTING_STATUS_PILL_TRACEABILITY = WORKFLOW_STATUS_TRACEABILITY;
+import { workflowStatusPillProps } from '../status/workflowStatus';
 
 export type {
   WorkflowStatusPillOptions as ExecutionStatusPillOptions,

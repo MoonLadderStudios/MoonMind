@@ -261,6 +261,17 @@ describe('workflow list row actions', () => {
     const row = container.querySelector(`${selector} .workflow-row-actions`) as HTMLElement;
     const trigger = within(row).getByRole('button', { name: 'More actions' });
     expect(within(row).getAllByRole('button')).toEqual([trigger]);
+    if (viewport === DESKTOP) {
+      // The trigger sits centred in the Actions column's content box (the last
+      // column carries extra right padding for the edge bleed).
+      const cellElement = row.closest(selector)!;
+      const cell = cellElement.getBoundingClientRect();
+      const cellStyle = getComputedStyle(cellElement);
+      const contentLeft = cell.left + parseFloat(cellStyle.paddingLeft);
+      const contentRight = cell.right - parseFloat(cellStyle.paddingRight);
+      const triggerBox = trigger.getBoundingClientRect();
+      expect(Math.abs((triggerBox.left + triggerBox.right) / 2 - (contentLeft + contentRight) / 2)).toBeLessThan(2);
+    }
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/task-123?'))).toBe(false);
 
     await page.getByRole('button', { name: 'More actions' }).click();
@@ -291,13 +302,22 @@ describe('workflow list row actions', () => {
       expect(bounds.bottom).toBeLessThanOrEqual(cardBounds.bottom);
     }
 
-    const cancelItem = within(menu).getByRole('menuitem', { name: 'Cancel' });
-    const cancelBounds = cancelItem.getBoundingClientRect();
-    const hitTarget = document.elementFromPoint(
-      cancelBounds.left + cancelBounds.width / 2,
-      cancelBounds.top + cancelBounds.height / 2,
-    );
-    expect(cancelItem.contains(hitTarget)).toBe(true);
+    // A one-row table is shorter than the open menu: no clipping ancestor may
+    // cut it off, and no neighbouring surface may cover a visible item.
+    for (let ancestor = menu.parentElement; ancestor && ancestor !== container; ancestor = ancestor.parentElement) {
+      const style = getComputedStyle(ancestor);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const clip = ancestor.getBoundingClientRect();
+      expect(clip.top, ancestor.className).toBeLessThanOrEqual(bounds.top + 1);
+      expect(clip.bottom, ancestor.className).toBeGreaterThanOrEqual(bounds.bottom - 1);
+    }
+    for (const item of within(menu).getAllByRole('menuitem')) {
+      const itemBounds = item.getBoundingClientRect();
+      const centerY = itemBounds.top + itemBounds.height / 2;
+      if (centerY > window.innerHeight) continue;
+      const hitTarget = document.elementFromPoint(itemBounds.left + itemBounds.width / 2, centerY);
+      expect(item.contains(hitTarget), item.textContent ?? '').toBe(true);
+    }
 
     await page.getByRole('menuitem', { name: 'Cancel', exact: true }).click();
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false);

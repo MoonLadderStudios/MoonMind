@@ -626,15 +626,7 @@ Continue to prefer stable semantic class names for shared dashboard surfaces, in
 - `status-*`
 - `queue-*` where compatibility naming still exists
 
-Modifier classes may extend the system, but the semantic shell should remain stable.
-
-Recommended additions include patterns such as:
-
-- `panel--controls`
-- `panel--data`
-- `panel--floating`
-- `panel--utility`
-- `table-wrap--wide`
+Modifier classes such as `panel--data` and `panel--data-wide` may extend the system, but the semantic shell should remain stable. Add a modifier together with the markup that uses it: `dashboard.css` keeps no rule that nothing renders.
 
 ### 13.2 Token-first theming
 

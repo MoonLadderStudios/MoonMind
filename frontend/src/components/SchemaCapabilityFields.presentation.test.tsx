@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SchemaCapabilityFields } from './SchemaCapabilityFields';
-import '../styles/dashboard.css';
 
 afterEach(cleanup);
 
