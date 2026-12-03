@@ -593,20 +593,80 @@ def web_origin(value: str) -> str:
 
 
 def web_route(value: str) -> str:
-    """A normalized absolute path prefix without query, fragment or dot parts."""
+    """A normalized absolute path prefix without query, fragment or dot parts.
+
+    It must also mean one path on any server: an exclusion with no canonical
+    form would match nothing.
+    """
     if (
         len(value) > 512
         or not _ROUTE.fullmatch(value)
         or any(part in {".", ".."} for part in value.split("/"))
         or "//" in value
+        or canonical_path(value) is None
     ):
         raise ValueError("web routes are normalized absolute path prefixes")
     return value.rstrip("/") or "/"
 
 
-def route_within(path: str, prefix: str) -> bool:
-    """Whether ``path`` is ``prefix`` or below it on a segment boundary."""
-    return prefix == "/" or path == prefix or path.startswith(prefix + "/")
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_HEX = frozenset("0123456789ABCDEFabcdef")
+# Escaped "/", "\\", ";" and NUL: servers disagree on whether each is data or
+# structure, so a path holding one has no single meaning.
+_AMBIGUOUS_ESCAPES = frozenset({"2F", "5C", "3B", "00"})
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def canonical_path(path: str) -> str | None:
+    """The path servers resolve ``path`` to, or ``None`` when they differ.
+
+    Servers treat these spellings as one path, so they compare as one:
+    unreserved characters are decoded and other escapes upper-cased, each
+    segment's ``;`` parameters are dropped, empty segments collapse and dot
+    segments resolve. A backslash, a malformed escape, an escaped separator,
+    parameter delimiter or NUL, or a climb above the root has no canonical
+    form. The request guard in ``web_assessments`` computes the same form.
+    """
+    if not path.startswith("/") or "\\" in path:
+        return None
+    head, *escaped = path.split("%")
+    text = [head]
+    for piece in escaped:
+        code = piece[:2]
+        if len(code) != 2 or not set(code) <= _HEX:
+            return None
+        code = code.upper()
+        if code in _AMBIGUOUS_ESCAPES:
+            return None
+        char = chr(int(code, 16))
+        text.append((char if char in _UNRESERVED else "%" + code) + piece[2:])
+    segments: list[str] = []
+    for segment in "".join(text).split("/"):
+        segment = segment.partition(";")[0]
+        if segment == "..":
+            if not segments:
+                return None
+            segments.pop()
+        elif segment not in {"", "."}:
+            segments.append(segment)
+    return "/" + "/".join(segments)
+
+
+def route_within(path: str, prefix: str, *, ignore_case: bool = False) -> bool:
+    """Whether ``path`` is ``prefix`` or below it on a segment boundary.
+
+    Both compare in canonical form; a path without one is within nothing.
+    Exclusions ignore case, as a server may; routes never do, so case
+    cannot widen one.
+    """
+    within, base = canonical_path(path), canonical_path(prefix)
+    if within is None or base is None:
+        return False
+    if ignore_case:
+        within, base = within.translate(_ASCII_LOWER), base.translate(_ASCII_LOWER)
+    return base == "/" or within == base or within.startswith(base + "/")
 
 
 class WebRoute(Contract):
@@ -759,12 +819,22 @@ class WebAssessment(Contract):
             raise ValueError("duplicate web route")
         if len(set(self.discovery)) != len(self.discovery):
             raise ValueError("duplicate discovery method")
-        if "/" in self.exclusions:
+        if any(canonical_path(e) == "/" for e in self.exclusions):
             raise ValueError("an exclusion cannot cover the whole origin")
 
         def admitted(path: str, method: str = "GET") -> bool:
-            return not any(route_within(path, e) for e in self.exclusions) and any(
-                route_within(path, r.path) and method in r.methods for r in self.routes
+            # ZAP's context and its message export match a URL as spelled, so
+            # a path the plan sends must also be spelled inside its route and
+            # outside every exclusion, or its requests leave crawl and evidence.
+            def spelled(prefix: str) -> bool:
+                return prefix == "/" or path == prefix or path.startswith(prefix + "/")
+
+            return not any(
+                spelled(e) or route_within(path, e, ignore_case=True)
+                for e in self.exclusions
+            ) and any(
+                spelled(r.path) and route_within(path, r.path) and method in r.methods
+                for r in self.routes
             )
 
         if not all(admitted(p) for p in self.start_paths):
