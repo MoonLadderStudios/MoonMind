@@ -200,14 +200,6 @@ def test_image_smoke_workflow_mounts_harness_and_records_provenance() -> None:
     assert "--role" in workflow
 
 
-def test_docs_point_to_relocated_tooling() -> None:
-    suite = (
-        REPO_ROOT / "docs" / "Omnigent" / "OmnigentFaultInjectionSuite.md"
-    ).read_text(encoding="utf-8")
-    assert "tools/omnigent_faultlab" in suite
-    assert "moonmind/omnigent/faultlab" not in suite
-
-
 def test_missing_malformed_evidence_still_fails_closed() -> None:
     from moonmind.omnigent.exact_artifact_conformance import (
         ExactArtifactConformanceError,

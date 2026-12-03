@@ -6,7 +6,6 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "codex-conformance-canary.yml"
-FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "provider" / "codex" / "long_command_canary.md"
 
 
 def _load_workflow() -> dict:
@@ -55,11 +54,3 @@ def test_codex_canary_job_publishes_versioned_compact_evidence() -> None:
     assert upload_step["uses"].startswith("actions/upload-artifact@")
     assert upload_step["with"]["path"] == "artifacts/codex-conformance/canary-result.json"
     assert upload_step["with"]["retention-days"] == 30
-
-
-def test_codex_canary_has_dedicated_harmless_fixture() -> None:
-    text = FIXTURE_PATH.read_text(encoding="utf-8")
-
-    assert "MoonLadderStudios/MoonMind#3150" in text
-    assert "var/conformance/long_command_result.json" in text
-    assert "Do not mutate GitHub" in text

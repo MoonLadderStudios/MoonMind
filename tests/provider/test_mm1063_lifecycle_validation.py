@@ -67,11 +67,3 @@ def test_mm1063_recorded_trusted_tool_lifecycle_evidence_is_complete() -> None:
     )
     assert pr_gate["output"]["created"] is False
     assert pr_gate["output"]["status"] == "BLOCKED"
-
-
-def test_mm1063_recorded_lifecycle_fixtures_document_residual_live_provider_risk() -> None:
-    readme = (FIXTURE_DIR / "README.md").read_text(encoding="utf-8")
-
-    assert "Residual live-provider risk" in readme
-    assert "token scope validity" in readme
-    assert "organization-specific label/status policies" in readme

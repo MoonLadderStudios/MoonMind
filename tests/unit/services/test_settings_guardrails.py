@@ -44,7 +44,6 @@ from api_service.services.settings_catalog import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-SETTINGS_SYSTEM_DOC = REPO_ROOT / "docs" / "Security" / "SettingsSystem.md"
 SETTINGS_ROUTER_FILE = (
     REPO_ROOT / "api_service" / "api" / "routers" / "settings.py"
 )

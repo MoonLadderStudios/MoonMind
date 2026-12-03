@@ -13,7 +13,6 @@ BOUNDARY_PATHS = (
     Path("moonmind/workflows/temporal/step_ledger.py"),
     Path("moonmind/workflows/temporal/workflows/run.py"),
     Path("moonmind/workflows/executions/execution_contract.py"),
-    Path("docs/Steps/StepExecutionsAndCheckpointing.md"),
 )
 
 
@@ -47,7 +46,7 @@ def test_step_execution_boundary_contracts_do_not_reintroduce_stale_names() -> N
         assert required in combined
 
 
-def test_document_change_selects_actual_temporal_shard_owner(request) -> None:
+def test_scanned_path_change_selects_actual_temporal_shard_owner(request) -> None:
     from tools.select_test_suites import select_suites
     from tools.verify_test_shard_ownership import CollectedNode, owners
 
@@ -57,6 +56,7 @@ def test_document_change_selects_actual_temporal_shard_owner(request) -> None:
         frozenset(marker.name for marker in request.node.iter_markers()),
     )
     assert owners(node) == {"temporal-boundary"}
-    assert select_suites(
-        ["docs/Steps/StepExecutionsAndCheckpointing.md"], event_name="pull_request"
-    ).temporal_boundary
+    for path in BOUNDARY_PATHS:
+        assert select_suites(
+            [path.as_posix()], event_name="pull_request"
+        ).temporal_boundary, path

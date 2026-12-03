@@ -35,7 +35,6 @@ from tools.select_test_suites import select_suites
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
-DOCS = REPO_ROOT / "docs" / "Development" / "BackendTestSelection.md"
 
 
 def _run_pytest(

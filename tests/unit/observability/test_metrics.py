@@ -8,11 +8,10 @@ from moonmind.observability.metrics import FORBIDDEN_LABELS, REGISTRY, definitio
 
 ROOT = Path(__file__).parents[3]
 
-def test_registry_is_unique_bounded_and_documented():
-    docs = (ROOT / "docs/Observability/MetricsAndDashboards.md").read_text()
+def test_registry_is_unique_and_bounded():
     assert len({m.name for m in REGISTRY}) == len(REGISTRY)
     for metric in REGISTRY:
-        assert metric.name.startswith("moonmind_") and metric.name in docs
+        assert metric.name.startswith("moonmind_")
         assert not FORBIDDEN_LABELS.intersection(metric.labels)
         assert metric.owner and metric.consumers
 

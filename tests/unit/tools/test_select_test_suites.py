@@ -102,12 +102,13 @@ def test_resolver_cli_changes_keep_the_existing_slow_suite_selected(changed_path
         "AGENTS.md",
         "README.md",
         "docs/Development/BackendTestSelection.md",
-        "docs/Development/PreCommitWorkflow.md",
-        "docs/FirstRunServiceInventory.md",
-        "docs/UI/WorkflowConsoleArchitecture.md",
+        "docs/Temporal/WorkflowTypeCatalogGenerated.md",
+        "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
+        "docs/Steps/StepExecutionsAndCheckpointing.md",
+        "docs/NewArea/Unlisted.md",
     ],
 )
-def test_audited_prose_only_change_skips_test_suites(
+def test_documentation_only_change_skips_test_suites(
     changed_path: str,
 ) -> None:
     outputs = _outputs([changed_path])
@@ -115,6 +116,23 @@ def test_audited_prose_only_change_skips_test_suites(
     assert all(outputs[key] == "false" for key in select_test_suites.OUTPUT_KEYS)
     assert outputs["integration_matrix"] == '{"suite":[]}'
     assert outputs["backend_matrix"] == '{"include":[]}'
+
+
+def test_every_docs_markdown_change_selects_no_suite() -> None:
+    docs = sorted(
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "docs").rglob("*.md")
+    )
+    assert docs
+
+    selected = {
+        path: [key for key, value in _outputs([path]).items() if value == "true"]
+        for path in docs
+    }
+
+    assert {path: keys for path, keys in selected.items() if keys} == {}
+    together = _outputs(docs)
+    assert not any(together[key] == "true" for key in select_test_suites.OUTPUT_KEYS)
 
 
 def test_measured_readme_inventory_and_screenshot_diff_skips_test_suites() -> None:
@@ -134,7 +152,7 @@ def test_measured_readme_inventory_and_screenshot_diff_skips_test_suites() -> No
     )
 
 
-def test_audited_prose_does_not_suppress_api_coverage() -> None:
+def test_documentation_does_not_suppress_api_coverage() -> None:
     outputs = _outputs(["README.md", "api_service/api/routers/automation.py"])
 
     assert outputs["unit_fast"] == "true"
@@ -143,67 +161,28 @@ def test_audited_prose_does_not_suppress_api_coverage() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changed_path", "selected_keys"),
+    "changed_path",
     [
-        (
-            "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/Steps/StepExecutionsAndCheckpointing.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/ManagedAgents/AgentSessionDeploymentSafetyCutover.md",
-            {"unit_fast"},
-        ),
-        (
-            ".agents/skills/pr-resolver/SKILL.md",
-            {"unit_fast", "unit_slow", "reliability_journey"},
-        ),
-        ("docs/UnlistedContract.md", {"unit_fast"}),
+        # Skill Markdown is a backend input: its frontmatter and capability
+        # declarations are parsed by skill resolution.
+        ".agents/skills/pr-resolver/SKILL.md",
+        # Both endpoints of a rename reach the selector.
+        "docs/Guide.txt",
     ],
 )
-def test_prose_exemption_preserves_executable_and_unlisted_markdown_coverage(
-    changed_path: str, selected_keys: set[str]
+def test_documentation_keeps_the_other_changed_path_coverage(
+    changed_path: str,
 ) -> None:
-    outputs = _outputs(["README.md", changed_path])
+    outputs = _outputs(["docs/Guide.md", "README.md", changed_path])
 
-    assert {key for key, value in outputs.items() if value == "true"} == selected_keys
-
-
-@pytest.mark.parametrize(
-    ("source_path", "selected_keys"),
-    [
-        ("docs/Guide.md", {"unit_fast"}),
-        (
-            "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            ".agents/skills/pr-resolver/SKILL.md",
-            {"unit_fast", "unit_slow", "reliability_journey"},
-        ),
-    ],
-)
-def test_rename_to_audited_prose_retains_source_path_coverage(
-    source_path: str, selected_keys: set[str]
-) -> None:
-    # The changed-file helper supplies both endpoints of a detected rename.
-    outputs = _outputs([source_path, "README.md"])
-
-    assert {key for key, value in outputs.items() if value == "true"} == selected_keys
+    assert outputs == _outputs([changed_path])
 
 
 @pytest.mark.parametrize(
     "changed_path",
     [".specify/templates/spec-template.md", "moonspec", "omnigent"],
 )
-def test_prose_exemption_keeps_templates_and_submodules_on_full_verification(
+def test_documentation_keeps_templates_and_submodules_on_full_verification(
     changed_path: str,
 ) -> None:
     outputs = _outputs(["README.md", changed_path])
@@ -214,7 +193,7 @@ def test_prose_exemption_keeps_templates_and_submodules_on_full_verification(
     )
 
 
-def test_schedule_with_audited_prose_selects_full_verification() -> None:
+def test_schedule_with_documentation_selects_full_verification() -> None:
     outputs = select_suites(["README.md"], event_name="schedule").as_outputs()
 
     assert all(
@@ -393,12 +372,10 @@ def test_temporal_schema_change_selects_temporal_boundary() -> None:
 
 
 def test_temporal_catalog_generator_change_selects_temporal_boundary() -> None:
-    """MoonLadderStudios/MoonMind#3959: generator, generated reference, and
-    lifecycle-anchor doc must select the drift/composition checks."""
+    """MoonLadderStudios/MoonMind#3959: the generator and its registry inputs
+    must select the drift/composition checks."""
     for path in (
         "tools/generate_temporal_catalog.py",
-        "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-        "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
         "tests/unit/workflows/temporal/test_workflow_catalog_generator.py",
         "services/temporal/scripts/bootstrap-namespace.sh",
     ):
@@ -638,16 +615,7 @@ def test_docs_only_change_never_selects_omnigent_gate() -> None:
     outputs = _outputs(["docs/Omnigent/Overview.md"])
 
     for key in OMNIGENT_CONTRACT_GATE_KEYS:
-        assert outputs[key] == ("true" if key == "unit_fast" else "false"), key
-
-
-def test_markdown_renamed_away_still_selects_unit_fast() -> None:
-    # compute_changed_files.sh reports both rename endpoints, so the removed
-    # Markdown target keeps selecting the fast shard that owns the link,
-    # metadata, and contract checks for unchanged callers.
-    outputs = _outputs(["docs/Guide.md", "docs/Guide.txt"])
-
-    assert outputs["unit_fast"] == "true"
+        assert outputs[key] == "false", key
 
 
 # --- Tier-1 exact deployable-artifact gate (MoonLadderStudios/MoonMind#3710) ---
@@ -1176,9 +1144,9 @@ def test_host_updater_changes_select_integration_qualification(
 
 
 def test_single_user_design_prose_does_not_select_integration_ci() -> None:
-    """Design prose stays on the fast shard without the integration foundation."""
+    """Design prose selects no suite, including the integration foundation."""
     outputs = _outputs(["docs/SingleUserApplicationDesign.md", "README.md"])
-    assert outputs["unit_fast"] == "true"
+    assert outputs["unit_fast"] == "false"
     assert outputs["integration_ci"] == "false"
     assert outputs["full_backend"] == "false"
 

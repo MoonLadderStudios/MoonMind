@@ -60,7 +60,7 @@ full_frontend=true|false
 
 ### Backend Detection
 
-Backend source, tests, tooling, migrations, and sensitive generated contracts select the fast-unit safety net. The selector exempts six explicitly audited prose paths from the general Markdown fast-unit rule. Unlisted Markdown retains existing coverage, including executable examples and Skill contracts. Sensitive, mixed, unknown, and full-run changes keep their existing suite decisions; prose exemptions never override them. Cheap preflight policy checks run in every source/full verification. Artifact-only qualification requires the complete current source receipt instead of repeating those checks. Full ownership collection runs for changed collection inputs as described below.
+Backend source, tests, tooling, migrations, and sensitive generated contracts select the fast-unit safety net. Markdown under `docs/`, `AGENTS.md`, and `README.md` selects no suite: no test asserts on documentation wording. A generated reference under `docs/` is drift-checked with its generator or inputs and on full runs. Sensitive, mixed, unknown, and full-run changes keep their existing suite decisions. Cheap preflight policy checks run in every source/full verification. Artifact-only qualification requires the complete current source receipt instead of repeating those checks. Full ownership collection runs for changed collection inputs as described below.
 
 Frontend selection is independent. Generated API-client changes require static validation. UI source selects static checks and Chromium. Browser tests, styles, configuration, and dependency changes can also require Firefox. Full/unknown paths select full frontend coverage.
 
@@ -90,7 +90,7 @@ The workflow initializes only submodules a selected job needs: unit-fast initial
 
 ### Selective Ownership Preflight
 
-Policy scans and MoonSpec projection remain unconditional in the existing parallel preflight job. `ownership_full` selects the unchanged real verifier for tests (including fixtures, conftests, markers, plugins and duration data), collection/reporting tools, dependencies, workflow/selector changes, unknown or malformed inputs, and full-main/scheduled/manual events. Known production-only and audited prose changes do not rerun collection. The selector's tested input map is the authority; new collection inputs must extend it.
+Policy scans and MoonSpec projection remain unconditional in the existing parallel preflight job. `ownership_full` selects the unchanged real verifier for tests (including fixtures, conftests, markers, plugins and duration data), collection/reporting tools, dependencies, workflow/selector changes, unknown or malformed inputs, and full-main/scheduled/manual events. Known production-only and documentation changes do not rerun collection. The selector's tested input map is the authority; new collection inputs must extend it.
 
 A selected verification still collects real pytest nodes, proves exactly one logical owner, and invokes the installed pytest-split plugin for all four partitions to prove completeness and disjointness. No replicated partition algorithm or cached assertion substitutes for that proof. The verifier's failure remains a preflight failure.
 

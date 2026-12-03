@@ -2672,35 +2672,6 @@ def test_review_comment_with_thread_resolved_via_enrichment(
     assert summary["actionableCommentIds"] == [2]
     assert summary["nonActionableReasonCounts"].get("thread_resolved") == 1
 
-def test_pr_resolver_skill_owns_behavior_in_every_host() -> None:
-    skill_text = (
-        REPO_ROOT / ".agents" / "skills" / "pr-resolver" / "SKILL.md"
-    ).read_text(encoding="utf-8")
-
-    assert "Skill authority and host boundary" in skill_text
-    assert "sole semantic implementation" in skill_text
-    assert "MoonMind must execute this Skill through the ordinary agent Skill path" in skill_text
-    assert "MoonMind must not" in skill_text
-    assert "collect or classify PR comments" in skill_text
-    assert "## Workflow" in skill_text
-    assert "Terminal Success Contract" in skill_text
-    assert "Bounded remediation actions" in skill_text
-    assert "A local fix, local commit" in skill_text
-    assert "status=merged" in skill_text
-    assert "merge_outcome=merged" in skill_text
-    assert "reason `publish_unavailable`" in skill_text
-    assert "Never print raw environment variables" in skill_text
-    assert "status=blocked" in skill_text
-    assert "mergeAutomationDisposition=manual_review" in skill_text
-    assert "branch is ahead of origin" in skill_text
-    assert "pr_resolve_finalize.py" in skill_text
-    assert "actionable_comments" in skill_text
-    assert "fix-comments" in skill_text
-    assert "Never reuse a pre-remediation snapshot" in skill_text
-    assert "MOONMIND_ACTIVE_SKILLS_DIR" in skill_text
-    assert "fresh `gh pr view` reports `state=MERGED`" in skill_text
-
-
 def test_pr_resolver_snapshot_resolves_required_skill_from_active_root(
     pr_resolve_snapshot_module: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -2720,24 +2691,6 @@ def test_pr_resolver_snapshot_resolves_required_skill_from_active_root(
         / "tools"
         / "get_branch_pr_comments.py"
     )
-
-
-def test_fix_comments_skill_requires_fresh_comments_and_remote_verification() -> None:
-    skill_text = (
-        REPO_ROOT / ".agents" / "skills" / "fix-comments" / "SKILL.md"
-    ).read_text(encoding="utf-8")
-
-    assert ".agents/skills/fix-comments/tools/get_branch_pr_comments.py" in skill_text
-    assert "do not use a stale `var/pr_comments/current-branch-comments.json`" in skill_text
-    assert "comments_helper_missing" in skill_text
-    assert "verify the exact local `HEAD` SHA is visible" in skill_text
-    assert "remote PR branch head SHA equals local `HEAD`" in skill_text
-    assert "reason `publish_unavailable`" in skill_text
-    assert "Never print raw environment variables" in skill_text
-    assert "var/pr_resolver/result.json" in skill_text
-    assert "mergeAutomationDisposition=manual_review" in skill_text
-    assert "every\n  non-outdated comment in that thread" in skill_text
-    assert "leave the entire thread unresolved" in skill_text
 
 
 def test_fetch_review_thread_status_paginates_nested_thread_comments(
