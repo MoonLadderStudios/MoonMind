@@ -1,10 +1,11 @@
-"""GitHub and Jira orchestrate presets reach the one workflow-owned remediation loop.
+"""GitHub and Jira implement presets reach the one workflow-owned remediation loop.
 
-MoonLadderStudios/MoonMind#4268: the MoonMind-owned GitHub and Jira orchestrate
-seed presets expand through the real catalog, and the resulting loop
-declaration drives the production ``MoonMindRunWorkflow`` loop controller.
-MoonSpec Orchestrate is an upstream-owned projection; it adopts the loop through
-the MoonSpec bundle and a pin bump, not a local edit.
+With verification requested, the seeded issue implement presets expand through
+the real catalog, and the resulting loop declaration drives the production
+``MoonMindRunWorkflow`` loop controller. Runs started from the retired
+orchestrate presets carry ``jiraOrchestrateRole`` handoff annotations instead of
+``issueImplementRole``; the publication tests replay that shape until no running
+or retained history carries it.
 """
 
 from __future__ import annotations
@@ -34,8 +35,8 @@ pytestmark = [pytest.mark.asyncio]
 
 _SEED_DIR = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
 
-_ORCHESTRATE_INPUTS: dict[str, dict[str, Any]] = {
-    "github-issue-orchestrate": {
+_IMPLEMENT_INPUTS: dict[str, dict[str, Any]] = {
+    "github-issue-implement": {
         "github_issue": {
             "repository": "MoonLadderStudios/MoonMind",
             "number": 4268,
@@ -43,7 +44,7 @@ _ORCHESTRATE_INPUTS: dict[str, dict[str, Any]] = {
         },
         "constraints": "Keep scope bounded.",
     },
-    "jira-orchestrate": {
+    "jira-implement": {
         "jira_issue_key": "MM-4268",
         "constraints": "Keep scope bounded.",
     },
@@ -57,8 +58,8 @@ _LOOP_RUNTIME = {
 }
 
 
-async def _expand(tmp_path, slug: str, **overrides: Any) -> list[dict[str, Any]]:
-    inputs = {**_ORCHESTRATE_INPUTS[slug], **overrides}
+async def _expand(tmp_path, slug: str) -> list[dict[str, Any]]:
+    inputs = {**_IMPLEMENT_INPUTS[slug], "run_verify": True}
     async with template_db(tmp_path) as session_maker, session_maker() as session:
         service = PresetCatalogService(session)
         await service.sync_seed_templates(seed_dir=_SEED_DIR)
@@ -78,13 +79,11 @@ def _loop_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize("slug", sorted(_ORCHESTRATE_INPUTS))
-@pytest.mark.parametrize("run_verify", ["omitted", True])
-async def test_orchestrate_presets_declare_one_loop_instead_of_copied_pairs(
-    tmp_path, slug: str, run_verify: Any
+@pytest.mark.parametrize("slug", sorted(_IMPLEMENT_INPUTS))
+async def test_implement_presets_declare_one_loop_instead_of_copied_pairs(
+    tmp_path, slug: str
 ) -> None:
-    overrides = {} if run_verify == "omitted" else {"run_verify": run_verify}
-    steps = await _expand(tmp_path, slug, **overrides)
+    steps = await _expand(tmp_path, slug)
 
     assert not any(
         (step.get("annotations") or {}).get("moonSpecRemediationAttempt") is not None
@@ -108,44 +107,11 @@ async def test_orchestrate_presets_declare_one_loop_instead_of_copied_pairs(
     validate_remediation_loop_agent_instructions(spec)
     assert spec.workspace_policy == "continue_from_loop_head"
     assert spec.budgets.hard_max_attempts == 6
-    assert spec.remediation_tool.inputs["selectedSkill"] == "moonspec-implement"
+    assert spec.remediation_tool.inputs["selectedSkill"] == "remediate-issue"
     assert spec.remediation_tool.inputs["repositoryOperation"] == "write"
     assert spec.verification_tool.inputs["selectedSkill"] == "moonspec-verify"
     assert spec.verification_tool.inputs["repositoryOperation"] == "read"
     assert spec.verification_tool.inputs["constraints"] == "Keep scope bounded."
-
-
-@pytest.mark.parametrize("slug", sorted(_ORCHESTRATE_INPUTS))
-async def test_orchestrate_run_verify_omitted_matches_true_and_false_drops_stage(
-    tmp_path, slug: str
-) -> None:
-    for name in ("omitted", "true", "false"):
-        (tmp_path / name).mkdir()
-    omitted = await _expand(tmp_path / "omitted", slug)
-    enabled = await _expand(tmp_path / "true", slug, run_verify=True)
-    disabled = await _expand(tmp_path / "false", slug, run_verify=False)
-
-    assert [step["title"] for step in omitted] == [step["title"] for step in enabled]
-    disabled_titles = [step["title"] for step in disabled]
-    for title in (
-        "Verify completion",
-        "Remediation loop controller",
-    ):
-        assert title in [step["title"] for step in enabled]
-        assert title not in disabled_titles
-    assert _loop_steps(disabled) == []
-
-    def task_generation(steps: list[dict[str, Any]]) -> str:
-        return next(
-            step["instructions"]
-            for step in steps
-            if step["title"] == "Generate TDD task breakdown"
-        )
-
-    assert "verify" in task_generation(enabled).lower()
-    assert "do not add a final" in task_generation(disabled)
-    # Repository-required tests stay mandatory without the optional stage.
-    assert "red-first unit tests" in task_generation(disabled)
 
 
 class _Logger:
@@ -196,8 +162,8 @@ def _controller_node(loop_step: dict[str, Any]) -> dict[str, Any]:
 
 def _head(checkpoint: str, version: int) -> dict[str, object]:
     return {
-        "loopId": "moonspec-orchestrate-remediation",
-        "branchRef": "checkpoint-branch:moonspec-orchestrate-remediation",
+        "loopId": "issue-implementation-remediation",
+        "branchRef": "checkpoint-branch:issue-implementation-remediation",
         "rootCheckpointRef": "artifact://workspace/C0",
         "rootWorkspaceDigest": "sha256:c0",
         "rootWorkspaceIdentityDigest": "sha256:" + ("c" * 64),
@@ -209,8 +175,8 @@ def _head(checkpoint: str, version: int) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("slug", sorted(_ORCHESTRATE_INPUTS))
-async def test_expanded_orchestrate_loop_skips_repairs_after_initial_pass(
+@pytest.mark.parametrize("slug", sorted(_IMPLEMENT_INPUTS))
+async def test_expanded_implement_loop_skips_repairs_after_initial_pass(
     tmp_path, slug: str, run_workflow: run_module.MoonMindRunWorkflow
 ) -> None:
     loop_step = _loop_steps(await _expand(tmp_path, slug))[0]
@@ -238,8 +204,8 @@ async def test_expanded_orchestrate_loop_skips_repairs_after_initial_pass(
     assert projection["materializedAttempts"] == []
 
 
-@pytest.mark.parametrize("slug", sorted(_ORCHESTRATE_INPUTS))
-async def test_expanded_orchestrate_loop_preserves_c0_c1_c2_and_verifies_c2(
+@pytest.mark.parametrize("slug", sorted(_IMPLEMENT_INPUTS))
+async def test_expanded_implement_loop_preserves_c0_c1_c2_and_verifies_c2(
     tmp_path, slug: str, run_workflow: run_module.MoonMindRunWorkflow
 ) -> None:
     loop_step = _loop_steps(await _expand(tmp_path, slug))[0]
@@ -268,7 +234,7 @@ async def test_expanded_orchestrate_loop_preserves_c0_c1_c2_and_verifies_c2(
     for ordinal, parent, child in ((1, "C0", "C1"), (2, "C1", "C2")):
         remediation, verification = ordered_nodes[-2:]
         assert remediation["annotations"]["moonSpecRemediationAttempt"] == ordinal
-        assert remediation["inputs"]["selectedSkill"] == "moonspec-implement"
+        assert remediation["inputs"]["selectedSkill"] == "remediate-issue"
         assert remediation["inputs"]["repositoryOperation"] == "write"
         assert verification["inputs"]["selectedSkill"] == "moonspec-verify"
         assert verification["inputs"]["repositoryOperation"] == "read"
@@ -326,10 +292,16 @@ async def test_expanded_orchestrate_loop_preserves_c0_c1_c2_and_verifies_c2(
     assert projection["consumedBudgets"]["attempts"] == 2
 
 
-_PUBLICATION_PRESETS = ("github-issue-orchestrate", "jira-orchestrate")
+_PUBLICATION_PRESETS = sorted(_IMPLEMENT_INPUTS)
 
 
 async def _omnigent_plan_nodes(tmp_path, slug: str) -> list[dict[str, Any]]:
+    """Plan the preset the way an orchestrate-era run carried it.
+
+    The retired orchestrate presets marked their PR handoff with
+    ``jiraOrchestrateRole``; in-flight runs still replay that annotation.
+    """
+
     steps = await _expand(tmp_path, slug)
     plan = _build_runtime_planner()(
         inputs={"workflow": {"title": slug, "instructions": slug, "steps": steps}},
@@ -338,7 +310,12 @@ async def _omnigent_plan_nodes(tmp_path, slug: str) -> list[dict[str, Any]]:
             digest="reg:sha256:test", artifact_ref="art_registry_123"
         ),
     )
-    return plan["nodes"]
+    nodes = plan["nodes"]
+    publish = _node_with_title(nodes, "Create pull request")
+    for holder in (publish, publish["inputs"]):
+        if isinstance(holder.get("annotations"), dict):
+            holder["annotations"] = {"jiraOrchestrateRole": "pull-request-handoff"}
+    return nodes
 
 
 def _node_with_title(nodes: list[dict[str, Any]], title: str) -> dict[str, Any]:
@@ -421,7 +398,7 @@ def _with_legacy_doc_reconciliation(
 
 
 @pytest.mark.parametrize("slug", _PUBLICATION_PRESETS)
-async def test_expanded_orchestrate_pr_publishes_verified_head(
+async def test_orchestrate_era_pr_publishes_verified_head(
     tmp_path,
     slug: str,
     run_workflow: run_module.MoonMindRunWorkflow,
@@ -484,7 +461,7 @@ async def test_legacy_doc_reconciliation_archive_replaces_verified_head(
 
 
 @pytest.mark.parametrize("slug", _PUBLICATION_PRESETS)
-async def test_expanded_orchestrate_pr_publishes_implementation_without_remediation(
+async def test_orchestrate_era_pr_publishes_implementation_without_remediation(
     tmp_path,
     slug: str,
     run_workflow: run_module.MoonMindRunWorkflow,
@@ -493,7 +470,7 @@ async def test_expanded_orchestrate_pr_publishes_implementation_without_remediat
     nodes = await _omnigent_plan_nodes(tmp_path, slug)
     run_workflow._initialize_remediation_loop_controller(ordered_nodes=nodes)
     _enable_publication_restore(monkeypatch)
-    implement = _node_with_title(nodes, "Implement the task breakdown")
+    implement = _node_with_title(nodes, "Implement the issue")
     publish = _node_with_title(nodes, "Create pull request")
     run_workflow._step_checkpoint_workspace_evidence_by_boundary = {
         implement["id"]: _archive_evidence("implementation")

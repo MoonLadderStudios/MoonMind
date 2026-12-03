@@ -48,7 +48,7 @@ inputs:
     label: Run Verification
     type: boolean
     required: false
-    default: true
+    default: false
   - name: source_issue_key
     label: Source Issue Key
     type: text

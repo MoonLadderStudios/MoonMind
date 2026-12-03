@@ -624,57 +624,6 @@ async def test_create_template_strips_tool_version_identity(tmp_path):
     }
 
 
-@pytest.mark.parametrize("slug", ["jira-orchestrate", "moonspec-orchestrate"])
-async def test_expand_template_normalizes_legacy_orchestrate_mode_to_runtime(
-    tmp_path, slug: str
-):
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.create_template(
-                slug=slug,
-                title=slug,
-                description="Legacy orchestrate template",
-                tags=["moonspec"],
-                inputs_schema=[
-                    {
-                        "name": "feature_request",
-                        "label": "Feature Request",
-                        "type": "markdown",
-                        "required": True,
-                    },
-                    {
-                        "name": "orchestration_mode",
-                        "label": "Orchestration Mode",
-                        "type": "enum",
-                        "required": True,
-                        "default": "runtime",
-                        "options": ["runtime", "docs"],
-                    },
-                ],
-                steps=[
-                    {
-                        "title": "Specify",
-                        "instructions": "Selected mode: {{ inputs.orchestration_mode }}.",
-                        "skill": {"id": "moonspec-specify", "args": {}},
-                    }
-                ],
-                annotations={},
-                required_capabilities=["git"],
-            )
-
-            expanded = await service.expand_template(
-                slug=slug,
-                inputs={
-                    "feature_request": "Implement MM-600",
-                    "orchestration_mode": "docs",
-                },
-                context={},
-            )
-    assert expanded["appliedTemplate"]["inputs"]["orchestration_mode"] == "runtime"
-    assert "Selected mode: runtime." in expanded["steps"][0]["instructions"]
-
-
 async def test_template_serializes_normalized_capability_input_contract(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
@@ -1625,71 +1574,6 @@ async def test_expand_template_strips_include_version(
     assert "presetVersion" not in include
 
 
-async def test_expand_template_normalizes_legacy_orchestrate_mode_for_include(
-    tmp_path,
-):
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.create_template(
-                slug="moonspec-orchestrate",
-                title="MoonSpec Orchestrate",
-                description="Runtime-only child preset",
-                tags=["moonspec"],
-                inputs_schema=[
-                    {
-                        "name": "feature_request",
-                        "label": "Feature Request",
-                        "type": "markdown",
-                        "required": True,
-                    }
-                ],
-                steps=[
-                    {
-                        "title": "Specify",
-                        "instructions": "Selected mode: {{ inputs.orchestration_mode }}.",
-                    }
-                ],
-                annotations={},
-                required_capabilities=[],
-            )
-            await service.create_template(
-                slug="parent-flow",
-                title="Parent Flow",
-                description="Composed flow",
-                tags=["composed"],
-                inputs_schema=[
-                    {
-                        "name": "feature_request",
-                        "label": "Feature Request",
-                        "type": "markdown",
-                        "required": True,
-                    }
-                ],
-                steps=[
-                    {
-                        "kind": "include",
-                        "slug": "moonspec-orchestrate",
-                        "alias": "orchestrate",
-                        "inputMapping": {
-                            "feature_request": "{{ inputs.feature_request }}",
-                            "orchestration_mode": "docs",
-                        },
-                    }
-                ],
-                annotations={},
-                required_capabilities=[],
-            )
-
-            expanded = await service.expand_template(
-                slug="parent-flow",
-                inputs={"feature_request": "Implement MM-600"},
-                context={},
-            )
-
-    assert "Selected mode: runtime." in expanded["steps"][0]["instructions"]
-
-
 async def test_create_template_strips_templated_include_version(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
@@ -2319,8 +2203,8 @@ async def test_deactivate_seed_templates_marks_matching_rows_inactive(tmp_path):
                 seed_source="seed-catalog",
             )
             await service.create_template(
-                slug="moonspec-orchestrate",
-                title="MoonSpec Orchestrate",
+                slug="jira-implement",
+                title="Jira Implement",
                 description="Current preset",
                 tags=[],
                 inputs_schema=[],
@@ -2362,7 +2246,7 @@ async def test_deactivate_seed_templates_marks_matching_rows_inactive(tmp_path):
             assert second_legacy_template.is_active is False
 
             current_template = await service._get_instance_template(
-                slug="moonspec-orchestrate",
+                slug="jira-implement",
                 include_inactive=False,
             )
             assert current_template.is_active is True
@@ -2647,10 +2531,6 @@ async def test_seed_catalog_includes_jira_breakdown_preset(
     [
         ("jira-breakdown", {}),
         (
-            "jira-breakdown-orchestrate",
-            {"publish_mode": "pr_with_merge_automation"},
-        ),
-        (
             "jira-breakdown-implement",
             {"publish_mode": "pr_with_merge_automation"},
         ),
@@ -2849,7 +2729,7 @@ async def test_jira_breakdown_uses_single_allowed_project_as_runtime_default(
             assert expanded["appliedTemplate"]["inputs"]["jira_project_key"] == "MM"
 
 
-async def test_jira_breakdown_orchestrate_uses_repository_policy_defaults(
+async def test_jira_breakdown_implement_uses_repository_policy_defaults(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -2867,11 +2747,8 @@ async def test_jira_breakdown_orchestrate_uses_repository_policy_defaults(
             await service.sync_seed_templates(seed_dir=seed_dir)
 
             template = await service.get_template(
-                slug="jira-breakdown-orchestrate",
+                slug="jira-breakdown-implement",
             )
-            assert "orchestration_mode" not in {
-                item["name"] for item in template["inputs"]
-            }
             project_input = next(
                 item
                 for item in template["inputs"]
@@ -2880,7 +2757,7 @@ async def test_jira_breakdown_orchestrate_uses_repository_policy_defaults(
             assert project_input["default"] == "MM"
 
             expanded = await service.expand_template(
-                slug="jira-breakdown-orchestrate",
+                slug="jira-breakdown-implement",
                 inputs={
                     "feature_request": "docs/Designs/RuntimeTypes.md",
                     "jira_project_key": "MM",
@@ -2916,7 +2793,7 @@ async def test_jira_breakdown_orchestrate_uses_repository_policy_defaults(
                 "mode": "claude_code"
             }
             assert downstream_step["jiraOrchestration"]["task"]["inputs"] == {
-                "run_verify": True
+                "run_verify": False
             }
             assert downstream_step["jiraOrchestration"]["task"]["publish"] == {
                 "mode": "pr",
@@ -2965,7 +2842,7 @@ async def test_jira_breakdown_replaces_legacy_placeholder_with_single_allowed_pr
             assert expanded["appliedTemplate"]["inputs"]["jira_project_key"] == "MM"
 
 
-async def test_jira_breakdown_orchestrate_preserves_explicit_project_input(
+async def test_jira_breakdown_implement_preserves_explicit_project_input(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -2983,7 +2860,7 @@ async def test_jira_breakdown_orchestrate_preserves_explicit_project_input(
             await service.sync_seed_templates(seed_dir=seed_dir)
 
             expanded = await service.expand_template(
-                slug="jira-breakdown-orchestrate",
+                slug="jira-breakdown-implement",
                 inputs={
                     "feature_request": "docs/Designs/RuntimeTypes.md",
                     "jira_project_key": "PLAT",
@@ -3006,7 +2883,7 @@ async def test_jira_breakdown_orchestrate_preserves_explicit_project_input(
                 {"mode": "claude_code"}
             )
             assert expanded["steps"][4]["jiraOrchestration"]["task"]["inputs"] == {
-                "run_verify": True
+                "run_verify": False
             }
 
 
@@ -3046,189 +2923,6 @@ async def test_jira_breakdown_uses_seeded_default_when_multiple_allowed_without_
             )
 
             assert expanded["steps"][1]["storyOutput"]["jira"]["projectKey"] == "MM"
-
-
-async def test_seed_catalog_includes_jira_orchestrate_preset(tmp_path):
-    seed_dir = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
-
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.sync_seed_templates(seed_dir=seed_dir)
-
-            template = await service._get_instance_template(
-                slug="jira-orchestrate",
-            )
-            assert template.title == "Jira Orchestrate"
-            assert template.annotations["jiraWorkflow"] == (
-                "implementation-to-code-review"
-            )
-            template_payload = await service.get_template(
-                slug="jira-orchestrate",
-            )
-            assert "orchestration_mode" not in {
-                item["name"] for item in template_payload["inputs"]
-            }
-            assert [
-                (step.get("skill") or step.get("tool"))["id"] for step in template.steps
-            ] == [
-                "jira.check_blockers",
-                "jira.load_preset_brief",
-                "auto",
-                "jira.update_issue_status",
-                "moonspec-specify",
-                "moonspec-assess",
-                "moonspec-plan",
-                "moonspec-tasks",
-                "moonspec-align",
-                "moonspec-implement",
-                "moonspec-verify",
-                "auto",
-                "auto",
-                "jira-issue-updater",
-            ]
-            step_titles = [step["title"] for step in template.steps]
-            assert "Return Jira orchestration report" not in step_titles
-
-            expanded = await service.expand_template(
-                slug="jira-orchestrate",
-                inputs={
-                    "jira_issue_key": "MM-328",
-                    "source_design_path": "",
-                    "constraints": "Keep the scope narrow.",
-                },
-                context={},
-            )
-
-            assert len(expanded["steps"]) == 14
-            assert (
-                expanded["steps"][0]["title"]
-                == "Check Jira blockers before implementation"
-            )
-            assert expanded["steps"][0]["type"] == "tool"
-            assert expanded["steps"][0]["tool"]["id"] == "jira.check_blockers"
-            assert expanded["steps"][0]["tool"]["inputs"] == {
-                "targetIssueKey": "MM-328",
-                "blockerPreflight": {
-                    "targetIssueKey": "MM-328",
-                    "linkType": "Blocks",
-                },
-            }
-            assert expanded["steps"][0]["targetIssueKey"] == "MM-328"
-            assert expanded["steps"][0]["blockerPreflight"] == {
-                "targetIssueKey": "MM-328",
-                "linkType": "Blocks",
-            }
-            assert "Jira issue MM-328" in expanded["steps"][0]["instructions"]
-            assert (
-                "deterministic trusted Jira blocker preflight"
-                in expanded["steps"][0]["instructions"]
-            )
-            assert "other issue as outwardIssue" in expanded["steps"][0]["instructions"]
-            assert "other issue as inwardIssue" in expanded["steps"][0]["instructions"]
-            assert (
-                "MUST NOT block this orchestration"
-                in expanded["steps"][0]["instructions"]
-            )
-            assert "blocker" in expanded["steps"][0]["instructions"]
-            assert "Done" in expanded["steps"][0]["instructions"]
-            assert "non-blocker" in expanded["steps"][0]["instructions"]
-            assert "status cannot be determined" in expanded["steps"][0]["instructions"]
-            assert "raw Jira credentials" in expanded["steps"][0]["instructions"]
-            assert "web scraping" in expanded["steps"][0]["instructions"]
-            assert (
-                "stop the orchestration immediately"
-                in expanded["steps"][0]["instructions"]
-            )
-            assert expanded["steps"][1]["type"] == "tool"
-            assert expanded["steps"][1]["tool"]["id"] == "jira.load_preset_brief"
-            assert expanded["steps"][1]["tool"]["inputs"] == {
-                "issueKey": "MM-328",
-                "artifactPath": "artifacts/jira-orchestrate-brief.json",
-                "constraints": "Keep the scope narrow.",
-            }
-            assert "Jira preset brief" in expanded["steps"][1]["instructions"]
-            assert "Keep the scope narrow." in expanded["steps"][2]["instructions"]
-            assert (
-                "one independently testable story"
-                in expanded["steps"][2]["instructions"]
-            )
-            assert (
-                "upstream breakdown/selector workflow"
-                in expanded["steps"][2]["instructions"]
-            )
-            assert expanded["steps"][3]["type"] == "tool"
-            assert expanded["steps"][3]["tool"]["id"] == "jira.update_issue_status"
-            assert expanded["steps"][3]["tool"]["inputs"] == {
-                "issueKey": "MM-328",
-                "targetStatus": "In Progress",
-            }
-            assert "MM-328" in expanded["steps"][3]["instructions"]
-            assert "In Progress" in expanded["steps"][3]["instructions"]
-            assert (
-                "one independently testable story"
-                in expanded["steps"][4]["instructions"]
-            )
-            assert (
-                "Do not run moonspec-breakdown from this preset"
-                in expanded["steps"][4]["instructions"]
-            )
-            assert "Split broad designs when needed" not in [
-                step["title"] for step in expanded["steps"]
-            ]
-            assert expanded["steps"][10]["skill"]["id"] == "moonspec-verify"
-            assert expanded["steps"][10]["repositoryOperation"] == "read"
-            assert expanded["steps"][11]["title"] == "Remediation loop controller"
-            assert expanded["steps"][11]["annotations"]["issueImplementRole"] == (
-                "moonspec-remediation-loop"
-            )
-            assert (
-                expanded["steps"][11]["annotations"]["remediationLoop"][
-                    "remediationTool"
-                ]["inputs"]["selectedSkill"]
-                == "moonspec-implement"
-            )
-            assert expanded["steps"][12]["title"] == "Create pull request"
-            assert expanded["steps"][12]["annotations"] == {
-                "jiraOrchestrateRole": "pull-request-handoff"
-            }
-            assert (
-                "controlling moonspec-verify" in expanded["steps"][12]["instructions"]
-            )
-            assert (
-                "pull request title must include MM-328"
-                in expanded["steps"][12]["instructions"]
-            )
-            assert (
-                "parent workflow must use the pull request URL"
-                in expanded["steps"][12]["instructions"]
-            )
-            assert (
-                "explicit PR-publication step" in expanded["steps"][12]["instructions"]
-            )
-            assert (
-                "controlling instruction for this step only"
-                in expanded["steps"][12]["instructions"]
-            )
-            assert "merge automation" in expanded["steps"][12]["instructions"]
-            assert "non-draft pull request" in expanded["steps"][12]["instructions"]
-            assert "isDraft value is false" in expanded["steps"][12]["instructions"]
-            assert "confirmed non-draft" in expanded["steps"][12]["instructions"]
-            assert (
-                "artifacts/jira-orchestrate-pr.json"
-                in expanded["steps"][12]["instructions"]
-            )
-            assert expanded["steps"][13]["skill"]["id"] == "jira-issue-updater"
-            assert expanded["steps"][13]["annotations"] == {
-                "jiraOrchestrateRole": "code-review-handoff"
-            }
-            assert "pull_request_url" in expanded["steps"][13]["instructions"]
-            assert "stop without changing Jira" in expanded["steps"][13]["instructions"]
-            assert "status Review" in expanded["steps"][13]["instructions"]
-            assert all(
-                step["title"] != "Return Jira orchestration report"
-                for step in expanded["steps"]
-            )
 
 
 async def test_seed_catalog_jira_implement_flattens_jira_issue_input(tmp_path):
@@ -3387,6 +3081,7 @@ async def test_seed_catalog_github_issue_implement_expands_shared_includes(tmp_p
                         "number": 123,
                     },
                     "constraints": "",
+                    "run_verify": True,
                 },
                 context={},
             )
@@ -3407,14 +3102,14 @@ async def test_seed_catalog_github_issue_implement_expands_shared_includes(tmp_p
         "type": "boolean",
         "title": "Run verification",
         "description": "Run the MoonSpec verification and remediation gate before pull request creation and GitHub issue handoff.",
-        "default": True,
+        "default": False,
     }
-    assert template["annotations"]["defaults"]["run_verify"] is True
+    assert template["annotations"]["defaults"]["run_verify"] is False
     assert (
         next(item for item in template["inputs"] if item["name"] == "run_verify")[
             "default"
         ]
-        is True
+        is False
     )
     assert [step["title"] for step in expanded["steps"]] == [
         "Load GitHub issue brief",
@@ -3570,6 +3265,7 @@ async def test_seed_catalog_issue_implement_work_pr_renders_remediation_budget(
                     "verification_target": "issue_brief",
                     "remediation_max_attempts": "2",
                     "constraints": "",
+                    "run_verify": True,
                 },
                 context={},
             )
@@ -3585,6 +3281,7 @@ async def test_seed_catalog_issue_implement_work_pr_renders_remediation_budget(
                     "verification_target": "issue_brief",
                     "remediation_max_attempts": "6",
                     "constraints": "",
+                    "run_verify": True,
                 },
                 context={},
             )
@@ -3662,268 +3359,7 @@ async def test_remediation_topology_rejects_string_final_gate_flag() -> None:
         _validate_moonspec_remediation_topology(steps)
 
 
-async def test_seed_catalog_github_issue_orchestrate_expands_gated_workflow(tmp_path):
-    seed_dir = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
-
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.sync_seed_templates(seed_dir=seed_dir)
-
-            template = await service._get_instance_template(
-                slug="github-issue-orchestrate",
-            )
-            template_payload = await service.get_template(
-                slug="github-issue-orchestrate",
-            )
-            expanded = await service.expand_template(
-                slug="github-issue-orchestrate",
-                inputs={
-                    "github_issue": {
-                        "repository": "MoonLadderStudios/MoonMind",
-                        "number": 1067,
-                        "url": "https://github.com/MoonLadderStudios/MoonMind/issues/1067",
-                    },
-                    "constraints": "Keep preset scope bounded.",
-                },
-                context={},
-            )
-            no_verify = await service.expand_template(
-                slug="github-issue-orchestrate",
-                inputs={
-                    "github_issue": {
-                        "repository": "MoonLadderStudios/MoonMind",
-                        "number": 1067,
-                        "url": "https://github.com/MoonLadderStudios/MoonMind/issues/1067",
-                    },
-                    "constraints": "Keep preset scope bounded.",
-                    "run_verify": False,
-                },
-                context={},
-            )
-
-    assert (
-        template_payload["annotations"]["inputSchema"]["properties"]["run_verify"][
-            "type"
-        ]
-        == "boolean"
-    )
-    assert (
-        template_payload["annotations"]["inputSchema"]["properties"]["run_verify"][
-            "default"
-        ]
-        is True
-    )
-    assert template_payload["annotations"]["defaults"]["run_verify"] is True
-    assert (
-        next(
-            item for item in template_payload["inputs"] if item["name"] == "run_verify"
-        )["default"]
-        is True
-    )
-    assert [step["title"] for step in expanded["steps"]] == [
-        "Load GitHub issue brief",
-        "Assess existing implementation state",
-        "Check GitHub issue blockers before orchestration",
-        "Classify request and resume point",
-        "Mark GitHub issue In Progress",
-        "Create or select MoonSpec",
-        "Assess source acceptance coverage",
-        "Plan selected spec",
-        "Generate TDD task breakdown",
-        "Align MoonSpec artifacts",
-        "Implement the task breakdown",
-        "Verify completion",
-        "Remediation loop controller",
-        "Create pull request",
-        "Finalize GitHub issue status",
-    ]
-    assert "one independently testable story" in expanded["steps"][3]["instructions"]
-    assert (
-        "upstream breakdown/selector workflow" in expanded["steps"][3]["instructions"]
-    )
-    assert "one independently testable story" in expanded["steps"][5]["instructions"]
-    assert (
-        "Do not run moonspec-breakdown from this preset"
-        in expanded["steps"][5]["instructions"]
-    )
-    assert expanded["steps"][0]["tool"]["id"] == "github.load_issue_preset_brief"
-    assert expanded["steps"][0]["tool"]["inputs"] == {
-        "repository": "MoonLadderStudios/MoonMind",
-        "issueNumber": "1067",
-        "artifactPath": "artifacts/github-issue-orchestrate-brief.json",
-        "constraints": "Keep preset scope bounded.",
-    }
-    assert expanded["steps"][2]["tool"]["id"] == "github.check_issue_blockers"
-    assert expanded["steps"][4]["tool"]["id"] == "github.update_issue_status"
-    assert expanded["steps"][4]["tool"]["inputs"] == {
-        "repository": "MoonLadderStudios/MoonMind",
-        "issueNumber": "1067",
-        "targetStatus": "In Progress",
-        "mode": "start",
-        "assessmentArtifactPath": "artifacts/github-issue-orchestrate-assessment.json",
-    }
-    assert expanded["steps"][14]["tool"]["id"] == "github.update_issue_status"
-    assert expanded["steps"][14]["tool"]["inputs"] == {
-        "repository": "MoonLadderStudios/MoonMind",
-        "issueNumber": "1067",
-        "mode": "finalize_after_pr_or_done",
-        "completionTargetRef": "",
-        "pullRequestArtifactPath": "artifacts/github-issue-orchestrate-pr.json",
-        "verificationArtifactPath": "var/artifacts/moonspec-verify/github-issue-orchestrate.json",
-        "requireVerification": True,
-    }
-    assert expanded["steps"][11]["skill"]["id"] == "moonspec-verify"
-    assert expanded["steps"][11]["skill"]["args"]["verify_artifact_path"] == (
-        "var/artifacts/moonspec-verify/github-issue-orchestrate.json"
-    )
-    loop = expanded["steps"][12]["annotations"]["remediationLoop"]
-    assert loop["verificationTool"]["inputs"]["verify_artifact_path"] == (
-        "var/artifacts/moonspec-verify/github-issue-orchestrate.json"
-    )
-    assert expanded["steps"][13]["annotations"] == {
-        "jiraOrchestrateRole": "pull-request-handoff"
-    }
-    assert expanded["steps"][14]["annotations"] == {
-        "jiraOrchestrateRole": "code-review-handoff"
-    }
-    assert (
-        "stop without committing, pushing, creating a pull request"
-        in expanded["steps"][13]["instructions"]
-    )
-    assert [item["presetSlug"] for item in expanded["authoredPresets"]] == [
-        "github-issue-orchestrate",
-        "issue-implement-assessment",
-    ]
-    assert template.annotations["uiSchema"]["github_issue"] == {
-        "widget": "github.issue-picker",
-        "dataSource": "github.issues",
-        "searchPlaceholder": "Search GitHub issues",
-        "allowManualIssueEntry": True,
-    }
-    assert expanded["appliedTemplate"]["inputs"]["github_issue_ref"] == (
-        "MoonLadderStudios/MoonMind#1067"
-    )
-    no_verify_titles = [step["title"] for step in no_verify["steps"]]
-    assert no_verify_titles == [
-        "Load GitHub issue brief",
-        "Assess existing implementation state",
-        "Check GitHub issue blockers before orchestration",
-        "Classify request and resume point",
-        "Mark GitHub issue In Progress",
-        "Create or select MoonSpec",
-        "Assess source acceptance coverage",
-        "Plan selected spec",
-        "Generate TDD task breakdown",
-        "Align MoonSpec artifacts",
-        "Implement the task breakdown",
-        "Create pull request",
-        "Finalize GitHub issue status",
-    ]
-    assert all(
-        "moonspec-verify" != step["skill"]["id"]
-        for step in no_verify["steps"]
-        if "skill" in step
-    )
-    assert "Verification was disabled" in no_verify["steps"][-2]["instructions"]
-    assert no_verify["steps"][-1]["tool"]["inputs"]["requireVerification"] is False
-    assert no_verify["steps"][-1]["tool"]["inputs"]["requireVerification"] is False
-
-
-async def test_seed_catalog_includes_jira_breakdown_orchestrate_preset(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings.atlassian.jira, "jira_allowed_projects", "")
-    monkeypatch.setattr(
-        settings.atlassian.jira,
-        "jira_project_defaults_by_repository",
-        None,
-    )
-    seed_dir = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
-
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.sync_seed_templates(seed_dir=seed_dir)
-
-            template = await service._get_instance_template(
-                slug="jira-breakdown-orchestrate",
-            )
-            assert template.title == "Breakdown and Jira Orchestrate"
-            assert "jira_board_id" not in {
-                item["name"] for item in template.inputs_schema
-            }
-            assert template.annotations["sourceSkill"] == ("jira-breakdown")
-            assert template.annotations["output"] == (
-                "dependent-jira-orchestrate-workflows"
-            )
-            assert [
-                (step.get("skill") or step.get("tool"))["id"] for step in template.steps
-            ] == [
-                "jira.load_preset_brief",
-                "moonspec-breakdown",
-                "story-reconcile-implementation",
-                "story.create_jira_issues",
-                "story.create_jira_orchestrate_tasks",
-            ]
-
-            expanded = await service.expand_template(
-                slug="jira-breakdown-orchestrate",
-                inputs={
-                    "feature_request": "docs/Designs/RuntimeTypes.md",
-                    "jira_project_key": "MM",
-                    "jira_issue_type": "Story",
-                    "jira_dependency_mode": "linear_blocker_chain",
-                    "publish_mode": "pr_with_merge_automation",
-                    "source_issue_key": "MM-404",
-                },
-                context={
-                    "repository": "MoonLadderStudios/MoonMind",
-                    "targetRuntime": "codex_cli",
-                },
-            )
-
-            assert len(expanded["steps"]) == 5
-            assert expanded["steps"][0]["tool"]["id"] == "jira.load_preset_brief"
-            assert expanded["steps"][0]["tool"]["inputs"] == {
-                "issueKey": "MM-404",
-                "artifactPath": "artifacts/jira-breakdown-orchestrate-brief.json",
-            }
-            assert expanded["steps"][1]["skill"]["id"] == "moonspec-breakdown"
-            assert "input preference chain" in expanded["steps"][1]["instructions"]
-            assert expanded["steps"][2]["skill"]["id"] == (
-                "story-reconcile-implementation"
-            )
-            assert "fully implemented stories" in expanded["steps"][2]["instructions"]
-            assert expanded["steps"][3]["skill"]["id"] == "story.create_jira_issues"
-            assert expanded["steps"][3]["storyOutput"]["jira"] == {
-                "projectKey": "MM",
-                "issueTypeName": "Story",
-                "sourceIssueKey": "MM-404",
-                "dependencyMode": "linear_blocker_chain",
-            }
-            downstream = expanded["steps"][4]
-            assert downstream["skill"]["id"] == "story.create_jira_orchestrate_tasks"
-            assert (
-                "Create one Jira Orchestrate workflow execution"
-                in downstream["instructions"]
-            )
-            assert "dependsOn" in downstream["instructions"]
-            assert "MM-404" in downstream["instructions"]
-            assert "Selected Jira board" not in expanded["steps"][3]["instructions"]
-            assert downstream["jiraOrchestration"]["task"] == {
-                "repository": "MoonLadderStudios/MoonMind",
-                "runtime": {"mode": "codex_cli"},
-                "inputs": {"run_verify": True},
-                "publish": {"mode": "pr", "mergeAutomation": {"enabled": True}},
-            }
-            assert downstream["jiraOrchestration"]["traceability"][
-                "sourceIssueKey"
-            ] == ("MM-404")
-
-
-async def test_jira_breakdown_orchestrate_can_create_source_subtasks(
+async def test_jira_breakdown_implement_can_create_source_subtasks(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -3941,7 +3377,7 @@ async def test_jira_breakdown_orchestrate_can_create_source_subtasks(
             await service.sync_seed_templates(seed_dir=seed_dir)
 
             expanded = await service.expand_template(
-                slug="jira-breakdown-orchestrate",
+                slug="jira-breakdown-implement",
                 inputs={
                     "feature_request": "docs/Designs/RuntimeTypes.md",
                     "jira_project_key": "MM",
@@ -4019,7 +3455,7 @@ async def test_seed_catalog_includes_jira_breakdown_implement_preset(tmp_path):
     assert downstream["jiraOrchestration"]["task"] == {
         "repository": "MoonLadderStudios/MoonMind",
         "runtime": {"mode": "codex_cli"},
-        "inputs": {"run_verify": True},
+        "inputs": {"run_verify": False},
         "publish": {"mode": "pr", "mergeAutomation": {"enabled": True}},
     }
     assert downstream["jiraOrchestration"]["traceability"] == {
@@ -4027,173 +3463,11 @@ async def test_seed_catalog_includes_jira_breakdown_implement_preset(tmp_path):
     }
 
 
-async def test_seed_catalog_includes_document_update_orchestrate_preset(tmp_path):
-    seed_dir = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
-
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.sync_seed_templates(seed_dir=seed_dir)
-
-            template = await service._get_instance_template(
-                slug="document-update-orchestrate",
-            )
-            assert template.title == "Document Update Orchestrate"
-            assert template.annotations["sourceSkill"] == (
-                "document-update-orchestrate"
-            )
-            assert template.annotations["output"] == ("document-update-tasks")
-            assert [
-                step.get("tool", step.get("skill", {})).get("id")
-                for step in template.steps
-            ] == [
-                "document.discover",
-                "story.create_document_update_tasks",
-            ]
-
-            expanded = await service.expand_template(
-                slug="document-update-orchestrate",
-                inputs={
-                    "document_directory": "docs",
-                    "publish_mode": "pr_with_merge_automation",
-                },
-                context={
-                    "repository": "MoonLadderStudios/MoonMind",
-                    "targetRuntime": "codex_cli",
-                },
-            )
-
-            assert len(expanded["steps"]) == 2
-            assert expanded["steps"][0]["tool"]["id"] == "document.discover"
-            assert expanded["steps"][0]["tool"]["inputs"]["repository"] == (
-                "MoonLadderStudios/MoonMind"
-            )
-            assert (
-                expanded["steps"][1]["tool"]["id"]
-                == "story.create_document_update_tasks"
-            )
-            assert expanded["steps"][1]["documentUpdateOrchestration"]["task"][
-                "publish"
-            ] == {
-                "mode": "pr",
-                "mergeAutomation": {"enabled": True},
-            }
-            assert (
-                expanded["steps"][1]["documentUpdateOrchestration"]["traceability"][
-                    "sourceDirectory"
-                ]
-                == "docs"
-            )
-
-
-async def test_seed_catalog_includes_moonspec_orchestrate_without_report_step(
-    tmp_path,
-):
-    seed_dir = Path(__file__).resolve().parents[3] / "api_service" / "data" / "presets"
-
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.sync_seed_templates(seed_dir=seed_dir)
-
-            template = await service._get_instance_template(
-                slug="moonspec-orchestrate",
-            )
-            assert template.title == "MoonSpec Orchestrate"
-            assert [step["skill"]["id"] for step in template.steps] == [
-                "moonspec-specify",
-                "moonspec-assess",
-                "moonspec-plan",
-                "moonspec-tasks",
-                "moonspec-align",
-                "moonspec-implement",
-                "moonspec-verify",
-            ]
-            step_titles = [step["title"] for step in template.steps]
-            assert (
-                "Return orchestration report and defer publish actions"
-                not in step_titles
-            )
-            assert step_titles[-1] == "Verify completion"
-            template_payload = await service.get_template(
-                slug="moonspec-orchestrate",
-            )
-            assert "orchestration_mode" not in {
-                item["name"] for item in template_payload["inputs"]
-            }
-            assert (
-                next(
-                    item
-                    for item in template_payload["inputs"]
-                    if item["name"] == "run_verify"
-                )["default"]
-                is True
-            )
-
-            expanded = await service.expand_template(
-                slug="moonspec-orchestrate",
-                inputs={
-                    "feature_request": "MM-366: Simplify Orchestrate Summary",
-                    "orchestration_mode": "docs",
-                    "source_design_path": "",
-                    "constraints": "Keep the scope narrow.",
-                },
-                context={},
-            )
-            no_verify = await service.expand_template(
-                slug="moonspec-orchestrate",
-                inputs={
-                    "feature_request": "MM-366: Simplify Orchestrate Summary",
-                    "source_design_path": "",
-                    "constraints": "Keep the scope narrow.",
-                    "run_verify": False,
-                },
-                context={},
-            )
-
-            assert len(expanded["steps"]) == 7
-            assert (
-                expanded["appliedTemplate"]["inputs"]["orchestration_mode"] == "runtime"
-            )
-            assert "Selected mode" not in expanded["steps"][0]["instructions"]
-            assert (
-                "runtime implementation workflow"
-                in expanded["steps"][0]["instructions"]
-            )
-            assert expanded["steps"][-1]["title"] == "Verify completion"
-            assert "moonspec-verify" == expanded["steps"][-1]["skill"]["id"]
-            assert all(
-                step["title"] != "Return orchestration report and defer publish actions"
-                for step in expanded["steps"]
-            )
-            assert [step["title"] for step in no_verify["steps"]] == [
-                "Create or select MoonSpec",
-                "Assess source acceptance coverage",
-                "Plan selected spec",
-                "Generate TDD task breakdown",
-                "Align MoonSpec artifacts",
-                "Implement the task breakdown",
-            ]
-
-            expanded_with_source_design = await service.expand_template(
-                slug="moonspec-orchestrate",
-                inputs={
-                    "feature_request": "MM-366: Simplify Orchestrate Summary",
-                    "source_design_path": "docs/Designs/RuntimeTypes.md",
-                    "constraints": "Keep the scope narrow.",
-                },
-                context={},
-            )
-            assert "Source design path (optional): docs/Designs/RuntimeTypes.md" in (
-                expanded_with_source_design["steps"][0]["instructions"]
-            )
-
-
 async def test_sync_seed_templates_creates_missing_seed(tmp_path):
     seed_dir = tmp_path / "seeds"
     seed_data = {
-        "slug": "moonspec-orchestrate",
-        "title": "MoonSpec Orchestrate",
+        "slug": "moonspec-example",
+        "title": "MoonSpec Example",
         "description": "Seeded preset",
         "steps": [
             {
@@ -4222,9 +3496,9 @@ async def test_sync_seed_templates_creates_missing_seed(tmp_path):
             assert result.updated == 0
 
             template = await service._get_instance_template(
-                slug="moonspec-orchestrate",
+                slug="moonspec-example",
             )
-            assert template.title == "MoonSpec Orchestrate"
+            assert template.title == "MoonSpec Example"
             assert template.steps[0]["skill"]["id"] == "moonspec-specify"
 
 
@@ -4481,8 +3755,8 @@ async def test_seed_refresh_preserves_operator_availability_override(
 async def test_sync_seed_templates_updates_existing_seed(tmp_path):
     seed_dir = tmp_path / "seeds"
     seed_data = {
-        "slug": "moonspec-orchestrate",
-        "title": "MoonSpec Orchestrate",
+        "slug": "moonspec-example",
+        "title": "MoonSpec Example",
         "description": "Updated seeded preset",
         "steps": [
             {
@@ -4504,7 +3778,7 @@ async def test_sync_seed_templates_updates_existing_seed(tmp_path):
                 "required": True,
             }
         ],
-        "annotations": {"sourceSkill": "moonspec-orchestrate"},
+        "annotations": {"sourceSkill": "moonspec-example"},
     }
     _write_seed_template(seed_dir, seed_data)
 
@@ -4512,7 +3786,7 @@ async def test_sync_seed_templates_updates_existing_seed(tmp_path):
         async with session_maker() as session:
             service = PresetCatalogService(session)
             await service.create_template(
-                slug="moonspec-orchestrate",
+                slug="moonspec-example",
                 title="Legacy Preset",
                 description="Old preset",
                 tags=["legacy"],
@@ -4530,12 +3804,12 @@ async def test_sync_seed_templates_updates_existing_seed(tmp_path):
             assert result.updated == 1
 
             template = await service._get_instance_template(
-                slug="moonspec-orchestrate",
+                slug="moonspec-example",
             )
             assert template.description == "Updated seeded preset"
             assert len(template.steps) == 2
             assert template.steps[0]["skill"]["id"] == "moonspec-specify"
-            assert template.annotations["sourceSkill"] == "moonspec-orchestrate"
+            assert template.annotations["sourceSkill"] == "moonspec-example"
 
 
 async def test_mm557_accepts_and_expands_jira_transition_tool_step(tmp_path):

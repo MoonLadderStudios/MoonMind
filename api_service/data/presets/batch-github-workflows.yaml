@@ -1,8 +1,8 @@
 slug: batch-github-workflows
 title: Batch GitHub Workflows
 description: Resolve an inclusive GitHub issue-number range and queue one GitHub
-  Issue Implement or GitHub Issue Orchestrate workflow per open issue in the range
-  with inherited runtime settings and a shared publish override.
+  Issue Implement workflow per open issue in the range with inherited runtime
+  settings and a shared publish override.
 tags:
 - batch
 - orchestration
@@ -27,11 +27,6 @@ annotations:
       github_issue_ref: '{{ target.githubIssue.repository }}#{{ target.githubIssue.number }}'
       constraints: '{{ shared.constraints }}'
       run_verify: '{{ shared.run_verify }}'
-    preset:github-issue-orchestrate:
-      github_issue: '{{ target.githubIssue }}'
-      github_issue_ref: '{{ target.githubIssue.repository }}#{{ target.githubIssue.number }}'
-      constraints: '{{ shared.constraints }}'
-      run_verify: '{{ shared.run_verify }}'
   inputSchema:
     type: object
     required:
@@ -49,7 +44,6 @@ annotations:
         description: Child workflow preset to run for each issue.
         enum:
         - preset:github-issue-implement
-        - preset:github-issue-orchestrate
       repository:
         type: string
         title: Repository override
@@ -63,12 +57,12 @@ annotations:
       run_verify:
         type: boolean
         title: Run verification
-        default: true
+        default: false
       publish_mode:
         type: string
         title: Publish override
-        description: Publish mode applied to every queued child workflow. Both run
-          options implement code, so children publish a pull request by default.
+        description: Publish mode applied to every queued child workflow. The child
+          run implements code, so children publish a pull request by default.
         enum:
         - none
         - branch
@@ -91,7 +85,7 @@ annotations:
     run_ref: preset:github-issue-implement
     max_workflows: '25'
     constraints: ''
-    run_verify: true
+    run_verify: false
     publish_mode: pr
 inputs:
 - name: issue_range
@@ -106,7 +100,6 @@ inputs:
   default: preset:github-issue-implement
   options:
   - preset:github-issue-implement
-  - preset:github-issue-orchestrate
 - name: repository
   label: Repository Override
   type: text
@@ -126,7 +119,7 @@ inputs:
   label: Run Verification
   type: boolean
   required: false
-  default: true
+  default: false
 - name: publish_mode
   label: Publish Override
   type: enum

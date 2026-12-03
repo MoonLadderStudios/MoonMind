@@ -1081,7 +1081,6 @@ def test_downstream_payload_emits_orchestration_signals() -> None:
         traceability={},
         depends_on=[],
         source_issue_key="o/r#4175",
-        target_preset="orchestrate",
     )
     assert "4178" in title
     child_inputs = task["inputs"]

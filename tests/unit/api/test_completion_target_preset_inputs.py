@@ -13,9 +13,7 @@ PRESETS = (
     "issue-implement-work-pr",
     "github-issue-implement",
     "github-issue-search-and-implement",
-    "github-issue-orchestrate",
     "jira-implement",
-    "jira-orchestrate",
 )
 ROOT = Path(__file__).resolve().parents[3]
 

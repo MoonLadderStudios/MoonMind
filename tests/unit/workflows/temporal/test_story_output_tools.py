@@ -12,11 +12,9 @@ from moonmind.workflows.temporal.story_output_tools import (
     check_jira_blockers,
     create_document_update_tasks_from_paths,
     create_github_issue_implement_workflows_from_issue_mappings,
-    create_github_issue_orchestrate_workflows_from_issue_mappings,
     create_github_issues_from_stories,
     create_jira_implement_tasks_from_issue_mappings,
     create_jira_issues_from_stories,
-    create_jira_orchestrate_tasks_from_issue_mappings,
     discover_documents,
     load_github_issue_preset_brief,
     load_jira_preset_brief,
@@ -363,14 +361,14 @@ async def test_load_github_issue_preset_brief_uses_requested_artifact_path(
         {
             "repository": "MoonLadderStudios/MoonMind",
             "issueNumber": 1067,
-            "artifactPath": "artifacts/github-issue-orchestrate-brief.json",
+            "artifactPath": "artifacts/github-issue-implement-brief.json",
         },
         github_service_factory=lambda: service,
     )
 
     assert result.status == "COMPLETED"
     assert result.outputs["artifactPath"] == (
-        "artifacts/github-issue-orchestrate-brief.json"
+        "artifacts/github-issue-implement-brief.json"
     )
     assert result.outputs["issue"]["number"] == 1067
     # Req 2 (issue #4178): the eligible brief announces the attempt and
@@ -2184,7 +2182,6 @@ def test_github_downstream_workflow_payload_propagates_fallback_repository():
         traceability={},
         depends_on=[],
         source_issue_key="",
-        target_preset="implement",
     )
 
     assert task["inputs"]["github_issue"] == {
@@ -2195,32 +2192,6 @@ def test_github_downstream_workflow_payload_propagates_fallback_repository():
     assert task["inputs"]["github_issue_ref"] == "MoonLadderStudios/MoonMind#101"
 
 
-@pytest.mark.asyncio
-async def test_create_github_issue_orchestrate_workflows_uses_orchestrate_preset():
-    creator = _FakeExecutionCreator()
-
-    result = await create_github_issue_orchestrate_workflows_from_issue_mappings(
-        {
-            "issueMappings": [
-                {
-                    "storyId": "STORY-001",
-                    "storyIndex": 1,
-                    "summary": "Orchestrate story",
-                    "repository": "MoonLadderStudios/MoonMind",
-                    "issueNumber": "21",
-                }
-            ],
-            "traceability": {"sourceIssueKey": "MM-1063"},
-        },
-        execution_creator=creator,
-    )
-
-    assert result.outputs["githubWorkflowOrchestration"]["createdWorkflowCount"] == 1
-    workflow = creator.requests[0]["initial_parameters"]["workflow"]
-    assert workflow["taskTemplate"]["slug"] == "github-issue-orchestrate"
-    assert workflow["inputs"]["github_issue_ref"] == "MoonLadderStudios/MoonMind#21"
-
-
 def test_register_story_output_tool_handlers_includes_github_story_tools():
     dispatcher = _RecordingDispatcher()
 
@@ -2229,7 +2200,107 @@ def test_register_story_output_tool_handlers_includes_github_story_tools():
     assert "jira.update_issue_status" in dispatcher.skills
     assert "story.create_github_issues" in dispatcher.skills
     assert "story.create_github_issue_implement_workflows" in dispatcher.skills
-    assert "story.create_github_issue_orchestrate_workflows" in dispatcher.skills
+    assert "story.create_jira_implement_tasks" in dispatcher.skills
+
+
+@pytest.mark.asyncio
+async def test_retired_orchestrate_child_tools_create_implement_children():
+    """A breakdown run planned with an orchestrate child tool still finishes."""
+
+    creator = _FakeExecutionCreator()
+    dispatcher = _RecordingDispatcher()
+    story_tools.register_story_output_tool_handlers(
+        dispatcher, execution_creator=creator
+    )
+
+    jira_result = await dispatcher.skills["story.create_jira_orchestrate_tasks"](
+        {
+            "jira": {
+                "issueMappings": [
+                    {"storyId": "STORY-001", "summary": "First", "issueKey": "MM-501"}
+                ]
+            },
+            "task": {
+                "repository": "MoonLadderStudios/MoonMind",
+                "publish": {"mode": "pr"},
+            },
+            "traceability": {"sourceIssueKey": "MM-404"},
+        },
+        {},
+    )
+    github_result = await dispatcher.skills[
+        "story.create_github_issue_orchestrate_workflows"
+    ](
+        {
+            "github": {
+                "issueMappings": [
+                    {
+                        "storyId": "STORY-001",
+                        "summary": "First story",
+                        "repository": "MoonLadderStudios/MoonMind",
+                        "issueNumber": "11",
+                    }
+                ]
+            },
+            "githubOrchestration": {"task": {"publish": {"mode": "pr"}}},
+        },
+        {},
+    )
+
+    assert jira_result.status == "COMPLETED"
+    assert github_result.status == "COMPLETED"
+    jira_child, github_child = (
+        request["initial_parameters"]["workflow"] for request in creator.requests
+    )
+    assert jira_child["taskTemplate"]["slug"] == "jira-implement"
+    assert github_child["taskTemplate"]["slug"] == "github-issue-implement"
+    # A retry after an interrupted creation reuses the children it already
+    # created under the run's original keys instead of duplicating them.
+    jira_request, github_request = creator.requests
+    assert jira_request["idempotency_key"] == "jira-orchestrate:MM-404:STORY-001:MM-501"
+    assert github_request["idempotency_key"].startswith(
+        "github-issue-orchestrate:"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "recorded_capability"),
+    [
+        ("story.create_jira_orchestrate_tasks", "sandbox"),
+        ("story.create_github_issue_orchestrate_workflows", "integration:github"),
+    ],
+)
+def test_retired_orchestrate_child_tools_keep_their_recorded_dispatch_authority(
+    tool_name, recorded_capability
+):
+    """A registry snapshot pinned before the retirement still dispatches."""
+
+    from moonmind.workflows.skills.tool_definitions import (
+        validate_tool_dispatch_authority,
+    )
+    from moonmind.workflows.skills.tool_registry import parse_tool_registry
+
+    recorded = {
+        "name": tool_name,
+        "description": "Recorded before the orchestrate presets were retired.",
+        "inputs": {"schema": {"type": "object", "additionalProperties": True}},
+        "outputs": {"schema": {"type": "object", "additionalProperties": True}},
+        "executor": {
+            "activity_type": "mm.tool.execute",
+            "selector": {"mode": "by_capability"},
+        },
+        "requirements": {"capabilities": [recorded_capability]},
+        "policies": {
+            "timeouts": {
+                "start_to_close_seconds": 300,
+                "schedule_to_close_seconds": 600,
+            },
+            "retries": {"max_attempts": 1},
+        },
+    }
+
+    validate_tool_dispatch_authority(parse_tool_registry({"tools": [recorded]})[0])
+
 
 @pytest.mark.asyncio
 async def test_load_jira_preset_brief_uses_trusted_jira_issue_payload():
@@ -4477,10 +4548,10 @@ async def test_create_jira_issues_fallback_preserves_dependency_mode_metadata():
     assert result.outputs["storyOutput"]["reason"] == "Jira projectKey and issueTypeId are required."
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_wires_ordered_dependencies_and_traceability():
+async def test_create_jira_implement_tasks_wires_ordered_dependencies_and_traceability():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4530,9 +4601,9 @@ async def test_create_jira_orchestrate_tasks_wires_ordered_dependencies_and_trac
     assert creator.requests[1]["initial_parameters"]["workflow"]["dependsOn"] == ["mm:story-1"]
     assert creator.requests[2]["initial_parameters"]["workflow"]["dependsOn"] == ["mm:story-2"]
     assert creator.requests[0]["idempotency_key"] == (
-        "jira-orchestrate:MM-404:STORY-001:MM-501"
+        "jira-implement:MM-404:STORY-001:MM-501"
     )
-    assert "Run Jira Orchestrate for MM-501" in creator.requests[0]["title"]
+    assert "Run Jira Implement for MM-501" in creator.requests[0]["title"]
     first_parameters = creator.requests[0]["initial_parameters"]
     assert first_parameters["publishMode"] == "pr"
     assert first_parameters["workflow"]["publish"] == {
@@ -4549,10 +4620,10 @@ async def test_create_jira_orchestrate_tasks_wires_ordered_dependencies_and_trac
     assert "MM-404" in first_parameters["workflow"]["instructions"]
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_omits_disabled_merge_automation():
+async def test_create_jira_implement_tasks_omits_disabled_merge_automation():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4582,10 +4653,10 @@ async def test_create_jira_orchestrate_tasks_omits_disabled_merge_automation():
     assert first_parameters["workflow"]["publish"] == {"mode": "pr"}
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_ignores_boolean_merge_automation():
+async def test_create_jira_implement_tasks_ignores_boolean_merge_automation():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4615,10 +4686,10 @@ async def test_create_jira_orchestrate_tasks_ignores_boolean_merge_automation():
     assert first_parameters["workflow"]["publish"] == {"mode": "pr"}
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_uses_previous_step_mappings_and_owner_context():
+async def test_create_jira_implement_tasks_uses_previous_step_mappings_and_owner_context():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jiraOrchestration": {
                 "task": {
@@ -4658,10 +4729,10 @@ async def test_create_jira_orchestrate_tasks_uses_previous_step_mappings_and_own
     assert "Source Jira issue: MM-404." in task["instructions"]
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_uses_input_previous_outputs_mappings():
+async def test_create_jira_implement_tasks_uses_input_previous_outputs_mappings():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jiraOrchestration": {
                 "task": {
@@ -4697,10 +4768,10 @@ async def test_create_jira_orchestrate_tasks_uses_input_previous_outputs_mapping
     assert "jira_issue_key" not in inputs
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_propagates_source_design_path():
+async def test_create_jira_implement_tasks_propagates_source_design_path():
     creator = _FakeExecutionCreator()
 
-    result = await create_jira_orchestrate_tasks_from_issue_mappings(
+    result = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4749,10 +4820,10 @@ async def test_create_jira_orchestrate_tasks_propagates_source_design_path():
     assert "Source design document: not provided" in second_task["instructions"]
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_handles_one_and_zero_story_results():
+async def test_create_jira_implement_tasks_handles_one_and_zero_story_results():
     one_creator = _FakeExecutionCreator()
 
-    one = await create_jira_orchestrate_tasks_from_issue_mappings(
+    one = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4771,7 +4842,7 @@ async def test_create_jira_orchestrate_tasks_handles_one_and_zero_story_results(
     assert one.outputs["jiraOrchestration"]["tasks"][0]["dependsOn"] == []
     assert one.outputs["jiraOrchestration"]["workflows"][0]["dependsOn"] == []
 
-    zero = await create_jira_orchestrate_tasks_from_issue_mappings(
+    zero = await create_jira_implement_tasks_from_issue_mappings(
         {"jira": {"issueMappings": []}, "traceability": {"sourceIssueKey": "MM-404"}},
         execution_creator=_FakeExecutionCreator(),
     )
@@ -4785,8 +4856,8 @@ async def test_create_jira_orchestrate_tasks_handles_one_and_zero_story_results(
     assert zero.outputs["jiraOrchestration"]["dependencyCount"] == 0
 
 @pytest.mark.asyncio
-async def test_create_jira_orchestrate_tasks_reports_missing_issue_key_and_partial_failures():
-    missing_key = await create_jira_orchestrate_tasks_from_issue_mappings(
+async def test_create_jira_implement_tasks_reports_missing_issue_key_and_partial_failures():
+    missing_key = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [
@@ -4806,7 +4877,7 @@ async def test_create_jira_orchestrate_tasks_reports_missing_issue_key_and_parti
     )
 
     creator = _FakeExecutionCreator(fail_at=2)
-    partial = await create_jira_orchestrate_tasks_from_issue_mappings(
+    partial = await create_jira_implement_tasks_from_issue_mappings(
         {
             "jira": {
                 "issueMappings": [

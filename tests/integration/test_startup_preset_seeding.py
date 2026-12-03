@@ -27,63 +27,18 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         await startup_event()
 
     async with db_base.async_session_maker() as session:
-        result = await session.execute(
-            select(Preset)
-            .where(
-                Preset.slug == "moonspec-orchestrate",
-                Preset.scope_type.is_(None),
-                Preset.scope_ref.is_(None),
+        for retired_slug in (
+            "moonspec-orchestrate",
+            "jira-orchestrate",
+            "jira-breakdown-orchestrate",
+            "github-issue-orchestrate",
+            "github-issue-breakdown-orchestrate",
+            "document-update-orchestrate",
+        ):
+            result = await session.execute(
+                select(Preset).where(Preset.slug == retired_slug)
             )
-
-        )
-        template = result.scalar_one_or_none()
-        assert template is not None
-        assert template.release_status.value == "active"
-        seeded_skill_ids = [
-            step["skill"]["id"] for step in template.steps
-        ]
-        assert seeded_skill_ids == [
-            "moonspec-specify",
-            "moonspec-assess",
-            "moonspec-plan",
-            "moonspec-tasks",
-            "moonspec-align",
-            "moonspec-implement",
-            "moonspec-verify",
-        ]
-        seeded_step_titles = [step["title"] for step in template.steps]
-        assert "Classify request and resume point" not in seeded_step_titles
-        assert "Split broad designs when needed" not in seeded_step_titles
-        assert seeded_step_titles[0] == "Create or select MoonSpec"
-        assert "moonspec-breakdown" not in seeded_skill_ids
-        assert "speckit-analyze" not in seeded_skill_ids
-        specify_step = template.steps[0]
-        assert "Before running moonspec-specify, validate" in specify_step[
-            "instructions"
-        ]
-        assert "stop immediately" in specify_step["instructions"]
-        assert "routed through moonspec-breakdown" in specify_step["instructions"]
-        assert "source-acceptance.json" in specify_step["instructions"]
-        assess_step = next(
-            (
-                step
-                for step in template.steps
-                if step["title"] == "Assess source acceptance coverage"
-            ),
-            None,
-        )
-        assert (
-            assess_step is not None
-        ), "Step 'Assess source acceptance coverage' not found in template steps"
-        assert assess_step["skill"]["id"] == "moonspec-assess"
-        assert "acceptance-assessment.json" in assess_step["instructions"]
-        tasks_step = next(
-            step
-            for step in template.steps
-            if step["title"] == "Generate TDD task breakdown"
-        )
-        assert "/moonspec.verify" in tasks_step["instructions"]
-        assert "/speckit.verify" not in tasks_step["instructions"]
+            assert result.scalar_one_or_none() is None, retired_slug
 
         result = await session.execute(
             select(Preset)
@@ -111,170 +66,6 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         jira_create_step = jira_template.steps[2]
         assert "Selected Jira board" not in jira_create_step["instructions"]
         assert "boardId" not in jira_create_step["storyOutput"]["jira"]
-
-        result = await session.execute(
-            select(Preset)
-            .where(
-                Preset.slug == "jira-orchestrate",
-                Preset.scope_type.is_(None),
-                Preset.scope_ref.is_(None),
-            )
-
-        )
-        jira_orchestrate_template = result.scalar_one_or_none()
-        assert jira_orchestrate_template is not None
-        annotations = jira_orchestrate_template.annotations or {}
-        assert annotations["inputSchema"]["required"] == ["jira_issue"]
-        assert annotations["inputSchema"]["properties"]["jira_issue"]["required"] == [
-            "key"
-        ]
-        assert (
-            annotations["inputSchema"]["properties"]["run_verify"]["type"]
-            == "boolean"
-        )
-        assert (
-            annotations["inputSchema"]["properties"]["run_verify"]["default"]
-            is True
-        )
-        assert annotations["defaults"]["run_verify"] is True
-        assert (
-            annotations["uiSchema"]["jira_issue"]["widget"]
-            == "jira.issue-picker"
-        )
-        assert annotations["uiSchema"]["jira_issue"]["allowManualKeyEntry"] is True
-        jira_orchestrate_steps = [
-            (step.get("skill") or step.get("tool"))["id"]
-            for step in jira_orchestrate_template.steps
-        ]
-        assert jira_orchestrate_steps[0] == "jira.check_blockers"
-        assert jira_orchestrate_steps[1] == "jira.load_preset_brief"
-        assert jira_orchestrate_steps[2] == "auto"
-        assert jira_orchestrate_steps[3] == "jira.update_issue_status"
-        assert "moonspec-implement" in jira_orchestrate_steps
-        assert "moonspec-verify" in jira_orchestrate_steps
-        assert jira_orchestrate_steps[-1] == "jira-issue-updater"
-        assert "moonspec-assess" in jira_orchestrate_steps
-        assert len(jira_orchestrate_steps) == 14
-        assert jira_orchestrate_steps.count("moonspec-implement") == 1
-        assert jira_orchestrate_steps.count("moonspec-verify") == 1
-        jira_orchestrate_titles = [
-            step["title"] for step in jira_orchestrate_template.steps
-        ]
-        assert "Split broad designs when needed" not in jira_orchestrate_titles
-        classify_step = next(
-            step
-            for step in jira_orchestrate_template.steps
-            if step["title"] == "Classify request and resume point"
-        )
-        assert "upstream breakdown/selector workflow" in classify_step[
-            "instructions"
-        ]
-        specify_step = next(
-            step
-            for step in jira_orchestrate_template.steps
-            if step["title"] == "Create or select MoonSpec"
-        )
-        assert "Do not run moonspec-breakdown from this preset" in specify_step[
-            "instructions"
-        ]
-        blocker_step = jira_orchestrate_template.steps[0]
-        assert blocker_step["title"] == "Check Jira blockers before implementation"
-        assert blocker_step["type"] == "tool"
-        assert blocker_step["tool"]["id"] == "jira.check_blockers"
-        assert "deterministic trusted Jira blocker preflight" in blocker_step["instructions"]
-        assert "other issue as outwardIssue" in blocker_step["instructions"]
-        assert "other issue as inwardIssue" in blocker_step["instructions"]
-        assert "Done" in blocker_step["instructions"]
-        assert "non-blocker" in blocker_step["instructions"]
-        assert "status cannot be determined" in blocker_step["instructions"]
-        assert "stop the orchestration immediately" in blocker_step["instructions"]
-        brief_step = jira_orchestrate_template.steps[1]
-        assert brief_step["title"] == "Load Jira preset brief"
-        assert brief_step["type"] == "tool"
-        assert brief_step["tool"]["id"] == "jira.load_preset_brief"
-        remediation_step = next(
-            step
-            for step in jira_orchestrate_template.steps
-            if step["title"] == "Remediation loop controller"
-        )
-        remediation_loop = remediation_step["annotations"]["remediationLoop"]
-        assert remediation_loop["kind"] == "remediation_loop"
-        assert remediation_loop["remediationTool"]["inputs"]["selectedSkill"] == (
-            "moonspec-implement"
-        )
-        assert remediation_loop["verificationTool"]["inputs"][
-            "verify_artifact_path"
-        ] == "var/artifacts/moonspec-verify/jira-orchestrate.json"
-        assert not any(
-            (step.get("annotations") or {}).get("moonSpecRemediationAttempt")
-            for step in jira_orchestrate_template.steps
-        )
-        pr_step = next(
-            step
-            for step in jira_orchestrate_template.steps
-            if step["title"] == "Create pull request"
-        )
-        assert (
-            jira_orchestrate_template.steps.index(pr_step)
-            == jira_orchestrate_template.steps.index(remediation_step) + 1
-        )
-        assert "pull request" in pr_step["instructions"]
-        assert "controlling moonspec-verify" in pr_step["instructions"]
-        assert "parent workflow must use the pull request URL" in pr_step["instructions"]
-        assert "explicit PR-publication step" in pr_step["instructions"]
-        assert "controlling instruction for this step only" in pr_step["instructions"]
-        assert "merge automation" in pr_step["instructions"]
-        assert "Documentation Conformance section" in pr_step["instructions"]
-        assert "canonical sources" in pr_step["instructions"]
-        assert "temporary artifacts consulted" in pr_step["instructions"]
-        assert "claim coverage" in pr_step["instructions"]
-        assert "artifacts/jira-orchestrate-pr.json" in pr_step["instructions"]
-        code_review_step = next(
-            step
-            for step in jira_orchestrate_template.steps
-            if step["title"] == "Move Jira issue to Review"
-        )
-        assert code_review_step == jira_orchestrate_template.steps[-1]
-        assert code_review_step["annotations"] == {
-            "jiraOrchestrateRole": "code-review-handoff"
-        }
-        assert "status Review" in code_review_step["instructions"]
-        assert "pull_request_url" in code_review_step["instructions"]
-
-        expanded_orchestrate_without_verify = await PresetCatalogService(
-            session
-        ).expand_template(
-            slug="jira-orchestrate",
-            inputs={
-                "jira_issue": {"key": "MM-999"},
-                "constraints": "",
-                "run_verify": False,
-            },
-            context={"repository": "MoonLadderStudios/MoonMind"},
-        )
-        no_verify_orchestrate_titles = [
-            step["title"] for step in expanded_orchestrate_without_verify["steps"]
-        ]
-        no_verify_orchestrate_skill_ids = [
-            (step.get("skill") or step.get("tool"))["id"]
-            for step in expanded_orchestrate_without_verify["steps"]
-        ]
-        assert "Verify completion" not in no_verify_orchestrate_titles
-        assert "Remediation loop controller" not in no_verify_orchestrate_titles
-        assert "moonspec-verify" not in no_verify_orchestrate_skill_ids
-        assert "Implement the task breakdown" in no_verify_orchestrate_titles
-        assert "Create pull request" in no_verify_orchestrate_titles
-        no_verify_orchestrate_pr_step = next(
-            step
-            for step in expanded_orchestrate_without_verify["steps"]
-            if step["title"] == "Create pull request"
-        )
-        assert "Verification was disabled" in no_verify_orchestrate_pr_step[
-            "instructions"
-        ]
-        assert "confirm the verdict is FULLY_IMPLEMENTED" not in (
-            no_verify_orchestrate_pr_step["instructions"]
-        )
 
         result = await session.execute(
             select(Preset)
@@ -308,9 +99,9 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         )
         assert (
             implement_annotations["inputSchema"]["properties"]["run_verify"]["default"]
-            is True
+            is False
         )
-        assert implement_annotations["defaults"]["run_verify"] is True
+        assert implement_annotations["defaults"]["run_verify"] is False
         assert (
             implement_annotations.get("postMergeJiraCompletion") == "done_category"
         )
@@ -322,7 +113,11 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
 
         expanded_implement = await PresetCatalogService(session).expand_template(
             slug="jira-implement",
-            inputs={"jira_issue": {"key": "MM-999"}, "constraints": ""},
+            inputs={
+                "jira_issue": {"key": "MM-999"},
+                "constraints": "",
+                "run_verify": True,
+            },
             context={"repository": "MoonLadderStudios/MoonMind"},
         )
         expanded_steps = expanded_implement["steps"]
@@ -500,11 +295,7 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
 
         expanded_without_verify = await PresetCatalogService(session).expand_template(
             slug="jira-implement",
-            inputs={
-                "jira_issue": {"key": "MM-999"},
-                "constraints": "",
-                "run_verify": False,
-            },
+            inputs={"jira_issue": {"key": "MM-999"}, "constraints": ""},
             context={"repository": "MoonLadderStudios/MoonMind"},
         )
         no_verify_titles = [
@@ -514,8 +305,9 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
             (step.get("skill") or step.get("tool"))["id"]
             for step in expanded_without_verify["steps"]
         ]
-        # Opting out drops remediation; an issue assessed as already
-        # implemented still gets its one verification before it can close.
+        # Verification is off unless requested, which drops remediation; an
+        # issue assessed as already implemented still gets its one
+        # verification before it can close.
         no_verify_verify_step = next(
             step
             for step in expanded_without_verify["steps"]
@@ -547,53 +339,6 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         assert "Missing evidence returns bounded verification work" in (
             no_verify_finalize_step["instructions"]
         )
-
-        result = await session.execute(
-            select(Preset)
-            .where(
-                Preset.slug == "jira-breakdown-orchestrate",
-                Preset.scope_type.is_(None),
-                Preset.scope_ref.is_(None),
-            )
-
-        )
-        composite_template = result.scalar_one_or_none()
-        assert composite_template is not None
-        assert composite_template.title == "Breakdown and Jira Orchestrate"
-        assert "jira_board_id" not in {
-            item["name"] for item in composite_template.inputs_schema
-        }
-        assert "run_verify" in {
-            item["name"] for item in composite_template.inputs_schema
-        }
-        assert [
-            (step.get("skill") or step.get("tool"))["id"]
-            for step in composite_template.steps
-        ] == [
-            "jira.load_preset_brief",
-            "moonspec-breakdown",
-            "story-reconcile-implementation",
-            "story.create_jira_issues",
-            "story.create_jira_orchestrate_tasks",
-        ]
-        reconcile_step = composite_template.steps[2]
-        assert "fully implemented stories" in reconcile_step["instructions"]
-        composite_jira_step = composite_template.steps[3]
-        assert "Selected Jira board" not in composite_jira_step["instructions"]
-        assert "boardId" not in composite_jira_step["storyOutput"]["jira"]
-        downstream_step = composite_template.steps[4]
-        assert "trusted Jira story output" in downstream_step["instructions"]
-        assert "dependsOn" in downstream_step["instructions"]
-        assert "orchestrationMode" not in downstream_step["jiraOrchestration"]["task"]
-        assert downstream_step["jiraOrchestration"]["task"]["publish"] == {
-            "mode": "pr",
-            "mergeAutomation": {
-                "enabled": "{{ inputs.publish_mode == 'pr_with_merge_automation' }}"
-            },
-        }
-        assert downstream_step["jiraOrchestration"]["task"]["inputs"] == {
-            "run_verify": "{{ inputs.run_verify }}"
-        }
 
         result = await session.execute(
             select(Preset)
@@ -650,11 +395,6 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
                 "Breakdown and GitHub Issue Implement",
                 "story.create_github_issue_implement_workflows",
             ),
-            (
-                "github-issue-breakdown-orchestrate",
-                "Breakdown and GitHub Issue Orchestrate",
-                "story.create_github_issue_orchestrate_workflows",
-            ),
         ):
             result = await session.execute(
                 select(Preset)
@@ -675,8 +415,7 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
                 for item in github_breakdown_template.inputs_schema
                 if item["name"] == "publish_mode"
             )
-            if slug == "github-issue-breakdown-implement":
-                assert "pr_with_merge_automation" in publish_mode_input["options"]
+            assert "pr_with_merge_automation" in publish_mode_input["options"]
             assert [
                 (step.get("skill") or step.get("tool"))["id"]
                 for step in github_breakdown_template.steps
@@ -696,22 +435,18 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
             assert "Create workflow dependencies with dependsOn" in (
                 github_downstream_step["instructions"]
             )
-            expected_publish = (
-                {
-                    "mode": (
-                        "{{ 'pr' if inputs.publish_mode == "
-                        "'pr_with_merge_automation' else inputs.publish_mode }}"
-                    ),
-                    "mergeAutomation": {
-                        "enabled": (
-                            "{{ inputs.publish_mode == "
-                            "'pr_with_merge_automation' }}"
-                        )
-                    },
-                }
-                if slug == "github-issue-breakdown-implement"
-                else {"mode": "{{ inputs.publish_mode }}"}
-            )
+            expected_publish = {
+                "mode": (
+                    "{{ 'pr' if inputs.publish_mode == "
+                    "'pr_with_merge_automation' else inputs.publish_mode }}"
+                ),
+                "mergeAutomation": {
+                    "enabled": (
+                        "{{ inputs.publish_mode == "
+                        "'pr_with_merge_automation' }}"
+                    )
+                },
+            }
             assert (
                 github_downstream_step["githubOrchestration"]["task"]["publish"]
                 == expected_publish
@@ -742,55 +477,6 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         assert expanded_github_implement["steps"][3]["githubOrchestration"]["task"][
             "publish"
         ] == {"mode": "pr", "mergeAutomation": {"enabled": True}}
-
-        result = await session.execute(
-            select(Preset)
-            .where(
-                Preset.slug == "github-issue-orchestrate",
-                Preset.scope_type.is_(None),
-                Preset.scope_ref.is_(None),
-            )
-        )
-        github_orchestrate_template = result.scalar_one_or_none()
-        assert github_orchestrate_template is not None
-        final_status_step = github_orchestrate_template.steps[-1]
-        assert final_status_step["tool"]["id"] == "github.update_issue_status"
-        assert final_status_step["tool"]["inputs"]["verificationArtifactPath"] == (
-            "var/artifacts/moonspec-verify/github-issue-orchestrate.json"
-        )
-        assert final_status_step["tool"]["inputs"]["requireVerification"] == (
-            "{{ inputs.run_verify }}"
-        )
-
-        result = await session.execute(
-            select(Preset)
-            .where(
-                Preset.slug == "document-update-orchestrate",
-                Preset.scope_type.is_(None),
-                Preset.scope_ref.is_(None),
-            )
-
-        )
-        doc_template = result.scalar_one_or_none()
-        assert doc_template is not None
-        doc_steps = doc_template.steps
-        assert len(doc_steps) == 2
-        assert doc_steps[0]["type"] == "tool"
-        assert doc_steps[0]["tool"]["id"] == "document.discover"
-        assert doc_steps[0]["tool"]["inputs"]["repository"] == "{{ context.repository }}"
-        assert "{{ inputs.document_directory }}" in doc_steps[0]["instructions"]
-        assert doc_steps[1]["type"] == "tool"
-        assert doc_steps[1]["tool"]["id"] == "story.create_document_update_tasks"
-        assert "documentUpdateOrchestration" in doc_steps[1]
-        assert doc_steps[1]["documentUpdateOrchestration"]["task"]["publish"] == {
-            "mode": "pr",
-            "mergeAutomation": {
-                "enabled": "{{ inputs.publish_mode == 'pr_with_merge_automation' }}"
-            },
-        }
-        assert doc_steps[1]["documentUpdateOrchestration"]["traceability"][
-            "sourceDirectory"
-        ] == "{{ inputs.document_directory }}"
 
         result = await session.execute(
             select(Preset)
@@ -834,9 +520,8 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         assert batch_schema["properties"]["run_ref"]["enum"] == [
             "skill:jira-verify",
             "preset:jira-implement",
-            "preset:jira-orchestrate",
         ]
-        assert batch_schema["properties"]["run_verify"]["default"] is True
+        assert batch_schema["properties"]["run_verify"]["default"] is False
         assert "source_kind" not in batch_schema["properties"]
         assert "target_preset_slug" not in batch_schema["properties"]
         assert "target_preset_version" not in batch_schema["properties"]
@@ -850,7 +535,6 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
             "map": {
                 "skill:jira-verify": "none",
                 "preset:jira-implement": "pr",
-                "preset:jira-orchestrate": "pr",
             },
         }
         assert batch_annotations["bindings"]["skill:jira-verify"][
@@ -862,12 +546,7 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
         assert batch_annotations["bindings"]["preset:jira-implement"][
             "run_verify"
         ] == "{{ shared.run_verify }}"
-        assert batch_annotations["bindings"]["preset:jira-orchestrate"][
-            "jira_issue_key"
-        ] == "{{ target.jiraIssue.key }}"
-        assert batch_annotations["bindings"]["preset:jira-orchestrate"][
-            "run_verify"
-        ] == "{{ shared.run_verify }}"
+        assert "preset:jira-orchestrate" not in batch_annotations["bindings"]
         assert all("github" not in key for key in batch_annotations["bindings"])
         batch_steps = batch_template.steps
         assert len(batch_steps) == 1
@@ -890,11 +569,23 @@ async def test_startup_seeds_default_task_templates(provider_env_keys, tmp_path)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "slug",
+    [
+        "speckit-orchestrate",
+        "moonspec-orchestrate",
+        "jira-orchestrate",
+        "jira-breakdown-orchestrate",
+        "github-issue-orchestrate",
+        "github-issue-breakdown-orchestrate",
+        "document-update-orchestrate",
+    ],
+)
+@pytest.mark.parametrize(
     ("seed_source", "expected_active"),
-    [("previous-install/speckit-orchestrate.yaml", False), (None, True), ("", True)],
+    [("previous-install/retired-preset.yaml", False), (None, True), ("", True)],
 )
 async def test_startup_deactivates_only_deployment_owned_legacy_presets(
-    provider_env_keys, tmp_path, seed_source, expected_active
+    provider_env_keys, tmp_path, slug, seed_source, expected_active
 ):
     db_url = f"sqlite+aiosqlite:///{tmp_path}/test.db"
     db_base.DATABASE_URL = db_url
@@ -907,10 +598,10 @@ async def test_startup_deactivates_only_deployment_owned_legacy_presets(
 
     async with db_base.async_session_maker() as session:
         legacy_template = Preset(
-            slug="speckit-orchestrate",
+            slug=slug,
             scope_type=None,
             scope_ref=None,
-            title="SpecKit Orchestrate",
+            title="Retired Preset",
             description="Legacy preset",
             seed_source=seed_source,
             tags=[],
@@ -937,7 +628,7 @@ async def test_startup_deactivates_only_deployment_owned_legacy_presets(
     async with db_base.async_session_maker() as session:
         result = await session.execute(
             select(Preset).where(
-                Preset.slug == "speckit-orchestrate",
+                Preset.slug == slug,
                 Preset.scope_type.is_(None),
                 Preset.scope_ref.is_(None),
             )

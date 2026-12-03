@@ -53,7 +53,7 @@ async def test_batch_github_workflows_seed_and_expansion_contract(tmp_path):
                 slug="batch-github-workflows",
                 inputs={
                     "issue_range": "3142-3150",
-                    "run_ref": "preset:github-issue-orchestrate",
+                    "run_ref": "preset:github-issue-implement",
                     "repository": "MoonLadderStudios/MoonMind",
                     "publish_mode": "pr_with_merge_automation",
                     "max_workflows": "10",
@@ -77,7 +77,7 @@ async def test_batch_github_workflows_seed_and_expansion_contract(tmp_path):
         },
     }
     assert orchestration["target"]["runRef"] == (
-        "preset:github-issue-orchestrate"
+        "preset:github-issue-implement"
     )
     assert orchestration["publish"]["mode"] == "pr_with_merge_automation"
     assert orchestration["runtime"]["inherit"] == "caller"
@@ -213,7 +213,7 @@ async def test_batch_github_workflows_uses_repository_context(tmp_path):
 
 
 async def test_batch_github_workflows_defaults_child_publish_to_pr(tmp_path):
-    """Both run options implement code, so children publish a PR by default.
+    """The child run implements code, so children publish a PR by default.
 
     A default batch run previously queued an implementation child per issue
     with ``publish_mode = none``, which implemented every issue and then left
@@ -238,6 +238,10 @@ async def test_batch_github_workflows_defaults_child_publish_to_pr(tmp_path):
 
     assert template["defaults"]["publish_mode"] == "pr"
     assert template["defaults"]["run_ref"] == "preset:github-issue-implement"
+    run_ref_input = next(
+        item for item in template["inputs"] if item["name"] == "run_ref"
+    )
+    assert run_ref_input["options"] == ["preset:github-issue-implement"]
     step = expanded["steps"][0]
     assert step["batchOrchestration"]["target"]["runRef"] == (
         "preset:github-issue-implement"

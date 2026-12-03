@@ -113,12 +113,18 @@ from moonmind.utils.logging import SecretRedactor
 logger.info("Starting FastAPI...")
 
 _PRESET_SEED_DIR = Path(__file__).resolve().parent / "data" / "presets"
-# One-time pre-release seed cleanup for databases that were created before
-# MoonSpec became the canonical bundle identity. Remove after the submodule
-# cutover has run through existing development installations.
+# Seeded presets whose YAML was removed. Seed sync never deletes rows, so
+# startup deactivates these deployment-owned rows to stop offering them in
+# existing installations; operator-created presets with the same slug stay.
 _LEGACY_PRESET_SLUGS_TO_DEACTIVATE = (
     "pentest-recon",
     "speckit-orchestrate",
+    "moonspec-orchestrate",
+    "jira-orchestrate",
+    "jira-breakdown-orchestrate",
+    "github-issue-orchestrate",
+    "github-issue-breakdown-orchestrate",
+    "document-update-orchestrate",
 )
 
 

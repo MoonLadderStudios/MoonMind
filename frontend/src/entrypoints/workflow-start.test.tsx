@@ -33,7 +33,6 @@ import {
   OMNIGENT_READINESS_REFRESH_MS,
   buildEditParametersPatch,
   omnigentReadinessRefetchInterval,
-  preferredTemplate,
   deriveExplicitWorkflowTitle,
   deriveRuntimeCommandPreview,
   resolveDefaultProviderProfileId,
@@ -4701,69 +4700,6 @@ describe.skip("Task Create Entrypoint", () => {
       });
   });
 
-  it("prefers the seeded Jira Orchestrate template over MoonSpec and legacy SpecKit rows", () => {
-    const preferred = preferredTemplate([
-      {
-        key: "jira-orchestrate",
-        slug: "jira-orchestrate",
-        title: "Jira Orchestrate",
-        description: "Jira preset.",
-      },
-      {
-        key: "speckit-orchestrate",
-        slug: "speckit-orchestrate",
-        title: "SpecKit Orchestrate",
-        description: "Legacy preset.",
-      },
-      {
-        key: "moonspec-orchestrate",
-        slug: "moonspec-orchestrate",
-        title: "MoonSpec Orchestrate",
-        description: "MoonSpec preset.",
-      },
-    ]);
-
-    expect(preferred?.slug).toBe("jira-orchestrate");
-  });
-
-  it("falls back to the seeded MoonSpec orchestrate template when Jira Orchestrate is absent", () => {
-    const preferred = preferredTemplate([
-      {
-        key: "speckit-orchestrate",
-        slug: "speckit-orchestrate",
-        title: "SpecKit Orchestrate",
-        description: "Legacy preset.",
-      },
-      {
-        key: "moonspec-orchestrate",
-        slug: "moonspec-orchestrate",
-        title: "MoonSpec Orchestrate",
-        description: "MoonSpec preset.",
-      },
-    ]);
-
-    expect(preferred?.slug).toBe("moonspec-orchestrate");
-  });
-
-  it("does not prefer the legacy SpecKit orchestrate template when newer presets are absent", () => {
-    const preferred = preferredTemplate([
-      {
-        key: "other-template",
-        slug: "other-template",
-        title: "Other Template",
-        description: "Other preset.",
-      },
-      {
-        key: "speckit-orchestrate",
-        slug: "speckit-orchestrate",
-        title: "SpecKit Orchestrate",
-        description: "Legacy preset.",
-      },
-    ]);
-
-    expect(preferred?.slug).toBe("other-template");
-  });
-
   afterEach(() => {
     fetchSpy.mockRestore();
     consoleInfoSpy.mockRestore();
@@ -8851,443 +8787,6 @@ describe.skip("Task Create Entrypoint", () => {
         (screen.getByLabelText("Publish Mode") as HTMLSelectElement).value,
       ).toBe("none");
     });
-  });
-
-  it("defaults parent publish mode to none while keeping controls active for the Jira Breakdown and Orchestrate preset", async () => {
-    const defaultFetch = fetchSpy.getMockImplementation();
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "/api/presets") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                slug: "jira-breakdown-orchestrate",
-                title: "Jira Breakdown and Orchestrate",
-                description: "Create dependent Jira Orchestrate tasks.",
-                latestVersion: "1",
-                version: "1",
-              },
-              {
-                slug: "moonspec-orchestrate",
-                title: "MoonSpec Orchestrate",
-                description: "Default preset.",
-                latestVersion: "1",
-                version: "1",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
-    });
-
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const presetSelect = await screen.findByLabelText("Preset");
-    await waitFor(() => {
-      expect(
-        Array.from((presetSelect as HTMLSelectElement).options).some(
-          (option) => option.text === "Jira Breakdown and Orchestrate",
-        ),
-      ).toBe(true);
-    });
-
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-breakdown-orchestrate" },
-    });
-
-    await waitFor(() => {
-      expect(
-        (screen.getByLabelText("Publish Mode") as HTMLSelectElement).value,
-      ).toBe("none");
-    });
-    expect((screen.getByLabelText("Repository") as HTMLInputElement).disabled).toBe(
-      false,
-    );
-    expect(
-      (screen.getByLabelText("Publish Mode") as HTMLSelectElement).disabled,
-    ).toBe(false);
-  });
-
-  it("hides internal Source Design Path and Constraints inputs for the Jira Orchestrate preset", async () => {
-    const defaultFetch = fetchSpy.getMockImplementation();
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "/api/presets") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                slug: "jira-orchestrate",
-                title: "Jira Orchestrate",
-                description: "Run MoonSpec from a Jira issue.",
-                latestVersion: "1",
-                version: "1",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (
-        (url === "/api/presets/jira-orchestrate")
-      ) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            slug: "jira-orchestrate",
-            title: "Jira Orchestrate",
-            description: "Run MoonSpec from a Jira issue.",
-            latestVersion: "1",
-            version: "1",
-            inputs: [
-              {
-                name: "jira_issue_key",
-                label: "Jira Issue Key",
-                type: "text",
-                required: true,
-              },
-              {
-                name: "orchestration_mode",
-                label: "Orchestration Mode",
-                type: "enum",
-                required: true,
-                default: "docs",
-                options: ["runtime", "docs"],
-              },
-              {
-                name: "source_design_path",
-                label: "Source Design Path",
-                type: "text",
-                required: false,
-                default: "",
-              },
-              {
-                name: "constraints",
-                label: "Constraints",
-                type: "textarea",
-                required: false,
-                default: "",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
-    });
-
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const presetSection = screen.getByLabelText("Task Presets");
-    const presetSelect = await within(presetSection).findByLabelText("Preset");
-    await waitFor(() => {
-      expect((presetSelect as HTMLSelectElement).value).toBe(
-        "jira-orchestrate",
-      );
-    });
-    expect(
-      await within(presetSection).findByLabelText("Jira Issue Key"),
-    ).not.toBeNull();
-    expect(within(presetSection).queryByLabelText("Orchestration Mode")).toBeNull();
-    expect(within(presetSection).queryByLabelText("Source Design Path")).toBeNull();
-    expect(within(presetSection).queryByLabelText("Constraints")).toBeNull();
-    expect((screen.getByLabelText("Publish Mode") as HTMLSelectElement).value).toBe(
-      "pr",
-    );
-    expect((screen.getByLabelText("Publish Mode") as HTMLSelectElement).disabled).toBe(
-      false,
-    );
-  });
-
-  it("hides stale Orchestration Mode input for the MoonSpec Orchestrate preset", async () => {
-    const defaultFetch = fetchSpy.getMockImplementation();
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "/api/presets") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                slug: "moonspec-orchestrate",
-                title: "MoonSpec Orchestrate",
-                description: "Run MoonSpec.",
-                latestVersion: "1",
-                version: "1",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (
-        (url === "/api/presets/moonspec-orchestrate")
-      ) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            slug: "moonspec-orchestrate",
-            title: "MoonSpec Orchestrate",
-            description: "Run MoonSpec.",
-            latestVersion: "1",
-            version: "1",
-            inputs: [
-              {
-                name: "feature_request",
-                label: "Feature Request",
-                type: "markdown",
-                required: true,
-              },
-              {
-                name: "orchestration_mode",
-                label: "Orchestration Mode",
-                type: "enum",
-                required: true,
-                default: "docs",
-                options: ["runtime", "docs"],
-              },
-              {
-                name: "constraints",
-                label: "Constraints",
-                type: "textarea",
-                required: false,
-                default: "",
-              },
-            ],
-            inputSchema: {
-              type: "object",
-              required: ["feature_request"],
-              properties: {
-                feature_request: {
-                  type: "string",
-                  title: "Feature Request",
-                },
-                constraints: {
-                  type: "string",
-                  title: "Constraints",
-                },
-              },
-            },
-          }),
-        } as Response);
-      }
-      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
-    });
-
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const presetSection = screen.getByLabelText("Task Presets");
-    const presetSelect = await within(presetSection).findByLabelText("Preset");
-    await waitFor(() => {
-      expect((presetSelect as HTMLSelectElement).value).toBe(
-        "moonspec-orchestrate",
-      );
-    });
-    expect(within(presetSection).queryByLabelText("Feature Request")).toBeNull();
-    expect(within(presetSection).queryByLabelText("Orchestration Mode")).toBeNull();
-    expect(await within(presetSection).findByLabelText("Constraints")).not.toBeNull();
-  });
-
-  it("allows Jira Orchestrate preset runs to use PR merge automation", async () => {
-    const defaultFetch = fetchSpy.getMockImplementation();
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "/api/presets") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                slug: "jira-orchestrate",
-                title: "Jira Orchestrate",
-                description: "Run MoonSpec from a Jira issue.",
-                latestVersion: "1",
-                version: "1",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url === "/api/presets/jira-orchestrate") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            slug: "jira-orchestrate",
-            title: "Jira Orchestrate",
-            description: "Run MoonSpec from a Jira issue.",
-            latestVersion: "1",
-            version: "1",
-            inputs: [
-              {
-                name: "jira_issue_key",
-                label: "Jira Issue Key",
-                type: "text",
-                required: true,
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (
-        (url === "/api/presets/jira-orchestrate:expand")
-      ) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            steps: [
-              {
-                id: "tpl:jira-orchestrate:1",
-                title: "Move Jira issue",
-                instructions: "Transition THOR-352 to In Progress.",
-                tool: { type: "skill", name: "jira-issue-updater" },
-              },
-            ],
-            appliedTemplate: {
-              slug: "jira-orchestrate",
-              version: "1",
-              inputs: { jira_issue_key: "THOR-352" },
-              stepIds: ["tpl:jira-orchestrate:1"],
-            },
-            warnings: [],
-          }),
-        } as Response);
-      }
-      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
-    });
-
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const presetSection = screen.getByLabelText("Task Presets");
-    await within(presetSection).findByLabelText("Jira Issue Key");
-    expect((screen.getByLabelText("Publish Mode") as HTMLSelectElement).value).toBe(
-      "pr",
-    );
-
-    fireEvent.change(within(presetSection).getByLabelText("Jira Issue Key"), {
-      target: { value: "THOR-352" },
-    });
-    await clickApplyButton();
-    await screen.findByDisplayValue("Transition THOR-352 to In Progress.");
-    await screen.findByText(/Applied preset 'Jira Orchestrate' \(1 steps\)\./);
-
-    const publishSelect = screen.getByLabelText(
-      "Publish Mode",
-    ) as HTMLSelectElement;
-    expect(publishSelect.value).toBe("pr");
-    expect(publishSelect.getAttribute("title")).toBe(
-      "Opens a pull request on MoonLadderStudios/MoonMind.",
-    );
-    expect(publishSelect.disabled).toBe(false);
-    const mergeAutomationOption = Array.from(publishSelect.options).find(
-      (option) => option.value === "pr_with_merge_automation",
-    );
-    expect(mergeAutomationOption).toBeTruthy();
-    expect(mergeAutomationOption?.disabled).toBe(false);
-    fireEvent.change(publishSelect, {
-      target: { value: "pr_with_merge_automation" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/executions",
-        expect.objectContaining({ method: "POST" }),
-      );
-    });
-
-    const payload = latestCreateRequest().payload as Record<string, unknown>;
-    const task = payload.task as Record<string, unknown>;
-    expect(payload.publishMode).toBe("pr");
-    expect(task.publish).toMatchObject({ mode: "pr" });
-    expect(payload.mergeAutomation).toEqual({ enabled: true });
-    expect(task.tool).toMatchObject({ type: "skill", name: "jira-issue-updater" });
-    expect(task.skill).toMatchObject({ id: "jira-issue-updater" });
-    expect(task.skills).toEqual({ include: [{ name: "jira-issue-updater" }] });
-    expect(task.appliedStepTemplates).toEqual([
-      expect.objectContaining({ slug: "jira-orchestrate" }),
-    ]);
-  });
-
-  it("shows only PR publish choices for the Jira Breakdown and Orchestrate preset inputs", async () => {
-    const defaultFetch = fetchSpy.getMockImplementation();
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === "/api/presets") {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                slug: "jira-breakdown-orchestrate",
-                title: "Jira Breakdown and Orchestrate",
-                description: "Create dependent Jira Orchestrate tasks.",
-                latestVersion: "1",
-                version: "1",
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (
-        (url === "/api/presets/jira-breakdown-orchestrate")
-      ) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            slug: "jira-breakdown-orchestrate",
-            title: "Jira Breakdown and Orchestrate",
-            description: "Create dependent Jira Orchestrate tasks.",
-            latestVersion: "1",
-            version: "1",
-            inputs: [
-              {
-                name: "feature_request",
-                label: "Declarative Design Path or Text",
-                type: "markdown",
-                required: true,
-              },
-              {
-                name: "jira_project_key",
-                label: "Jira Project Key",
-                type: "text",
-                required: true,
-                default: "MM",
-              },
-              {
-                name: "publish_mode",
-                label: "Publish Mode",
-                type: "enum",
-                required: true,
-                default: "pr_with_merge_automation",
-                options: ["pr", "pr_with_merge_automation"],
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
-    });
-
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const presetSelect = await screen.findByLabelText("Preset");
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-breakdown-orchestrate" },
-    });
-
-    const presetSection = screen.getByLabelText("Task Presets");
-    const presetPublishSelect = (await within(presetSection).findByLabelText(
-      "Publish Mode",
-    )) as HTMLSelectElement;
-    expect(presetPublishSelect.value).toBe("pr_with_merge_automation");
-    expect(Array.from(presetPublishSelect.options).map((option) => option.text)).toEqual([
-      "PR",
-      "PR with Merge Automation",
-    ]);
-    expect(within(presetSection).queryByLabelText("Repository")).toBeNull();
-    expect(within(presetSection).queryByLabelText("Runtime Mode")).toBeNull();
   });
 
   it("passes a preset-selected Jira board into Jira Breakdown expansion", async () => {
@@ -16056,7 +15555,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     expect(request.payload.task.publish).toEqual({ mode: "branch" });
   });
 
-  it("submits Jira Orchestrate preset runs with the executable first-step skill", async () => {
+  it("submits Jira Implement preset runs with the executable first-step skill", async () => {
     fetchSpy.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/presets") {
@@ -16065,8 +15564,8 @@ describe("Task Create MM-578 Preset expansion", () => {
           json: async () => ({
             items: [
               {
-                slug: "jira-orchestrate",
-                title: "Jira Orchestrate",
+                slug: "jira-implement",
+                title: "Jira Implement",
                 description: "Run MoonSpec from a Jira issue.",
                 latestVersion: "1",
                 version: "1",
@@ -16075,12 +15574,12 @@ describe("Task Create MM-578 Preset expansion", () => {
           }),
         } as Response);
       }
-      if (url === "/api/presets/jira-orchestrate") {
+      if (url === "/api/presets/jira-implement") {
         return Promise.resolve({
           ok: true,
           json: async () => ({
-            slug: "jira-orchestrate",
-            title: "Jira Orchestrate",
+            slug: "jira-implement",
+            title: "Jira Implement",
             description: "Run MoonSpec from a Jira issue.",
             latestVersion: "1",
             version: "1",
@@ -16096,24 +15595,24 @@ describe("Task Create MM-578 Preset expansion", () => {
         } as Response);
       }
       if (
-        (url === "/api/presets/jira-orchestrate:expand")
+        (url === "/api/presets/jira-implement:expand")
       ) {
         return Promise.resolve({
           ok: true,
           json: async () => ({
             steps: [
               {
-                id: "tpl:jira-orchestrate:1:01",
+                id: "tpl:jira-implement:1:01",
                 title: "Move Jira issue",
                 instructions: "Transition THOR-352 to In Progress.",
                 skill: { id: "jira-issue-updater", args: {} },
               },
             ],
             appliedTemplate: {
-              slug: "jira-orchestrate",
+              slug: "jira-implement",
               version: "1",
               inputs: { jira_issue_key: "THOR-352" },
-              stepIds: ["tpl:jira-orchestrate:1:01"],
+              stepIds: ["tpl:jira-implement:1:01"],
             },
             warnings: [],
           }),
@@ -16134,12 +15633,12 @@ describe("Task Create MM-578 Preset expansion", () => {
     await waitFor(() => {
       expect(
         Array.from(presetSelect.options).some(
-          (option) => option.text === "Jira Orchestrate",
+          (option) => option.text === "Jira Implement",
         ),
       ).toBe(true);
     });
     fireEvent.change(presetSelect, {
-      target: { value: "jira-orchestrate" },
+      target: { value: "jira-implement" },
     });
     fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
     expect(
@@ -16163,11 +15662,11 @@ describe("Task Create MM-578 Preset expansion", () => {
     expect(task.skill).toMatchObject({ id: "jira-issue-updater" });
     expect(task.skills).toEqual({ include: [{ name: "jira-issue-updater" }] });
     expect(task.appliedStepTemplates).toEqual([
-      expect.objectContaining({ slug: "jira-orchestrate" }),
+      expect.objectContaining({ slug: "jira-implement" }),
     ]);
   });
 
-  it("defaults parent publish mode to none when selecting Jira Breakdown and Orchestrate as a Preset step", async () => {
+  it("defaults parent publish mode to none when selecting Breakdown and Jira Implement as a Preset step", async () => {
     fetchSpy.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/presets") {
@@ -16176,9 +15675,9 @@ describe("Task Create MM-578 Preset expansion", () => {
           json: async () => ({
             items: [
               {
-                slug: "jira-breakdown-orchestrate",
-                title: "Jira Breakdown and Orchestrate",
-                description: "Create dependent Jira Orchestrate tasks.",
+                slug: "jira-breakdown-implement",
+                title: "Breakdown and Jira Implement",
+                description: "Create dependent Jira Implement tasks.",
                 latestVersion: "1",
                 version: "1",
                 workflowPublish: { mode: "none" },
@@ -16188,14 +15687,14 @@ describe("Task Create MM-578 Preset expansion", () => {
         } as Response);
       }
       if (
-        (url === "/api/presets/jira-breakdown-orchestrate")
+        (url === "/api/presets/jira-breakdown-implement")
       ) {
         return Promise.resolve({
           ok: true,
           json: async () => ({
-            slug: "jira-breakdown-orchestrate",
-            title: "Jira Breakdown and Orchestrate",
-            description: "Create dependent Jira Orchestrate tasks.",
+            slug: "jira-breakdown-implement",
+            title: "Breakdown and Jira Implement",
+            description: "Create dependent Jira Implement tasks.",
             latestVersion: "1",
             version: "1",
             inputs: [
@@ -16218,29 +15717,29 @@ describe("Task Create MM-578 Preset expansion", () => {
         } as Response);
       }
       if (
-        (url === "/api/presets/jira-breakdown-orchestrate:expand")
+        (url === "/api/presets/jira-breakdown-implement:expand")
       ) {
         return Promise.resolve({
           ok: true,
           json: async () => ({
             steps: [
               {
-                id: "tpl:jira-breakdown-orchestrate:1:01",
+                id: "tpl:jira-breakdown-implement:1:01",
                 title: "Break down preferred source input",
                 instructions: "Break down the feature request.",
                 skill: { id: "moonspec-breakdown", args: {} },
               },
               {
-                id: "tpl:jira-breakdown-orchestrate:1:02",
+                id: "tpl:jira-breakdown-implement:1:02",
                 title: "Create Jira stories",
                 instructions: "Create Jira stories.",
                 skill: { id: "story.create_jira_issues", args: {} },
               },
               {
-                id: "tpl:jira-breakdown-orchestrate:1:03",
-                title: "Create dependent Jira Orchestrate tasks",
-                instructions: "Create one Jira Orchestrate task per story.",
-                skill: { id: "story.create_jira_orchestrate_tasks", args: {} },
+                id: "tpl:jira-breakdown-implement:1:03",
+                title: "Create dependent Jira Implement tasks",
+                instructions: "Create one Jira Implement task per story.",
+                skill: { id: "story.create_jira_implement_tasks", args: {} },
                 jiraOrchestration: {
                   task: {
                     repository: "MoonLadderStudios/MoonMind",
@@ -16254,7 +15753,7 @@ describe("Task Create MM-578 Preset expansion", () => {
               },
             ],
             appliedTemplate: {
-              slug: "jira-breakdown-orchestrate",
+              slug: "jira-breakdown-implement",
               version: "1",
             },
             capabilities: ["git"],
@@ -16279,7 +15778,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       "section",
     ) as HTMLElement;
     fireEvent.change(within(step).getByLabelText("Instructions"), {
-      target: { value: "Break down and orchestrate MM-600." },
+      target: { value: "Break down and implement MM-600." },
     });
     selectStepType(step, "Preset");
     const stepPresetSelect = within(step).getByLabelText(
@@ -16289,14 +15788,14 @@ describe("Task Create MM-578 Preset expansion", () => {
       expect(
         Array.from(stepPresetSelect.options).some(
           (option) =>
-            option.text === "Jira Breakdown and Orchestrate",
+            option.text === "Breakdown and Jira Implement",
         ),
       ).toBe(true);
     });
 
     expect(taskPublishSelect().value).toBe("pr");
     fireEvent.change(stepPresetSelect, {
-      target: { value: "jira-breakdown-orchestrate" },
+      target: { value: "jira-breakdown-implement" },
     });
 
     await waitFor(() => {
@@ -18206,9 +17705,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it.each([
     "github-issue-implement",
     "github-issue-search-and-implement",
-    "github-issue-orchestrate",
     "jira-implement",
-    "jira-orchestrate",
   ])("submits the seeded completion target through Advanced mode for %s", async (slug) => {
     const { readFileSync } = await import("node:fs");
     const { createRequire } = await import("node:module");

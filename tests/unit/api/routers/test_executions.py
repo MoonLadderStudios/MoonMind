@@ -1279,6 +1279,48 @@ async def test_goal_preset_submission_expands_before_planner(
 
 
 @pytest.mark.asyncio
+async def test_general_goal_submission_runs_the_goal_as_instructions() -> None:
+    task_payload = {
+        "title": "Create dropdown",
+        "goal": "Add a repository dropdown to Create.",
+    }
+
+    await _expand_goal_preset_for_workflow_submission(
+        task_payload=task_payload,
+        request_payload={"repository": "MoonLadderStudios/MoonMind"},
+        session=object(),
+        user=SimpleNamespace(id=uuid4(), is_superuser=False),
+    )
+
+    assert task_payload == {
+        "title": "Create dropdown",
+        "goal": "Add a repository dropdown to Create.",
+        "instructions": "Add a repository dropdown to Create.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_general_goal_submission_carries_the_goal_with_explicit_instructions() -> None:
+    task_payload = {
+        "goal": "Add a repository dropdown to Create.",
+        "instructions": "Follow docs/UI/CreatePage.md.",
+    }
+
+    await _expand_goal_preset_for_workflow_submission(
+        task_payload=task_payload,
+        request_payload={},
+        session=object(),
+        user=SimpleNamespace(id=uuid4(), is_superuser=False),
+    )
+
+    # The planner reads only instructions, so the goal must travel with them.
+    assert task_payload["instructions"] == (
+        "Add a repository dropdown to Create.\n\nFollow docs/UI/CreatePage.md."
+    )
+    assert "taskTemplate" not in task_payload
+
+
+@pytest.mark.asyncio
 async def test_security_plan_goal_expands_the_plan_preset_with_stated_inputs(
     tmp_path,
 ) -> None:
@@ -1517,7 +1559,7 @@ async def test_goal_preset_submission_uses_default_runtime_for_composite_context
         await engine.dispose()
 
     downstream_task = task_payload["steps"][3]["jiraOrchestration"]["task"]
-    assert task_payload["presetSchedule"]["presetSlug"] == "jira-breakdown-orchestrate"
+    assert task_payload["presetSchedule"]["presetSlug"] == "jira-breakdown-implement"
     assert downstream_task["repository"] == "MoonLadderStudios/MoonMind"
     assert downstream_task["runtime"] == {"mode": "claude_code"}
 

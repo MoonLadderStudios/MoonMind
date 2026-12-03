@@ -30,8 +30,7 @@ execute the same portable fan-out engine from the resolved active Skill snapshot
 ## Inputs
 
 - `issue_range` (string, required): inclusive `START-END` search criteria.
-- `run_ref` (string, required): `preset:github-issue-implement` or
-  `preset:github-issue-orchestrate`.
+- `run_ref` (string, required): `preset:github-issue-implement`.
 - `repository` (string, optional): GitHub `owner/repository`; default to workflow
   repository context.
 - `repository_connection_ref` (string, optional): canonical repository connection
@@ -39,10 +38,10 @@ execute the same portable fan-out engine from the resolved active Skill snapshot
 - `max_workflows` (number, optional): hard cap on queued children; default `25`.
 - `constraints` (string, optional): shared child guidance.
 - `run_verify` (boolean, optional): verification toggle for child presets;
-  default `true`.
+  default `false`.
 - `publish_mode` (string, optional): `none`, `branch`, `pr`, or
-  `pr_with_merge_automation`; default `pr`. Both curated run options
-  implement code, so children publish a pull request by default. The batch
+  `pr_with_merge_automation`; default `pr`. The curated run implements
+  code, so children publish a pull request by default. The batch
   parent itself publishes nothing (`workflowPublish.mode: none`).
 
 ## Workflow
