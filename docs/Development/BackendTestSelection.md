@@ -150,23 +150,11 @@ The collected reliability universe is split into four groups through pytest-spli
 
 ```text
 --splits 4 --group N --splitting-algorithm least_duration
---durations-path tests/.reliability-test-durations.json
 ```
 
-`N` is 1 through 4. All shards use the same checkout, collection inputs, and advisory hints. `tools/ci/refresh_reliability_durations.py --validate-only` checks hint usability. Missing or unusable history warns and falls back consistently; it must not exclude new tests or make an otherwise correct test fail. The ownership verifier checks the actual plugin collections for complete, disjoint coverage.
+`N` is 1 through 4. Every shard derives the same deterministic partition from the same checkout and collection inputs, and the ownership verifier checks the actual plugin collections for complete, disjoint coverage.
 
-#### Measured Duration Hints
-
-`tests/.reliability-test-durations.json` contains observed per-node JUnit total durations (setup + call + teardown), never file averages or seeded estimates. Pytest-split estimates untimed new/renamed cases and still selects them exactly once. Missing, boolean, negative or non-finite hints trigger the consistent no-history fallback.
-
-The existing pytest evidence plugin writes each shard's exact node IDs, semantics and source/run/attempt. Refresh only from one complete passing four-shard run:
-
-```bash
-gh run download <run-id> -p 'pytest-reliability-shard-*-attempt-<n>' -D /tmp/reliability-durations
-python3 tools/ci/refresh_reliability_durations.py import /tmp/reliability-durations
-```
-
-The importer rejects incomplete/mixed identities, failed shards, duplicate nodes or invalid durations without changing the committed file. An accepted import atomically replaces it with measured observations and prints provenance and per-shard load. Keep that evidence in the PR; timing artifacts are advisory placement data, not a correctness cache.
+The shards run without duration hints. Measured against observed per-test times, freshly refreshed hints shortened the slowest shard by under 20 seconds, while every reliability shard finished more than ten minutes before the run's slowest job, so hints could not shorten CI. The committed hints also went stale and balanced worse than none. Each shard still uploads a durations snapshot (exact node IDs with JUnit setup + call + teardown times); measure from those snapshots before reintroducing hints.
 
 ### Reliability Docker Fixture Layers
 
@@ -298,9 +286,9 @@ Outside a managed workflow:
 
 The same entrypoints accept other targeted paths or node IDs. Broader suites normally run in GitHub Actions. For a justified host-side integration reproduction, use `./tools/test_integration.sh` and its disposable services. Managed agents do not run nested Docker or acquire a deployment socket to reproduce CI.
 
-To reproduce a reliability partition in an already prepared, disposable host/CI test environment, use its recorded pytest command with `--splits 4 --group N --splitting-algorithm least_duration` and the same validated hints. Omitting the hints path reproduces the consistent no-history fallback. Service addresses, networks, and fixture prerequisites must match that isolated environment, not the installed deployment. The workflow contains the exact suite commands, marker expressions, and environment setup.
+To reproduce a reliability partition in an already prepared, disposable host/CI test environment, use its recorded pytest command with `--splits 4 --group N --splitting-algorithm least_duration`. Service addresses, networks, and fixture prerequisites must match that isolated environment, not the installed deployment. The workflow contains the exact suite commands, marker expressions, and environment setup.
 
-`python3 tools/ci/refresh_reliability_durations.py` validates the committed hints; its `import` subcommand refreshes them from observed CI timings (see [Measured Duration Hints](#measured-duration-hints)). `python tools/verify_test_shard_ownership.py` checks the eligible provider-free universe in its supported environment. These are not broad local prerequisites to every PR.
+`python tools/verify_test_shard_ownership.py` checks the eligible provider-free universe in its supported environment. These are not broad local prerequisites to every PR.
 
 The source-destroying checkpoint-resume journey still exercises durable capture/restore and idempotent recovery. It does not by itself prove the entire Temporal-to-managed-runtime journey. Use the appropriate owning integration boundary rather than treating one helper test as complete product verification.
 

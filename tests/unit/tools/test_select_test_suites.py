@@ -1053,17 +1053,12 @@ def test_ci_required_backend_matrix_states():
 
 @pytest.mark.parametrize(
     "changed_path",
-    [
-        "tests/.reliability-test-durations.json",
-        "tools/ci/refresh_reliability_durations.py",
-        "tools/ci/write_backend_matrix_summary.py",
-    ],
+    ["tools/ci/write_backend_matrix_summary.py"],
 )
 def test_reliability_sharding_inputs_select_the_reliability_corpus(changed_path):
-    """MoonLadderStudios/MoonMind#4366 R8: dependency-adjacent timing-hint
-    and sharding-evidence changes select the reliability corpus (whose
-    shards consume them), without escalating to full verification or
-    pulling in unrelated suites."""
+    """MoonLadderStudios/MoonMind#4366 R8: sharding-evidence changes select
+    the reliability corpus (whose shards load them), without escalating to
+    full verification or pulling in unrelated suites."""
     assert (REPO_ROOT / changed_path).exists(), changed_path
     outputs = _outputs([changed_path])
     assert outputs["reliability_journey"] == "true", changed_path
@@ -1268,10 +1263,8 @@ def test_shared_contracts_select_every_integration_lane(path):
     [
         "tests/unit/tools/test_example.py",
         "tests/integration/api/conftest.py",
-        "tests/.reliability-test-durations.json",
         "tests/.hermetic-test-durations.json",
         "tools/verify_test_shard_ownership.py",
-        "tools/ci/refresh_reliability_durations.py",
         "tools/ci/write_backend_matrix_summary.py",
         "pyproject.toml",
         ".github/workflows/pytest-unit-tests.yml",

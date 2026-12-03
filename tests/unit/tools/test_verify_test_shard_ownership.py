@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -300,6 +302,8 @@ def test_physical_check_uses_the_plugin_cli_collection(
     for argv in seen:
         assert "--splits" in argv and "4" in argv
         assert "--splitting-algorithm" in argv and "least_duration" in argv
+        # Like the CI reliability rows, the reliability split uses no hints.
+        assert "--durations-path" not in argv
 
 
 def test_physical_check_skips_when_the_plugin_is_missing(
@@ -541,3 +545,17 @@ def test_seed_reader_transport_has_existing_exact_host_owner():
     )
     assert owners(node) == {'omnigent-exact-artifact'}
     assert verify([node]) == []
+
+
+def test_pytest_split_is_a_test_extra_dependency() -> None:
+    """CI installs ``.[tests]``; the hermetic and reliability shards and the
+    physical partition checks need pytest-split from that extra, and the
+    committed ``poetry.lock`` owns the image install of the same extra."""
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[3] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    entry = pyproject["tool"]["poetry"]["dependencies"]["pytest-split"]
+    assert isinstance(entry, dict) and entry.get("optional") is True
+    assert "pytest-split" in pyproject["tool"]["poetry"]["extras"]["tests"]

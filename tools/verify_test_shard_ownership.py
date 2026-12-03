@@ -9,8 +9,7 @@ Reliability coverage has two layers (MoonLadderStudios/MoonMind#4366):
 
 - Logical ownership: every reliability journey node is owned by the single
   ``reliability-matrix`` aggregate (the backend-matrix job fans out to four
-  isolated shards). Duration history only balances load; it never moves a
-  case off the corpus or skips it.
+  isolated shards).
 - Physical partitioning: the union of the four pytest-split ``--group``
   collections (the actual plugin CLI, same flags as CI) must equal the
   collected unsharded reliability universe, with pairwise intersections
@@ -39,12 +38,6 @@ if str(REPO_ROOT) not in sys.path:
 import pytest
 import yaml
 
-from tools.ci.refresh_reliability_durations import (
-    RELIABILITY_MARKER_EXPR,
-    RELIABILITY_SHARD_COUNT,
-    RELIABILITY_SUITES,
-    durations_pytest_args,
-)
 from tools.ci.run_credential_free_host_recovery import (
     TEST_FILE, TEST_NAME, SEED_READER_TEST_FILE, SEED_READER_TEST_NAME,
 )
@@ -115,8 +108,15 @@ EXACT_RECOVERY_NODE = f"tests/integration/omnigent/{TEST_FILE}::{TEST_NAME}"
 # aggregate fans out to the four physical groups below.
 RELIABILITY_MATRIX_OWNER = "reliability-matrix"
 # pytest-split groups are 1-based; suite reliability-shard-N runs --group N.
-RELIABILITY_SHARD_NAMES = RELIABILITY_SUITES
+RELIABILITY_SHARD_COUNT = 4
+RELIABILITY_SHARD_NAMES = tuple(
+    f"reliability-shard-{group}" for group in range(1, RELIABILITY_SHARD_COUNT + 1)
+)
 SPLIT_GROUP_IDS = tuple(range(1, RELIABILITY_SHARD_COUNT + 1))
+# The provider-free reliability universe the CI reliability rows run.
+RELIABILITY_MARKER_EXPR = (
+    "reliability_journey and not provider_verification and not requires_credentials"
+)
 
 RELIABILITY_PREFIX = "tests/integration/reliability/"
 
@@ -371,9 +371,7 @@ def verify_physical_reliability_partitions(
 
     Returns (errors, skipped): skipped is True only when pytest-split is not
     installed, which warns instead of producing a silently green proof.
-    Shares the warn-and-fallback durations behavior with CI through
-    durations_pytest_args, so an unusable hint file never skips tests here
-    either.
+    Like the CI reliability rows, it splits without duration hints.
     """
     universe = {
         node.nodeid
@@ -384,10 +382,9 @@ def verify_physical_reliability_partitions(
     }
     if not universe:
         return ([], False)
-    durations_args = durations_pytest_args()
     try:
         groups = {
-            group: collect_group_node_ids(group, durations_args=durations_args)
+            group: collect_group_node_ids(group, durations_args=[])
             for group in SPLIT_GROUP_IDS
         }
     except PluginUnavailable as exc:

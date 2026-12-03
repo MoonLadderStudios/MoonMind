@@ -817,11 +817,11 @@ def test_reliability_job_runs_the_canonical_journey_suite() -> None:
     assert "--group" in command
     assert "${{ matrix.shard }}" in command
     assert "least_duration" in command
-    assert "tests/.reliability-test-durations.json" in command
-    # The CI rows, the ownership verifier and the duration import share one
-    # provider-free marker expression so they partition the same universe
+    # The CI rows and the ownership verifier split the same provider-free
+    # universe the same way: one marker expression and no duration hints
     # (MoonLadderStudios/MoonMind#4629).
-    from tools.ci.refresh_reliability_durations import RELIABILITY_MARKER_EXPR
+    assert "--durations-path" not in command
+    from tools.verify_test_shard_ownership import RELIABILITY_MARKER_EXPR
 
     assert f'-m "{RELIABILITY_MARKER_EXPR}"' in command
     # The producer plugin records exact pytest node IDs in the JUnit report.
@@ -840,21 +840,6 @@ def test_reliability_shard_preserves_pytest_exit_status() -> None:
 
     assert "status=${PIPESTATUS[0]}" in command
     assert "exit $status" in command
-
-
-def test_reliability_shard_validates_duration_hints_before_pytest() -> None:
-    """MoonLadderStudios/MoonMind#4366 R4: every shard validates the shared
-    duration hints through the same small local helper. An unusable hint
-    file warns and falls back to the deterministic no-history partition
-    instead of skipping tests or requiring a remote timing service."""
-    workflow = _load_workflow()
-    steps = {step["name"]: step for step in workflow["jobs"]["backend-matrix"]["steps"]}
-
-    validate = steps["Validate reliability duration hints"]
-    assert "tools/ci/refresh_reliability_durations.py" in validate["run"]
-    assert validate["run"].strip().startswith("set ")
-    reliability = steps["Run hermetic reliability shard"]
-    assert "durations" in reliability["run"].lower()
 
 
 def test_required_unit_workflow_runs_for_merge_queue_candidates() -> None:
