@@ -3428,8 +3428,9 @@ async def test_legacy_reset_activity_leaves_a_running_manager_running(monkeypatc
             raise WorkflowAlreadyStartedError(id, workflow)
 
         def __getattr__(self, name):
+            # Recorded touches fail the client_calls assertion below.
             client_calls.append(name)
-            raise AssertionError(f"reset touched the running manager via {name}")
+            raise AttributeError(f"reset touched the running manager via {name}")
 
     class FakeAdapter:
         async def get_client(self):

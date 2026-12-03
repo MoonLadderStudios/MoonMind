@@ -5297,6 +5297,7 @@ class TestCanonicalTurnLineage(unittest.TestCase):
             try:
                 asyncio.run(run_dispatch())
             except self._Dispatched:
+                # Expected: launch() raised it after capturing the child request.
                 pass
             except Exception as exc:  # the site reports a failed launch
                 if not isinstance(exc.__cause__ or exc.__context__, self._Dispatched):
