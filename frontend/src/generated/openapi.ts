@@ -5029,7 +5029,10 @@ export interface components {
         AuxiliaryOutcomeState: "not_attempted" | "succeeded" | "failed";
         /** Body_create_skill_import_api_skills_imports_post */
         Body_create_skill_import_api_skills_imports_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Collision Policy
