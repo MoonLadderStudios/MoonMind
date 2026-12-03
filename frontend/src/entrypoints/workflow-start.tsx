@@ -685,7 +685,6 @@ interface OmnigentCodexCatalogReadiness {
     gateReasons: OmnigentCatalogGateReason[];
   }>;
   gateReasons: OmnigentCatalogGateReason[];
-  supportGateReasons: OmnigentCatalogGateReason[];
 }
 
 interface OmnigentExecutionReadinessV3 {

@@ -3388,26 +3388,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/omnigent/runtime-provider-migration": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Runtime Provider Migration Status
-         * @description Return the current runtime-provider migration state per combination.
-         */
-        get: operations["get_runtime_provider_migration_status_api_omnigent_runtime_provider_migration_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/omnigent/sessions/{session_id}/timeline": {
         parameters: {
             query?: never;
@@ -4420,31 +4400,6 @@ export interface components {
          * @enum {string}
          */
         AccountUsageStatus: "unknown" | "fresh" | "stale" | "unavailable" | "not_reported" | "not_supported" | "usage_access_missing" | "reconnect_required";
-        /**
-         * AdvertisedConcurrencyView
-         * @description The concurrency peak one exact combination may advertise.
-         *
-         *     MoonLadderStudios/MoonMind#3885: a deployment must not advertise a peak it
-         *     never validated. ``validatedLevel`` is the level the protected concurrency
-         *     record observed for *this* combination; ``advertisedLevel`` is that level
-         *     or the operator's lower configured ceiling, never more. A combination with
-         *     no current passing concurrency evidence advertises ``0`` -- unqualified is
-         *     not implicitly one, because nothing observed it.
-         *
-         *     This view never rewrites the configured ceiling: ``operatorCeiling`` is
-         *     reported as configured so the operator can see which of the two bounds is
-         *     binding.
-         */
-        AdvertisedConcurrencyView: {
-            /** Advertisedlevel */
-            advertisedLevel: number;
-            /** Validatedlevel */
-            validatedLevel: number;
-            /** Operatorceiling */
-            operatorCeiling: number;
-            /** Limitedby */
-            limitedBy: string;
-        };
         /**
          * AgentProfileAuthoringDocument
          * @description Write contract; historical retrieval remains decodable by the base model.
@@ -9268,62 +9223,6 @@ export interface components {
             /** Edition */
             edition: string;
         };
-        /**
-         * MigrationEvidenceView
-         * @description Non-sensitive evidence provenance for one combination.
-         */
-        MigrationEvidenceView: {
-            /** Tier */
-            tier: string;
-            /** Evidenceref */
-            evidenceRef: string;
-            /** Supportcombinationkey */
-            supportCombinationKey: string;
-            /**
-             * Generatedat
-             * Format: date-time
-             */
-            generatedAt: string;
-            /**
-             * Expiresat
-             * Format: date-time
-             */
-            expiresAt: string;
-            /** Ageseconds */
-            ageSeconds: number;
-            /** Expired */
-            expired: boolean;
-        };
-        /**
-         * MigrationOutcomeCounts
-         * @description Bounded recent-outcome counters for one harness class.
-         */
-        MigrationOutcomeCounts: {
-            /** Launchreadiness */
-            launchReadiness?: {
-                [key: string]: number;
-            };
-            /** Supportevidencedenials */
-            supportEvidenceDenials?: {
-                [key: string]: number;
-            };
-            /** Fallbackdenials */
-            fallbackDenials?: {
-                [key: string]: number;
-            };
-            /** Followupavailability */
-            followupAvailability?: {
-                [key: string]: number;
-            };
-            /** Cleanupoutcomes */
-            cleanupOutcomes?: {
-                [key: string]: number;
-            };
-            /** Selectedpaths */
-            selectedPaths?: {
-                [key: string]: number;
-            };
-        };
         /** ModelDefaults */
         ModelDefaults: {
             /** Model */
@@ -9592,14 +9491,8 @@ export interface components {
             hostModes: string[];
             /** Gatereasons */
             gateReasons: components["schemas"]["GateReason"][];
-            /** Supportgatereasons */
-            supportGateReasons: components["schemas"]["GateReason"][];
             /** Compatibilitydiagnostics */
             compatibilityDiagnostics: {
-                [key: string]: unknown;
-            };
-            /** Cutover */
-            cutover: {
                 [key: string]: unknown;
             };
             /** Admissionreadiness */
@@ -12296,121 +12189,6 @@ export interface components {
             /** Deprecationref */
             deprecationRef?: string | null;
         };
-        /**
-         * RolloutState
-         * @description Per-combination rollout state.
-         *
-         *     Ordered from least to most promoted so ranking is a property of the
-         *     vocabulary rather than a scattered comparison table.
-         * @enum {string}
-         */
-        RolloutState: "disabled" | "retired_for_new_work" | "direct_compatibility_only" | "explicit_only" | "canary" | "preferred" | "new_work_default";
-        /**
-         * RuntimeProviderMigrationRow
-         * @description One combination's operator-visible migration status.
-         */
-        RuntimeProviderMigrationRow: {
-            /** Targetid */
-            targetId: string;
-            /** Label */
-            label: string;
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            pathClass: components["schemas"]["RuntimeProviderPathClass"];
-            rolloutState: components["schemas"]["RolloutState"];
-            /** Rolloutgeneration */
-            rolloutGeneration: number;
-            /** Defaultstatus */
-            defaultStatus: string;
-            /** Compatibilitypathstatus */
-            compatibilityPathStatus: string;
-            /** Harnessid */
-            harnessId?: string | null;
-            /** Agentprofilecompatibilityclass */
-            agentProfileCompatibilityClass: string;
-            /** Hostclassref */
-            hostClassRef: string;
-            /** Runtimepackref */
-            runtimePackRef: string;
-            /** Credentialmaterializerref */
-            credentialMaterializerRef: string;
-            /** Launchpolicyref */
-            launchPolicyRef: string;
-            /** Hostmode */
-            hostMode: string;
-            /**
-             * Architectures
-             * @default []
-             */
-            architectures: string[];
-            /** Modelconfigurationclass */
-            modelConfigurationClass: string;
-            /** Executionrealizerref */
-            executionRealizerRef: string;
-            deterministicEvidence?: components["schemas"]["MigrationEvidenceView"] | null;
-            protectedEvidence?: components["schemas"]["MigrationEvidenceView"] | null;
-            advertisedConcurrency: components["schemas"]["AdvertisedConcurrencyView"];
-            /** Lastsuccessfulcanaryat */
-            lastSuccessfulCanaryAt?: string | null;
-            recentOutcomes: components["schemas"]["MigrationOutcomeCounts"];
-            /**
-             * Applicablerollbackcontrols
-             * @default []
-             */
-            applicableRollbackControls: string[];
-            /**
-             * Activerollbackcontrols
-             * @default []
-             */
-            activeRollbackControls: string[];
-            /** Rollbackavailable */
-            rollbackAvailable: boolean;
-        };
-        /**
-         * RuntimeProviderMigrationStatus
-         * @description The complete operator-visible migration view.
-         */
-        RuntimeProviderMigrationStatus: {
-            /**
-             * Schemaversion
-             * @default moonmind.omnigent-runtime-provider-migration-status.v1
-             */
-            schemaVersion: string;
-            /** Policyversion */
-            policyVersion: string;
-            /** Policygeneration */
-            policyGeneration: number;
-            /**
-             * Observedat
-             * Format: date-time
-             */
-            observedAt: string;
-            /**
-             * Activerollbackcontrols
-             * @default []
-             */
-            activeRollbackControls: string[];
-            /** Nativeinteractivechatallowed */
-            nativeInteractiveChatAllowed: boolean;
-            /** Evidencesourcesavailable */
-            evidenceSourcesAvailable?: {
-                [key: string]: boolean;
-            };
-            /**
-             * Combinations
-             * @default []
-             */
-            combinations: components["schemas"]["RuntimeProviderMigrationRow"][];
-        };
-        /**
-         * RuntimeProviderPathClass
-         * @description Which runtime architecture generation a target belongs to.
-         * @enum {string}
-         */
-        RuntimeProviderPathClass: "generic_omnigent" | "legacy_profile_bound_omnigent" | "direct_compatibility";
         /** SandboxWorkspaceLocator */
         SandboxWorkspaceLocator: {
             /**
@@ -21894,26 +21672,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_runtime_provider_migration_status_api_omnigent_runtime_provider_migration_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RuntimeProviderMigrationStatus"];
                 };
             };
         };

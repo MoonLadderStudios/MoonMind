@@ -267,7 +267,7 @@ repository grows a legacy surface that no row classifies.
 | `new_admission_disabled` | No new plan may select it; recorded work continues. |
 
 Plan compilation (`harness_platform/planner.py:compile_execution_plan`) and runtime
-selection (`cutover.py:select_runtime` via `moonmind/workflows/executions/new_work_runtime.py`) consult the class
+selection (`legacy_retirement.py:assert_runtime_new_admission` via `moonmind/workflows/executions/new_work_runtime.py`) consult the class
 before admitting, so a trusted planner default, an alternate API client's
 explicit selection, a schedule, and a preset are all held to the same
 code-owned state. Disabling new admission never affects execution,

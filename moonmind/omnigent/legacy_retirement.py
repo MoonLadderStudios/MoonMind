@@ -825,6 +825,25 @@ def assert_surface_admits_new_work(
     return assert_new_admission_allowed(record.path_id, inventory=inventory)
 
 
+def assert_runtime_new_admission(runtime_id: str) -> None:
+    """Reject a runtime whose code-owned retirement class stopped admitting.
+
+    Every effective runtime must pass here, not only the workflow's top-level
+    selection: an authored per-step ``runtime.mode`` override is new admission
+    too, so API callers apply this check to each step runtime before persisting
+    the workflow. Already-recorded plans are never re-checked.
+    """
+
+    if not runtime_id:
+        return
+    try:
+        assert_surface_admits_new_work(f"runtime-strategy:{runtime_id}")
+    except LegacyAdmissionRejected as exc:
+        raise ValueError(
+            f"runtime_new_admission_disabled:{runtime_id}:{exc.reason_code}"
+        ) from exc
+
+
 def evaluate_new_admission(path: LegacyPathRecord) -> LegacyAdmissionDecision:
     """Whether new work may be admitted through ``path``.
 
@@ -1047,6 +1066,7 @@ __all__ = [
     "assert_inventory_is_complete",
     "assert_new_admission_allowed",
     "assert_obsolete_configuration",
+    "assert_runtime_new_admission",
     "assert_surface_admits_new_work",
     "enforce_obsolete_configuration_at_startup",
     "evaluate_new_admission",

@@ -151,19 +151,9 @@ services:
       - MOONMIND_OMNIGENT_DEPLOYMENT_EVIDENCE=${MOONMIND_OMNIGENT_DEPLOYMENT_EVIDENCE:-/workspace/omnigent-evidence/deployment-execution-evidence.json}
       - MOONMIND_OMNIGENT_HOST_SERVER_URL=${MOONMIND_OMNIGENT_HOST_SERVER_URL:-http://omnigent:8000}
       - MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER=${MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER:-local}
-      # MoonLadderStudios/MoonMind#3931: retired phase switches removed; new work
-      # uses the one shared selection boundary.
-      - MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF=${MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF:-/workspace/cutover/promotion.json}
-      # Release-support evidence the catalog reads for the deployed commit
-      # (MoonLadderStudios/MoonMind#3710). These default to the durable
-      # evidence directory mounted below, so `tools/materialize_omnigent_evidence.py`
-      # is the only step an operator runs to make the deployed catalog report
-      # real acceptance, exact-artifact, and protected-live status. No env
-      # configuration is required for the default deployment path.
-      - MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST=${MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST:-/workspace/omnigent-evidence/acceptance-manifest.json}
+      # Protected execution-support evidence for the `protected` evidence policy,
+      # read from the evidence directory mounted below.
       - MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE=${MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE:-/workspace/omnigent-evidence/execution-support-evidence.json}
-      - MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE=${MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE:-/workspace/omnigent-evidence/exact-artifact-projection.json}
-      - MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION=${MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION:-/workspace/omnigent-evidence/live-health-projection.json}
       # The API needs DOCKER_HOST only for its remaining direct Docker paths
       # (terminal exec, OAuth auth-runner teardown). SYSTEM_DOCKER_HOST is a
       # trusted-worker-only backend selector and is not read by the API service.
@@ -205,10 +195,9 @@ services:
     volumes:
       - ${MOONMIND_RUNTIME_RESOURCES_DIRECTORY:-./deploy/runtime-resources}:/run/moonmind/runtime-resources:ro
       - ./deploy/state:/workspace/deployment_state:ro
-      - ${MOONMIND_CODEX_OMNIGENT_EVIDENCE_DIR:-./var/cutover}:/workspace/cutover:ro
-      # Durable release-support evidence for the deployed commit, materialized by
-      # tools/materialize_omnigent_evidence.py. Read-only: the API consumes
-      # published evidence and never produces it.
+      # Durable Omnigent execution evidence: deployment-execution-evidence.json
+      # (deployment policy) and execution-support-evidence.json (protected
+      # policy).
       - ${MOONMIND_OMNIGENT_EVIDENCE_DIR:-./var/omnigent-evidence}:/workspace/omnigent-evidence:rw
       - ./var/omnigent-runtime-state:/app/var/omnigent-runtime-state:rw
       - ${MOONMIND_EGRESS_POLICY_DIRECTORY:-./docker/sandbox-egress-proxy}:${MOONMIND_EGRESS_POLICY_DIRECTORY:-/app/docker/sandbox-egress-proxy}:ro

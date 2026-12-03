@@ -298,7 +298,6 @@ def test_code_owned_retirement_state_matches_product_selection_state() -> None:
 
 def test_runtime_selection_consults_the_retirement_class(monkeypatch) -> None:
     from moonmind.omnigent import legacy_retirement
-    from moonmind.omnigent.cutover import CutoverPhase, select_runtime
 
     record = get_retirement_record("omnigent.legacy.direct_codex_launch")
     closed = record.model_copy(
@@ -317,21 +316,10 @@ def test_runtime_selection_consults_the_retirement_class(monkeypatch) -> None:
     )
 
     with pytest.raises(ValueError, match="runtime_new_admission_disabled"):
-        select_runtime(
-            authored_runtime="codex_cli",
-            configured_default="codex_cli",
-            phase=CutoverPhase.OPT_IN,
-        )
+        legacy_retirement.assert_runtime_new_admission("codex_cli")
     # Omnigent remains selectable: closing legacy admission never blocks the
     # canonical destination.
-    assert (
-        select_runtime(
-            authored_runtime="omnigent",
-            configured_default="codex_cli",
-            phase=CutoverPhase.OPT_IN,
-        ).runtime_id
-        == "omnigent"
-    )
+    legacy_retirement.assert_runtime_new_admission("omnigent")
 
 
 # --------------------------------------------------- obsolete configuration

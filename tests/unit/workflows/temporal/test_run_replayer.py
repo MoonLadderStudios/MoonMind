@@ -7,7 +7,6 @@ from temporalio import activity, workflow
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
-from moonmind.omnigent.cutover import CutoverPhase, select_runtime
 from moonmind.workflows.executions.repository_contract import (
     repository_name_from_value,
 )
@@ -1531,26 +1530,17 @@ async def test_agent_profile_snapshot_compiler_histories_replay() -> None:
     await replayer.replay_workflow(current_history)
 
 
-def test_github_3518_cutover_selection_never_runs_inside_workflow_code() -> None:
-    """MoonLadderStudios/MoonMind#3518: keep runtime selection replay-safe.
-
-    ``select_runtime``/``effective_phase`` read process env and a mounted
-    evidence file, so they are non-deterministic submission-boundary side
-    effects.  Recording ``runtimeCutover`` into the workflow start payload is
-    correct; invoking the cutover decision from replayed workflow code would
-    both break determinism and reintroduce an in-workflow fallback path that
-    could silently override an explicit Omnigent selection (AC8 + AC12).  This
-    guard fails fast if a future change moves that decision into the workflow.
-    """
-
-    from moonmind.workflows.temporal.workflows import agent_run as agent_run_module
-    from moonmind.workflows.temporal.workflows import run as run_module
-
-    for module in (run_module, agent_run_module):
-        source = inspect.getsource(module)
-        assert "select_runtime" not in source, module.__name__
-        assert "effective_phase" not in source, module.__name__
-        assert "omnigent.cutover" not in source, module.__name__
+# The ``runtimeCutover`` block recorded on runs started while the retired
+# phase-gated Create default selected Omnigent (MoonLadderStudios/MoonMind#3518).
+_RECORDED_CREATE_DEFAULT_CUTOVER: dict[str, Any] = {
+    "policyVersion": "moonmind.codex-omnigent-cutover/v1",
+    "phase": "create_default",
+    "runtimeId": "omnigent",
+    "authored": False,
+    "fallbackReason": None,
+    "evidenceRef": None,
+    "evidenceSha256": None,
+}
 
 
 @pytest.mark.asyncio
@@ -1568,21 +1558,13 @@ async def test_github_3518_cutover_runtime_parameter_histories_replay(
     metadata rather than a divergent command source.
     """
 
-    # Faithful post-cutover evidence: the exact dict persisted into
-    # ``initial_parameters['runtimeCutover']`` by the executions router when the
-    # Create default has advanced to Omnigent.
-    post_cutover_selection = select_runtime(
-        authored_runtime=None,
-        configured_default="codex_cli",
-        phase=CutoverPhase.CREATE_DEFAULT,
-        submission_kind="create",
-    )
-    assert post_cutover_selection.runtime_id == "omnigent"
-
+    # Faithful post-cutover evidence: the exact dict the executions router
+    # persisted into ``initial_parameters['runtimeCutover']`` once the Create
+    # default had advanced to Omnigent. Retained histories still carry it.
     pre_cutover_parameters: dict[str, Any] = {"targetRuntime": "codex_cli"}
     post_cutover_parameters: dict[str, Any] = {
-        "targetRuntime": post_cutover_selection.runtime_id,
-        "runtimeCutover": post_cutover_selection.as_dict(),
+        "targetRuntime": "omnigent",
+        "runtimeCutover": dict(_RECORDED_CREATE_DEFAULT_CUTOVER),
     }
 
     async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -1701,14 +1683,6 @@ async def test_github_3518_pre_cutover_runtime_history_replays_on_current_worker
     difference is passive metadata, not a divergent recorded command source.
     """
 
-    post_cutover_selection = select_runtime(
-        authored_runtime=None,
-        configured_default="codex_cli",
-        phase=CutoverPhase.CREATE_DEFAULT,
-        submission_kind="create",
-    )
-    assert post_cutover_selection.runtime_id == "omnigent"
-
     pre_cutover_start: dict[str, Any] = {
         "workflow_type": "MoonMind.UserWorkflow",
         "initial_parameters": {"targetRuntime": "codex_cli"},
@@ -1717,8 +1691,8 @@ async def test_github_3518_pre_cutover_runtime_history_replays_on_current_worker
     post_cutover_start: dict[str, Any] = {
         "workflow_type": "MoonMind.UserWorkflow",
         "initial_parameters": {
-            "targetRuntime": post_cutover_selection.runtime_id,
-            "runtimeCutover": post_cutover_selection.as_dict(),
+            "targetRuntime": "omnigent",
+            "runtimeCutover": dict(_RECORDED_CREATE_DEFAULT_CUTOVER),
         },
         "plan_artifact_ref": "ref-123",
     }
