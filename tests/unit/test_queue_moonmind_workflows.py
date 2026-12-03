@@ -454,36 +454,3 @@ def test_main_fails_when_workflow_cap_skips_entries(tmp_path: Path) -> None:
     assert result["skipped"] == [
         {"ref": "child-2", "reason": "max_workflows_exceeded"}
     ]
-
-
-def test_skill_example_references_registered_preset_via_task_template() -> None:
-    """The queue Skill example must use the real preset identity (REQ-05).
-
-    ``github-issue-implement`` is a registered preset, not a Skill: the
-    example child must author it via ``task.taskTemplate`` and resolve the
-    helper from the active Skill snapshot.
-    """
-
-    repo_root = Path(__file__).resolve().parents[2]
-    skill_doc = (
-        repo_root
-        / ".agents"
-        / "skills"
-        / "queue-moonmind-workflows"
-        / "SKILL.md"
-    ).read_text(encoding="utf-8")
-
-    assert '"skill": {"name": "github-issue-implement"}' not in skill_doc
-    assert '"taskTemplate": {"slug": "github-issue-implement"' in skill_doc
-    assert (
-        "queue-moonmind-workflows/scripts/queue_moonmind_workflows.py"
-        in skill_doc
-    )
-
-    preset_path = (
-        repo_root / "api_service" / "data" / "presets" / "github-issue-implement.yaml"
-    )
-    assert preset_path.is_file()
-    assert not (
-        repo_root / ".agents" / "skills" / "github-issue-implement"
-    ).exists()

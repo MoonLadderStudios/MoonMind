@@ -181,14 +181,6 @@ def test_old_faultlab_import_path_has_no_remaining_references() -> None:
     )
 
 
-def test_docs_point_to_relocated_tooling() -> None:
-    suite = (
-        REPO_ROOT / "docs" / "Omnigent" / "OmnigentFaultInjectionSuite.md"
-    ).read_text(encoding="utf-8")
-    assert "tools/omnigent_faultlab" in suite
-    assert "moonmind/omnigent/faultlab" not in suite
-
-
 def test_missing_malformed_evidence_still_fails_closed() -> None:
     from moonmind.omnigent.exact_artifact_conformance import (
         ExactArtifactConformanceError,

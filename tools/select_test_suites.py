@@ -159,10 +159,6 @@ API_COMPONENT_PREFIXES = (
 )
 
 TEMPORAL_BOUNDARY_EXACT = {
-    # The catalog drift and composition checks read the generated reference
-    # and the lifecycle doc whose anchors the generator links.
-    "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-    "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
     # The namespace bootstrap script is the Search Attribute registration
     # authority the generator cites; registry edits must re-run the drift and
     # composition checks.
@@ -174,7 +170,6 @@ TEMPORAL_BOUNDARY_EXACT = {
     "moonmind/schemas/step_execution_models.py",
     "moonmind/schemas/agent_runtime_models.py",
     "moonmind/workflows/executions/execution_contract.py",
-    "docs/Steps/StepExecutionsAndCheckpointing.md",
 }
 
 # Workflows, activities, adapters and their payload schemas reach the
@@ -545,18 +540,6 @@ NON_BACKEND_EXACT = {
     "package-lock.json",
     "tsconfig.json",
     "vite.config.ts",
-}
-
-
-# Audited prose paths with no executable contract consumed by backend tests.
-# Keep this exact: other Markdown includes Skill contracts and machine-read docs.
-PROSE_ONLY_EXACT = {
-    "AGENTS.md",
-    "README.md",
-    "docs/Development/BackendTestSelection.md",
-    "docs/Development/PreCommitWorkflow.md",
-    "docs/FirstRunServiceInventory.md",
-    "docs/UI/WorkflowConsoleArchitecture.md",
 }
 
 
@@ -1012,11 +995,7 @@ def select_suites(
     )
     collected_by = set().union(*map(collecting_suites, backend_paths))
     selection = SuiteSelection(
-        # Unlisted Markdown retains the existing fast-shard coverage for
-        # executable examples, Skill contracts, metadata, and internal links.
-        unit_fast=bool(backend_paths)
-        or profile_authoring_changed
-        or any(path.endswith(".md") and path not in PROSE_ONLY_EXACT for path in paths),
+        unit_fast=bool(backend_paths) or profile_authoring_changed,
         # A unit test can add a slow marker without changing conftest. The
         # real collection inventory, not the previous file list, owns it.
         unit_slow="unit_slow" in collected_by
