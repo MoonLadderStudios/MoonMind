@@ -144,10 +144,19 @@ def workflow_is_already_authored(task_payload: Mapping[str, Any]) -> bool:
 
 
 def run_goal_as_instructions(task_payload: dict[str, Any], goal: str) -> None:
-    """Let a goal no preset fits run as the task's own instructions."""
+    """Let a goal no preset fits run as the task's own instructions.
 
-    if _text(goal) and not _text(task_payload.get("instructions")):
-        task_payload["instructions"] = _text(goal)
+    The planner reads only instructions, so supplementary instructions follow
+    the goal instead of replacing it.
+    """
+
+    normalized_goal = _text(goal)
+    instructions = _text(task_payload.get("instructions"))
+    if not normalized_goal or instructions.startswith(normalized_goal):
+        return
+    task_payload["instructions"] = (
+        f"{normalized_goal}\n\n{instructions}" if instructions else normalized_goal
+    )
 
 
 def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:

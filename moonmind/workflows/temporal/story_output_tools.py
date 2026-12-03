@@ -45,6 +45,8 @@ from moonmind.workflows.skills.tool_definitions import (
     JIRA_LOAD_PRESET_BRIEF_TOOL_NAME,
     JIRA_STORY_TOOL_NAMES,
     JIRA_UPDATE_ISSUE_STATUS_TOOL_NAME,
+    RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
+    RETIRED_JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
     default_registry_tool_payload,
 )
 from moonmind.workflows.skills.tool_plan_contracts import ToolResult
@@ -10258,8 +10260,7 @@ def register_story_output_tool_handlers(
     # Breakdown runs planned before the orchestrate presets were retired still
     # name the orchestrate child tool; they get the implement children that
     # replaced it. Keeping the original idempotency prefix lets a retry reuse
-    # children it already created. Drop both aliases once no running or
-    # retained history plans either retired name.
+    # children it already created. tool_definitions owns when both retire.
     async def _create_retired_jira_orchestrate_tasks(
         inputs: Mapping[str, Any],
         context: Mapping[str, Any] | None = None,
@@ -10272,7 +10273,7 @@ def register_story_output_tool_handlers(
         )
 
     dispatcher.register_skill(
-        skill_name="story.create_jira_orchestrate_tasks",
+        skill_name=RETIRED_JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
         handler=_create_retired_jira_orchestrate_tasks,
     )
 
@@ -10317,7 +10318,7 @@ def register_story_output_tool_handlers(
         )
 
     dispatcher.register_skill(
-        skill_name="story.create_github_issue_orchestrate_workflows",
+        skill_name=RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
         handler=_create_retired_github_issue_orchestrate_workflows,
     )
 

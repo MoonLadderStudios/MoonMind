@@ -2262,6 +2262,46 @@ async def test_retired_orchestrate_child_tools_create_implement_children():
         "github-issue-orchestrate:"
     )
 
+
+@pytest.mark.parametrize(
+    ("tool_name", "recorded_capability"),
+    [
+        ("story.create_jira_orchestrate_tasks", "sandbox"),
+        ("story.create_github_issue_orchestrate_workflows", "integration:github"),
+    ],
+)
+def test_retired_orchestrate_child_tools_keep_their_recorded_dispatch_authority(
+    tool_name, recorded_capability
+):
+    """A registry snapshot pinned before the retirement still dispatches."""
+
+    from moonmind.workflows.skills.tool_definitions import (
+        validate_tool_dispatch_authority,
+    )
+    from moonmind.workflows.skills.tool_registry import parse_tool_registry
+
+    recorded = {
+        "name": tool_name,
+        "description": "Recorded before the orchestrate presets were retired.",
+        "inputs": {"schema": {"type": "object", "additionalProperties": True}},
+        "outputs": {"schema": {"type": "object", "additionalProperties": True}},
+        "executor": {
+            "activity_type": "mm.tool.execute",
+            "selector": {"mode": "by_capability"},
+        },
+        "requirements": {"capabilities": [recorded_capability]},
+        "policies": {
+            "timeouts": {
+                "start_to_close_seconds": 300,
+                "schedule_to_close_seconds": 600,
+            },
+            "retries": {"max_attempts": 1},
+        },
+    }
+
+    validate_tool_dispatch_authority(parse_tool_registry({"tools": [recorded]})[0])
+
+
 @pytest.mark.asyncio
 async def test_load_jira_preset_brief_uses_trusted_jira_issue_payload():
     service = _FakeJiraService()

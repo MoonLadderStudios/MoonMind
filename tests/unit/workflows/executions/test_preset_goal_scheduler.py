@@ -1,5 +1,6 @@
 from moonmind.workflows.executions.preset_goal_scheduler import (
     goal_from_payloads,
+    run_goal_as_instructions,
     schedule_preset_from_goal,
     workflow_is_already_authored,
 )
@@ -81,6 +82,26 @@ def test_goal_scheduler_skips_authored_tasks() -> None:
     assert workflow_is_already_authored({"steps": [{"title": "Already selected"}]})
     assert workflow_is_already_authored({"taskTemplate": {"slug": "jira-implement"}})
     assert workflow_is_already_authored({"tool": {"id": "jira-issue-updater"}})
+
+
+def test_an_unscheduled_goal_leads_the_instructions_it_runs_with() -> None:
+    task_payload = {"goal": "Add a dropdown.", "instructions": "Follow docs/UI/CreatePage.md."}
+
+    run_goal_as_instructions(task_payload, "Add a dropdown.")
+    # A second expansion of the same payload must not repeat the goal.
+    run_goal_as_instructions(task_payload, "Add a dropdown.")
+
+    assert task_payload["instructions"] == (
+        "Add a dropdown.\n\nFollow docs/UI/CreatePage.md."
+    )
+
+
+def test_an_unscheduled_goal_already_leading_the_instructions_is_not_repeated() -> None:
+    task_payload = {"instructions": "Add a dropdown. Follow docs/UI/CreatePage.md."}
+
+    run_goal_as_instructions(task_payload, "Add a dropdown.")
+
+    assert task_payload["instructions"] == "Add a dropdown. Follow docs/UI/CreatePage.md."
 
 
 def test_goal_from_payloads_prefers_task_goal() -> None:

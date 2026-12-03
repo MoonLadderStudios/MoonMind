@@ -33,6 +33,15 @@ JIRA_IMPLEMENT_TASKS_TOOL_NAME = "story.create_jira_implement_tasks"
 GITHUB_CREATE_ISSUES_TOOL_NAME = "story.create_github_issues"
 GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME = "story.create_github_issue_implement_workflows"
 DOCUMENT_UPDATE_TASKS_TOOL_NAME = "story.create_document_update_tasks"
+# Breakdown runs planned before the orchestrate presets were retired still name
+# these child tools, and their registry snapshots pin each one's original
+# authority: Jira on the generic sandbox contract, GitHub on integration:github.
+# story_output_tools keeps compatibility handlers for both. Drop the names with
+# those handlers once no running or retained history plans either one.
+RETIRED_JIRA_ORCHESTRATE_TASKS_TOOL_NAME = "story.create_jira_orchestrate_tasks"
+RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME = (
+    "story.create_github_issue_orchestrate_workflows"
+)
 JIRA_STORY_TOOL_NAMES = frozenset(
     {
         JIRA_CREATE_ISSUES_TOOL_NAME,
@@ -433,7 +442,10 @@ def default_registry_tool_payload(*, name: str) -> dict[str, Any]:
             },
         }
 
-    if name == GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME:
+    if name in {
+        GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
+        RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
+    }:
         return {
             "name": name,
             "description": (
