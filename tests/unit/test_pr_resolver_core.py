@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import inspect
 from pathlib import Path
@@ -301,37 +300,79 @@ def test_state_reducer_enforces_no_progress_and_finalize_budgets() -> None:
     assert exhausted.decision.reason_code == "finalize_budget_exhausted"
 
 
-def test_core_has_no_host_or_side_effect_imports() -> None:
-    forbidden = {
-        "temporalio",
-        "moonmind",
-        "subprocess",
-        "pathlib",
-        "os",
-        "random",
-        "time",
-        "requests",
-        "httpx",
-    }
-    for module_name in (
-        "models",
-        "normalize",
-        "classify",
-        "transition",
-        "review_providers",
-    ):
-        module = __import__(f"pr_resolver_core.{module_name}", fromlist=[module_name])
-        tree = ast.parse(inspect.getsource(module))
-        imports = {
-            node.names[0].name.split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-        } | {
-            (node.module or "").split(".", 1)[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level == 0
+_ISOLATED_CORE_PROBE = r"""
+import sys
+
+repo_root = sys.argv[1]
+sys.path.insert(0, repo_root)
+REFUSED = {"temporalio", "moonmind", "subprocess", "pathlib", "random", "requests", "httpx"}
+FORBIDDEN_ORIGINS = REFUSED | {"os", "posix", "posixpath", "time"}
+
+
+class RefuseHostImports:  # a duck-typed finder: importlib.abc preloads pathlib
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".", 1)[0] in REFUSED:
+            raise ImportError(f"pr_resolver_core reached {name}")
+        return None
+
+
+sys.meta_path.insert(0, RefuseHostImports())
+
+from pr_resolver_core import (
+    CanonicalPullRequestSnapshot,
+    ResolverEvent,
+    ResolverPolicy,
+    ResolverState,
+    classify_snapshot,
+    normalize_portable_snapshot,
+    reduce_resolver_state,
+)
+from pr_resolver_core import classify, models, normalize, review_providers, transition
+
+classify_snapshot(
+    normalize_portable_snapshot(
+        {
+            "pr": {"state": "OPEN", "mergeable": True, "mergeStateStatus": "CLEAN"},
+            "ci": {"isRunning": False, "hasFailures": False, "signalQuality": "ok"},
+            "commentsFetch": {"succeeded": True},
+            "commentsSummary": {"includeBotReviewComments": True},
         }
-        assert not (imports & forbidden), (module_name, imports & forbidden)
+    )
+)
+reduce_resolver_state(
+    previous_state=ResolverState(),
+    snapshot=CanonicalPullRequestSnapshot(checks_complete=True, checks_passing=True),
+    policy=ResolverPolicy(),
+    event=ResolverEvent(kind="snapshot"),
+)
+
+# os and time are loaded by the interpreter itself, so importing them cannot be
+# refused; instead no core module may hold anything that came from them.
+for module in (models, normalize, classify, transition, review_providers):
+    for name, value in vars(module).items():
+        origin = getattr(value, "__name__", "") if type(value) is type(sys) else (
+            getattr(value, "__module__", None) or type(value).__module__
+        )
+        if str(origin or "").split(".", 1)[0] in FORBIDDEN_ORIGINS:
+            raise SystemExit(f"{module.__name__}.{name} comes from {origin}")
+"""
+
+
+def test_core_runs_without_host_or_side_effect_modules(tmp_path) -> None:
+    """The portable core decides from data alone, in workflows and scripts."""
+
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    probe = subprocess.run(
+        [sys.executable, "-I", "-c", _ISOLATED_CORE_PROBE, str(repo_root)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
 
 
 def test_core_exports_immutable_identity() -> None:

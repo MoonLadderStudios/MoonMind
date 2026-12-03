@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import pytest_asyncio
 
 from moonmind.workflows.temporal.workflows.provider_profile_manager import (
     ACTIVITY_OWNED_LEASE_VERIFICATION_PATCH,
@@ -15,10 +16,12 @@ from moonmind.workflows.temporal.workflows.provider_profile_manager import (
     CLAUDE_OAUTH_EXCLUSIVE_CAPACITY_PATCH,
     CODEX_OAUTH_LEGACY_RESTORE_PATCH,
     DB_AUTHORITATIVE_PROFILE_SYNC_PATCH,
+    DB_LEASE_PERSISTENCE_PATCH,
     DEFAULT_PROFILE_EXCLUSIVE_SELECTION_PATCH,
     DURABLE_LEASE_GRANT_PATCH,
     FRESH_START_DB_LEASE_RESTORE_PATCH,
     HandoffReservation,
+    LEASE_TRANSITION_CONTRACT_PATCH,
     PendingRequest,
     PRIORITY_PENDING_REQUESTS_PATCH,
     QUEUE_ORDER_PENDING_REQUESTS_PATCH,
@@ -2279,27 +2282,118 @@ class TestProviderProfileManagerHelpers:
 
         assert wf._profiles["p1"].current_leases == []
 
-    def test_run_drains_queue_before_best_effort_pending_verification(self):
-        import inspect
+    @pytest.mark.asyncio
+    async def test_run_drains_queue_before_best_effort_pending_verification(self):
+        """A grantable request is not held behind best-effort verification."""
+        wf = MoonMindProviderProfileManagerWorkflow()
+        wf._load_leases_from_db = AsyncMock(return_value=True)
+        wf._request_cleanup_for_expired_leases = AsyncMock()
+        wf._retry_unresolved_releases = AsyncMock()
+        wf._persist_lease_grant = AsyncMock(return_value=True)
+        assigned: list[str] = []
+        assigned_when_verifying: list[str] = []
 
-        source = inspect.getsource(MoonMindProviderProfileManagerWorkflow.run)
-        drain_index = source.index("await self._drain_queue()")
-        verify_index = source.index("await self._verify_active_workflows(")
+        async def signal_assigned(requester_id, _profile_id, **_kwargs) -> None:
+            assigned.append(requester_id)
 
-        assert drain_index < verify_index
+        async def verify(**_kwargs) -> None:
+            assigned_when_verifying.extend(assigned)
+            wf._shutdown_requested = True
 
-    def test_fresh_start_restores_db_leases_even_when_requests_are_pending(self):
+        async def wait_condition(predicate, timeout=None) -> None:
+            if not predicate():
+                raise TimeoutError
+
+        wf._signal_slot_assigned = AsyncMock(side_effect=signal_assigned)
+        wf._verify_active_workflows = AsyncMock(side_effect=verify)
+        enabled = {
+            DB_LEASE_PERSISTENCE_PATCH,
+            DURABLE_LEASE_GRANT_PATCH,
+            LEASE_TRANSITION_CONTRACT_PATCH,
+            VERIFY_PENDING_REQUESTS_PATCH,
+        }
+        with patch(
+            "moonmind.workflows.temporal.workflows.provider_profile_manager.workflow"
+        ) as mock_wf:
+            mock_wf.patched.side_effect = lambda marker: marker in enabled
+            mock_wf.now.return_value = datetime(2026, 10, 2, tzinfo=timezone.utc)
+            mock_wf.info.return_value = SimpleNamespace(
+                continued_run_id=None,
+                get_current_history_length=lambda: 0,
+                is_continue_as_new_suggested=lambda: False,
+            )
+            mock_wf.wait_condition.side_effect = wait_condition
+            await wf.run(
+                {
+                    "runtime_id": "codex_cli",
+                    "profiles": [
+                        {
+                            "profile_id": "p1",
+                            "max_parallel_runs": 1,
+                            "enabled": True,
+                            "credential_source": "api_key",
+                            "runtime_materialization_mode": "env",
+                        }
+                    ],
+                    "pending_requests": [
+                        {
+                            "requester_workflow_id": "waiting-run",
+                            "runtime_id": "codex_cli",
+                        }
+                    ],
+                }
+            )
+
+        wf._verify_active_workflows.assert_awaited_once()
+        assert assigned_when_verifying == ["waiting-run"]
+        assert wf._profiles["p1"].current_leases == ["waiting-run"]
+
+    @pytest.mark.asyncio
+    async def test_fresh_start_restores_db_leases_even_when_requests_are_pending(self):
         """A reset-time request must not suppress authoritative lease recovery."""
-        import inspect
+        wf = MoonMindProviderProfileManagerWorkflow()
 
-        source = inspect.getsource(MoonMindProviderProfileManagerWorkflow.run)
+        async def load_profiles(*_args, **_kwargs) -> bool:
+            if not wf._profiles:
+                wf._profiles["p1"] = ProfileSlotState(
+                    profile_id="p1",
+                    max_parallel_runs=1,
+                    cooldown_after_429_seconds=300,
+                    rate_limit_policy="backoff",
+                    enabled=True,
+                    is_default=True,
+                )
+                # A retained-history handler queued this before run() restored
+                # the ledger, so the pending queue is already non-empty here.
+                wf._pending_requests.append(
+                    PendingRequest(
+                        requester_workflow_id="waiting-agent-run",
+                        runtime_id="codex_cli",
+                    )
+                )
+                wf._shutdown_requested = True
+            return True
 
-        assert "FRESH_START_DB_LEASE_RESTORE_PATCH" in source
-        assert "workflow.info().continued_run_id is None" in source
-        assert "await self._load_leases_from_db()" in source
-        assert source.index(
-            "leases_restored = await self._load_leases_from_db()"
-        ) < source.index("has_pending")
+        async def load_leases() -> bool:
+            wf._profiles["p1"].current_leases.append("active-agent-run")
+            return True
+
+        wf._load_profiles_from_db = AsyncMock(side_effect=load_profiles)
+        wf._load_leases_from_db = AsyncMock(side_effect=load_leases)
+
+        with patch(
+            "moonmind.workflows.temporal.workflows.provider_profile_manager.workflow"
+        ) as mock_wf:
+            mock_wf.patched.return_value = True
+            mock_wf.info.return_value = SimpleNamespace(continued_run_id=None)
+            result = await wf.run({"runtime_id": "codex_cli"})
+
+        assert result["status"] == "shutdown"
+        wf._load_leases_from_db.assert_awaited_once()
+        assert wf._profiles["p1"].current_leases == ["active-agent-run"]
+        assert [request.requester_workflow_id for request in wf._pending_requests] == [
+            "waiting-agent-run"
+        ]
 
     @pytest.mark.asyncio
     async def test_run_restores_durable_lease_when_request_arrives_during_startup(
@@ -3125,61 +3219,89 @@ class TestDBLeaseSync:
 # ---------------------------------------------------------------------------
 
 class TestProviderProfileSyncSlotLeasesActivity:
-    """Tests for the sync_slot_leases activity logic (without real DB)."""
+    """The legacy snapshot ``save`` and ``load`` actions against a real table."""
 
-    def test_save_snapshot_instructs_full_replacement(self):
-        """Verify the save action semantics: should do full replacement.
+    RUNTIME = "codex_cli"
 
-        Since we can't test the real DB here, we verify the contract:
-        the save action is designed to delete ALL rows for the runtime
-        then insert only the provided set — this is the snapshot pattern.
-        """
-        # This is a contract/design test. The activity's save path:
-        # 1. Deletes ALL rows WHERE runtime_id = runtime_id  (snapshot delete)
-        # 2. Inserts only the leases in the provided list
-        # This ensures stale rows are removed.
-        # We verify the behavior indirectly through the activity source.
-        import inspect
+    @pytest_asyncio.fixture
+    async def lease_table(self, tmp_path, monkeypatch):
+        from contextlib import asynccontextmanager
+
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.orm import sessionmaker
+
+        import api_service.db.base as db_base
+        from api_service.db.models import ProviderProfileSlotLease
+
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/leases.db")
+        maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(ProviderProfileSlotLease.__table__.create)
+
+        @asynccontextmanager
+        async def _session_context():
+            async with maker() as session:
+                yield session
+
+        monkeypatch.setattr(db_base, "get_async_session_context", _session_context)
+        try:
+            yield
+        finally:
+            await engine.dispose()
+
+    @staticmethod
+    async def _sync(runtime_id: str, action: str, leases=None, **kwargs):
         from moonmind.workflows.temporal.artifacts import TemporalArtifactActivities
 
-        source = inspect.getsource(
-            TemporalArtifactActivities.provider_profile_sync_slot_leases
+        return await TemporalArtifactActivities(None).provider_profile_sync_slot_leases(  # type: ignore[arg-type]
+            runtime_id=runtime_id, action=action, leases=leases, **kwargs
         )
-        # Verify the snapshot pattern: runtime-wide delete before insert
-        assert "ProviderProfileSlotLease.runtime_id == runtime_id" in source
-        # The delete should NOT filter by workflow_id (that was the old per-row pattern)
-        # The delete statement for save should only filter by runtime_id
-        # Verify fromisoformat is used for timestamp preservation
-        assert "fromisoformat" in source
 
-    def test_save_preserves_granted_at_from_payload(self):
-        """Verify the save action parses granted_at from lease payload.
+    @staticmethod
+    def _lease(workflow_id: str, **extra) -> dict:
+        return {"workflow_id": workflow_id, "profile_id": "p1", **extra}
 
-        The activity should use the provided granted_at timestamp rather
-        than always writing datetime.now().
-        """
-        import inspect
-        from moonmind.workflows.temporal.artifacts import TemporalArtifactActivities
-
-        source = inspect.getsource(
-            TemporalArtifactActivities.provider_profile_sync_slot_leases
+    @pytest.mark.asyncio
+    async def test_save_snapshot_drops_rows_the_writer_no_longer_holds(
+        self, lease_table
+    ):
+        """Evicted leases leave the table; other runtimes' rows are untouched."""
+        await self._sync(
+            self.RUNTIME,
+            "save",
+            [self._lease("agent-run-a"), self._lease("agent-run-b")],
+            writer_generation=1,
         )
-        # In the save branch, granted_at_str should be read from lease
-        assert 'lease.get("granted_at")' in source
-        # And parsed via fromisoformat
-        assert "datetime.fromisoformat(granted_at_str)" in source
+        await self._sync("other_runtime", "save", [self._lease("agent-run-c")])
 
-    def test_load_action_returns_granted_at(self):
-        """Verify the load action includes granted_at in response shape."""
-        import inspect
-        from moonmind.workflows.temporal.artifacts import TemporalArtifactActivities
-
-        source = inspect.getsource(
-            TemporalArtifactActivities.provider_profile_sync_slot_leases
+        await self._sync(
+            self.RUNTIME, "save", [self._lease("agent-run-b")], writer_generation=1
         )
-        # Load should return granted_at from the DB row
-        assert '"granted_at"' in source
-        assert "row.granted_at" in source
+
+        loaded = await self._sync(self.RUNTIME, "load")
+        other = await self._sync("other_runtime", "load")
+        assert [lease["workflow_id"] for lease in loaded["leases"]] == ["agent-run-b"]
+        assert [lease["workflow_id"] for lease in other["leases"]] == ["agent-run-c"]
+
+    @pytest.mark.asyncio
+    async def test_saved_granted_at_is_restored_by_load(self, lease_table):
+        """A rewritten lease keeps its original grant time across a restart."""
+        granted = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+        await self._sync(
+            self.RUNTIME,
+            "save",
+            [self._lease("agent-run-a", granted_at=granted.isoformat())],
+            writer_generation=1,
+        )
+        loaded = await self._sync(self.RUNTIME, "load")
+
+        [lease] = loaded["leases"]
+        restored = datetime.fromisoformat(lease["granted_at"])
+        if restored.tzinfo is None:  # SQLite drops the offset of a UTC value.
+            restored = restored.replace(tzinfo=timezone.utc)
+        assert restored == granted
+
 
 class TestProviderProfilePendingRequestOrderActivity:
     """Tests for the provider_profile.pending_request_order activity (MM-869)."""
@@ -3291,35 +3413,37 @@ def test_provider_profile_manager_state_activity_exists():
     assert hasattr(TemporalArtifactActivities, "provider_profile_manager_state")
 
 
-def test_legacy_reset_activity_never_terminates_manager():
-    import inspect
-
-    from moonmind.workflows.temporal.artifacts import TemporalArtifactActivities
-
-    source = inspect.getsource(
-        TemporalArtifactActivities.provider_profile_reset_manager
-    )
-    assert "provider_profile_ensure_manager" in source
-    assert ".terminate(" not in source
-
-
 @pytest.mark.asyncio
-async def test_legacy_reset_activity_uses_non_destructive_ensure_contract():
+async def test_legacy_reset_activity_leaves_a_running_manager_running(monkeypatch):
+    """Replayed reset activities only ensure the manager; they never stop it."""
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
     from moonmind.workflows.temporal.artifacts import TemporalArtifactActivities
 
-    activities = TemporalArtifactActivities(AsyncMock())
-    activities.provider_profile_ensure_manager = AsyncMock(
-        return_value={
-            "started": False,
-            "workflow_id": "provider-profile-manager:codex_cli",
-        }
+    client_calls: list[str] = []
+
+    class RunningManagerClient:
+        async def start_workflow(self, workflow, payload, *, id, task_queue):
+            client_calls.append(f"start_workflow:{id}")
+            raise WorkflowAlreadyStartedError(id, workflow)
+
+        def __getattr__(self, name):
+            client_calls.append(name)
+            raise AssertionError(f"reset touched the running manager via {name}")
+
+    class FakeAdapter:
+        async def get_client(self):
+            return RunningManagerClient()
+
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.client.TemporalClientAdapter", FakeAdapter
     )
 
-    result = await activities.provider_profile_reset_manager(runtime_id="codex_cli")
+    result = await TemporalArtifactActivities(
+        AsyncMock()
+    ).provider_profile_reset_manager(runtime_id="codex_cli")
 
-    activities.provider_profile_ensure_manager.assert_awaited_once_with(
-        runtime_id="codex_cli"
-    )
+    assert client_calls == ["start_workflow:provider-profile-manager:codex_cli"]
     assert result == {
         "reset": False,
         "started": False,

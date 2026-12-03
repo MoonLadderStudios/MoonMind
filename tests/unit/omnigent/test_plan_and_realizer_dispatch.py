@@ -400,12 +400,6 @@ def test_realizer_registry_no_fallback():
         registry.require("nonexistent@1")
     assert "unavailable" in str(exc.value).lower()
 
-    # Ensure no if harness branches in registry
-    import inspect
-
-    source = inspect.getsource(registry.require)
-    assert 'harness == "opencode' not in source
-    assert 'harness == "codex' not in source
 
 # ---- #3830/#3831: generic Codex / Claude realizer admission gates ----
 

@@ -13,6 +13,7 @@ harness-neutral – they handle Pi via data, not branches.
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,10 @@ from moonmind.omnigent.harness_platform.catalog import (
     create_catalog_snapshot,
 )
 from moonmind.omnigent.harness_platform.credential_bindings import create_binding_set
+from moonmind.omnigent.harness_platform.execution_plan import (
+    compute_model_config_digest,
+    create_execution_plan_envelope,
+)
 from moonmind.omnigent.harness_platform.host_classes import (
     OmnigentHostClassSelector,
     get_launch_policy,
@@ -214,16 +219,6 @@ def test_pi_harness_via_generic_host_no_realizer_change(monkeypatch):
     registry.register(ReadyGenericRealizer())
     realizer = registry.require(envelope.payload.executionRealizerRef)
     assert realizer.ref == "generic-omnigent-host@1"
-    # The realizer's execute must be harness-neutral (no if harness == "pi")
-    import inspect
-
-    from moonmind.omnigent.realizers.generic_host import GenericOmnigentHostRealizer
-
-    source = inspect.getsource(GenericOmnigentHostRealizer.execute)
-    # Must not contain per-harness branches for pi
-    assert 'if harness == "pi' not in source
-    assert 'elif harness == "opencode' not in source
-    assert 'elif harness == "qwen' not in source
 
 
 def test_host_owned_auth_materializer_for_static_connected():
@@ -288,26 +283,189 @@ def test_second_harness_does_not_require_realizer_code_change():
 
     assert set(KNOWN_REALIZERS) == {"generic-omnigent-host@1"}
 
-    # Planner without harness branches: check source for harness-specific if
-    import inspect
 
-    from moonmind.omnigent.harness_platform import planner as planner_module
+def _generic_plan(
+    harness_id: str, *, host_class_ref: str, materializer_ref: str, model: str
+):
+    """A compiled generic-host plan whose harness differs only as data."""
 
-    planner_source = inspect.getsource(planner_module.compile_execution_plan)
-    assert 'harness == "pi' not in planner_source
-    assert 'harness == "opencode' not in planner_source
+    route_ref = model.split("/", 1)[0]
+    return create_execution_plan_envelope(
+        {
+            "endpointRef": "default",
+            "agentProfileSnapshotRef": "omnigent-agent-profile:sha256:" + "1" * 64,
+            "harnessCatalogRef": "omnigent-harness-catalog:sha256:" + "2" * 64,
+            "harnessId": harness_id,
+            "harnessImplementationRef": "omnigent-harness-implementation:sha256:"
+            + "3" * 64,
+            "agentSource": {
+                "kind": "upstream",
+                "upstreamId": f"{harness_id}-ui",
+                "upstreamVersion": "1",
+                "upstreamSnapshotDigest": "sha256:" + "4" * 64,
+            },
+            "credentialBindingSetRef": "omnigent-credential-bindings:primary@1#sha256:"
+            + "5" * 64,
+            "credentialBindings": {
+                "primary-model": {
+                    "providerProfileRef": f"{route_ref}-primary",
+                    "materializerRef": materializer_ref,
+                }
+            },
+            "hostClassRef": host_class_ref,
+            "launchPolicyRef": "omnigent-on-demand@1",
+            "executionRealizerRef": "generic-omnigent-host@1",
+            "model": {
+                "qualifiedId": model,
+                "effort": None,
+                "routeRef": route_ref,
+                "normalizedOptions": {},
+                "modelConfigDigest": compute_model_config_digest(
+                    qualifiedId=model,
+                    effort=None,
+                    routeRef=route_ref,
+                    normalizedOptions={},
+                ),
+            },
+            "resolvedSkills": {
+                "resolvedSkillSetRef": "artifact:skills",
+                "resolvedSkillSetDigest": "sha256:" + "6" * 64,
+                "skillDeliveryRef": "skill-delivery:sha256:" + "7" * 64,
+            },
+            "classAdmissionDecision": {
+                "allowed": True,
+                "requiredSatisfied": [],
+                "preferredSatisfied": [],
+                "preferredMissing": [],
+                "reasons": [],
+            },
+            "runtimeValidationRequirements": ["live-model-option"],
+            "workspaceIntentRef": "workspace-intent:sha256:" + "8" * 64,
+            "workspaceMutation": "read_only",
+            "capturePolicyRef": None,
+            "capturePolicy": {"stream": False, "evidence": False},
+            "policySnapshotRef": "omnigent-policy:sha256:" + "9" * 64,
+            "supportCombinationKey": "omnigent-support-combination:sha256:" + "0" * 64,
+        }
+    )
 
-    from moonmind.omnigent.realizers import generic_host as gh_module
 
-    realizer_source = inspect.getsource(gh_module.GenericOmnigentHostRealizer.execute)
-    assert 'harness == "pi' not in realizer_source
-    assert 'harness == "opencode' not in realizer_source
+class _ReachedTurnClaim(Exception):
+    """Stops the realizer at the canonical turn claim, before any provider effect."""
 
-    # Host runtime also harness-neutral
-    from moonmind.omnigent import host_runtime as hr_module
 
-    hr_source = inspect.getsource(hr_module.GenericOmnigentHostRuntime.realize)
-    assert 'harness == "pi' not in hr_source
+async def _drive_generic_realizer_to_turn_claim(plan) -> list[tuple[str, object]]:
+    """Run the production realizer entrypoint and record every port it reaches."""
+
+    from unittest.mock import AsyncMock
+
+    from moonmind.omnigent.realizers.generic_host import GenericOmnigentHostRealizer
+    from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+
+    trace: list[tuple[str, object]] = []
+
+    def record(name: str, value: object = None) -> None:
+        trace.append((name, value))
+
+    async def claim(**kwargs):
+        record("claim", kwargs)
+        raise _ReachedTurnClaim
+
+    realizer = GenericOmnigentHostRealizer(
+        runtime_binding_store=SimpleNamespace(
+            get=AsyncMock(side_effect=lambda ref: record("runtime_binding.get"))
+        ),
+        provider_lease_coordinator=object(),
+        credential_provisioning_service=object(),
+        host_lease_repository=object(),
+        host_runtime=SimpleNamespace(
+            validate_repository_intent=AsyncMock(
+                side_effect=lambda **_: record("validate_repository_intent")
+            )
+        ),
+        planned_host_resolver=object(),
+        session_driver=object(),
+        session_cleanup_service=object(),
+        workspace_publisher=object(),
+        request_input_binder=AsyncMock(),
+        turn_command_service=SimpleNamespace(claim=claim),
+        deployment_validator=AsyncMock(
+            side_effect=lambda payload: record(
+                "deployment_validator", payload.harnessId
+            )
+        ),
+    )
+    request = AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="workflow-1",
+        idempotencyKey="step-1",
+    )
+    with pytest.raises(_ReachedTurnClaim):
+        await realizer.execute(request, plan)
+    return trace
+
+
+@pytest.mark.asyncio
+async def test_generic_realizer_runs_pi_and_opencode_through_one_path():
+    """The same realizer entrypoint admits both harnesses identically.
+
+    A second harness is data: its plan reaches the same ports in the same order
+    and claims the same canonical turn, differing only in the harness-derived
+    values the plan itself carries.
+    """
+
+    plans = {
+        "opencode-native": _generic_plan(
+            "opencode-native",
+            host_class_ref="omnigent-opencode@1",
+            materializer_ref="opencode-auth-json@1",
+            model="opencode/test-model",
+        ),
+        "pi-native": _generic_plan(
+            "pi-native",
+            host_class_ref="omnigent-pi@1",
+            materializer_ref="omnigent-provider-config@1",
+            model="pi/test-model",
+        ),
+    }
+    traces = {
+        harness: await _drive_generic_realizer_to_turn_claim(plan)
+        for harness, plan in plans.items()
+    }
+
+    def neutral(trace, plan):
+        steps = []
+        for name, value in trace:
+            if name == "claim":
+                authority = value["requested_authority"]
+                assert authority.execution_plan_ref == plan.planRef
+                assert authority.dimensions["harnessId"] == plan.payload.harnessId
+                value = {
+                    key: item
+                    for key, item in value.items()
+                    if key not in {"payload_digest", "bootstrap", "requested_authority"}
+                }
+                value["dimensions"] = {
+                    key: item
+                    for key, item in authority.dimensions.items()
+                    if key not in {"harnessId", "model"}
+                }
+            elif name == "deployment_validator":
+                assert value == plan.payload.harnessId
+                value = None
+            steps.append((name, value))
+        return steps
+
+    assert [name for name, _ in traces["pi-native"]] == [
+        "validate_repository_intent",
+        "runtime_binding.get",
+        "deployment_validator",
+        "claim",
+    ]
+    assert neutral(traces["pi-native"], plans["pi-native"]) == neutral(
+        traces["opencode-native"], plans["opencode-native"]
+    )
 
 
 def test_pi_and_opencode_share_same_generic_session_driver():

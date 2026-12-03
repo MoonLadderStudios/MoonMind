@@ -15,12 +15,10 @@ source to use.
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
-import textwrap
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -296,11 +294,40 @@ def test_published_handoff_replay_keeps_legacy_metadata_path(current_history) ->
 # --- Every production realizer routes through the one wrapper ----------------
 
 
-#: Every trusted execution realizer, keyed by the ref the registry admits. A new
-#: realizer added to ``KNOWN_REALIZERS`` without an entry here fails the first
-#: test below rather than silently escaping the routing assertion.
+class _TurnClaimed(Exception):
+    """Stops a realizer at its canonical turn claim, before any provider effect."""
+
+
+def _generic_host_realizer(turn_commands):
+    """The generic host realizer wired only as far as its turn-command journal."""
+
+    from tests.unit.omnigent.test_generic_platform_production_services import (
+        _plan as _generic_plan,
+    )
+
+    realizer = GenericOmnigentHostRealizer(
+        runtime_binding_store=SimpleNamespace(get=AsyncMock(return_value=None)),
+        provider_lease_coordinator=object(),
+        credential_provisioning_service=object(),
+        host_lease_repository=object(),
+        host_runtime=SimpleNamespace(validate_repository_intent=AsyncMock()),
+        planned_host_resolver=object(),
+        session_driver=object(),
+        session_cleanup_service=object(),
+        workspace_publisher=object(),
+        request_input_binder=AsyncMock(),
+        turn_command_service=turn_commands,
+        deployment_validator=AsyncMock(),
+    )
+    return realizer, _generic_plan("opencode/test")
+
+
+#: Every trusted execution realizer, keyed by the ref the registry admits, with
+#: a factory wiring it to a recording turn journal. A new realizer added to
+#: ``KNOWN_REALIZERS`` without an entry here fails the first test below rather
+#: than silently escaping the routing assertion.
 _PRODUCTION_REALIZERS = {
-    GenericOmnigentHostRealizer.ref: GenericOmnigentHostRealizer,
+    GenericOmnigentHostRealizer.ref: _generic_host_realizer,
 }
 
 
@@ -308,21 +335,40 @@ def test_every_trusted_realizer_is_covered_by_the_routing_assertion() -> None:
     assert set(_PRODUCTION_REALIZERS) == set(KNOWN_REALIZERS)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("realizer_ref", sorted(_PRODUCTION_REALIZERS))
 @pytest.mark.parametrize(
-    "realizer_class", sorted(_PRODUCTION_REALIZERS.values(), key=lambda cls: cls.ref)
+    ("dispatched", "expected_source"),
+    [("base", TurnSource.INITIAL), ("remediation", TurnSource.REMEDIATION)],
 )
-def test_no_production_realizer_names_its_own_turn_source(realizer_class) -> None:
-    """The wrapper derives the source; a realizer may not assert one."""
+async def test_no_production_realizer_names_its_own_turn_source(
+    realizer_ref, dispatched, expected_source
+) -> None:
+    """Each realizer claims its turn under the source the dispatch attested."""
 
-    tree = ast.parse(textwrap.dedent(inspect.getsource(realizer_class.execute)))
-    body = tree.body[0].body
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-    ):
-        body = body[1:]  # the docstring may legitimately name the vocabulary
-    code = "\n".join(ast.unparse(node) for node in body)
-    assert "deliver_canonical_turn(" in code
-    assert "turn_source" not in code
-    assert "TurnSource." not in code
+    claims: list[dict] = []
+
+    async def claim(**kwargs):
+        claims.append(kwargs)
+        raise _TurnClaimed
+
+    realizer, plan = _PRODUCTION_REALIZERS[realizer_ref](SimpleNamespace(claim=claim))
+    node = (
+        _base_node(publish_mode="none")
+        if dispatched == "base"
+        else _remediation_node(ordinal=1, publish_mode="none")
+    )
+    request = _dispatch_request(
+        _run_workflow(base_step_execution_id=BASE_STEP_EXECUTION_ID),
+        node,
+        plan_ref=plan.planRef,
+    )
+
+    with pytest.raises(_TurnClaimed):
+        await realizer.execute(request, plan)
+
+    [claimed] = claims
+    assert claimed["turn_source"] is expected_source
+    assert claimed["base_step_execution_id"] == (
+        BASE_STEP_EXECUTION_ID if dispatched == "remediation" else None
+    )

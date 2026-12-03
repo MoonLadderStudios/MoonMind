@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 from unittest.mock import AsyncMock, call
 from datetime import datetime, timedelta, timezone
 
@@ -491,17 +490,70 @@ def test_pause_resume_validators_block_concurrent_transition() -> None:
         workflow_instance.validate_resume()
 
 
-def test_dependency_wait_loop_exits_after_unpaused_dependency_failure() -> None:
-    source = inspect.getsource(MoonMindUserWorkflow._wait_for_dependencies)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused", [False, True], ids=["unpaused", "paused"])
+async def test_dependency_failure_ends_wait_unless_operator_paused(monkeypatch, paused):
+    """An unpaused failure fails fast even while another prerequisite is
+    unresolved; a paused run holds the failure until resume."""
+    from moonmind.workflows.temporal.workflows.run import DEPENDENCY_GATE_PATCH
 
-    assert (
-        "(self._dependency_failure is None and self._unresolved_dependency_ids)"
-        in source
+    workflow_instance = MoonMindUserWorkflow()
+    workflow_instance._owner_id = "owner-1"
+    workflow_instance._owner_type = "user"
+    workflow_instance._paused = paused
+    paused_waits: list[bool] = []
+
+    async def fake_reconcile(dependency_ids):
+        workflow_instance._record_dependency_outcome(
+            prerequisite_workflow_id=dependency_ids[0],
+            terminal_state="failed",
+            close_status="failed",
+            resolved_at="2026-04-05T00:00:00Z",
+            failure_category="dependency_failed",
+            message="prerequisite failed",
+        )
+
+    async def fake_wait_condition(predicate, timeout=None):
+        assert not paused_waits, "dependency wait did not end after resume"
+        paused_waits.append(workflow_instance._paused)
+        assert predicate() is False
+        workflow_instance._paused = False
+
+    monkeypatch.setattr(workflow_instance, "_reconcile_dependencies", fake_reconcile)
+    monkeypatch.setattr(workflow, "wait_condition", fake_wait_condition)
+    monkeypatch.setattr(workflow, "upsert_search_attributes", lambda attr: None)
+    monkeypatch.setattr(workflow, "upsert_memo", lambda memo: None)
+    monkeypatch.setattr(
+        workflow, "patched", lambda patch_id: patch_id == DEPENDENCY_GATE_PATCH
     )
-    assert (
-        "or (self._dependency_failure is not None and self._paused)"
-        not in source
+    monkeypatch.setattr(workflow, "now", lambda: datetime.now(timezone.utc))
+    workflow_info = type(
+        "WorkflowInfo",
+        (),
+        {
+            "task_queue": "mm.workflow.user.v2",
+            "namespace": "default",
+            "workflow_id": "wf-1",
+            "run_id": "run-1",
+            "search_attributes": {},
+        },
     )
+    monkeypatch.setattr(workflow, "info", lambda: workflow_info())
+    monkeypatch.setattr(
+        workflow,
+        "logger",
+        type(
+            "Logger",
+            (),
+            {"warning": lambda *a, **k: None, "info": lambda *a, **k: None},
+        )(),
+    )
+
+    with pytest.raises(ValueError, match="prerequisite failed"):
+        await workflow_instance._wait_for_dependencies(["dep-1", "dep-2"])
+
+    assert paused_waits == ([True] if paused else [])
+
 
 @pytest.mark.asyncio
 async def test_send_message_does_not_signal_or_resume_active_child(monkeypatch):

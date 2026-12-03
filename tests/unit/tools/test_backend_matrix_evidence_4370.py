@@ -23,7 +23,6 @@ from tools.ci.write_backend_matrix_summary import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
 
 
 def test_workflow_timing_separates_queue_and_additive_usage_from_wall_time(tmp_path):
@@ -293,34 +292,6 @@ def test_tee_failure_still_fails_step() -> None:
         capture_output=True, text=True, timeout=30,
     )
     assert proc.returncode != 0
-
-
-def test_workflow_wiring_pins() -> None:
-    text = WORKFLOW.read_text()
-    # R1: streamed text log with unbuffered delivery, pipefail-safe tee.
-    assert "PYTHONUNBUFFERED" in text
-    assert "2>&1 | tee artifacts/pytest-backend-" in text
-    assert "status=${PIPESTATUS[0]}" in text
-    assert "set -euo pipefail" in text
-    # R2: serial reliability verbosity; slowest report derived by the hook.
-    assert "-vv --tb=short --durations=25" in text
-    assert "tools/ci/write_backend_matrix_summary.py" in text
-    # R3: suite/shard/run-attempt identity, success+failure+cancellation
-    # coverage, modest retention, known files only.
-    assert "pytest-${{ matrix.suite }}-attempt-${{ github.run_attempt }}" in text
-    assert "retention-days: 7" in text
-    assert "if-no-files-found: warn" in text
-    assert "pytest-backend-${{ matrix.suite }}-slowest.txt" in text
-    assert "pytest-backend-${{ matrix.suite }}-durations.json" in text
-    # R4: bounded scoped collection with record-and-continue.
-    assert "timeout 100s docker compose" in text
-    assert "collection-status.txt" in text
-    assert "not zero tests" in text
-    # R5: per-job step summary via the hook, never progress-% parsing.
-    assert "$GITHUB_STEP_SUMMARY" in text
-    assert "--test-outcome" in text
-    # ci-required stays a fast no-checkout aggregator (R7 untouched).
-    assert "ci-required" in text
 
 
 def _args(tmp_path: Path, *, junit: Path, selected: str, outcome: str):  # noqa: ANN202

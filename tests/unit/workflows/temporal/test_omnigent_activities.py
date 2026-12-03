@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -1424,25 +1423,45 @@ async def test_plan_bound_execute_dispatches_only_recorded_realizer(
     ]
 
 
-def test_omnigent_execution_path_does_not_use_managed_github_broker() -> None:
-    """Omnigent is an external-agent adapter, not a managed runtime launcher."""
+_OMNIGENT_IMPORT_PROBE = r"""
+import json
+import sys
 
-    source = "\n".join(
-        [
-            inspect.getsource(omnigent_activities_module),
-            inspect.getsource(omnigent_execute_module),
-        ]
+sys.path[:0] = json.loads(sys.argv[1])
+import moonmind.omnigent.execute
+import moonmind.workflows.temporal.activities.omnigent_activities
+
+managed_runtime = {
+    "moonmind.workflows.temporal.runtime.github_auth_broker",
+    "moonmind.workflows.temporal.runtime.launcher",
+    "moonmind.workflows.temporal.runtime.managed_session_controller",
+}
+loaded = sorted(managed_runtime & set(sys.modules))
+if loaded:
+    raise SystemExit(f"Omnigent execution loaded managed-runtime GitHub auth: {loaded}")
+"""
+
+
+def test_omnigent_execution_path_does_not_use_managed_github_broker(tmp_path) -> None:
+    """Omnigent is an external-agent adapter, not a managed runtime launcher.
+
+    The managed runtime's GitHub broker (socket, gh wrapper, credential helper,
+    ``GITHUB_TOKEN`` injection) lives with its launcher; loading the Omnigent
+    execution path in a fresh interpreter must not bring either along.
+    """
+
+    import json
+    import subprocess
+    import sys
+
+    probe = subprocess.run(
+        [sys.executable, "-I", "-c", _OMNIGENT_IMPORT_PROBE, json.dumps(sys.path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
-
-    for disallowed in (
-        "github_auth_broker",
-        "GitHubAuthBroker",
-        "build_github_socket_path",
-        "render_gh_wrapper_script",
-        "render_git_credential_helper_script",
-        "GITHUB_TOKEN",
-    ):
-        assert disallowed not in source
+    assert probe.returncode == 0, probe.stderr[-4000:] or probe.stdout[-4000:]
 
 
 def test_checkpoint_recovery_request_builds_validated_candidate_workspace() -> None:

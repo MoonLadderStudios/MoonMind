@@ -1,9 +1,7 @@
 """Replay server-produced planning histories across assessment gate introduction."""
 
-import ast
-import inspect
 import os
-import textwrap
+from unittest.mock import patch
 
 import pytest
 from temporalio import activity, workflow
@@ -13,42 +11,24 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 from moonmind.workflows.temporal.workflows import run as implementation
 
 
-# Reconstruct the immediately preceding planning stage by removing only the new
-# guarded block. Every other planning-stage statement remains production code.
-# In particular, legacy execution never calls patched() for the new marker; the
-# real server therefore records a retained history with no such marker/Activity.
-def _pre_gate_planning_stage():
-    source = textwrap.dedent(
-        inspect.getsource(implementation.MoonMindRunWorkflow._run_planning_stage)
-    )
-    tree = ast.parse(source)
-    method = tree.body[0]
-    removed = [
-        node
-        for node in method.body
-        if isinstance(node, ast.If)
-        and any(
-            isinstance(child, ast.Name)
-            and child.id == "RUN_ASSESSMENT_RUNTIME_READINESS_PATCH"
-            for child in ast.walk(node.test)
-        )
-    ]
-    assert len(removed) == 1
-    method.body.remove(removed[0])
-    namespace = dict(vars(implementation))
-    exec(  # noqa: S102 -- compile only the inspected production method for legacy history
-        compile(
-            ast.fix_missing_locations(tree),
-            "<pre-assessment-gate-planning-stage>",
-            "exec",
-        ),
-        namespace,
-    )
-    return namespace["_run_planning_stage"]
-
-
 class _PreGateRun(implementation.MoonMindRunWorkflow):
-    _run_planning_stage = _pre_gate_planning_stage()
+    """The production planning stage as a build from before the readiness gate.
+
+    That build never consulted the readiness marker, so it recorded no marker
+    and scheduled no probe. Reporting the marker absent, without recording it,
+    reproduces exactly that command sequence on the real server.
+    """
+
+    async def _run_planning_stage(self, **kwargs):
+        real_patched = implementation.workflow.patched
+
+        def pre_gate_patched(patch_id):
+            if patch_id == implementation.RUN_ASSESSMENT_RUNTIME_READINESS_PATCH:
+                return False
+            return real_patched(patch_id)
+
+        with patch.object(implementation.workflow, "patched", pre_gate_patched):
+            return await super()._run_planning_stage(**kwargs)
 
 
 async def _planning(run_type, continue_once, resumed):

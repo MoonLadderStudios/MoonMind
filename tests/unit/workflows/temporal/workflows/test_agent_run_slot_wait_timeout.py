@@ -1,105 +1,23 @@
 """Tests for provider-profile slot waiting behavior in MoonMind.AgentRun.
 
 The awaiting state (waiting for a provider-profile slot) must not consume the
-execution timeout budget. Registered managed-budget boundary tests exercise
-the allowance carried into launch after capacity waiting.
-
-The slot wait uses a timeout+retry loop. Recovery may ensure and re-request the
-manager, but it must never terminate the singleton while credential consumers
-may still be active.
+execution timeout budget, and the slot wait recovers without terminating the
+singleton manager. Those behaviours run in the time-skipping environment in
+``tests/integration/services/temporal/workflows/test_agent_run.py``: the pause
+gates, slot-wait timeout recovery per manager inspection, and edits racing a
+slot grant.
 """
 
-import inspect
-import textwrap
-
 from moonmind.workflows.temporal.workflows.agent_run import (
-    ACCURATE_SLOT_WAIT_REASON_PATCH_ID,
-    MANAGER_SLOT_WAIT_INSPECTION_PATCH_ID,
     NON_DESTRUCTIVE_SLOT_WAIT_RECOVERY_PATCH_ID,
-    PRESERVE_DURABLE_SLOT_REQUEST_ON_AMBIGUOUS_INSPECTION_PATCH_ID,
     MoonMindAgentRun,
     RunStatus,
     _SLOT_WAIT_TIMEOUT_SECONDS,
     _SLOT_WAIT_MAX_RECOVERY_ATTEMPTS,
 )
 
+
 class TestSlotWaitRetryBehavior:
-    """Verify the slot-wait code path uses a timeout+retry loop."""
-
-    def test_slot_wait_has_timeout_in_patched_path(self):
-        """The patched ``wait_condition`` call for slot assignment must have
-        a timeout so that a stuck manager triggers bounded recovery."""
-        import ast
-
-        source = textwrap.dedent(inspect.getsource(MoonMindAgentRun._run_under_claim))
-        tree = ast.parse(source)
-
-        # Find all calls to workflow.wait_condition where the lambda checks
-        # slot_assigned_event.is_set.
-        found_with_timeout = False
-        found_without_timeout = False
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            if not (
-                isinstance(func, ast.Attribute)
-                and func.attr == "wait_condition"
-            ):
-                continue
-            if not node.args:
-                continue
-            first_arg = node.args[0]
-            if not isinstance(first_arg, ast.Lambda):
-                continue
-            source_segment = ast.dump(first_arg)
-            if "slot_assigned_event" not in source_segment:
-                continue
-
-            timeout_kwargs = [
-                kw for kw in node.keywords if kw.arg == "timeout"
-            ]
-            if timeout_kwargs:
-                found_with_timeout = True
-            else:
-                found_without_timeout = True
-
-        assert found_with_timeout, (
-            "The patched slot-wait path must use wait_condition with a timeout "
-            "to detect and recover from an unavailable manager"
-        )
-        # The legacy (unpatched) path should still have no timeout
-        assert found_without_timeout, (
-            "The legacy (unpatched) slot-wait path must remain for replay "
-            "compatibility"
-        )
-
-    def test_pause_gate_blocks_launch_after_slot_acquisition(self):
-        """A paused AgentRun must not cross from slot assignment into launch."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-        slot_wait_index = source.index("slot_assigned_event.is_set()")
-        pause_gate_index = source.rindex("await self._wait_for_budgeted_resume()")
-        launch_index = source.index("self.run_status = RunStatus.launching")
-
-        assert slot_wait_index < pause_gate_index < launch_index
-
-    def test_pause_gate_runs_before_slot_acquisition(self):
-        """A paused AgentRun should not acquire a provider slot before resume."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-        pre_slot_pause_index = source.index("await self._wait_for_budgeted_resume()")
-        slot_request_index = source.index("request_slot=True")
-
-        assert pre_slot_pause_index < slot_request_index
-
-    def test_overall_start_reset_after_paused_slot_wait(self):
-        """Paused time after slot assignment must not consume execution budget."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-        pause_gate_index = source.rindex("await self._wait_for_budgeted_resume()")
-        reset_index = source.index("overall_start = workflow.now()", pause_gate_index)
-        launch_index = source.index("self.run_status = RunStatus.launching")
-
-        assert pause_gate_index < reset_index < launch_index
-
     def test_pause_resume_update_toggles_agent_run_overlay(self):
         run = MoonMindAgentRun()
         run.run_status = RunStatus.awaiting_slot
@@ -125,85 +43,3 @@ class TestSlotWaitRetryBehavior:
         assert _SLOT_WAIT_MAX_RECOVERY_ATTEMPTS <= 10, (
             "Too many recovery attempts would delay failure detection"
         )
-
-    def test_recover_and_request_slot_method_exists(self):
-        """The recovery helper must preserve singleton lease authority."""
-        assert hasattr(MoonMindAgentRun, "_recover_and_request_slot"), (
-            "MoonMindAgentRun must have _recover_and_request_slot for bounded "
-            "non-destructive slot recovery"
-        )
-
-    def test_slot_timeout_inspects_manager_before_reset(self):
-        """A responsive manager means the run is waiting on capacity, not a reset."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-
-        assert "MANAGER_SLOT_WAIT_INSPECTION_PATCH_ID" in source
-        assert (
-            MANAGER_SLOT_WAIT_INSPECTION_PATCH_ID
-            == "agent-run-slot-wait-manager-inspection-v1"
-        )
-        assert "provider_profile.manager_state" in inspect.getsource(
-            MoonMindAgentRun._manager_state_for_slot_wait
-        )
-        assert source.index("_manager_state_for_slot_wait") < source.index(
-            "_recover_and_request_slot"
-        )
-        assert "re-requesting without reset" in source
-        assert "NON_DESTRUCTIVE_SLOT_WAIT_RECOVERY_PATCH_ID" in source
-
-    def test_accurate_initial_wait_reason_is_replay_gated(self):
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-
-        assert (
-            ACCURATE_SLOT_WAIT_REASON_PATCH_ID
-            == "agent-run-accurate-slot-wait-reason-v1"
-        )
-        assert "workflow.patched(ACCURATE_SLOT_WAIT_REASON_PATCH_ID)" in source
-        assert "execution_profile_ref=request.execution_profile_ref" in source
-
-    def test_runtime_selection_refreshes_wait_reason_after_inspection(self):
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-
-        assert "refresh_waiting_reason = True" in source
-        assert "not self.runtime_selection_updated_event.is_set()" in source
-        # MoonLadderStudios/MoonMind#1130: structured wait observation
-        # (_inspected_provider_slot_wait) supersedes the string-only
-        # (_inspected_provider_slot_waiting_reason) path; either satisfies
-        # the refresh-after-inspection contract.
-        assert "_inspected_provider_slot_wait" in source
-
-    def test_recover_and_request_slot_uses_ensure_signal_fallback(self):
-        """Recovery must tolerate the fresh-manager signal race without reset."""
-        source = inspect.getsource(MoonMindAgentRun._recover_and_request_slot)
-
-        assert "_ensure_manager_and_signal" in source
-        assert "manager_handle.signal(\"request_slot\"" not in source
-        assert "provider_profile.reset_manager" not in source
-
-    def test_slot_timeout_probe_failure_preserves_durable_request(self):
-        """Inspection ambiguity must not amplify load with ensure/re-request work."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-
-        assert "except CancelledError:" in source
-        assert (
-            PRESERVE_DURABLE_SLOT_REQUEST_ON_AMBIGUOUS_INSPECTION_PATCH_ID
-            == "agent-run-preserve-slot-request-on-ambiguous-inspection-v1"
-        )
-        assert "preserving the durable slot request" in source
-        assert 'manager_state.get("inspection_succeeded")' in source
-        assert "if preserve_durable_slot_request:" in source
-        assert "continue" in source
-        # The old replay path remains available for histories that already
-        # recorded manager recovery commands before this patch marker.
-        assert 'manager_state = {"running": False}' in source
-        assert "_recover_and_request_slot" in source
-
-    def test_healthy_manager_does_not_duplicate_pending_request(self):
-        """If this workflow is already pending, timeout recovery must not re-signal."""
-        source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-        pending_index = source.index('manager_state.get("requester_pending") is True')
-        rerequest_index = source.index("re-requesting without reset")
-
-        assert pending_index < rerequest_index
-        assert "continuing without reset or duplicate request" in source
-        assert "requester_workflow_id=workflow.info().workflow_id" in source

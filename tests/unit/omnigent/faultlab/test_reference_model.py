@@ -8,8 +8,6 @@ pin its independence (no reducer import) and its hand-written transition rules.
 
 from __future__ import annotations
 
-import inspect
-
 import pytest
 
 from tools.omnigent_faultlab import reference_model
@@ -20,18 +18,52 @@ from tools.omnigent_faultlab.reference_model import (
     ReferencePhase,
 )
 
+_STANDALONE_REFERENCE_PROBE = r"""
+import importlib.abc
+import importlib.util
+import sys
 
-def test_reference_model_does_not_import_the_production_reducer():
-    """Independence is structural: the module never imports the reducer."""
 
-    import_lines = [
-        line.strip()
-        for line in inspect.getsource(reference_model).splitlines()
-        if line.strip().startswith(("import ", "from "))
-    ]
-    assert not any("reconciler" in line for line in import_lines)
-    # The reducer's public function is not reachable from this module either.
-    assert not hasattr(reference_model, "reconcile")
+class RefuseProductionCode(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".", 1)[0] in {"moonmind", "tools", "api_service"}:
+            raise ImportError(f"reference model reached {name}")
+        return None
+
+
+sys.meta_path.insert(0, RefuseProductionCode())
+spec = importlib.util.spec_from_file_location("standalone_reference", sys.argv[1])
+model_module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = model_module
+spec.loader.exec_module(model_module)
+
+model = model_module.ReferenceModel()
+for command in model.expected_command_sequence():
+    model.apply(command)
+assert model.is_closed(), model.final_phase()
+"""
+
+
+def test_reference_model_runs_without_the_production_reducer(tmp_path):
+    """Independence is behavioural: the oracle runs with production code absent."""
+
+    import subprocess
+    import sys
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            _STANDALONE_REFERENCE_PROBE,
+            reference_model.__file__,
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
 
 
 def test_expected_command_sequence_is_the_canonical_happy_path():

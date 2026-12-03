@@ -5,7 +5,6 @@ Source issue: MoonLadderStudios/MoonMind#3833 (required work 2, 3, 4, 5, 9).
 
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +16,6 @@ from moonmind.omnigent.runtime_provider_rollout import (
     RuntimeProviderPathClass,
     default_runtime_provider_rollout_policy,
 )
-from moonmind.workflows.executions import runtime_target_selection as boundary
 from moonmind.workflows.executions.runtime_target_selection import (
     AuthoringSurface,
     SelectionSource,
@@ -73,10 +71,49 @@ def test_every_authoring_surface_receives_the_same_promoted_default(surface):
     assert selection.available is True
 
 
-def test_boundary_never_reads_environment_variables_for_a_default():
-    source = inspect.getsource(boundary)
-    assert "os.environ" not in source
-    assert "getenv" not in source
+def test_boundary_never_reads_environment_variables_for_a_default(monkeypatch):
+    """Given its policy inputs, the boundary resolves without the process env."""
+    import os
+    from collections.abc import Mapping
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("runtime target boundary read the process environment")
+
+    class NoEnvironment(Mapping):
+        def __getitem__(self, key):
+            refuse()
+
+        def __iter__(self):
+            refuse()
+
+        def __len__(self):
+            refuse()
+
+    policy = _policy()
+
+    def resolve():
+        return (
+            resolve_default_runtime_id(workflow_settings=_settings(), policy=policy),
+            resolve_runtime_target_catalog(policy=policy),
+            runtime_target_catalog_payload(policy=policy),
+            resolve_runtime_target_selection(
+                surface=AuthoringSurface.workflow_create,
+                workflow_settings=_settings(),
+                policy=policy,
+            ),
+            resolve_runtime_target_selection(
+                surface=AuthoringSurface.schedule_occurrence,
+                env={_CODEX_GATE: "true"},
+            ),
+        )
+
+    expected = resolve()
+    with monkeypatch.context() as no_environment:
+        no_environment.setattr(os, "getenv", refuse)
+        no_environment.setattr(os, "environ", NoEnvironment())
+        observed = resolve()
+
+    assert observed == expected
 
 
 def test_boundary_emits_bounded_migration_telemetry_once_per_selection():
