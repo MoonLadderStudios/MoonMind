@@ -42,7 +42,16 @@ def test_temporal_activity_topology_contract_uses_canonical_v1_queue_set() -> No
         "mm.activity.deployment",
     }
     workflow_fleet = next(fleet for fleet in catalog.fleets if fleet.fleet == "workflow")
-    assert workflow_fleet.task_queues == ("mm.workflow.user.v2", "mm.workflow")
+    # The start, replay and merge-automation lanes, then their publication
+    # git-identity queues.
+    assert workflow_fleet.task_queues == (
+        "mm.workflow.user.v2",
+        "mm.workflow",
+        "mm.workflow.merge_automation",
+        "mm.workflow.user.v2.publication-v1",
+        "mm.workflow.publication-v1",
+        "mm.workflow.merge_automation.publication-v1",
+    )
 
 def test_shared_envelope_contract_requires_idempotency_for_side_effecting_inputs() -> (
     None
@@ -65,7 +74,6 @@ def test_explicit_skill_binding_requires_declared_operational_reason() -> None:
         parse_tool_definition(
             {
                 "name": "integration.fetch",
-                "version": "1.0.0",
                 "description": "Fetch integration output",
                 "inputs": {"schema": {"type": "object", "properties": {}}},
                 "outputs": {"schema": {"type": "object", "properties": {}}},

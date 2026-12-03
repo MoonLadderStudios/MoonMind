@@ -22,7 +22,7 @@ Classification follows resources started by a test, not simply the module it imp
 | Hermetic integration CI | `integration` and `integration_ci` | Disposable Compose-backed local dependencies, without external credentials. |
 | Provider verification | `provider_verification` and provider markers | Live external-provider checks in explicitly credentialed environments, outside required credential-free PR CI. |
 
-`pyproject.toml` owns marker registration. `tests/conftest.py` owns classification for existing tests. Unit ownership precedence is `slow > temporal_boundary > component > unit_fast`. The ownership verifier checks every provider-free unit, API component and integration node, including integration tests with missing ownership markers. Live provider, GPU and operator-owned deployment fixtures declare their external resource requirements. Host-side controller and credential-free exact-artifact tests retain their existing executable runners outside the Compose pytest service.
+`pyproject.toml` owns marker registration. `tests/conftest.py` owns classification for existing tests. Unit ownership precedence is `slow > temporal_boundary > component > unit_fast`. The ownership verifier collects all of `tests/` and fails any node no CI job runs, whatever its directory or markers. Live provider, GPU and operator-owned deployment tests declare their external resource and are exempt only when their file is listed in `OPERATOR_RUN_SUITES` with the gate that runs it. Host-side controller and credential-free exact-artifact tests retain their existing executable runners outside the Compose pytest service.
 
 Reliability tests are excluded from the general Compose integration corpus so the same journeys are not executed twice under different names.
 
@@ -288,7 +288,7 @@ The same entrypoints accept other targeted paths or node IDs. Broader suites nor
 
 To reproduce a reliability partition in an already prepared, disposable host/CI test environment, use its recorded pytest command with `--splits 4 --group N --splitting-algorithm least_duration`. Service addresses, networks, and fixture prerequisites must match that isolated environment, not the installed deployment. The workflow contains the exact suite commands, marker expressions, and environment setup.
 
-`python tools/verify_test_shard_ownership.py` checks the eligible provider-free universe in its supported environment. These are not broad local prerequisites to every PR.
+`python tools/verify_test_shard_ownership.py` checks the whole `tests/` tree in its supported environment. These are not broad local prerequisites to every PR.
 
 The source-destroying checkpoint-resume journey still exercises durable capture/restore and idempotent recovery. It does not by itself prove the entire Temporal-to-managed-runtime journey. Use the appropriate owning integration boundary rather than treating one helper test as complete product verification.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exclusive CI ownership for provider-free backend pytest nodes.
+"""Verify that every collected test node under ``tests/`` has one CI owner.
 
 MoonLadderStudios/MoonMind#3324 defines the shard commands mirrored here.
 Pytest remains the classification authority: this tool collects nodes through
@@ -45,6 +45,34 @@ from tools.select_test_suites import AUDITED_HERMETIC_TEST_PATHS
 
 PROVIDER_MARKERS = {"provider_verification", "requires_credentials"}
 EXTERNAL_RESOURCE_MARKERS = PROVIDER_MARKERS | {"requires_gpu", "requires_deployment"}
+
+# Nodes that need a live provider, GPU host or operator deployment cannot run
+# in credential-free PR CI. Their files are listed with the gate that runs
+# them, so a new one is a visible decision rather than a silent exemption.
+OPERATOR_RUN_SUITES = {
+    "tests/provider/codex/test_codex_long_command_canary.py": (
+        "codex-conformance-canary.yml schedule or dispatch"
+    ),
+    "tests/provider/omnigent/test_omnigent_smoke.py": (
+        "omnigent-live-conformance.yml via tools/run_omnigent_live_conformance.py"
+    ),
+    "tests/provider/omnigent/test_omnigent_concurrency.py": (
+        "omnigent-concurrency-qualification.yml protected_live dispatch"
+    ),
+    "tests/provider/github/test_github_issue_lifecycle_4186_provider.py": (
+        "operator run with GITHUB_TOKEN or GH_TOKEN and a disposable "
+        "GITHUB_TEST_REPOSITORY"
+    ),
+    "tests/integration/omnigent/test_exact_docker_n_way_concurrency.py": (
+        "omnigent-concurrency-qualification.yml exact-image rows"
+    ),
+    "tests/integration/security/test_restricted_egress_live.py": (
+        "operator run on a deployment with MOONMIND_RUN_EGRESS_CONFORMANCE=1"
+    ),
+    "tests/integration/workloads/test_nvidia_container_qualification_journey.py": (
+        "operator run on a deployment-owned NVIDIA GPU host"
+    ),
+}
 
 
 def controller_journey_paths(workflow_path: Path) -> frozenset[str]:
@@ -164,15 +192,14 @@ class _Collector:
         ]
 
 
+def _external(node: CollectedNode) -> bool:
+    return bool(node.markers & EXTERNAL_RESOURCE_MARKERS)
+
+
 def _eligible(node: CollectedNode) -> bool:
-    if node.markers & EXTERNAL_RESOURCE_MARKERS:
-        return False
-    if node.path.startswith("tests/unit/"):
-        return True
-    if node.path.startswith("tests/component/api/"):
-        return True
-    # Missing ownership markers are precisely what this audit must detect.
-    return node.path.startswith("tests/integration/")
+    # Missing ownership markers are precisely what this audit must detect,
+    # under any root: only listed operator-run nodes are outside PR CI.
+    return not (_external(node) and node.path in OPERATOR_RUN_SUITES)
 
 
 def owners(node: CollectedNode) -> set[str]:
@@ -245,6 +272,12 @@ def verify(nodes: list[CollectedNode]) -> list[str]:
             )
         if not _eligible(node):
             continue
+        if _external(node):
+            errors.append(
+                f"{node.nodeid}: external-resource test is not listed in "
+                "OPERATOR_RUN_SUITES with the gate that runs it"
+            )
+            continue
         node_owners = owners(node)
         if not node_owners:
             errors.append(f"{node.nodeid}: no CI owner")
@@ -253,6 +286,16 @@ def verify(nodes: list[CollectedNode]) -> list[str]:
                 f"{node.nodeid}: multiple CI owners: {', '.join(sorted(node_owners))}"
             )
     return errors
+
+
+def verify_operator_run_suites(nodes: list[CollectedNode]) -> list[str]:
+    """A listed suite must still exist and still need its external resource."""
+    listed = {node.path for node in nodes if not _eligible(node)}
+    return [
+        f"{path}: listed in OPERATOR_RUN_SUITES but collects no "
+        "external-resource test; remove the entry"
+        for path in sorted(set(OPERATOR_RUN_SUITES) - listed)
+    ]
 
 
 def verify_audited_test_domains(
@@ -430,21 +473,13 @@ def main() -> int:
     parser.add_argument("--slow-paths", type=Path)
     args = parser.parse_args()
     collector = _Collector()
-    result = pytest.main(
-        [
-            "tests/unit",
-            "tests/component/api",
-            "tests/integration",
-            "--collect-only",
-            "-q",
-        ],
-        plugins=[collector],
-    )
+    result = pytest.main(["tests", "--collect-only", "-q"], plugins=[collector])
     if result != pytest.ExitCode.OK:
         print(f"pytest collection failed with exit code {int(result)}")
         return 2
 
     errors = verify(collector.nodes)
+    errors.extend(verify_operator_run_suites(collector.nodes))
     errors.extend(verify_audited_test_domains(collector.nodes))
     if errors:
         print("Backend test shard ownership verification failed:")
@@ -509,7 +544,11 @@ def main() -> int:
             )
             + "\n"
         )
-    print(f"Verified exactly one CI owner for {eligible_count} provider-free nodes.")
+    print(
+        f"Verified exactly one CI owner for {eligible_count} nodes; "
+        f"{len(collector.nodes) - eligible_count} run only in "
+        f"{len(OPERATOR_RUN_SUITES)} listed operator-run suites."
+    )
     if skipped:
         print(
             "Physical reliability partition check skipped (pytest-split unavailable)."

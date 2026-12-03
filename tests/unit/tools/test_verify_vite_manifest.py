@@ -7,7 +7,7 @@ from pathlib import Path
 
 import importlib.util
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def _load_verify_module():
     path = REPO_ROOT / "tools" / "verify_vite_manifest.py"

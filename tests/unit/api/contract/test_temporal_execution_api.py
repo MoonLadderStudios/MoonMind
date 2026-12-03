@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -29,6 +28,7 @@ from api_service.db.models import (
 )
 from api_service.main import app
 from moonmind.config.settings import settings
+from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.temporal import (
     LocalTemporalArtifactStore,
     TemporalArtifactRepository,
@@ -40,6 +40,7 @@ from tests.artifact_access import access_for_test
 
 CURRENT_USER_DEP = get_instance_access
 CURRENT_USER_OPTIONAL_DEP = get_instance_access_optional
+_OPERATOR = OperatorAdmission(via="loopback")
 
 
 def _override_current_user(user) -> None:
@@ -317,7 +318,7 @@ def test_execution_openapi_paths_use_step_execution_terminology() -> None:
 
 @pytest.mark.asyncio
 async def test_removed_task_api_routes_return_404_without_redirects() -> None:
-    _override_current_user(SimpleNamespace(id=uuid4(), is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(
@@ -387,6 +388,31 @@ async def _create_local_artifact(
     )
     return artifact.artifact_id
 
+
+# These rows exercise the HTTP lifecycle, not runtime selection. A raw request
+# that defaults to Omnigent must use the workflow envelope instead
+# (omnigent_product_boundary_required), so raw creates name a direct runtime.
+_RAW_RUNTIME = {"targetRuntime": "claude_code"}
+
+
+async def _create_readable_artifact_ref(tmp_path) -> str:
+    """Admission reads input and plan artifacts to validate model selection."""
+    async with db_base.async_session_maker() as session:
+        artifact_id = await _create_local_artifact(
+            session,
+            principal="operator",
+            root_path=str(tmp_path / "artifacts"),
+            payload=b"{}",
+        )
+    return f"artifact://input/{artifact_id}"
+
+
+def _use_local_artifact_store(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(settings.workflow, "temporal_artifact_backend", "local_fs")
+    monkeypatch.setattr(
+        settings.workflow, "temporal_artifact_root", str(tmp_path / "artifacts")
+    )
+
 def _step_ledger_with_manifest_ref(
     workflow_id: str,
     *,
@@ -448,7 +474,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
     )
 
     shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -456,21 +482,25 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             transport=transport,
             base_url="http://testserver",
         ) as client:
+            input_ref = await _create_readable_artifact_ref(tmp_path)
             create_response = await client.post(
                 "/api/executions",
                 json={
                     "workflowType": "MoonMind.UserWorkflow",
                     "title": "Contract run",
-                    "inputArtifactRef": "artifact://input/123",
+                    "inputArtifactRef": input_ref,
+                    "initialParameters": _RAW_RUNTIME,
                     "idempotencyKey": "create-abc",
                 },
             )
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             execution = create_response.json()
             workflow_id = execution["workflowId"]
             assert "taskId" not in execution
             assert execution["source"] == "temporal"
-            assert execution["ownerType"] == "user"
+            # The instance operator is not a person: its executions are
+            # system-owned.
+            assert execution["ownerType"] == "system"
             assert execution["entry"] == "user_workflow"
             assert execution["status"] == "queued"
             assert execution["rawState"] == "initializing"
@@ -481,19 +511,19 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             assert execution["detailHref"] == f"/workflows/{workflow_id}"
 
             describe_response = await client.get(f"/api/executions/{workflow_id}")
-            assert describe_response.status_code == 200
+            assert describe_response.status_code == 200, describe_response.text
             describe_body = describe_response.json()
             assert "taskId" not in describe_body
             assert describe_body["workflowId"] == workflow_id
             assert describe_body["entry"] == "user_workflow"
-            assert describe_body["ownerType"] == "user"
-            assert describe_body["ownerId"] == str(shared_user_id)
+            assert describe_body["ownerType"] == "system"
+            assert describe_body["ownerId"] == "system"
             assert describe_body["title"] == "Contract run"
             assert describe_body["summary"] == "Execution initialized."
             assert describe_body["dashboardStatus"] == "queued"
             assert describe_body["state"] == "initializing"
             assert describe_body["temporalStatus"] == "running"
-            assert describe_body["artifactRefs"] == ["artifact://input/123"]
+            assert describe_body["artifactRefs"] == [input_ref]
 
             async with db_base.async_session_maker() as session:
                 artifact_service = _build_local_artifact_service(
@@ -592,7 +622,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                 )
 
             report_describe_response = await client.get(f"/api/executions/{workflow_id}")
-            assert report_describe_response.status_code == 200
+            assert report_describe_response.status_code == 200, report_describe_response.text
             report_describe_body = report_describe_response.json()
             report_projection = report_describe_body['reportProjection']
             assert report_projection['hasReport'] is True
@@ -641,7 +671,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             )
 
             pending_report_describe_response = await client.get(f"/api/executions/{workflow_id}")
-            assert pending_report_describe_response.status_code == 200
+            assert pending_report_describe_response.status_code == 200, pending_report_describe_response.text
             pending_report_projection = pending_report_describe_response.json()['reportProjection']
             assert pending_primary_artifact.status is TemporalArtifactStatus.PENDING_UPLOAD
             assert pending_report_projection == {'hasReport': False}
@@ -704,7 +734,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                 },
             }
             describe_response = await client.get(f"/api/executions/{workflow_id}")
-            assert describe_response.status_code == 200
+            assert describe_response.status_code == 200, describe_response.text
             describe_body = describe_response.json()
             assert describe_body["runId"] == "run-query-latest"
             assert "temporalRunId" not in describe_body
@@ -715,7 +745,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             original_run_id = describe_response.json()["runId"]
 
             steps_response = await client.get(f"/api/executions/{workflow_id}/steps")
-            assert steps_response.status_code == 200
+            assert steps_response.status_code == 200, steps_response.text
             steps_body = steps_response.json()
             assert steps_body["workflowId"] == workflow_id
             assert steps_body["runId"] == "run-query-latest"
@@ -731,7 +761,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                     "idempotencyKey": "set-title-1",
                 },
             )
-            assert update_response.status_code == 200
+            assert update_response.status_code == 200, update_response.text
             update_body = update_response.json()
             assert update_response.headers.get("Deprecation") == "true"
             assert (
@@ -757,7 +787,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                     "idempotencyKey": "rerun-1",
                 },
             )
-            assert rerun_response.status_code == 200
+            assert rerun_response.status_code == 200, rerun_response.text
             assert rerun_response.json()["accepted"] is True
             assert rerun_response.json()["applied"] == "continue_as_new"
             latest_rerun_run_id = rerun_response.json()["execution"]["runId"]
@@ -765,7 +795,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             query_state[workflow_id]["get_step_ledger"]["runId"] = latest_rerun_run_id
 
             rerun_detail = await client.get(f"/api/executions/{workflow_id}")
-            assert rerun_detail.status_code == 200
+            assert rerun_detail.status_code == 200, rerun_detail.text
             rerun_execution = rerun_detail.json()
             assert "taskId" not in rerun_execution
             assert rerun_execution["workflowId"] == workflow_id
@@ -778,19 +808,22 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                 f"/api/executions/{workflow_id}/signal",
                 json={"signalName": "Pause"},
             )
-            assert pause_response.status_code == 202
+            assert pause_response.status_code == 202, pause_response.text
             pause_body = pause_response.json()
-            assert pause_body["state"] == "awaiting_external"
+            # Pause is an overlay on the underlying state, not a state change.
+            assert pause_body["state"] == state_before_pause
             assert pause_body["waitingReason"] == "operator_paused"
             assert pause_body["attentionRequired"] is True
-            assert pause_body["dashboardStatus"] == "awaiting_action"
-            assert pause_body["status"] == "awaiting_action"
+            # An accepted Pause is not yet a safe paused point, so the
+            # dashboard status keeps following the underlying state.
+            assert pause_body["dashboardStatus"] == rerun_execution["dashboardStatus"]
+            assert pause_body["status"] == rerun_execution["status"]
 
             resume_response = await client.post(
                 f"/api/executions/{workflow_id}/signal",
                 json={"signalName": "Resume"},
             )
-            assert resume_response.status_code == 202
+            assert resume_response.status_code == 202, resume_response.text
             resume_body = resume_response.json()
             # The pause/resume overlay preserves the underlying state.
             assert resume_body["state"] == state_before_pause
@@ -800,7 +833,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                 f"/api/executions/{workflow_id}/cancel",
                 json={"reason": "stop"},
             )
-            assert cancel_response.status_code == 202
+            assert cancel_response.status_code == 202, cancel_response.text
             cancel_body = cancel_response.json()
             assert cancel_body["state"] == "canceled"
             assert cancel_body["temporalStatus"] == "canceled"
@@ -816,7 +849,7 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                     "idempotencyKey": "post-cancel",
                 },
             )
-            assert post_cancel_update.status_code == 200
+            assert post_cancel_update.status_code == 200, post_cancel_update.text
             assert post_cancel_update.json()["accepted"] is False
     finally:
         db_base.DATABASE_URL = original_db_url
@@ -872,7 +905,7 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
         await conn.run_sync(Base.metadata.create_all)
 
     shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -885,15 +918,12 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
                 json={
                     "workflowType": "MoonMind.UserWorkflow",
                     "title": "Step Execution compatibility",
-                    # MoonLadderStudios/MoonMind#4190: UserWorkflow admission
-                    # requires a plan source (has_user_workflow_plan_source);
-                    # artifact:// refs satisfy the boundary without needing
-                    # a stored artifact row.
-                    "inputArtifactRef": f"artifact://step-execution/{expected_code}",
+                    "inputArtifactRef": await _create_readable_artifact_ref(tmp_path),
+                    "initialParameters": _RAW_RUNTIME,
                     "idempotencyKey": f"step-execution-{expected_code}",
                 },
             )
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             workflow_id = create_response.json()["workflowId"]
 
             async with db_base.async_session_maker() as session:
@@ -916,7 +946,7 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
                 f"/api/executions/{workflow_id}/steps/implement-story/step-executions"
             )
 
-            assert response.status_code == 200
+            assert response.status_code == 200, response.text
             body = response.json()
             projection = body["stepExecutions"][0]
             assert projection["manifestArtifactRef"] == manifest_ref
@@ -933,7 +963,7 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
             detail = await client.get(
                 f"/api/executions/{workflow_id}/steps/implement-story/step-executions/1"
             )
-            assert detail.status_code == 200
+            assert detail.status_code == 200, detail.text
             detail_body = detail.json()
             assert detail_body["compatibilityDecision"]["decision"] == "invalid"
             assert detail_body["compatibilityDecision"]["failureCode"] == expected_code
@@ -943,7 +973,9 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
         db_base.async_session_maker = original_session_maker
 
 @pytest.mark.asyncio
-async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, query_state):
+async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(
+    tmp_path, query_state, monkeypatch
+):
     original_db_url = db_base.DATABASE_URL
     original_engine = db_base.engine
     original_session_maker = db_base.async_session_maker
@@ -954,12 +986,12 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, quer
     db_base.async_session_maker = sessionmaker(
         db_base.engine, class_=AsyncSession, expire_on_commit=False
     )
+    _use_local_artifact_store(monkeypatch, tmp_path)
 
     async with db_base.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -972,11 +1004,12 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, quer
                 json={
                     "workflowType": "MoonMind.UserWorkflow",
                     "title": "Rerun contract",
-                    "planArtifactRef": "artifact://plan/123",
+                    "planArtifactRef": await _create_readable_artifact_ref(tmp_path),
+                    "initialParameters": _RAW_RUNTIME,
                     "idempotencyKey": "rerun-create-1",
                 },
             )
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             created = create_response.json()
 
             rerun_response = await client.post(
@@ -986,7 +1019,7 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, quer
                     "idempotencyKey": "rerun-update-1",
                 },
             )
-            assert rerun_response.status_code == 200
+            assert rerun_response.status_code == 200, rerun_response.text
             rerun_body = rerun_response.json()
             assert rerun_body["accepted"] is True
             assert rerun_body["applied"] == "continue_as_new"
@@ -1010,7 +1043,7 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, quer
             describe_response = await client.get(
                 f"/api/executions/{created['workflowId']}"
             )
-            assert describe_response.status_code == 200
+            assert describe_response.status_code == 200, describe_response.text
             described = describe_response.json()
             assert described["workflowId"] == created["workflowId"]
             assert "taskId" not in described
@@ -1027,7 +1060,9 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(tmp_path, quer
         db_base.async_session_maker = original_session_maker
 
 @pytest.mark.asyncio
-async def test_execution_list_pagination_and_state_filter(tmp_path, query_state):
+async def test_execution_list_pagination_and_state_filter(
+    tmp_path, query_state, monkeypatch
+):
     original_db_url = db_base.DATABASE_URL
     original_engine = db_base.engine
     original_session_maker = db_base.async_session_maker
@@ -1038,12 +1073,13 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
     db_base.async_session_maker = sessionmaker(
         db_base.engine, class_=AsyncSession, expire_on_commit=False
     )
+    _use_local_artifact_store(monkeypatch, tmp_path)
 
     async with db_base.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1058,11 +1094,12 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                     json={
                         "workflowType": "MoonMind.UserWorkflow",
                         "title": f"Run-{idx}",
-                        "inputArtifactRef": f"artifact://input/{idx}",
+                        "inputArtifactRef": await _create_readable_artifact_ref(tmp_path),
+                        "initialParameters": _RAW_RUNTIME,
                         "idempotencyKey": f"list-{idx}",
                     },
                 )
-                assert response.status_code == 201
+                assert response.status_code == 201, response.text
                 created_ids.append(response.json()["workflowId"])
 
             manifest_response = await client.post(
@@ -1077,7 +1114,7 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
             # MoonLadderStudios/MoonMind#4190: native ManifestIngest is retired;
             # new admissions are rejected actionably while ordinary pagination
             # below still covers the surviving UserWorkflow surface.
-            assert manifest_response.status_code == 422
+            assert manifest_response.status_code == 422, manifest_response.text
             assert "was retired" in str(manifest_response.json())
 
             await client.post(f"/api/executions/{created_ids[0]}/cancel", json={})
@@ -1086,12 +1123,12 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 "/api/executions",
                 params={
                     "workflowType": "MoonMind.UserWorkflow",
-                    "ownerType": "user",
+                    "ownerType": "system",
                     "entry": "user_workflow",
                     "pageSize": 2,
                 },
             )
-            assert first_page.status_code == 200
+            assert first_page.status_code == 200, first_page.text
             first_body = first_page.json()
             assert len(first_body["items"]) == 2
             assert first_body["count"] == 3
@@ -1105,7 +1142,7 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 assert "taskId" not in item
                 assert "temporalRunId" not in item
                 assert item["latestRunView"] is True
-                assert item["ownerType"] == "user"
+                assert item["ownerType"] == "system"
                 assert item["entry"] == "user_workflow"
                 # Compact list rows omit detail-only payloads by contract
                 # (ExecutionListItemModel, extra="forbid"); artifactRefs
@@ -1116,13 +1153,13 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 "/api/executions",
                 params={
                     "workflowType": "MoonMind.UserWorkflow",
-                    "ownerType": "user",
+                    "ownerType": "system",
                     "entry": "user_workflow",
                     "pageSize": 2,
                     "nextPageToken": first_body["nextPageToken"],
                 },
             )
-            assert second_page.status_code == 200
+            assert second_page.status_code == 200, second_page.text
             second_body = second_page.json()
             assert len(second_body["items"]) == 1
             assert "taskId" not in second_body["items"][0]
@@ -1131,12 +1168,12 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 "/api/executions",
                 params={
                     "workflowType": "MoonMind.UserWorkflow",
-                    "ownerType": "user",
+                    "ownerType": "system",
                     "entry": "user_workflow",
                     "state": "canceled",
                 },
             )
-            assert canceled_only.status_code == 200
+            assert canceled_only.status_code == 200, canceled_only.text
             canceled_body = canceled_only.json()
             assert canceled_body["count"] == 1
             assert canceled_body["items"][0]["state"] == "canceled"
@@ -1147,26 +1184,29 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 "/api/executions",
                 params={
                     "workflowType": "MoonMind.UserWorkflow",
-                    "ownerType": "user",
+                    "ownerType": "system",
                     "entry": "user_workflow",
                     "state": "canceled",
                     "pageSize": 2,
                     "nextPageToken": first_body["nextPageToken"],
                 },
             )
-            assert stale_token.status_code == 422
+            assert stale_token.status_code == 422, stale_token.text
             assert stale_token.json()["detail"]["code"] == "invalid_execution_query"
 
-            forbidden = await client.get(
-                "/api/executions",
-                params={"ownerType": "system"},
-            )
-            assert forbidden.status_code == 403
-            run_only = await client.get(
+            # Single-user (#4351): owner filters select provenance rather than
+            # gating access, so another owner type lists only its own rows.
+            user_owned = await client.get(
                 "/api/executions",
                 params={"entry": "user_workflow", "ownerType": "user"},
             )
-            assert run_only.status_code == 200
+            assert user_owned.status_code == 200, user_owned.text
+            assert user_owned.json()["count"] == 0
+            run_only = await client.get(
+                "/api/executions",
+                params={"entry": "user_workflow", "ownerType": "system"},
+            )
+            assert run_only.status_code == 200, run_only.text
             run_only_body = run_only.json()
             assert run_only_body["count"] == 3
             assert all(item["entry"] == "user_workflow" for item in run_only_body["items"])
@@ -1204,7 +1244,7 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
                 "/api/executions",
                 params={"entry": "manifest", "ownerType": "user"},
             )
-            assert manifest_only.status_code == 200
+            assert manifest_only.status_code == 200, manifest_only.text
             manifest_body = manifest_only.json()
             assert manifest_body["count"] == 1
             assert manifest_body["items"][0]["workflowId"] == historical_workflow_id
@@ -1213,7 +1253,7 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
             historical_detail = await client.get(
                 f"/api/executions/{historical_workflow_id}"
             )
-            assert historical_detail.status_code == 200
+            assert historical_detail.status_code == 200, historical_detail.text
             assert (
                 historical_detail.json()["workflowId"] == historical_workflow_id
             )
@@ -1224,7 +1264,9 @@ async def test_execution_list_pagination_and_state_filter(tmp_path, query_state)
         db_base.async_session_maker = original_session_maker
 
 @pytest.mark.asyncio
-async def test_projection_orphaned_rows_repair_from_canonical_public_routes(tmp_path, query_state):
+async def test_projection_orphaned_rows_repair_from_canonical_public_routes(
+    tmp_path, query_state, monkeypatch
+):
     original_db_url = db_base.DATABASE_URL
     original_engine = db_base.engine
     original_session_maker = db_base.async_session_maker
@@ -1235,12 +1277,12 @@ async def test_projection_orphaned_rows_repair_from_canonical_public_routes(tmp_
     db_base.async_session_maker = sessionmaker(
         db_base.engine, class_=AsyncSession, expire_on_commit=False
     )
+    _use_local_artifact_store(monkeypatch, tmp_path)
 
     async with db_base.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1253,13 +1295,12 @@ async def test_projection_orphaned_rows_repair_from_canonical_public_routes(tmp_
                 json={
                     "workflowType": "MoonMind.UserWorkflow",
                     "title": "Ghost row candidate",
-                    # MoonLadderStudios/MoonMind#4190: UserWorkflow admission
-                    # requires a plan source (has_user_workflow_plan_source).
-                    "inputArtifactRef": "artifact://input/orphaned-1",
+                    "inputArtifactRef": await _create_readable_artifact_ref(tmp_path),
+                    "initialParameters": _RAW_RUNTIME,
                     "idempotencyKey": "orphaned-create-1",
                 },
             )
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             workflow_id = create_response.json()["workflowId"]
 
             async with db_base.async_session_maker() as session:
@@ -1270,7 +1311,7 @@ async def test_projection_orphaned_rows_repair_from_canonical_public_routes(tmp_
                 )
 
             describe_response = await client.get(f"/api/executions/{workflow_id}")
-            assert describe_response.status_code == 200
+            assert describe_response.status_code == 200, describe_response.text
             assert describe_response.json()["workflowId"] == workflow_id
 
             update_response = await client.post(
@@ -1281,11 +1322,11 @@ async def test_projection_orphaned_rows_repair_from_canonical_public_routes(tmp_
                     "idempotencyKey": "orphaned-update-1",
                 },
             )
-            assert update_response.status_code == 200
+            assert update_response.status_code == 200, update_response.text
             assert update_response.json()["accepted"] is True
 
             list_response = await client.get("/api/executions")
-            assert list_response.status_code == 200
+            assert list_response.status_code == 200, list_response.text
             assert list_response.json()["count"] == 1
             assert list_response.json()["items"][0]["workflowId"] == workflow_id
     finally:
@@ -1319,7 +1360,7 @@ async def test_task_shaped_create_returns_temporal_identity_and_redirect(
         await conn.run_sync(Base.metadata.create_all)
 
     shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1327,8 +1368,9 @@ async def test_task_shaped_create_returns_temporal_identity_and_redirect(
             transport=transport,
             base_url="http://testserver",
         ) as client:
-            input_artifact_ref = await _create_uploaded_artifact(
-                "art_01TESTCONTRACTINPUT000000000",
+            # Admission reads the input's bytes to validate its model selection.
+            input_artifact_ref = (await _create_readable_artifact_ref(tmp_path)).removeprefix(
+                "artifact://input/"
             )
             objective_artifact = await _create_uploaded_artifact(
                 "art_01TESTCONTRACTOBJECTIVE0000",
@@ -1389,7 +1431,7 @@ async def test_task_shaped_create_returns_temporal_identity_and_redirect(
                     },
                 },
             )
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             body = create_response.json()
             assert body["source"] == "temporal"
             assert "taskId" not in body
@@ -1519,7 +1561,9 @@ async def test_task_shaped_create_returns_temporal_identity_and_redirect(
         db_base.async_session_maker = original_session_maker
 
 @pytest.mark.asyncio
-async def test_task_shaped_create_rejects_pending_upload_input_artifact(tmp_path):
+async def test_task_shaped_create_rejects_pending_upload_input_artifact(
+    tmp_path, monkeypatch
+):
     original_db_url = db_base.DATABASE_URL
     original_engine = db_base.engine
     original_session_maker = db_base.async_session_maker
@@ -1530,12 +1574,12 @@ async def test_task_shaped_create_rejects_pending_upload_input_artifact(tmp_path
     db_base.async_session_maker = sessionmaker(
         db_base.engine, class_=AsyncSession, expire_on_commit=False
     )
+    _use_local_artifact_store(monkeypatch, tmp_path)
 
     async with db_base.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1570,10 +1614,10 @@ async def test_task_shaped_create_rejects_pending_upload_input_artifact(tmp_path
                     },
                 },
             )
-            assert create_response.status_code == 422
+            assert create_response.status_code == 422, create_response.text
             body = create_response.json()
             assert body["detail"]["code"] == "invalid_execution_request"
-            assert "readable artifact" in body["detail"]["message"]
+            assert "artifact is not readable" in body["detail"]["message"]
     finally:
         db_base.DATABASE_URL = original_db_url
         db_base.engine = original_engine
@@ -1605,8 +1649,7 @@ async def test_task_shaped_create_preserves_image_input_attachments(tmp_path, mo
     async with db_base.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1663,7 +1706,7 @@ async def test_task_shaped_create_preserves_image_input_attachments(tmp_path, mo
                 },
             )
 
-            assert create_response.status_code == 201
+            assert create_response.status_code == 201, create_response.text
             body = create_response.json()
             async with db_base.async_session_maker() as session:
                 canonical = await session.get(
@@ -1720,7 +1763,7 @@ async def test_manifest_execution_status_and_node_page_contract(tmp_path):
         await conn.run_sync(Base.metadata.create_all)
 
     shared_user_id = uuid4()
-    _override_current_user(SimpleNamespace(id=shared_user_id, is_superuser=False))
+    _override_current_user(_OPERATOR)
 
     try:
         transport = ASGITransport(app=app)
@@ -1749,7 +1792,7 @@ async def test_manifest_execution_status_and_node_page_contract(tmp_path):
                     "idempotencyKey": "manifest-contract-create-1",
                 },
             )
-            assert create_response.status_code == 422
+            assert create_response.status_code == 422, create_response.text
             assert "was retired" in str(create_response.json())
 
             schema = app.openapi()

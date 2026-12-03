@@ -775,5 +775,5 @@ The contract in this document is implemented and verified through the following 
 | --- | --- |
 | Report bundle publication, link types, final marker cardinality, step metadata, evidence refs | `tests/unit/workflows/temporal/test_artifacts.py`, `tests/unit/workflows/temporal/test_artifacts_activities.py` |
 | Compact bundle/projection helper invariants | `tests/unit/workflows/temporal/test_report_workflow_rollout.py` |
-| Execution-detail `reportProjection` serialization, omission, and bounded metadata | `tests/unit/api/routers/test_executions.py`, `tests/contract/test_temporal_execution_api.py` |
+| Execution-detail `reportProjection` serialization, omission, and bounded metadata | `tests/unit/api/routers/test_executions.py`, `tests/unit/api/contract/test_temporal_execution_api.py` |
 | Dashboard report-first rendering | `frontend/src/entrypoints/workflow-detail.test.tsx` |
