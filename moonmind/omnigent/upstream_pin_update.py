@@ -76,7 +76,6 @@ QUALIFICATION_SHARDS = (
     "tests/unit/omnigent/test_native_ui.py",
     "tests/unit/omnigent/test_native_ui_compat.py",
     "tests/unit/omnigent/test_omnigent_facade_unknown_route_fails_closed.py",
-    "tests/unit/omnigent/test_authority_chain_evidence.py",
     "tests/unit/omnigent/test_execution_support_evidence.py",
     "tests/unit/omnigent/test_deployment_evidence_publishing.py",
     "tests/unit/omnigent/test_host_cleanup_service.py",

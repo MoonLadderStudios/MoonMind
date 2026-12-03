@@ -235,15 +235,6 @@ class _Fleet3949AgentRun:
                     "omnigentSessionId": "fresh-session-turn-1",
                     "terminalRef": FLEET3949_REFS["terminal"],
                 },
-                "authorityChain": {
-                    "schemaVersion": "omnigent-authority-chain-v1",
-                    "terminal": {
-                        "cleanupCompleted": True,
-                        "leaseReleased": True,
-                        "janitorRequired": False,
-                        "releaseOrdering": "release_last",
-                    },
-                },
             },
         )
 
@@ -859,15 +850,6 @@ def _fleet3949_terminal_payload(refs: dict[str, str]) -> dict:
                 "omnigentCheckpointCapture": {
                     "omnigentSessionId": "fresh-session-turn-1",
                     "terminalRef": refs["terminal"],
-                },
-                "authorityChain": {
-                    "schemaVersion": "omnigent-authority-chain-v1",
-                    "terminal": {
-                        "cleanupCompleted": True,
-                        "leaseReleased": True,
-                        "janitorRequired": False,
-                        "releaseOrdering": "release_last",
-                    },
                 },
             },
         },
