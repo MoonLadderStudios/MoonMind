@@ -143,14 +143,30 @@ def workflow_is_already_authored(task_payload: Mapping[str, Any]) -> bool:
     return False
 
 
+def run_goal_as_instructions(task_payload: dict[str, Any], goal: str) -> None:
+    """Let a goal no preset fits run as the task's own instructions.
+
+    The planner reads only instructions, so supplementary instructions follow
+    the goal instead of replacing it.
+    """
+
+    normalized_goal = _text(goal)
+    instructions = _text(task_payload.get("instructions"))
+    if not normalized_goal or instructions.startswith(normalized_goal):
+        return
+    task_payload["instructions"] = (
+        f"{normalized_goal}\n\n{instructions}" if instructions else normalized_goal
+    )
+
+
 def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:
     """Select a seeded task preset from a plain goal.
 
     The selector is intentionally deterministic and conservative: it uses
-    stable Jira-key and task-shape signals, routes a goal that names a security
-    plan or assessment (without implementation, breakdown or orchestration
-    wording) to the security plan, then falls back to MoonSpec orchestration
-    for a general implementation goal.
+    stable issue-reference and task-shape signals, and routes a goal that names
+    a security plan or assessment (without implementation or breakdown wording)
+    to the security plan. A general goal selects no preset and runs as the
+    task's own instructions.
     """
 
     normalized_goal = _text(goal)
@@ -172,20 +188,11 @@ def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:
         lowered,
         ("implement", "complete", "fix", "build", "deliver", "code"),
     )
-    wants_orchestration = _contains_any(
-        lowered,
-        ("orchestrate", "moonspec", "moon spec", "spec-driven"),
-    )
 
     if issue_key:
-        slug = (
-            "jira-orchestrate"
-            if wants_orchestration and not wants_implementation
-            else "jira-implement"
-        )
         return GoalPresetSchedule(
             goal=normalized_goal,
-            slug=slug,
+            slug="jira-implement",
             issue_key=issue_key,
             inputs={
                 "jira_issue_key": issue_key,
@@ -208,12 +215,7 @@ def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:
             reason="github_issue_goal",
         )
 
-    if (
-        names_security_plan
-        and not wants_breakdown
-        and not wants_implementation
-        and not wants_orchestration
-    ):
+    if names_security_plan and not wants_breakdown and not wants_implementation:
         return GoalPresetSchedule(
             goal=normalized_goal,
             slug="security-plan",
@@ -224,7 +226,7 @@ def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:
     if wants_breakdown:
         return GoalPresetSchedule(
             goal=normalized_goal,
-            slug="jira-breakdown-orchestrate",
+            slug="jira-breakdown-implement",
             inputs={
                 "feature_request": normalized_goal,
                 "jira_project_key": _jira_project_key(normalized_goal),
@@ -236,21 +238,13 @@ def schedule_preset_from_goal(goal: str) -> GoalPresetSchedule | None:
             reason="story_breakdown_goal",
         )
 
-    return GoalPresetSchedule(
-        goal=normalized_goal,
-        slug="moonspec-orchestrate",
-        inputs={
-            "feature_request": normalized_goal,
-            "source_design_path": "",
-            "constraints": "",
-        },
-        reason="implementation_goal",
-    )
+    return None
 
 
 __all__ = [
     "GoalPresetSchedule",
     "goal_from_payloads",
+    "run_goal_as_instructions",
     "schedule_preset_from_goal",
     "workflow_is_already_authored",
 ]

@@ -5748,22 +5748,22 @@ describe("Task Create MM-578 Preset expansion", () => {
     expect(request.payload.task.publish).toEqual({ mode: "branch" });
   });
 
-  it("submits Jira Orchestrate preset runs with the executable first-step skill", async () => {
+  it("submits Jira Implement preset runs with the executable first-step skill", async () => {
     fetchSpy.mockImplementation(routeFetch([
       [/^\/api\/presets$/, {
         items: [
           {
-            slug: "jira-orchestrate",
-            title: "Jira Orchestrate",
+            slug: "jira-implement",
+            title: "Jira Implement",
             description: "Run MoonSpec from a Jira issue.",
             latestVersion: "1",
             version: "1",
           },
         ],
       }],
-      [/^\/api\/presets\/jira-orchestrate$/, {
-        slug: "jira-orchestrate",
-        title: "Jira Orchestrate",
+      [/^\/api\/presets\/jira-implement$/, {
+        slug: "jira-implement",
+        title: "Jira Implement",
         description: "Run MoonSpec from a Jira issue.",
         latestVersion: "1",
         version: "1",
@@ -5776,20 +5776,20 @@ describe("Task Create MM-578 Preset expansion", () => {
           },
         ],
       }],
-      [/^\/api\/presets\/jira-orchestrate:expand$/, {
+      [/^\/api\/presets\/jira-implement:expand$/, {
         steps: [
           {
-            id: "tpl:jira-orchestrate:1:01",
+            id: "tpl:jira-implement:1:01",
             title: "Move Jira issue",
             instructions: "Transition THOR-352 to In Progress.",
             skill: { id: "jira-issue-updater", args: {} },
           },
         ],
         appliedTemplate: {
-          slug: "jira-orchestrate",
+          slug: "jira-implement",
           version: "1",
           inputs: { jira_issue_key: "THOR-352" },
-          stepIds: ["tpl:jira-orchestrate:1:01"],
+          stepIds: ["tpl:jira-implement:1:01"],
         },
         warnings: [],
       }],
@@ -5807,12 +5807,12 @@ describe("Task Create MM-578 Preset expansion", () => {
     await waitFor(() => {
       expect(
         Array.from(presetSelect.options).some(
-          (option) => option.text === "Jira Orchestrate",
+          (option) => option.text === "Jira Implement",
         ),
       ).toBe(true);
     });
     fireEvent.change(presetSelect, {
-      target: { value: "jira-orchestrate" },
+      target: { value: "jira-implement" },
     });
     fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
     expect(
@@ -5836,28 +5836,28 @@ describe("Task Create MM-578 Preset expansion", () => {
     expect(task.skill).toMatchObject({ id: "jira-issue-updater" });
     expect(task.skills).toEqual({ include: [{ name: "jira-issue-updater" }] });
     expect(task.appliedStepTemplates).toEqual([
-      expect.objectContaining({ slug: "jira-orchestrate" }),
+      expect.objectContaining({ slug: "jira-implement" }),
     ]);
   });
 
-  it("defaults parent publish mode to none when selecting Jira Breakdown and Orchestrate as a Preset step", async () => {
+  it("defaults parent publish mode to none when selecting Breakdown and Jira Implement as a Preset step", async () => {
     fetchSpy.mockImplementation(routeFetch([
       [/^\/api\/presets$/, {
         items: [
           {
-            slug: "jira-breakdown-orchestrate",
-            title: "Jira Breakdown and Orchestrate",
-            description: "Create dependent Jira Orchestrate tasks.",
+            slug: "jira-breakdown-implement",
+            title: "Breakdown and Jira Implement",
+            description: "Create dependent Jira Implement tasks.",
             latestVersion: "1",
             version: "1",
             workflowPublish: { mode: "none" },
           },
         ],
       }],
-      [/^\/api\/presets\/jira-breakdown-orchestrate$/, {
-        slug: "jira-breakdown-orchestrate",
-        title: "Jira Breakdown and Orchestrate",
-        description: "Create dependent Jira Orchestrate tasks.",
+      [/^\/api\/presets\/jira-breakdown-implement$/, {
+        slug: "jira-breakdown-implement",
+        title: "Breakdown and Jira Implement",
+        description: "Create dependent Jira Implement tasks.",
         latestVersion: "1",
         version: "1",
         inputs: [
@@ -5877,25 +5877,25 @@ describe("Task Create MM-578 Preset expansion", () => {
           },
         ],
       }],
-      [/^\/api\/presets\/jira-breakdown-orchestrate:expand$/, {
+      [/^\/api\/presets\/jira-breakdown-implement:expand$/, {
         steps: [
           {
-            id: "tpl:jira-breakdown-orchestrate:1:01",
+            id: "tpl:jira-breakdown-implement:1:01",
             title: "Break down preferred source input",
             instructions: "Break down the feature request.",
             skill: { id: "moonspec-breakdown", args: {} },
           },
           {
-            id: "tpl:jira-breakdown-orchestrate:1:02",
+            id: "tpl:jira-breakdown-implement:1:02",
             title: "Create Jira stories",
             instructions: "Create Jira stories.",
             skill: { id: "story.create_jira_issues", args: {} },
           },
           {
-            id: "tpl:jira-breakdown-orchestrate:1:03",
-            title: "Create dependent Jira Orchestrate tasks",
-            instructions: "Create one Jira Orchestrate task per story.",
-            skill: { id: "story.create_jira_orchestrate_tasks", args: {} },
+            id: "tpl:jira-breakdown-implement:1:03",
+            title: "Create dependent Jira Implement tasks",
+            instructions: "Create one Jira Implement task per story.",
+            skill: { id: "story.create_jira_implement_tasks", args: {} },
             jiraOrchestration: {
               task: {
                 repository: "MoonLadderStudios/MoonMind",
@@ -5909,7 +5909,7 @@ describe("Task Create MM-578 Preset expansion", () => {
           },
         ],
         appliedTemplate: {
-          slug: "jira-breakdown-orchestrate",
+          slug: "jira-breakdown-implement",
           version: "1",
         },
         capabilities: ["git"],
@@ -5931,7 +5931,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       "section",
     ) as HTMLElement;
     fireEvent.change(within(step).getByLabelText("Instructions"), {
-      target: { value: "Break down and orchestrate MM-600." },
+      target: { value: "Break down and implement MM-600." },
     });
     selectStepType(step, "Preset");
     const stepPresetSelect = within(step).getByLabelText(
@@ -5941,14 +5941,14 @@ describe("Task Create MM-578 Preset expansion", () => {
       expect(
         Array.from(stepPresetSelect.options).some(
           (option) =>
-            option.text === "Jira Breakdown and Orchestrate",
+            option.text === "Breakdown and Jira Implement",
         ),
       ).toBe(true);
     });
 
     expect(taskPublishSelect().value).toBe("pr");
     fireEvent.change(stepPresetSelect, {
-      target: { value: "jira-breakdown-orchestrate" },
+      target: { value: "jira-breakdown-implement" },
     });
 
     await waitFor(() => {
@@ -7797,9 +7797,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it.each([
     "github-issue-implement",
     "github-issue-search-and-implement",
-    "github-issue-orchestrate",
     "jira-implement",
-    "jira-orchestrate",
   ])("submits the seeded completion target through Advanced mode for %s", async (slug) => {
     const { readFileSync } = await import("node:fs");
     const { createRequire } = await import("node:module");

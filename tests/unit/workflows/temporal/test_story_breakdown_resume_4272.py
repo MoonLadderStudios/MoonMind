@@ -330,25 +330,6 @@ _BREAKDOWN_CASES = {
         "orchestration_key": "githubOrchestration",
         "downstream_preset": "github-issue-implement",
     },
-    "github-issue-breakdown-orchestrate": {
-        "inputs": {
-            "feature_request": "Split the work.",
-            "source_design_path": "",
-            "github_repository": "MoonLadderStudios/MoonMind",
-            "publish_mode": "pr",
-            "source_issue_key": "MM-1063",
-        },
-        "context": {"targetRuntime": "codex"},
-        "skill_chain": [
-            "moonspec-breakdown",
-            "story-reconcile-implementation",
-            "story.create_github_issues",
-            "story.create_github_issue_orchestrate_workflows",
-        ],
-        "story_output_mode": "github",
-        "orchestration_key": "githubOrchestration",
-        "downstream_preset": "github-issue-orchestrate",
-    },
     "jira-breakdown-implement": {
         "inputs": {
             "feature_request": "Split the work.",
@@ -369,27 +350,6 @@ _BREAKDOWN_CASES = {
         "story_output_mode": "jira",
         "orchestration_key": "jiraOrchestration",
         "downstream_preset": "jira-implement",
-    },
-    "jira-breakdown-orchestrate": {
-        "inputs": {
-            "feature_request": "Split the work.",
-            "source_design_path": "",
-            "jira_project_key": "MM",
-            "jira_issue_type": "Story",
-            "jira_dependency_mode": "none",
-            "publish_mode": "pr",
-            "source_issue_key": "MM-1063",
-        },
-        "context": {"repository": "MoonLadderStudios/MoonMind", "targetRuntime": "codex"},
-        "skill_chain": [
-            "moonspec-breakdown",
-            "story-reconcile-implementation",
-            "story.create_jira_issues",
-            "story.create_jira_orchestrate_tasks",
-        ],
-        "story_output_mode": "jira",
-        "orchestration_key": "jiraOrchestration",
-        "downstream_preset": "jira-orchestrate",
     },
 }
 
@@ -434,22 +394,12 @@ async def test_breakdown_presets_expand_through_existing_components(
     downstream_step = _by_id(case["skill_chain"][3])
     orchestration = downstream_step[case["orchestration_key"]]
     assert orchestration["traceability"] == {"sourceIssueKey": "MM-1063"}
-    downstream_slugs = (
-        story_tools._GITHUB_DOWNSTREAM_PRESETS
+    downstream_preset = (
+        story_tools._GITHUB_DOWNSTREAM_PRESET
         if case["story_output_mode"] == "github"
-        else story_tools._DOWNSTREAM_PRESETS
+        else story_tools._JIRA_DOWNSTREAM_PRESET
     )
-    if case["story_output_mode"] == "github":
-        expected_slug = (
-            "github-issue-implement"
-            if "implement" in case["downstream_preset"]
-            else "github-issue-orchestrate"
-        )
-    else:
-        expected_slug = case["downstream_preset"]
-    assert expected_slug in {
-        preset["slug"] for preset in downstream_slugs.values()
-    }
+    assert downstream_preset["slug"] == case["downstream_preset"]
 
 
 @pytest.mark.asyncio

@@ -76,7 +76,7 @@ annotations:
       run_verify:
         type: boolean
         title: Run verification
-        default: true
+        default: false
       completion_target_ref:
         type: string
         title: Completion target ref
@@ -104,7 +104,7 @@ annotations:
     attention_column: ''
     include_all_authors: true
     constraints: ''
-    run_verify: true
+    run_verify: false
     completion_target_ref: ''
 steps:
 - kind: include

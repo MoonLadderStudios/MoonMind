@@ -220,7 +220,7 @@ A Skill-owned publisher remains the semantic/effect owner under compiled Auto an
 
 Presets contribute definition metadata and generated step requirements through the same compiler. Included read-only/assessment roles do not overwrite the root publication intent. A coordinator can validate that children require PR support without receiving their publishing credentials itself.
 
-Rerun/detail provenance explains definition, task inputs, bound context, recommended versus explicit policy, and per-execution requirements. A child follows the frozen scope, not its latest standalone default. Main issue batches, breakdown families, document orchestration, and resolver families use this same rule.
+Rerun/detail provenance explains definition, task inputs, bound context, recommended versus explicit policy, and per-execution requirements. A child follows the frozen scope, not its latest standalone default. Main issue batches, breakdown families, and resolver families use this same rule.
 
 ## 12. Replay, rerun, and Resume semantics
 

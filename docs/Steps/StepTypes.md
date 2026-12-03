@@ -62,10 +62,10 @@ Every step consumes the workflow's admitted repository/branch/publication contex
 
 ```json
 {
-  "id": "jira-orchestrate",
+  "id": "jira-implement",
   "kind": "preset",
-  "label": "Jira Orchestrate",
-  "description": "Build and execute a workflow from a Jira issue.",
+  "label": "Jira Implement",
+  "description": "Implement a Jira issue and open a pull request.",
   "inputSchema": {},
   "uiSchema": {},
   "defaults": {}
@@ -128,15 +128,15 @@ Supported agent shortcuts normalize to Skill execution under the normal runtime-
 
 ### 6.3 preset
 
-Presets select known reusable compositions, including Jira/GitHub implementation, breakdown, review/fix, documentation orchestration, and deployment verification. They collect task inputs and optional meaningful task settings, not duplicated execution-context controls.
+Presets select known reusable compositions, including Jira/GitHub implementation, breakdown, review/fix, documentation updates, and deployment verification. They collect task inputs and optional meaningful task settings, not duplicated execution-context controls.
 
 ```json
 {
-  "id": "apply-jira-orchestrate",
-  "title": "Jira Orchestrate",
+  "id": "apply-jira-implement",
+  "title": "Jira Implement",
   "type": "preset",
   "preset": {
-    "slug": "jira-orchestrate",
+    "slug": "jira-implement",
     "inputs": {"jira_issue": {"key": "PROJ-123"}}
   },
   "expansionState": "not_expanded"

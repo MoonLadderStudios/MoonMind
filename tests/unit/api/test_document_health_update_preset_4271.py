@@ -200,7 +200,3 @@ def test_remediate_move_repairs_inbound_links_in_fixture_repo(tmp_path):
     assert entry["status"] == "applied"
 
 
-def test_orchestrate_preset_selects_discovery_and_child_creation_tools():
-    seed = _seed_yaml("document-update-orchestrate")
-    assert seed["steps"][0]["tool"]["id"] == "document.discover"
-    assert seed["steps"][1]["tool"]["id"] == "story.create_document_update_tasks"

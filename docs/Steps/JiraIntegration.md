@@ -25,7 +25,7 @@ The central rule is:
 
 > Jira is an integration and field widget, not a special Create page mode.
 
-A preset such as `jira-orchestrate` should declare that it needs a Jira issue through `input_schema` / `ui_schema`. The Create page should render a Jira issue input automatically because the schema requests the reusable `jira.issue-picker` widget, not because the page has hard-coded knowledge of the preset ID.
+A preset such as `jira-implement` should declare that it needs a Jira issue through `input_schema` / `ui_schema`. The Create page should render a Jira issue input automatically because the schema requests the reusable `jira.issue-picker` widget, not because the page has hard-coded knowledge of the preset ID.
 
 ---
 
@@ -141,8 +141,8 @@ The Create page renders a Jira issue picker because the schema requests `jira.is
 The Create page must not do this:
 
 ```tsx
-if (preset.id === "jira-orchestrate") {
-  return <JiraOrchestrateSpecialForm />
+if (preset.id === "jira-implement") {
+  return <JiraImplementSpecialForm />
 }
 ```
 
@@ -232,8 +232,8 @@ Example configured preset step before expansion:
 ```json
 {
   "type": "preset",
-  "preset_id": "jira-orchestrate",
-  "title": "Jira Orchestrate",
+  "preset_id": "jira-implement",
+  "title": "Jira Implement",
   "inputs": {
     "jira_issue": {
       "key": "PROJ-123",
@@ -278,7 +278,7 @@ Example provenance:
 ```json
 {
   "sourceType": "preset",
-  "presetSlug": "jira-orchestrate",
+  "presetSlug": "jira-implement",
   "inputSnapshot": {
     "jira_issue": {
       "key": "PROJ-123"
@@ -855,7 +855,7 @@ Recommended policy defaults:
 - minimal required scopes only
 - no project-admin scopes unless truly needed
 - optional allowlist of project keys inside MoonMind
-- optional repository-to-project defaults for Jira Breakdown / Jira Orchestrate presets
+- optional repository-to-project defaults for Jira Breakdown / Jira Implement presets
 - optional allowlist of tool actions per agent/runtime
 - no raw HTTP mode for normal agents
 
@@ -1021,7 +1021,7 @@ Do not:
 - assume a transition exists by status name without checking available transitions
 - rely on Forge MCP as the mutation path for managed agents
 - hard-code Jira preset forms in the Create page
-- make `jira-orchestrate` a special Create page mode
+- make `jira-implement` a special Create page mode
 - store raw Jira API responses containing account/private data as preset inputs
 
 ---

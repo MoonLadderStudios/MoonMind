@@ -520,20 +520,33 @@ def test_bind_child_inputs_jira_implement_preset_auto_binds_issue_object_and_key
     assert "verification_mode" not in inputs
 
 
-def test_bind_child_inputs_jira_orchestrate_auto_binds_issue_object_and_key():
+def test_implement_children_leave_verification_off_unless_requested():
     module = _load_module()
-    inputs = module["bind_child_inputs"](
-        _JIRA_TARGET, "preset", "jira-orchestrate", "Keep it focused", run_verify=False
+
+    jira_inputs = module["bind_child_inputs"](
+        _JIRA_TARGET, "preset", "jira-implement", ""
     )
-    assert inputs == {
-        "jira_issue": _JIRA_TARGET["jiraIssue"],
-        "jira_issue_key": "THOR-123",
-        "constraints": "Keep it focused",
-        "run_verify": False,
-    }
-    assert module["child_goal_for_target"](
-        _JIRA_TARGET, "preset", "jira-orchestrate"
-    ) == "Orchestrate Jira issue THOR-123."
+    github_inputs = module["bind_child_inputs"](
+        _GITHUB_TARGET, "preset", "github-issue-implement", ""
+    )
+
+    assert jira_inputs["run_verify"] is False
+    assert github_inputs["run_verify"] is False
+    assert module["TargetConfig"](
+        target_kind="preset", target_slug="jira-implement"
+    ).run_verify is False
+
+
+def test_orchestrate_presets_are_not_batch_targets():
+    module = _load_module()
+
+    for provider, target, slug in (
+        ("jira", _JIRA_TARGET, "jira-orchestrate"),
+        ("github", _GITHUB_TARGET, "github-issue-orchestrate"),
+    ):
+        assert (provider, "preset", slug) not in module["SUPPORTED_RUN_REFS"]
+        assert module["bind_child_inputs"](target, "preset", slug, "") is None
+        assert module["child_goal_for_target"](target, "preset", slug) is None
 
 
 def test_bind_child_inputs_github_auto_binds_issue_object_and_ref():
@@ -549,25 +562,6 @@ def test_bind_child_inputs_github_auto_binds_issue_object_and_ref():
     assert inputs["github_issue_ref"] == "MoonLadderStudios/MoonMind#42"
     assert inputs["constraints"] == ""
     assert inputs["run_verify"] is False
-
-
-def test_bind_child_inputs_github_orchestrate_auto_binds_issue_object_and_ref():
-    module = _load_module()
-    inputs = module["bind_child_inputs"](
-        _GITHUB_TARGET,
-        "preset",
-        "github-issue-orchestrate",
-        "Keep the change focused",
-    )
-    assert inputs["github_issue_ref"] == "MoonLadderStudios/MoonMind#42"
-    assert inputs["constraints"] == "Keep the change focused"
-
-    goal = module["child_goal_for_target"](
-        _GITHUB_TARGET,
-        "preset",
-        "github-issue-orchestrate",
-    )
-    assert goal == "Orchestrate GitHub issue MoonLadderStudios/MoonMind#42."
 
 
 def test_bind_child_inputs_returns_none_for_provider_mismatch():
@@ -788,12 +782,12 @@ def test_build_child_request_authors_selected_preset_as_global_template():
     assert "batchTargetPreset" not in request["payload"]["task"]
 
 
-def test_build_jira_orchestrate_child_preserves_none_publish_and_runtime():
+def test_build_jira_implement_child_preserves_none_publish_and_runtime():
     module = _load_module()
     request = module["build_child_request"](
         _JIRA_TARGET,
         config=_jira_config(
-            module, target_kind="preset", target_slug="jira-orchestrate"
+            module, target_kind="preset", target_slug="jira-implement"
         ),
         runtime=module["RuntimeSelection"](mode="codex_cli"),
         batch_scope="run-1",
@@ -801,7 +795,7 @@ def test_build_jira_orchestrate_child_preserves_none_publish_and_runtime():
     )
     payload = request["payload"]
     assert payload["task"]["taskTemplate"] == {
-        "slug": "jira-orchestrate",
+        "slug": "jira-implement",
         "scope": "global",
     }
     assert payload["task"]["publish"] == {"mode": "none"}
@@ -854,6 +848,7 @@ def test_parse_args_accepts_run_ref_without_preset_version(tmp_path):
 
     assert args.run_ref == "skill:jira-verify"
     assert args.update_status is False
+    assert args.run_verify is False
     assert not hasattr(args, "target_preset_version")
 
 
@@ -1641,7 +1636,7 @@ def test_issue_fanout_changed_inputs_in_same_scope_do_not_reuse_earlier_child(
     ("run_ref", "before", "after"),
     [
         (
-            "preset:github-issue-orchestrate",
+            "preset:github-issue-implement",
             {
                 "provider": "github",
                 "ref": "acme/widgets#7",
@@ -1670,7 +1665,7 @@ def test_issue_fanout_changed_inputs_in_same_scope_do_not_reuse_earlier_child(
             },
         ),
         (
-            "preset:jira-orchestrate",
+            "preset:jira-implement",
             {
                 "provider": "jira",
                 "ref": "MM-3",

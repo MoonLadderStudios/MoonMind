@@ -9,6 +9,7 @@ from typing import Any
 from moonmind.config.settings import settings
 from moonmind.workflows.executions.preset_goal_scheduler import (
     goal_from_payloads,
+    run_goal_as_instructions,
     schedule_preset_from_goal,
     workflow_is_already_authored,
 )
@@ -94,13 +95,12 @@ async def expand_preset_for_child_run(
             task_payload=task_payload,
             parameter_payload=parameters,
         )
-        schedule = (
-            None
-            if workflow_is_already_authored(task_payload)
-            else schedule_preset_from_goal(goal)
-        )
-        if schedule is None:
+        if not goal or workflow_is_already_authored(task_payload):
             return parameters
+        schedule = schedule_preset_from_goal(goal)
+        if schedule is None:
+            run_goal_as_instructions(task_payload, goal)
+            return {**parameters, payload_key: task_payload}
         template_slug = schedule.slug
         template_payload = {
             "slug": schedule.slug,

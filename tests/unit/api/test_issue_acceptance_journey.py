@@ -175,9 +175,11 @@ async def test_expanded_preset_requires_pr_for_candidate_and_closes_verified_tar
 ):
     repo, current, report = candidate
     state, requests = github_boundary
+    # This journey covers the optional verification gate, which is off by default.
     inputs = {
         "github_issue": {"repository": "example/repo", "number": 1},
         "constraints": "Preserve the callable interface.",
+        "run_verify": True,
     }
     if target_input is not None:
         inputs["completion_target_ref"] = target_input

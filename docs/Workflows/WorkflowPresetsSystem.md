@@ -57,10 +57,10 @@ scoped Docker Backend Service to execute tests.
 A representative entry is:
 
 ```yaml
-id: jira-orchestrate
+id: jira-implement
 kind: preset
-label: Jira Orchestrate
-description: Build and execute an implementation workflow from a Jira issue.
+label: Jira Implement
+description: Implement a Jira issue and open a pull request.
 category: issue-tracker
 input_schema:
   type: object
@@ -82,7 +82,7 @@ ui_schema:
 expansion:
   steps:
     - type: skill
-      skill_name: jira-orchestrate
+      skill_name: jira-implement
       title: "Implement {{ inputs.jira_issue.key }}"
       inputs:
         jira_issue_key: "{{ inputs.jira_issue.key }}"
@@ -173,7 +173,7 @@ The durable minimum is the issue key. Optional enrichment is fetched/validated t
 
 ## GitHub Issue Search
 
-`github-issue-search-and-implement` uses the workflow repository binding. Its optional verification and remediation pass defaults off (`run_verify: false`); explicit selections remain authoritative. This does not remove implementation tests or issue eligibility checks, or the single verification an issue assessed as already implemented gets before it can close: the assessment is not acceptance evidence, so without it that issue could never reach Done. Its typed `github.load_issue_preset_brief` operation accepts `issueSearch` plus `includeAllAuthors` (preset input `include_all_authors`, default `false`); the implementation lives in `moonmind/workflows/temporal/github_issue_search.py`.
+`github-issue-search-and-implement` uses the workflow repository binding. Like every implement preset, its optional verification and remediation pass defaults off (`run_verify: false`); explicit selections remain authoritative. This does not remove implementation tests or issue eligibility checks, or the single verification an issue assessed as already implemented gets before it can close: the assessment is not acceptance evidence, so without it that issue could never reach Done. Its typed `github.load_issue_preset_brief` operation accepts `issueSearch` plus `includeAllAuthors` (preset input `include_all_authors`, default `false`); the implementation lives in `moonmind/workflows/temporal/github_issue_search.py`.
 
 **Author scope.** Search defaults to the resolved GitHub credential’s account, verified with `GET /user` and durable IDs. **Include issues created by other users** broadens authors without bypassing repository, lifecycle, dependency, claim, retry, or publication checks. Queries use a parenthesized author constraint; blank searches use `creator`. Conflicting authored filters require opt-in; missing identity stops selection. Identity is rechecked before reservation and brief handoff; no-match never broadens scope. Explicit issue selection and dependency reads remain unrestricted. `searchEvidence` retains scope, identities, mismatches, and scan counts. Selected-issue agent prompts omit rejection samples; trusted results and workflow state retain them. Missing input means `false`; saved/admitted choices persist.
 
@@ -202,8 +202,8 @@ An authored step contains task-specific inputs:
 ```json
 {
   "type": "preset",
-  "preset_slug": "jira-orchestrate",
-  "title": "Jira Orchestrate",
+  "preset_slug": "jira-implement",
+  "title": "Jira Implement",
   "inputs": {"jira_issue": {"key": "PROJ-123"}},
   "expansion_state": "not_expanded"
 }
@@ -214,12 +214,12 @@ Expanded steps retain definition and input evidence:
 ```json
 {
   "type": "skill",
-  "skill_name": "jira-orchestrate",
+  "skill_name": "jira-implement",
   "title": "Implement PROJ-123",
   "inputs": {"jira_issue_key": "PROJ-123"},
   "provenance": {
     "source_type": "preset",
-    "preset_slug": "jira-orchestrate",
+    "preset_slug": "jira-implement",
     "preset_digest": "sha256:...",
     "input_snapshot": {"jira_issue": {"key": "PROJ-123"}}
   }
@@ -272,7 +272,6 @@ annotations:
       map:
         'skill:jira-verify': none
         'preset:jira-implement': pr
-        'preset:jira-orchestrate': pr
     children: inherit
 ```
 
@@ -314,16 +313,13 @@ The detailed policy matrix is in [Workflow Publishing, section 6](WorkflowPublis
 
 | Family | Definition obligations |
 | --- | --- |
-| Batch Jira | Auto follows Run: Verify uses None, Implement/Orchestrate use PR. Query/status/verification options remain inputs; repository/publish overrides do not. |
+| Batch Jira | Auto follows Run: Verify uses None, Implement uses PR. Query/status/verification options remain inputs; repository/publish overrides do not. |
 | Batch GitHub | Both supported issue runs default to PR. The selected repository/base survives issue-range discovery and child creation. |
-| GitHub breakdown Implement/Orchestrate | Non-publishing issue/child creation with PR children; consistent PR-and-merge support requires the real child payload and lifecycle, not only an enum edit. |
-| Jira breakdown Implement/Orchestrate | Preserve PR-and-merge child defaults and required predecessor-code handoffs. |
-| Document update orchestration | Non-publishing discovery with PR-and-merge children; discovery and child source context agree. |
+| GitHub breakdown Implement | Non-publishing issue/child creation with PR children; consistent PR-and-merge support requires the real child payload and lifecycle, not only an enum edit. |
+| Jira breakdown Implement | Preserve PR-and-merge child defaults and required predecessor-code handoffs. |
 | PR and Dependabot batches | Existing-PR children use Skill-owned Auto on each discovered head/base. Preserve eligibility, caps, dry run, and deduplication. |
 | Direct resolver and fix Skills | Preserve portable agent-owned publication and exact terminal evidence; `fix_only` still pushes and is not None. |
 | Fix and Review Loop | Adopt the existing PR; the coordinator and resolver have derived roles under one scope. Optional final merge remains off by default. |
-
-Jira/GitHub Orchestrate implementation presets produce repository work even though their name includes Orchestrate. Classification follows metadata and plan responsibilities, not names.
 
 A batch's options are constrained by the selected child contract. Parallel children cannot all publish to one selected branch without a qualified serialized handoff. A dependent batch cannot switch off merging or publication when its next child requires predecessor code unless another explicit candidate/checkpoint handoff is provided. PR-URL-required flows cannot pretend to support None by silently skipping required tracker semantics.
 
@@ -353,7 +349,7 @@ Repository/branch/publishing flow through the enclosing context, not nested inpu
 
 ## Jira Breakdown Reconciliation
 
-Jira Breakdown Orchestrate includes repository reconciliation between MoonSpec breakdown and issue creation. Fully implemented stories are skipped, partially implemented stories retain traceability and `remainingWork`, and unverifiable stories are marked for manual review rather than automatically converted to implementation work.
+Jira Breakdown Implement includes repository reconciliation between MoonSpec breakdown and issue creation. Fully implemented stories are skipped, partially implemented stories retain traceability and `remainingWork`, and unverifiable stories are marked for manual review rather than automatically converted to implementation work.
 
 The deterministic story-output tool consumes only eligible reconciled stories. Downstream workflow creation consumes only issue mappings actually created or reused. Policy changes cannot turn a skipped or unresolved story into a fabricated child target.
 
@@ -361,7 +357,7 @@ The deterministic story-output tool consumes only eligible reconciled stories. D
 
 Start Workflow validates fields and preset inputs/context, expands unexpanded presets, checks the final policy/plan, and submits through normal admission. Errors name the workflow control or task input and preserve the draft.
 
-A goal-only request without authored steps, plan, tool/Skill, or explicit preset maps conservatively to a seeded preset: Jira keys to Jira implementation/orchestration, issue references to GitHub implementation, breakdown goals to breakdown orchestration, a named security plan or assessment without implementation wording to `security-plan` (prefilling only the subject type and standards the text names; there a key-shaped standard name such as GLI-19 is a standard, not a Jira key), and other implementation goals to MoonSpec Orchestrate. Goal selection never widens the publication mode.
+A goal-only request without authored steps, plan, tool/Skill, or explicit preset maps conservatively to a seeded preset: Jira keys to Jira Implement, issue references to GitHub implementation, breakdown goals to Jira Breakdown Implement, a named security plan or assessment without implementation wording to `security-plan` (prefilling only the subject type and standards the text names; there a key-shaped standard name such as GLI-19 is a standard, not a Jira key). Any other goal selects no preset and runs as the workflow's instructions, ahead of any instructions already supplied. Goal selection never widens the publication mode.
 
 `presetSchedule` records goal source, selected slug, content digest, and reason; the ordinary compiler resolves the rest. Explicit execution shape overrides goal inference.
 
@@ -380,7 +376,7 @@ Errors are field-addressable and include ancestry when applicable:
   "errors": [
     {
       "path": "steps[0].inputs.jira_issue.key",
-      "preset_path": ["parent-orchestrate", "jira-orchestrate"],
+      "preset_path": ["parent-breakdown", "jira-implement"],
       "message": "A Jira issue is required.",
       "code": "required"
     }
