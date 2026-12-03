@@ -10,7 +10,7 @@
 
 ## Advance organizer
 
-`runtime_provider_rollout.py` owns one versioned per-combination policy that answers whether a combination may be a new-work default, an explicit-only choice, a labeled direct compatibility path, or nothing. Ordinary supported work must not need operator-authored rollout JSON: the built-in policy is derived from the shipped qualification switches. These controls are transition tools. Remove or fold them together with their actual consumers; never simplify by setting every gate true or adding another policy facade.
+`runtime_provider_rollout.py` owns one versioned per-combination policy that answers whether a combination may be a new-work default, an explicit-only choice, a labeled direct compatibility path, or nothing, plus the one new-work stop control (§5). Ordinary supported work must not need operator-authored rollout JSON: the built-in policy is derived from the shipped qualification switches. These controls are transition tools. Remove or fold them together with their actual consumers; never simplify by setting every gate true or adding another policy facade.
 
 ## 1. Authoring and identity
 
@@ -43,24 +43,28 @@ Rules match exact declared dimensions, use `*` as the selector wildcard, and app
 | `opencode.generic-omnigent` | `new_work_default`; `disabled` when `MOONMIND_OMNIGENT_OPENCODE_ENABLED=false` |
 | `codex.direct`, `claude.direct` | `direct_compatibility_only` (`codex_cli`, `claude_code`) |
 
+The qualified/enabled switches state what this deployment qualifies; stop incidents with §5.
+
 ## 4. Readiness
 
 Readiness fails closed for promoted rows only. A `preferred`, `new_work_default`, or `canary` row whose launch readiness, model qualification, architecture, host mode, or Provider Profile availability is missing is demoted to `explicit_only` with the exact reason. Support-evidence freshness demotes a row only under explicit strict certification (`MOONMIND_OMNIGENT_EVIDENCE_POLICY=protected` or `deployment`); ordinary installations keep it as an advisory observation. An `explicit_only` result is neither full qualification nor a default for every caller.
 
 Separate a supported-but-busy Profile from an unsupported configuration and an unavailable observation. An advisory catalog/probe refresh failure preserves valid choices and drafts. Bounded waits and retries stay with their owner and cannot change identity or billing policy.
 
-## 5. Canary cohorts and rollback controls
+## 5. Canary cohorts and the stop control
 
 `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_CANARY_COHORTS` lists this deployment's cohort membership, matched against a rule's exact allowlists. Cohorts are not a steady-state requirement for a single-operator installation; do not extend their dimensions or require a canary to remove dead configuration.
 
-`MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` takes a comma-separated set of controls; unknown values fail fast:
+`MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` is the one control that stops new Omnigent work. It takes a comma-separated set of controls, also applied over a policy document; unknown values fail fast:
 
 - `stop_new_generic_codex_admission`, `stop_new_generic_claude_admission`, `stop_new_opencode_shared_image_admission`: disable that harness's generic rows.
 - `stop_all_new_omnigent_work`: disable every Omnigent row.
 - `disable_native_interactive_chat`: accepted, but no surface currently acts on or reports it.
 - `restore_legacy_or_direct_default`: demote default generic rows to `explicit_only` and make still-supported direct rows that declare themselves restorable the default. Recorded profile-bound Codex plans cannot become a new-work default.
 
-Every control affects future admission only. None rewrites an active session or recorded plan, and a stop never substitutes another account or runtime. Explicitly set safety stops must not disappear or silently re-enable work when these controls are later simplified. Rolling back to an older installation is a separate operation subject to real data/schema/history compatibility.
+Controls apply when a plan is compiled, so they affect future admission only: session admission never consults them, and an interrupted Step's successor that cannot be recompiled keeps its recorded plan. A stop never substitutes another account or runtime. The direct lane closes separately at `MOONMIND_CODEX_DIRECT_RETIRED_AT`.
+
+The former `OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE` is folded in: startup rejects any value but `none`, including one set as a key of the `FEATURE_FLAGS` JSON value, with an error naming the equivalent control, so a kept stop never silently re-enables work. Persisted plans keep their recorded `rollbackPolicyVersion`. Rolling back to an older installation is a separate operation subject to real data/schema/history compatibility.
 
 ## 6. Recorded plan authority
 
@@ -99,7 +103,7 @@ Telemetry is observational: its failure must not change selection, execution, sa
 
 ## 9. Configuration
 
-Codex runs only on the shared realizer; explicit false disables new Codex admission. Custom policy and stop controls remain authoritative and fail closed when the shared row is unavailable. Recorded profile-bound plans and profiled plan-less requests fail closed; the OAuth host janitor and credential maintenance reclaim hosts those runs recorded, and historical readers remain until retention or lossless migration permits removal.
+Codex runs only on the shared realizer. A custom policy and the stop control remain authoritative and fail closed when the shared row is unavailable. Recorded profile-bound plans and profiled plan-less requests fail closed; the OAuth host janitor and credential maintenance reclaim hosts those runs recorded, and historical readers remain until retention or lossless migration permits removal.
 
 The rollout, rollback, cohort, and qualified/enabled inputs are read by `runtime_provider_rollout.py` and shipped in `.env-template`. `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLOUT` is normally empty, selecting the built-in policy; a complete JSON policy document overrides it, and invalid configuration fails fast. Clear a stale upgraded value to follow the installed default. Ordinary versus strict certification is selected by `MOONMIND_OMNIGENT_EVIDENCE_POLICY`: omitted, blank, or `either` is certificate independent; explicit `protected` or `deployment` keeps strict validation ([Conformance and Live Smoke](ConformanceAndLiveSmoke.md#deployed-release-support-evidence)).
 

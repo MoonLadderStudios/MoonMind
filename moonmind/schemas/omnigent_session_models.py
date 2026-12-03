@@ -30,6 +30,11 @@ from moonmind.schemas.temporal_payload_policy import (
 OMNIGENT_SESSION_WORKFLOW_SCHEMA_VERSION = "omnigent-session-workflow/v1"
 OMNIGENT_SESSION_COMPATIBILITY_VERSION = "v1"
 OMNIGENT_SESSION_FEATURE_GENERATION = "omnigent-session-v1"
+# Recorded in every admitted plan and support evidence, and compared on read.
+# The value names the session supervisor's former rollback policy; it stays
+# fixed so persisted plans keep reading. New work is stopped by
+# MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK, not by this generation.
+SUPERVISOR_ROLLBACK_POLICY_VERSION = "moonmind.omnigent-session-supervisor-rollback/v1"
 
 OmnigentSessionFailureStatus = Literal[
     "integration_unavailable",
@@ -690,6 +695,7 @@ __all__ = [
     "OMNIGENT_SESSION_WORKFLOW_SCHEMA_VERSION",
     "OMNIGENT_SESSION_COMPATIBILITY_VERSION",
     "OMNIGENT_SESSION_FEATURE_GENERATION",
+    "SUPERVISOR_ROLLBACK_POLICY_VERSION",
     "OmnigentSessionFailureStatus",
     "OmnigentSessionContinueAsNewState",
     "OmnigentSessionWorkflowInput",

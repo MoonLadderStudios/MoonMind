@@ -896,7 +896,7 @@ def test_environment_read_negative_fixtures(source: str, tmp_path) -> None:
 # After retirement, CI must reject reintroduction of the duplicate architecture.
 # Each rule below is derived from the code-owned retirement inventory rather
 # than a hand-maintained list, so a *new* duplicate path fails these tests until
-# it is either removed or explicitly classified with a retirement class.
+# it is either removed or given a register row naming its consumer.
 # ---------------------------------------------------------------------------
 
 # The one module allowed to hold the deployment runtime default.
@@ -1137,7 +1137,7 @@ def test_shared_image_resolution_is_not_provider_specific() -> None:
 
 
 def test_every_provider_specific_image_variable_is_inventoried() -> None:
-    """A per-provider image identity must carry a retirement class."""
+    """A per-provider image identity must carry a retirement row."""
 
     from moonmind.omnigent.legacy_retirement import assert_inventory_is_complete
     from moonmind.omnigent.retirement_surfaces import (
@@ -1194,8 +1194,8 @@ def test_no_hidden_legacy_compose_overlay_or_startup_script() -> None:
         "a new Compose file is hidden deployment topology; consolidate it or "
         f"declare it: {compose_files}"
     )
-    # Any provider-specific Compose service, profile, or startup script that is
-    # not classified with a retirement class fails here.
+    # Any provider-specific Compose service, profile, or startup script without
+    # a retirement row fails here.
     assert_inventory_is_complete()
 
 

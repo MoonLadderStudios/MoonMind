@@ -166,10 +166,9 @@ Before disabling a workflow-requested on-demand host path, drain or terminate ac
 Rolling back to a legacy runtime default changes **future admission only**. It
 never rewrites an active or historical execution, never substitutes a different
 profile, host mode, policy, or session for a request, and never releases Provider
-Profile capacity before credential consumers stop and cleanup completes. The
-supervisor rollback mode is the one control for restoring a prior default; a
-legacy path's retirement class only says whether it still admits new work. See
-`moonmind/omnigent/session_supervisor_rollback.py` and [Omnigent Module Architecture §5](OmnigentModuleArchitecture.md#5-retained-duplicate-architecture-and-its-retirement-owners).
+Profile capacity before credential consumers stop and cleanup completes.
+`MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` is the one control that stops new
+Omnigent work or restores a prior default; see [Runtime Provider Rollout §5](RuntimeProviderRollout.md#5-canary-cohorts-and-the-stop-control).
 
 The legacy image variables (`OMNIGENT_HOST_IMAGE_REF`, `OMNIGENT_HOST_IMAGE`,
 `OMNIGENT_HOST_IMAGE_TAG`, `OMNIGENT_OPENCODE_HOST_IMAGE_REF`,
@@ -179,8 +178,8 @@ rejected rather than silently ignoring it. A blank value or the default an older
 `.env-template` shipped counts as unset, so a copied `.env` upgrades without an
 edit. The OpenCode variable is deprecated; no Host Class launches it. The three
 `OMNIGENT_HOST_IMAGE*` variables are deprecated too: `.env-template` no longer
-sets them, the API's Compose environment forwards only a value the deployment
-supplies, and they are removed one release after their deprecation.
+sets them, and they are removed once the release controller stops recording the
+`codex` host image it still renders as `OMNIGENT_HOST_IMAGE_REF`.
 
 ## Optional Destructive Cleanup
 

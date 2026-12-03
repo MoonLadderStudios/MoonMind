@@ -2882,7 +2882,7 @@ def _assert_omnigent_configuration_is_current() -> None:
     the shared check rather than owning its own copy.
     """
 
-    from moonmind.omnigent.legacy_retirement import (
+    from moonmind.config.obsolete_configuration import (
         enforce_obsolete_configuration_at_startup,
     )
 

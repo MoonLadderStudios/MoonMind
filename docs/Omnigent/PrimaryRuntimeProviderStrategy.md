@@ -12,7 +12,7 @@
 
 Omnigent is MoonMind's single agent backend: one lifecycle behind the Codex, Claude Code, OpenCode, and other approved harnesses. MoonMind keeps durable orchestration and its security, workspace, credential, result, and publication responsibilities. Reliability comes from fewer competing owners, useful defaults, bounded recovery, and preserved work, not a larger rollout or compatibility system.
 
-Retirement of remaining alternatives is class-based new-admission control with owner-specific removal checks (`OmnigentModuleArchitecture.md` §5). Ordinary admission is certificate independent; explicit strict certification and the selection/rollout controls still in code are owned by [Conformance and Live Smoke](ConformanceAndLiveSmoke.md#deployed-release-support-evidence) and [selection and rollout controls](RuntimeProviderRollout.md).
+Remaining alternatives are retired by deleting them with owner-specific removal checks (`OmnigentModuleArchitecture.md` §5); `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` is the one control that stops new Omnigent work. Ordinary admission is certificate independent; explicit strict certification and the selection/rollout controls still in code are owned by [Conformance and Live Smoke](ConformanceAndLiveSmoke.md#deployed-release-support-evidence) and [selection and rollout controls](RuntimeProviderRollout.md).
 
 ## 1. Decision
 
@@ -52,7 +52,7 @@ New producers use one canonical runtime-input boundary. Known legacy values can 
 
 ## 4. Remaining alternatives
 
-Code still carries the direct `codex_cli` and `claude_code` compatibility Backends, runtime-provider rollout rules, and the code-owned retirement inventory in `moonmind/omnigent/legacy_retirement.py`. Simplify them through their consumers. Do not set every gate true, install another policy facade, or strip an active resource owner without a safe transition. [RuntimeProviderRollout.md](RuntimeProviderRollout.md) describes the controls as they exist.
+Code still carries the direct `codex_cli` and `claude_code` compatibility Backends, runtime-provider rollout rules, and the code-owned register of retained legacy paths in `moonmind/omnigent/legacy_retirement.py`. Simplify them through their consumers. Do not set every gate true, install another policy facade, or strip an active resource owner without a safe transition. [RuntimeProviderRollout.md](RuntimeProviderRollout.md) describes the controls as they exist.
 
 ## 5. Governing principles
 

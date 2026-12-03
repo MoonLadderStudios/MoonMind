@@ -17,11 +17,10 @@ matrix this support state qualifies are reconciled in
 > Ordinary new work (Workflow Create, schedule create) resolves through the
 > shared runtime-target selection boundary
 > (`moonmind.workflows.executions.new_work_runtime`). Besides the rollout
-> policy, future admission answers to the bounded direct-retirement cutoff
-> `MOONMIND_CODEX_DIRECT_RETIRED_AT` (`moonmind.omnigent.codex_cutover_drain`),
-> the code-owned retirement class
-> (`moonmind.omnigent.legacy_retirement.assert_runtime_new_admission`), and the
-> deployment-owned rollback list `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`.
+> policy, whose deployment-owned rollback list
+> `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` stops new Omnigent work, future
+> admission answers only to the bounded direct-retirement cutoff
+> `MOONMIND_CODEX_DIRECT_RETIRED_AT` (`moonmind.omnigent.codex_cutover_drain`).
 > The retired Codex phase settings are no longer read.
 
 ## Compatibility inventory

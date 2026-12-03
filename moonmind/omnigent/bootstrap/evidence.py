@@ -36,12 +36,10 @@ def build_deployment_evidence(
     deployment_id: str = "local-default",
     compatibility_generation: str = "omnigent-generic-host/1",
 ) -> dict[str, Any]:
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     now = datetime.now(UTC)

@@ -12,7 +12,7 @@ its one surviving owner. Owners hold the contract; all other docs point.
 | 1 | Pinned upstream transport, provider/service session facade, native Workflow Chat facade, bridge session store | `OmnigentBridge.md` |
 | 2 | Adapter launch modes, workspace/mount/network contract, readiness, session/stream/artifact contract | `OmnigentAdapter.md` |
 | 3 | Module packages, dependency direction, ports | `OmnigentModuleArchitecture.md` §§1–4, 6 |
-| 4 | Retained duplicate architecture and legacy new-admission control (code-owned table) | `OmnigentModuleArchitecture.md` §5 over `moonmind/omnigent/legacy_retirement.py` |
+| 4 | Retained duplicate architecture (code-owned register) | `OmnigentModuleArchitecture.md` §5 over `moonmind/omnigent/legacy_retirement.py` |
 | 5 | Target harness-platform model (catalog, attestation, plans, bindings, capability negotiation) | `OmnigentHarnessPlatformDesign.md` (Status: Proposed) |
 | 6 | Backend strategy, product selection, path retirement, acceptance gates | `PrimaryRuntimeProviderStrategy.md` |
 | 7 | Shared image, runtime packs, Host Classes, credential ownership, realizer admission | `SharedHostImage.md` |
@@ -74,7 +74,7 @@ Deliberately *not* merged (distinct responsibilities):
 | --- | --- | --- |
 | `README.md` | Module entrypoint | Current |
 | `ContractOwnership.md` | Ownership map | Current |
-| `SharedHostImage.md` | Owner: image, packs, Host Classes, credential ownership | Implemented; qualification/promotion evidence-gated. Per-combination assignments below remain authoritative for current behavior; `PrimaryRuntimeProviderStrategy.md` states the desired simplification target. Retirement is class-based new-admission control only: removing a retained path deletes its code and row while the surviving owner's replay, historical-read, cleanup, and credential checks keep passing (`OmnigentModuleArchitecture.md` §5.2) |
+| `SharedHostImage.md` | Owner: image, packs, Host Classes, credential ownership | Implemented; qualification/promotion evidence-gated. Per-combination assignments below remain authoritative for current behavior; `PrimaryRuntimeProviderStrategy.md` states the desired simplification target. Removing a retained path deletes its code and register row while the surviving owner's replay, historical-read, cleanup, and credential checks keep passing (`OmnigentModuleArchitecture.md` §5.1) |
 | `PrimaryRuntimeProviderStrategy.md` | Owner: backend strategy, selection, retirement, gates; §§7–8 point to `SharedHostImage.md` | Current; remaining controls are code-owned |
 | `OmnigentHostOAuth.md` | Owner: materializer mechanisms; §§10–11 point to `SharedHostImage.md` | Current desired state |
 | `OpenCodeHost.md` | Owner: OpenCode runtime contract; §§1–3, 6 point to `SharedHostImage.md` | Current |
