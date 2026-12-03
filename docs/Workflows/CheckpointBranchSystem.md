@@ -612,7 +612,7 @@ Durable-history compatibility is a contract:
 - Recorded histories keep their original branch/source/policy payload bytes, digests, and Temporal decisions; legacy branch fields decode only there, and reconstruction follows [section 8.10](#810-authored-context-source-evidence-and-historical-decoding).
 - New repository publication uses the unified provider evidence contract and actual admitted connection/client identity. Historical operation summaries remain readable but are not live publication-proof alternatives.
 - Definition/default changes cannot change scoped child policy, permit None recovery pushes, or turn an output branch into a newly authored target.
-- Private-only (local-only scope) checkpoints are never cross-device recovery points: the legacy cutover assessment reports them with their owner and requires owner recovery or an authorized portable handoff; see [GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md).
+- Private-only (local-only scope) checkpoints are never cross-device recovery points; they need owner recovery or an authorized portable handoff.
 
 A bounded automated-exploration definition can declare triggers, maximum
 branches/turns, approval-gated promotion, workspace policy, and instruction

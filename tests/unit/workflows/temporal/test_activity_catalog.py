@@ -145,6 +145,9 @@ def test_default_catalog_exposes_canonical_queues_and_fleets():
         "sandbox.run_command",
         "sandbox.run_tests",
         "workload.run",
+        "github_issue.assess_legacy",
+        "github_issue.plan_legacy_repair",
+        "codex.direct_drain_report",
     ],
 )
 def test_activities_without_a_producer_are_not_registered(activity_type) -> None:
