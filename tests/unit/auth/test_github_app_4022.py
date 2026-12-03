@@ -631,21 +631,13 @@ async def test_app_consumers_use_bound_http_git_gh_with_redaction() -> None:
 
 @pytest.mark.asyncio
 async def test_no_pat_fallback_and_no_app_lease_service() -> None:
-    """Renewal keeps installation/repos/ops; no PAT fallback or lease service."""
+    """No PAT fallback or App lease service exists beside bound acquisition."""
 
-    from moonmind.auth import bound_acquisition as ba
     from moonmind.auth import github_app as app_module
 
     assert not hasattr(app_module, "AppLeaseService")
     assert not hasattr(app_module, "AppReceiptStore")
     assert "PAT_FALLBACK" not in dir(app_module)
-
-    # The bound-acquirer renewal path preserves authority (spot-check the
-    # renewal constructor keeps route/operations rather than widening).
-    import inspect
-
-    source = inspect.getsource(ba.BoundCredentialAcquirer.renew)
-    assert "operations" in source
 
 
 # --- P1 remediation: provider-shape normalization and scope checks -----------

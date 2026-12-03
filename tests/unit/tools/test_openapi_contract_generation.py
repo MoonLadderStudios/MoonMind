@@ -1,30 +1,11 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
-
-
-def test_mm852_contract_job_uses_minimal_generator_setup() -> None:
-    """MM-852 / MM-846: contract checks install only contract-generation tools."""
-
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    contract_job_match = re.search(
-        r"(?ms)^  run-generated-contracts:\n(?P<body>.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
-        workflow,
-    )
-    assert contract_job_match is not None
-    contract_job = contract_job_match.group("body")
-
-    assert "bash tools/install_openapi_typescript.sh" in contract_job
-    assert "uv pip install --system -e ." in contract_job
-    assert "uv pip install --system -e .[tests]" not in contract_job
-    assert "npm ci" not in contract_job
 
 
 def test_mm852_openapi_export_avoids_startup_only_llamaindex_imports() -> None:

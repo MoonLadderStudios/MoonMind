@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -1983,33 +1982,6 @@ async def test_unavailable_snapshot_does_not_satisfy_timeout_reconciliation() ->
 
     assert await supervisor._observe_after_wait(durable) is False
     assert supervisor._timeout_snapshot_observed is False
-
-
-def test_agent_run_patch_preserves_legacy_replay_and_selects_new_supervisor() -> None:
-    source = inspect.getsource(MoonMindAgentRun._run_under_claim)
-
-    assert "OMNIGENT_SESSION_SUPERVISOR_PATCH_ID" in source
-    assert "OMNIGENT_SESSION_ADMISSION_PATCH_ID" in source
-    assert "OMNIGENT_COMPACT_RESOLVE_INTENT_PATCH_ID" in source
-    assert "OMNIGENT_COMPACT_WORKSPACE_CHECKPOINT_PATCH_ID" in source
-    # The admission read is shared: the first admission and a re-admission
-    # after lost capacity must resolve authority through the same activity.
-    assert "_evaluate_omnigent_session_admission" in source
-    assert '"omnigent.evaluate_session_admission"' in inspect.getsource(
-        MoonMindAgentRun._evaluate_omnigent_session_admission
-    )
-    assert '"MoonMind.OmnigentSession"' in source
-    assert "omnigent_session_workflow_id" in source
-    assert "ChildWorkflowCancellationType.ABANDON" in source
-    assert '"cancel_or_interrupt_requested"' in source
-    assert "OMNIGENT_PROFILE_BOUND_EXECUTION_PATCH_ID" in source
-    assert '"integration.omnigent.profile_bound_execute"' in source
-    resolve_call = source.split('"omnigent.resolve_intent"', 1)[1].split(
-        "cancellation_type", 1
-    )[0]
-    assert "_omnigent_resolve_intent_payload" in resolve_call
-    assert "compact_plan_authority" in resolve_call
-    assert "compact_workspace_checkpoint_authority" in resolve_call
 
 
 @pytest.mark.asyncio

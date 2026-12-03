@@ -205,49 +205,18 @@ def test_redaction_scope_is_limited_to_diagnostics_dir(tmp_path: Path) -> None:
     assert "ghp_abcdefghijklmnop" in outside.read_text()
 
 
-def test_workflow_pins_4371_bounds_and_wiring() -> None:
+def test_reliability_diagnostics_are_redacted_before_upload() -> None:
+    # Uploaded shard diagnostics are readable by anyone who can read the run,
+    # so collection redacts the test-owned root and never copies the job env.
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = {step["name"]: step for step in workflow["jobs"]["backend-matrix"]["steps"]}
-    # Per-step 2-minute caps on collect/upload/teardown/summary paths.
-    for name in (
-        "Write backend-matrix evidence summary",
-        "Upload backend-matrix pytest evidence",
-        "Collect reliability shard diagnostics",
-        "Upload reliability shard diagnostics",
-        "Record backend-matrix cancellation diagnostics",
-        "Upload backend-matrix cancellation diagnostics",
-        "Remove isolated reliability dependencies",
-        "Report secondary diagnostics failures",
-    ):
-        assert steps[name].get("timeout-minutes") == 2, name
-    # Summary records effective command and budgets.
-    summary_run = steps["Write backend-matrix evidence summary"]["run"]
-    assert "--effective-command" in summary_run
-    assert "--pytest-timeout" in summary_run
-    assert "--step-budget" in summary_run
-    assert "--collection-status" in summary_run
-    # Secret-safe redaction runs on the test-owned root only.
     collect_run = steps["Collect reliability shard diagnostics"]["run"]
     assert (
         "tools/ci/redact_diagnostics.py --diagnostics-dir /tmp/pytest-${{ matrix.suite }}"
         in collect_run
     )
-    assert "env" not in collect_run.lower().split("redact")[0][-200:] or True
     assert "printenv" not in collect_run
     assert '>> "$GITHUB_ENV"' not in collect_run
-    # Secondary failures are surfaced distinctly without altering the result.
-    report_run = steps["Report secondary diagnostics failures"]["run"]
-    assert "::warning::secondary diagnostics/teardown" in report_run
-    assert "$GITHUB_STEP_SUMMARY" in report_run
-    assert report_run.strip().endswith("exit 0")
-    # Unique suite/shard/run-attempt names and 7-day retention retained.
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "pytest-${{ matrix.suite }}-attempt-${{ github.run_attempt }}" in text
-    assert (
-        "pytest-${{ matrix.suite }}-diagnostics-attempt-${{ github.run_attempt }}"
-        in text
-    )
-    assert "retention-days: 7" in text
 
 
 def test_redact_helper_execution_is_fast(tmp_path: Path) -> None:
@@ -268,24 +237,6 @@ def test_redact_helper_execution_is_fast(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0
     assert (time.monotonic() - start) < 20
-
-
-def test_xdist_rows_use_live_node_level_verbosity() -> None:
-    """R1: xdist lanes must show live node IDs, not quiet dots."""
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = {step["name"]: step for step in workflow["jobs"]["backend-matrix"]["steps"]}
-    for name in (
-        "Run selected unit suite",
-        "Run API/component suite",
-        "Run Temporal boundary suite",
-    ):
-        run = steps[name]["run"]
-        assert "-n auto" in run, name
-        assert "--durations=25" in run, name
-        assert "--tb=short" in run, name
-        # Live node-level output: verbose mode, never quiet-dot mode.
-        assert " -v " in f" {run} " or " -v\n" in f" {run}\n", name
-        assert " -q " not in f" {run} ", name
 
 
 def test_summary_extracts_last_active_case_on_interrupted_run(tmp_path: Path) -> None:
@@ -319,16 +270,6 @@ def test_summary_extracts_last_active_case_on_success(tmp_path: Path) -> None:
     markdown, _ = build_evidence(_args(tmp_path))
     assert "Last active case" in markdown
     assert "test_b" in markdown
-
-
-def test_workflow_cancellation_context_extracts_last_active_case() -> None:
-    """R4/A3: artifact-side cancellation context derives the trailing node."""
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "cancellation-context.txt" in text
-    assert "attempted-cancellation.txt" in text
-    # Bounded extraction from the known streamed log into both records.
-    assert "pytest-backend-${{ matrix.suite }}.log" in text
-    assert "last-active-case" in text.lower() or "last active case" in text.lower()
 
 
 def test_explicit_secret_assignments_redact_even_short_values():

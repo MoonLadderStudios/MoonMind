@@ -1,4 +1,3 @@
-import inspect
 import json
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable
@@ -35,6 +34,7 @@ from moonmind.workflows.temporal.workflows.run import (
     RUN_INTERRUPTED_STEP_DEADLINE_PATCH,
     RUN_OMNIGENT_REMEDIATION_CHECKPOINT_RESTORE_PATCH,
     RUN_PAUSE_SAFE_BOUNDARIES_PATCH,
+    RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH,
     RUN_PUBLISH_REPAIR_FEEDBACK_PATCH,
     RUN_PR_RESOLVER_PUBLISH_EVIDENCE_REF_PATCH,
     RUN_REMEDIATION_LOOP_ARTIFACT_REF_NORMALIZATION_PATCH,
@@ -49,6 +49,9 @@ from moonmind.workflows.temporal.workflows.run import (
     RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH,
     RUN_RUNTIME_EXECUTION_CAPABILITIES_PATCH,
     RUN_AGENT_RUNTIME_RETRY_CLASSIFICATION_PATCH,
+    RUN_SLOT_CONTINUITY_PATCH,
+    RUN_STEP_EXECUTION_MANIFEST_PATCH,
+    RUN_STEP_EXECUTION_NAMING_PATCH,
     RUN_STEP_RETRY_OVERRIDES_PATCH,
     RUN_ALREADY_IMPLEMENTED_JIRA_COMPLETION_PATCH,
     RUN_AUTO_PUBLISH_METADATA_EVIDENCE_PATCH,
@@ -414,25 +417,254 @@ async def _immediate_wait_condition(
 ) -> None:
     assert predicate() is True
 
-def test_run_execution_stage_preserves_conditional_registry_patch_marker() -> None:
-    source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
 
-    patch_call = f"workflow.patched({RUN_CONDITIONAL_REGISTRY_READ_PATCH!r})"
-    constant_call = "workflow.patched(RUN_CONDITIONAL_REGISTRY_READ_PATCH)"
-    assert constant_call in source or patch_call in source
-    call_string = constant_call if constant_call in source else patch_call
-    assert source.index('workflow.patched("jules-bundling-v1")') < source.index(
-        call_string
+_REGISTRY_SNAPSHOT_REF = "art:sha256:456"
+_STAGE_ORDER_PATCHES = frozenset(
+    {
+        RUN_CONDITIONAL_REGISTRY_READ_PATCH,
+        RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH,
+        RUN_STEP_EXECUTION_NAMING_PATCH,
+        RUN_STEP_EXECUTION_MANIFEST_PATCH,
+        RUN_SLOT_CONTINUITY_PATCH,
+    }
+)
+
+
+def _container_tool_node(node_id: str) -> dict[str, Any]:
+    return {
+        "id": node_id,
+        "tool": {"type": "skill", "name": "container.run_job"},
+        "inputs": {
+            "idempotencyKey": f"wf-1:{node_id}:1",
+            "spec": {
+                "image": "python:3.12",
+                "command": ["python", "-V"],
+                "resources": {"cpuMillis": 100, "memoryMiB": 64},
+            },
+        },
+    }
+
+
+def _openclaw_node(node_id: str, **annotations: Any) -> dict[str, Any]:
+    inputs: dict[str, Any] = {"instructions": f"Run {node_id}."}
+    if annotations:
+        inputs["annotations"] = dict(annotations)
+    return {
+        "id": node_id,
+        "tool": {"type": "agent_runtime", "name": "openclaw"},
+        "inputs": inputs,
+    }
+
+
+async def _run_stage_recording_commands(
+    workflow: MoonMindRunWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+    nodes: list[dict[str, Any]],
+    commands: list[tuple[str, str]],
+    *,
+    enabled_patches: frozenset[str] = _STAGE_ORDER_PATCHES,
+) -> None:
+    """Run the real execution stage, appending the commands it would record.
+
+    Replay matches recorded commands in order. The SDK records a patch marker
+    only on the first ``patched`` call for an id, so only first calls are kept.
+    """
+
+    def recording_patched(patch_id: str) -> bool:
+        if ("marker", patch_id) not in commands:
+            commands.append(("marker", patch_id))
+        return patch_id in enabled_patches
+
+    async def recording_execute_activity(
+        activity_type: str,
+        payload: Any,
+        **_kwargs: Any,
+    ) -> Any:
+        if activity_type == "artifact.read":
+            artifact_ref = (
+                payload.get("artifact_ref")
+                if isinstance(payload, dict)
+                else getattr(payload, "artifact_ref", None)
+            )
+            commands.append(("activity", f"artifact.read:{artifact_ref}"))
+            if artifact_ref == _REGISTRY_SNAPSHOT_REF:
+                return json.dumps(
+                    {
+                        "skills": [
+                            build_container_job_tool_definition_payload(
+                                name="container.run_job",
+                            )
+                        ]
+                    }
+                ).encode("utf-8")
+            return _mock_plan_payload(nodes)
+        commands.append(("activity", activity_type))
+        if activity_type == "container_job.submit":
+            return {"jobId": "container-job:" + "1" * 32, "state": "queued"}
+        if activity_type == "container_job.status":
+            return {
+                "jobId": "container-job:" + "1" * 32,
+                "state": "succeeded",
+                "terminal": {"exitCode": 0},
+            }
+        return {"status": "COMPLETED", "outputs": {}}
+
+    async def recording_execute_child_workflow(
+        _workflow_type: str,
+        _request: Any,
+        **kwargs: Any,
+    ) -> Any:
+        commands.append(("child", str(kwargs.get("id") or "")))
+        return {
+            "summary": "Step completed.",
+            "metadata": {"push_status": "not_requested"},
+            "output_refs": [],
+        }
+
+    async def recording_step_manifest(logical_step_id: str, **kwargs: Any) -> None:
+        commands.append(
+            ("activity", f"step-manifest:{kwargs['phase']}:{logical_step_id}")
+        )
+
+    async def unbound_session(request: Any) -> Any:
+        return request
+
+    monkeypatch.setattr(run_workflow_module.workflow, "patched", recording_patched)
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "execute_activity", recording_execute_activity
     )
-    assert source.index(call_string) < source.index("await load_registry_snapshot()")
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "execute_child_workflow",
+        recording_execute_child_workflow,
+    )
+    monkeypatch.setattr(
+        workflow, "_record_step_execution_manifest", recording_step_manifest
+    )
+    monkeypatch.setattr(
+        workflow, "_maybe_bind_workflow_scoped_session", unbound_session
+    )
+
+    await workflow._run_execution_stage(
+        parameters={"publishMode": "none"},
+        plan_ref="plan-1",
+    )
 
 
-def test_blocked_external_handoff_skips_current_step_from_call_site() -> None:
-    source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
-    block_start = source.index("if handoff_block_reason:")
-    block = source[block_start : source.index("original_node_inputs", block_start)]
+@pytest.mark.asyncio
+async def test_run_execution_stage_records_patch_markers_before_the_commands_they_gate(
+    mock_run_workflow: MoonMindRunWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retained histories replay only if each marker keeps its command position."""
 
-    assert "completed_index=index - 2" in block
+    mock_run_workflow._target_runtime = "codex"
+    commands: list[tuple[str, str]] = []
+    await _run_stage_recording_commands(
+        mock_run_workflow,
+        monkeypatch,
+        [_container_tool_node("run-job"), _openclaw_node("implement")],
+        commands,
+    )
+
+    def position(kind: str, name: str) -> int:
+        return commands.index((kind, name))
+
+    first_node_command = min(
+        index
+        for index, (kind, name) in enumerate(commands)
+        if kind == "child"
+        or name.startswith(("container_job.", "step-manifest:"))
+        or name == f"artifact.read:{_REGISTRY_SNAPSHOT_REF}"
+    )
+    # Every run records the conditional-registry marker after the retired
+    # Jules marker and before the lazy registry read a skill step triggers.
+    assert (
+        position("marker", "jules-bundling-v1")
+        < position("marker", RUN_CONDITIONAL_REGISTRY_READ_PATCH)
+        < position("activity", f"artifact.read:{_REGISTRY_SNAPSHOT_REF}")
+    )
+    # Plan-routed remediation is decided once for the stage, before any step.
+    assert position("marker", RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH) < (
+        first_node_command
+    )
+    assert (
+        position("marker", RUN_STEP_EXECUTION_NAMING_PATCH)
+        < position("marker", RUN_STEP_EXECUTION_MANIFEST_PATCH)
+        < position("activity", "step-manifest:start:run-job")
+    )
+    assert position("marker", RUN_SLOT_CONTINUITY_PATCH) < position(
+        "child", "wf-1:agent:implement"
+    )
+    assert mock_run_workflow._step_ledger_row_for("implement")["status"] == (
+        "completed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_launch_blocked_step_still_records_slot_continuity_marker(
+    mock_run_workflow: MoonMindRunWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marker precedes the launch-block short circuit in every history."""
+
+    monkeypatch.setattr(
+        mock_run_workflow,
+        "_is_step_execution_launch_blocked",
+        lambda _node_id, *, attempt: True,
+    )
+    commands: list[tuple[str, str]] = []
+
+    with pytest.raises(ValueError, match="Workspace policy rejected before launch"):
+        await _run_stage_recording_commands(
+            mock_run_workflow,
+            monkeypatch,
+            [_openclaw_node("implement")],
+            commands,
+            enabled_patches=_STAGE_ORDER_PATCHES
+            | {run_workflow_module.RUN_WORKSPACE_BLOCK_FAILURE_POLICY_PATCH},
+        )
+
+    assert ("marker", RUN_SLOT_CONTINUITY_PATCH) in commands
+    assert commands.index(("marker", RUN_SLOT_CONTINUITY_PATCH)) > commands.index(
+        ("activity", "step-manifest:start:implement")
+    )
+    assert not [name for kind, name in commands if kind == "child"]
+
+
+@pytest.mark.asyncio
+async def test_blocked_external_handoff_skips_the_handoff_and_later_steps(
+    mock_run_workflow: MoonMindRunWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A handoff without an accepted gate is skipped, never launched or left pending."""
+
+    commands: list[tuple[str, str]] = []
+    await _run_stage_recording_commands(
+        mock_run_workflow,
+        monkeypatch,
+        [
+            _openclaw_node("implement"),
+            _openclaw_node("pr-handoff", jiraOrchestrateRole="pull-request-handoff"),
+            _openclaw_node("after-handoff"),
+        ],
+        commands,
+        enabled_patches=frozenset(),
+    )
+
+    assert [name for kind, name in commands if kind == "child"] == [
+        "wf-1:agent:implement"
+    ]
+    statuses = {
+        step_id: mock_run_workflow._step_ledger_row_for(step_id)["status"]
+        for step_id in ("implement", "pr-handoff", "after-handoff")
+    }
+    assert statuses == {
+        "implement": "completed",
+        "pr-handoff": "skipped",
+        "after-handoff": "skipped",
+    }
+    assert "external handoff requires" in mock_run_workflow._plan_blocked_message
 
 
 def test_run_workflow_child_task_queue_is_replay_patched(

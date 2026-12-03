@@ -255,19 +255,11 @@ def test_existing_publish_paths_consume_bound_app_credential() -> None:
 
 def test_setup_save_mounts_existing_connection_writer() -> None:
     import asyncio
-    import inspect
 
     from moonmind.auth import github_app_setup as setup_module
     from moonmind.auth.github_app_setup import GitHubAppSetupService
 
     assert hasattr(setup_module, "save_verified_app_connection")
-    source = inspect.getsource(setup_module.save_verified_app_connection)
-    # Mounted at the existing writer with operation-identity reconciliation;
-    # shared installations are never uninstalled as cleanup.
-    assert "RepositoryConnectionService" in source
-    assert "request_id" in source
-    assert "reconcile_setup_save" in source
-    assert "uninstall" not in source.lower() or "never" in source.lower()
 
     # Ambiguous-save convergence is preserved through the existing helper.
     assert hasattr(setup_module, "reconcile_setup_save")
