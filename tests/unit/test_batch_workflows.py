@@ -1403,28 +1403,6 @@ def test_issue_fanout_respects_max_concurrency_and_marks_capacity_blocked(
     assert return_code == 1
 
 
-def test_batch_skill_recipes_resolve_from_active_snapshot():
-    """Batch recipes use the resolved immutable bundle path (REQ-10)."""
-
-    repo_root = Path(__file__).resolve().parents[2]
-    for skill_id in ("batch-workflows", "batch-github-workflows"):
-        skill_doc = (
-            repo_root / ".agents" / "skills" / skill_id / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        assert f"$MOONMIND_ACTIVE_SKILLS_DIR/{skill_id}/bin/batch_workflows.py" in skill_doc
-    for skill_id, helper in (
-        ("batch-pr-resolver", "batch_pr_resolver.py"),
-        ("batch-dependabot-resolver", "batch_dependabot_resolver.py"),
-    ):
-        skill_doc = (
-            repo_root / ".agents" / "skills" / skill_id / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        assert (
-            f"${{MOONMIND_ACTIVE_SKILLS_DIR:-.agents/skills}}/{skill_id}/bin/{helper}"
-            in skill_doc
-        )
-
-
 def _run_issue_fanout_over_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

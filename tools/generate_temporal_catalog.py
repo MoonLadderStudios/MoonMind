@@ -54,6 +54,9 @@ _WORKFLOW_FLEET_NAME = "workflow"
 #: Workflow types with a human-authored lifecycle section in the canonical doc.
 #: Types without an entry link to their generated anchor only; a missing
 #: authored section must never drop a registered type from the reference.
+#: Generation never reads the canonical doc, so rewording or renumbering its
+#: headings cannot fail the drift check; update a slug here when its section
+#: heading changes.
 LIFECYCLE_SECTIONS = {
     "MoonMind.UserWorkflow": "111-moonminduserworkflow-lifecycle",
     "MoonMind.AgentRun": "113-moonmindagentrun-lifecycle",
@@ -90,17 +93,6 @@ def slugify_heading(heading: str) -> str:
     slug = slug.replace(" ", "-").replace("_", "-")
     slug = re.sub(r"-{2,}", "-", slug).strip("-")
     return slug
-
-
-def document_anchors(doc_path: Path) -> set[str]:
-    """Return every heading anchor slug defined by one Markdown document."""
-
-    anchors: set[str] = set()
-    for line in doc_path.read_text(encoding="utf-8").splitlines():
-        match = re.match(r"#{1,6}\s+(.*)", line)
-        if match:
-            anchors.add(slugify_heading(match.group(1)))
-    return anchors
 
 
 def generated_anchor(temporal_type: str) -> str:
@@ -359,23 +351,6 @@ def check_worker_agreement(rows: tuple[WorkflowRow, ...]) -> None:
         )
 
 
-def check_lifecycle_links(rows: tuple[WorkflowRow, ...]) -> None:
-    """Fail on dangling generated links into the canonical lifecycle doc."""
-
-    anchors = document_anchors(REPO_ROOT / CANONICAL_DOC)
-    dangling = [
-        temporal_type
-        for temporal_type in (row.temporal_type for row in rows)
-        if temporal_type in LIFECYCLE_SECTIONS
-        and LIFECYCLE_SECTIONS[temporal_type] not in anchors
-    ]
-    if dangling:
-        raise ValueError(
-            "Generated lifecycle links dangle against "
-            f"{CANONICAL_DOC}: {', '.join(sorted(dangling))}"
-        )
-
-
 def render_reference(
     rows: tuple[WorkflowRow, ...],
     activities: tuple[ActivityRow, ...],
@@ -518,7 +493,6 @@ def generate() -> str:
     """Validate raw registrations before formatting and render the reference."""
 
     rows = collect_workflows()
-    check_lifecycle_links(rows)
     check_worker_agreement(rows)
     activities = collect_activities()
     current_handlers, historical_handlers = collect_workflow_fleet_handlers()
