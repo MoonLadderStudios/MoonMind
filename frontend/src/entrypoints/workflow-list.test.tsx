@@ -4,7 +4,6 @@ import { BrowserRouter, Link } from 'react-router-dom';
 
 import { BootPayload } from '../boot/parseBootPayload';
 import { renderWithClient } from '../utils/test-utils';
-import { EXECUTING_STATUS_PILL_TRACEABILITY } from '../utils/executionStatusPillClasses';
 import { markWorkflowListReturnFocusIntent } from '../lib/workflowListContext';
 import {
   DASHBOARD_PREFERENCES_STORAGE_KEY,
@@ -1406,11 +1405,6 @@ describe('Workflows Entrypoint', () => {
       expect(pill.querySelector('.status-label')?.textContent).toBe(visibleLabel);
     }
 
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-489');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-490');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-491');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1035');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1036');
 
     const waitingPills = screen.getAllByText('Awaiting dependencies');
     expect(waitingPills.length).toBeGreaterThan(0);

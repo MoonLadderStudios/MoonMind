@@ -1,17 +1,3 @@
-export const WORKFLOW_STATUS_TRACEABILITY = Object.freeze({
-  jiraIssue: 'MM-488',
-  relatedJiraIssues: ['MM-489', 'MM-490', 'MM-491', 'MM-704', 'MM-1035', 'MM-1036', 'MM-1073', 'MM-1083'],
-  designRequirements: [
-    'DESIGN-REQ-001',
-    'DESIGN-REQ-002',
-    'DESIGN-REQ-003',
-    'DESIGN-REQ-004',
-    'DESIGN-REQ-011',
-    'DESIGN-REQ-013',
-    'DESIGN-REQ-016',
-  ],
-});
-
 export const WORKFLOW_OBJECTIVE_OUTCOMES = [
   'unknown',
   'active',

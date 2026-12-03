@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { commands, page } from 'vitest/browser';
 
 import '../styles/dashboard.css';
+
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    emulateReducedMotion: (reducedMotion: 'reduce' | 'no-preference' | null) => Promise<void>;
+  }
+}
 
 // Real-browser guardrail for the shared collection sidebar rail. The separator
 // used to be a pseudo-element pinned `right: var(--…-scrollbar-width)` on the
@@ -176,5 +183,35 @@ describe('collection sidebar rail separator and height', () => {
     expect(getComputedStyle(after.sidebar).borderRightWidth).toBe('1px');
     // A single row leaves the list well under the rail height (no scrollbar).
     expect(after.list.scrollHeight).toBeLessThanOrEqual(after.list.clientHeight + 1);
+  });
+});
+
+describe('collapsed collection workspace', () => {
+  afterEach(async () => {
+    await commands.emulateReducedMotion(null);
+    await page.viewport(1280, 800);
+  });
+
+  it('centres the detail pane across the whole row and keeps it still under reduced motion', async () => {
+    await page.viewport(1280, 800);
+    await commands.emulateReducedMotion('reduce');
+    container.innerHTML = `
+      <div class="collection-workspace workflow-workspace-shell" data-sidebar-collapsed="true" data-collection="workflow">
+        <main class="collection-workspace__primary workflow-workspace-detail" aria-label="Workflow detail">
+          <p>Detail content</p>
+        </main>
+      </div>`;
+    const shell = container.querySelector<HTMLElement>('.workflow-workspace-shell')!.getBoundingClientRect();
+    const detail = container.querySelector<HTMLElement>('.workflow-workspace-detail')!;
+    const box = detail.getBoundingClientRect();
+    // The detail keeps its reading width and sits in the middle of the row
+    // instead of in the column the sidebar would otherwise leave beside it.
+    expect(box.width).toBeLessThanOrEqual(66 * 16 + 1);
+    expect(box.width).toBeGreaterThan(66 * 16 - 1);
+    expect(Math.abs((box.left - shell.left) - (shell.right - box.right))).toBeLessThan(2);
+    const style = getComputedStyle(detail);
+    expect(style.transitionDuration).toBe('0s');
+    expect(style.animationName).toBe('none');
+    expect(style.transform).toBe('none');
   });
 });

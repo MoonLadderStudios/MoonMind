@@ -145,9 +145,12 @@ describe('Create validation feedback', () => {
     const start = screen.getByRole('button', { name: 'Start Workflow' }) as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
     const bar = screen.getByRole('group', { name: 'Workflow submission controls' });
+    const labelDisplay = (label: string) => getComputedStyle(within(bar).getByLabelText(label).closest('label')!).display;
     for (const label of ['Repository', 'Branch', 'Publish Mode']) {
       expect(within(bar).getByText(label, { selector: '.queue-inline-selector-label' })).toBeTruthy();
       expect(within(bar).getByLabelText(label).closest('label')?.textContent).toContain(label);
+      // The text-first Branch input keeps the same label layout as its neighbours.
+      expect(labelDisplay(label)).toBe(labelDisplay('Repository'));
     }
     const harness = screen.getByLabelText('Harness');
     expect(harness.closest('label')?.querySelectorAll('input, select, textarea, button').length).toBe(1);

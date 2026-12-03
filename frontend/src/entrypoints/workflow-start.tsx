@@ -11464,8 +11464,6 @@ function WorkflowStartPageContent({
           <section
             className="card queue-remediation-draft-summary stack"
             aria-label="Remediation draft"
-            data-jira-issue="MM-1119"
-            data-github-issue="MoonLadderStudios/MoonMind#3623"
           >
             <div className="queue-section-heading">
               <div>

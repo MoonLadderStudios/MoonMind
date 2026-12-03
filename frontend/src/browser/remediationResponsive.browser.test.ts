@@ -82,6 +82,10 @@ describe('remediation authoring and lifecycle responsive layout', () => {
 
       approval.focus();
       expect(document.activeElement).toBe(approval);
+      // The lifecycle region shows where keyboard focus sits.
+      const region = host.querySelector<HTMLElement>('.td-remediation-region')!;
+      expect(getComputedStyle(region).outlineStyle).toBe('solid');
+      expect(parseFloat(getComputedStyle(region).outlineWidth)).toBeGreaterThanOrEqual(2);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
       expect(host.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
     }

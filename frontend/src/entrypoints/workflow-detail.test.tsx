@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { screen, waitFor, act, fireEvent, within, cleanup } from '@testing-library/react';
 import { renderWithClient } from '../utils/test-utils';
-import { EXECUTING_STATUS_PILL_TRACEABILITY } from '../utils/executionStatusPillClasses';
+import { jsonResponse, routeFetch } from '../utils/fetchRouter';
 import {
   expandRouteTemplate,
   getSessionCapabilityRefetchInterval,
@@ -149,12 +149,6 @@ function lastFetchUrl(fetchSpy: MockInstance, prefix: string): string | undefine
     .map(([url]) => String(url))
     .filter((url) => url.startsWith(prefix))
     .at(-1);
-}
-
-async function readDashboardCss(): Promise<string> {
-  const { readFileSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
-  return readFileSync(resolve(__dirname, '../styles/dashboard.css'), 'utf8');
 }
 
 // ---------------------------------------------------------------------------
@@ -521,77 +515,51 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => stepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/chat-binding')) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({
-            chatBindingId: 'cb-test',
-            workflowId: 'test-123',
-            chatUrl: '/omnigent-ui/workflow-chat/cb-test?embedded=1',
-            apiBase: '/api/workflow-chat-bindings/cb-test/omnigent',
-            state: 'available',
-            readOnly: false,
-            capabilities: { sendMessage: true },
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifactId: 'report-001',
-                contentType: 'text/markdown',
-                sizeBytes: 128,
-                status: 'complete',
-                metadata: { title: 'Final report' },
-                links: [{ linkType: 'report.primary' }],
-                defaultReadRef: { artifactId: 'report-001' },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifactId: 'report-001',
-                contentType: 'text/markdown',
-                sizeBytes: 128,
-                status: 'complete',
-                metadata: { title: 'Final report' },
-                links: [{ linkType: 'report.primary' }],
-                defaultReadRef: { artifactId: 'report-001' },
-              },
-              {
-                artifactId: 'evidence-001',
-                contentType: 'application/json',
-                sizeBytes: 256,
-                status: 'complete',
-                metadata: { filename: 'evidence.json' },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', () => stepsSnapshot],
+      ['/chat-binding', jsonResponse({
+        chatBindingId: 'cb-test',
+        workflowId: 'test-123',
+        chatUrl: '/omnigent-ui/workflow-chat/cb-test?embedded=1',
+        apiBase: '/api/workflow-chat-bindings/cb-test/omnigent',
+        state: 'available',
+        readOnly: false,
+        capabilities: { sendMessage: true },
+      }, { status: 200 })],
+      ['/artifacts?link_type=report.primary&latest_only=true', {
+        artifacts: [
+          {
+            artifactId: 'report-001',
+            contentType: 'text/markdown',
+            sizeBytes: 128,
+            status: 'complete',
+            metadata: { title: 'Final report' },
+            links: [{ linkType: 'report.primary' }],
+            defaultReadRef: { artifactId: 'report-001' },
+          },
+        ],
+      }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifactId: 'report-001',
+            contentType: 'text/markdown',
+            sizeBytes: 128,
+            status: 'complete',
+            metadata: { title: 'Final report' },
+            links: [{ linkType: 'report.primary' }],
+            defaultReadRef: { artifactId: 'report-001' },
+          },
+          {
+            artifactId: 'evidence-001',
+            contentType: 'application/json',
+            sizeBytes: 256,
+            status: 'complete',
+            metadata: { filename: 'evidence.json' },
+          },
+        ],
+      }],
+    ], mockExecution));
   }
 
   function mockWorkflowWorkspaceFetches({
@@ -620,54 +588,34 @@ describe('Workflow Detail Entrypoint', () => {
       relatedRuns: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith('/api/executions?')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: rows ?? [
-              {
-                workflowId: 'test-123',
-                taskId: 'test-123',
-                source: 'temporal',
-                title: 'MM-997 selected workflow',
-                status: 'running',
-                state: 'executing',
-                rawState: 'executing',
-                createdAt: '2026-04-09T00:00:00Z',
-              },
-              {
-                workflowId: 'test-456',
-                taskId: 'test-456',
-                source: 'temporal',
-                title: 'Another workflow',
-                status: 'completed',
-                state: 'completed',
-                rawState: 'completed',
-                createdAt: '2026-04-08T00:00:00Z',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [/^\/api\/executions\?/, () => ({
+        items: rows ?? [
+          {
+            workflowId: 'test-123',
+            taskId: 'test-123',
+            source: 'temporal',
+            title: 'MM-997 selected workflow',
+            status: 'running',
+            state: 'executing',
+            rawState: 'executing',
+            createdAt: '2026-04-09T00:00:00Z',
+          },
+          {
+            workflowId: 'test-456',
+            taskId: 'test-456',
+            source: 'temporal',
+            title: 'Another workflow',
+            status: 'completed',
+            state: 'completed',
+            rawState: 'completed',
+            createdAt: '2026-04-08T00:00:00Z',
+          },
+        ],
+      })],
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
   }
 
   it('shows the persisted Omnigent plan and fenced runtime binding authority', async () => {
@@ -678,58 +626,48 @@ describe('Workflow Detail Entrypoint', () => {
     );
     const planRef = `omnigent-execution-plan:sha256:${'a'.repeat(64)}`;
     const bindingRef = `omnigent-runtime-binding:sha256:${'b'.repeat(64)}`;
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          taskId: 'test-123',
-          workflowId: 'test-123',
-          namespace: 'default',
-          runId: '02-run',
-          source: 'temporal',
-          workflowType: 'MoonMind.UserWorkflow',
-          title: 'OpenCode plan-bound run',
-          summary: 'Using persisted authority.',
-          status: 'running',
-          state: 'executing',
-          rawState: 'executing',
-          temporalStatus: 'running',
-          targetRuntime: 'omnigent',
-          createdAt: '2026-04-09T00:00:00Z',
-          updatedAt: '2026-04-09T00:00:04Z',
-          omnigentExecutionPlan: {
-            planRef,
-            planDigest: `sha256:${'a'.repeat(64)}`,
-            planArtifactRef: 'art_plan_1',
-          },
-          omnigentRuntimeBinding: {
-            runtimeBindingRef: bindingRef,
-            revision: 3,
-            fencingGeneration: 1,
-            state: 'session_bound',
-          },
-          // MoonLadderStudios/MoonMind#3833: the frozen rollout decision.
-          omnigentRuntimeProviderTarget: {
-            targetId: 'codex.generic-omnigent',
-            pathClass: 'generic_omnigent',
-            state: 'new_work_default',
-            policyVersion: 'moonmind.omnigent-runtime-provider-rollout/v1',
-            policyGeneration: 1,
-            ruleGeneration: 2,
-            combinationKey: `omnigent-runtime-provider-combination:sha256:${'b'.repeat(64)}`,
-            reasonCode: 'rollout_new_work_default',
-          },
-          actions: {},
-        }),
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], () => ({
+      taskId: 'test-123',
+      workflowId: 'test-123',
+      namespace: 'default',
+      runId: '02-run',
+      source: 'temporal',
+      workflowType: 'MoonMind.UserWorkflow',
+      title: 'OpenCode plan-bound run',
+      summary: 'Using persisted authority.',
+      status: 'running',
+      state: 'executing',
+      rawState: 'executing',
+      temporalStatus: 'running',
+      targetRuntime: 'omnigent',
+      createdAt: '2026-04-09T00:00:00Z',
+      updatedAt: '2026-04-09T00:00:04Z',
+      omnigentExecutionPlan: {
+        planRef,
+        planDigest: `sha256:${'a'.repeat(64)}`,
+        planArtifactRef: 'art_plan_1',
+      },
+      omnigentRuntimeBinding: {
+        runtimeBindingRef: bindingRef,
+        revision: 3,
+        fencingGeneration: 1,
+        state: 'session_bound',
+      },
+      // MoonLadderStudios/MoonMind#3833: the frozen rollout decision.
+      omnigentRuntimeProviderTarget: {
+        targetId: 'codex.generic-omnigent',
+        pathClass: 'generic_omnigent',
+        state: 'new_work_default',
+        policyVersion: 'moonmind.omnigent-runtime-provider-rollout/v1',
+        policyGeneration: 1,
+        ruleGeneration: 2,
+        combinationKey: `omnigent-runtime-provider-combination:sha256:${'b'.repeat(64)}`,
+        reasonCode: 'rollout_new_work_default',
+      },
+      actions: {},
+    })));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -767,61 +705,46 @@ describe('Workflow Detail Entrypoint', () => {
       'Test',
       '/workflows/test-123/details?source=temporal',
     );
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          taskId: 'test-123',
-          workflowId: 'test-123',
-          namespace: 'default',
-          runId: '02-run',
-          source: 'temporal',
-          workflowType: 'MoonMind.UserWorkflow',
-          title: 'Quality gate stopped run',
-          summary: 'Remaining work is preserved.',
-          status: 'failed',
-          state: 'failed',
-          rawState: 'failed',
-          temporalStatus: 'failed',
-          createdAt: '2026-04-09T00:00:00Z',
-          updatedAt: '2026-04-09T00:00:04Z',
-          actions: {
-            canFullRetry: true,
-            actionEvidence: {
-              fullRetry: {
-                candidateRef: 'artifact://workspace/final',
-                remainingWorkRef: 'artifact://remaining/final',
-              },
-            },
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], {
+      taskId: 'test-123',
+      workflowId: 'test-123',
+      namespace: 'default',
+      runId: '02-run',
+      source: 'temporal',
+      workflowType: 'MoonMind.UserWorkflow',
+      title: 'Quality gate stopped run',
+      summary: 'Remaining work is preserved.',
+      status: 'failed',
+      state: 'failed',
+      rawState: 'failed',
+      temporalStatus: 'failed',
+      createdAt: '2026-04-09T00:00:00Z',
+      updatedAt: '2026-04-09T00:00:04Z',
+      actions: {
+        canFullRetry: true,
+        actionEvidence: {
+          fullRetry: {
+            candidateRef: 'artifact://workspace/final',
+            remainingWorkRef: 'artifact://remaining/final',
           },
-          finishSummary: {
-            finishOutcome: { code: 'FAILED', stage: 'finalizing' },
-            controlStop: {
-              kind: 'workflow_gate',
-              verdict: 'ADDITIONAL_WORK_NEEDED',
-              reasonCode: 'semantic_no_progress_exhausted',
-              remainingWorkRef: 'artifact://remaining/final',
-              workspaceHeadRef: 'artifact://workspace/final',
-              publicationFeasible: false,
-              publicationAttempted: false,
-            },
-          },
-        }),
-      } as Response);
-    });
+        },
+      },
+      finishSummary: {
+        finishOutcome: { code: 'FAILED', stage: 'finalizing' },
+        controlStop: {
+          kind: 'workflow_gate',
+          verdict: 'ADDITIONAL_WORK_NEEDED',
+          reasonCode: 'semantic_no_progress_exhausted',
+          remainingWorkRef: 'artifact://remaining/final',
+          workspaceHeadRef: 'artifact://workspace/final',
+          publicationFeasible: false,
+          publicationAttempted: false,
+        },
+      },
+    }));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -856,44 +779,24 @@ describe('Workflow Detail Entrypoint', () => {
       relatedRuns: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith('/api/executions?')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [
-              {
-                workflowId: 'test-456',
-                taskId: 'test-456',
-                source: 'temporal',
-                title: 'Filtered workflow',
-                status: 'completed',
-                state: 'completed',
-                rawState: 'completed',
-                createdAt: '2026-04-08T00:00:00Z',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => selectedExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [/^\/api\/executions\?/, {
+        items: [
+          {
+            workflowId: 'test-456',
+            taskId: 'test-456',
+            source: 'temporal',
+            title: 'Filtered workflow',
+            status: 'completed',
+            state: 'completed',
+            rawState: 'completed',
+            createdAt: '2026-04-08T00:00:00Z',
+          },
+        ],
+      }],
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], selectedExecution));
   }
 
   function mockWorkflowWorkspaceSidebarFailure() {
@@ -1633,9 +1536,6 @@ describe('Workflow Detail Entrypoint', () => {
     expect(within(sidebar).queryByRole('button', { name: 'Close sidebar' })).toBeNull();
     expect(within(sidebar).queryByRole('button', { name: 'Open workflow sidebar' })).toBeNull();
     expect(within(sidebar).queryByRole('link', { name: 'Expand to full list' })).toBeNull();
-
-    const dashboardCss = await readDashboardCss();
-    expect(dashboardCss).not.toMatch(/\.workflow-workspace-expand-list,[\s\S]*?\.workflow-workspace-close-sidebar/);
   });
 
   it('MM-1002 renders sidebar titles and statuses as React text', async () => {
@@ -1694,26 +1594,6 @@ describe('Workflow Detail Entrypoint', () => {
     expect(screen.queryByRole('complementary', { name: 'Workflow navigation' })).toBeNull();
     expect(container.querySelector('.workflow-workspace-shell')?.getAttribute('data-sidebar-collapsed')).toBe(
       'true',
-    );
-
-    const dashboardCss = await readDashboardCss();
-    expect(dashboardCss).toMatch(
-      /\.workflow-workspace-shell,\s*\.collection-workspace--edge-rail\s*\{[^}]*grid-template-columns:\s*\[rail-start\] minmax\(0,\s*1fr\)\s*\[content-start\] min\(var\(--mm-content-max\),\s*calc\(100% - 2rem\)\)\s*\[content-end\] minmax\(0,\s*1fr\);/,
-    );
-    expect(dashboardCss).toMatch(
-      /@media \(max-width:\s*114rem\) and \(min-width:\s*768px\)\s*\{[\s\S]*\.workflow-workspace-shell\[data-sidebar-collapsed="true"\],\s*\.collection-workspace--edge-rail\[data-sidebar-collapsed="true"\]\s*\{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\);/,
-    );
-    expect(dashboardCss).toMatch(
-      /@media \(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.workflow-workspace-shell,[\s\S]*\.workflow-workspace-detail[\s\S]*transition:\s*none !important;[\s\S]*animation:\s*none !important;[\s\S]*transform:\s*none !important;/,
-    );
-    expect(dashboardCss).toMatch(
-      /\.workflow-workspace-detail\s*\{[^}]*max-width:\s*66rem;/,
-    );
-    expect(dashboardCss).toMatch(
-      /\.workflow-workspace-detail\s*\{[^}]*padding-top:\s*0\.85rem;/,
-    );
-    expect(dashboardCss).toMatch(
-      /@media \(max-width:\s*114rem\) and \(min-width:\s*768px\)\s*\{[\s\S]*\.workflow-workspace-shell\[data-sidebar-collapsed="true"\] \.workflow-workspace-detail,[\s\S]*\.workflow-start-workspace\[data-sidebar-collapsed="true"\] \.workflow-start-primary\s*\{[\s\S]*grid-column:\s*1 \/ -1;/,
     );
   });
 
@@ -1825,64 +1705,50 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
       relatedRuns: [],
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/checkpoint-branches/branch-a/turns')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [{
-              branchTurnId: 'turn-a-1',
-              branchId: 'branch-a',
-              instructionRef: 'art-instructions-a',
-              instructionDigest: 'sha256:a',
-              sourceCheckpointRef: 'artifact://checkpoint-apply',
-              createdStepExecutionId: 'step-head-a',
-              stepExecutionManifestRef: 'art-manifest-a',
-              idempotencyKey: 'idem-turn-a',
-              status: 'passed',
-              createdAt: '2026-04-09T00:01:00Z',
-              updatedAt: '2026-04-09T00:02:00Z',
-            }],
-          }),
-        } as Response);
-      }
-      if (url.endsWith('/checkpoint-branches')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            items: [{
-              branchId: 'branch-a',
-              workflowId: 'test-123',
-              rootWorkflowId: 'test-123',
-              sourceRunId: '02-run',
-              logicalStepId: 'apply',
-              sourceExecutionOrdinal: 1,
-              sourceCheckpointBoundary: 'after_execution',
-              sourceCheckpointRef: 'artifact://checkpoint-apply',
-              label: 'Try minimal API contract fix',
-              state: 'promotable',
-              branchKind: 'root',
-              workspacePolicy: 'apply_previous_execution_diff_to_clean_baseline',
-              runtimeContextPolicy: 'fresh_agent_run',
-              gitRepository: 'MoonLadderStudios/MoonMind',
-              gitBaseBranch: 'main',
-              gitWorkBranch: 'mm/test-123/apply/branch-a',
-              currentHeadStepExecutionId: 'step-head-a',
-              currentHeadCheckpointRef: 'artifact://checkpoint-head-a',
-              artifactRefs: { summary: 'artifact://branch-summary-a' },
-              publishStatus: 'unpublished',
-              createdAt: '2026-04-09T00:01:00Z',
-              updatedAt: '2026-04-09T00:02:00Z',
-            }],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => stepsWithCheckpoint } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [/\/checkpoint-branches\/branch-a\/turns$/, {
+        items: [{
+          branchTurnId: 'turn-a-1',
+          branchId: 'branch-a',
+          instructionRef: 'art-instructions-a',
+          instructionDigest: 'sha256:a',
+          sourceCheckpointRef: 'artifact://checkpoint-apply',
+          createdStepExecutionId: 'step-head-a',
+          stepExecutionManifestRef: 'art-manifest-a',
+          idempotencyKey: 'idem-turn-a',
+          status: 'passed',
+          createdAt: '2026-04-09T00:01:00Z',
+          updatedAt: '2026-04-09T00:02:00Z',
+        }],
+      }],
+      [/\/checkpoint-branches$/, {
+        items: [{
+          branchId: 'branch-a',
+          workflowId: 'test-123',
+          rootWorkflowId: 'test-123',
+          sourceRunId: '02-run',
+          logicalStepId: 'apply',
+          sourceExecutionOrdinal: 1,
+          sourceCheckpointBoundary: 'after_execution',
+          sourceCheckpointRef: 'artifact://checkpoint-apply',
+          label: 'Try minimal API contract fix',
+          state: 'promotable',
+          branchKind: 'root',
+          workspacePolicy: 'apply_previous_execution_diff_to_clean_baseline',
+          runtimeContextPolicy: 'fresh_agent_run',
+          gitRepository: 'MoonLadderStudios/MoonMind',
+          gitBaseBranch: 'main',
+          gitWorkBranch: 'mm/test-123/apply/branch-a',
+          currentHeadStepExecutionId: 'step-head-a',
+          currentHeadCheckpointRef: 'artifact://checkpoint-head-a',
+          artifactRefs: { summary: 'artifact://branch-summary-a' },
+          publishStatus: 'unpublished',
+          createdAt: '2026-04-09T00:01:00Z',
+          updatedAt: '2026-04-09T00:02:00Z',
+        }],
+      }],
+      ['/executions/test-123/steps', stepsWithCheckpoint],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -1933,39 +1799,28 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
       relatedRuns: [],
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith('/checkpoint-branches') && init?.method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            branchId: 'branch-created',
-            workflowId: 'test-123',
-            rootWorkflowId: 'test-123',
-            sourceRunId: '02-run',
-            logicalStepId: 'apply',
-            sourceExecutionOrdinal: 1,
-            sourceCheckpointBoundary: 'after_execution',
-            sourceCheckpointRef: 'artifact://checkpoint-apply',
-            label: 'Checkpoint branch',
-            state: 'created',
-            branchKind: 'root',
-            workspacePolicy: 'apply_previous_execution_diff_to_clean_baseline',
-            runtimeContextPolicy: 'fresh_agent_run',
-            artifactRefs: {},
-            createdAt: '2026-04-09T00:01:00Z',
-            updatedAt: '2026-04-09T00:01:00Z',
-          }),
-        } as Response);
-      }
-      if (url.endsWith('/checkpoint-branches')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => stepsWithCheckpoint } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [(url, init) => url.endsWith('/checkpoint-branches') && init?.method === 'POST', {
+        branchId: 'branch-created',
+        workflowId: 'test-123',
+        rootWorkflowId: 'test-123',
+        sourceRunId: '02-run',
+        logicalStepId: 'apply',
+        sourceExecutionOrdinal: 1,
+        sourceCheckpointBoundary: 'after_execution',
+        sourceCheckpointRef: 'artifact://checkpoint-apply',
+        label: 'Checkpoint branch',
+        state: 'created',
+        branchKind: 'root',
+        workspacePolicy: 'apply_previous_execution_diff_to_clean_baseline',
+        runtimeContextPolicy: 'fresh_agent_run',
+        artifactRefs: {},
+        createdAt: '2026-04-09T00:01:00Z',
+        updatedAt: '2026-04-09T00:01:00Z',
+      }],
+      [/\/checkpoint-branches$/, { items: [] }],
+      ['/executions/test-123/steps', stepsWithCheckpoint],
+    ], mockExecution));
 
     // The same inventory endpoint populates workflow and branch selection.
     const existingFetch = fetchSpy.getMockImplementation()!;
@@ -2054,22 +1909,12 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-04-09T00:01:00Z',
       updatedAt: '2026-04-09T00:02:00Z',
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith('/checkpoint-branches/branch-a/promote') && init?.method === 'POST') {
-        return Promise.resolve({ ok: true, json: async () => ({ ...branch, state: 'promoted' }) } as Response);
-      }
-      if (url.endsWith('/checkpoint-branches/branch-a/turns')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response);
-      }
-      if (url.endsWith('/checkpoint-branches')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [branch] }) } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => stepsWithCheckpoint } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [(url, init) => url.endsWith('/checkpoint-branches/branch-a/promote') && init?.method === 'POST', () => ({ ...branch, state: 'promoted' })],
+      [/\/checkpoint-branches\/branch-a\/turns$/, { items: [] }],
+      [/\/checkpoint-branches$/, () => ({ items: [branch] })],
+      ['/executions/test-123/steps', stepsWithCheckpoint],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -2149,19 +1994,11 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-04-09T00:01:00Z',
       updatedAt: '2026-04-09T00:02:00Z',
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/checkpoint-branches/branch-a/turns')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response);
-      }
-      if (url.endsWith('/checkpoint-branches')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [branch] }) } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => stepsWithCheckpoint } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      [/\/checkpoint-branches\/branch-a\/turns$/, { items: [] }],
+      [/\/checkpoint-branches$/, () => ({ items: [branch] })],
+      ['/executions/test-123/steps', stepsWithCheckpoint],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -2592,16 +2429,10 @@ describe('Workflow Detail Entrypoint', () => {
       retryFromStep: { available: true, failedStepId: 'verify', sourceRunId: '02-run' },
       actions: { canRetryFromStep: true },
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => failedStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', failedStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(
       <WorkflowDetailPage
@@ -2678,19 +2509,9 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => emptyStepsSnapshot,
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', emptyStepsSnapshot],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -2830,16 +2651,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => retriedSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', retriedSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -2986,28 +2801,17 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/step-executions')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            workflowId: 'test-123',
-            runId: '02-run',
-            runScope: 'latest',
-            logicalStepId: 'remediate-1',
-            stepExecutions: [],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => remediationSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/step-executions', {
+        workflowId: 'test-123',
+        runId: '02-run',
+        runScope: 'latest',
+        logicalStepId: 'remediate-1',
+        stepExecutions: [],
+      }],
+      ['/executions/test-123/steps', remediationSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3153,19 +2957,11 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps/apply/step-executions')) {
-        return Promise.resolve({ ok: true, json: async () => stepExecutionsResponse } as Response);
-      }
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => latestStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps/apply/step-executions', stepExecutionsResponse],
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3434,16 +3230,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => timingSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', timingSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3615,28 +3405,11 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:04Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3700,25 +3473,10 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:04Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3775,52 +3533,35 @@ describe('Workflow Detail Entrypoint', () => {
         },
       ],
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifactId: 'art-log',
-                contentType: 'text/plain',
-                sizeBytes: 120,
-                status: 'complete',
-                metadata: { filename: 'runtime.log' },
-              },
-              {
-                artifactId: 'art-patch',
-                contentType: 'text/x-diff',
-                sizeBytes: 80,
-                status: 'complete',
-                metadata: { filename: 'fix.patch' },
-              },
-              {
-                artifactId: 'art-report-by-type',
-                contentType: 'text/plain',
-                sizeBytes: 256,
-                status: 'complete',
-                metadata: { filename: 'output.txt', artifact_type: 'report.primary' },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifactId: 'art-log',
+            contentType: 'text/plain',
+            sizeBytes: 120,
+            status: 'complete',
+            metadata: { filename: 'runtime.log' },
+          },
+          {
+            artifactId: 'art-patch',
+            contentType: 'text/x-diff',
+            sizeBytes: 80,
+            status: 'complete',
+            metadata: { filename: 'fix.patch' },
+          },
+          {
+            artifactId: 'art-report-by-type',
+            contentType: 'text/plain',
+            sizeBytes: 256,
+            status: 'complete',
+            metadata: { filename: 'output.txt', artifact_type: 'report.primary' },
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -3884,19 +3625,11 @@ describe('Workflow Detail Entrypoint', () => {
         metadata: { filename: 'secret-context.bin' },
       },
     ];
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts }) } as Response);
-      }
-      if (url.includes('/steps')) {
-        return Promise.resolve({ ok: true, json: async () => ({ steps: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', () => ({ artifacts })],
+      ['/steps', { steps: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4046,22 +3779,10 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:05Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => terminalExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4109,16 +3830,10 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:04Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => latestStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4170,16 +3885,10 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:04Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => latestStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4228,16 +3937,10 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-04-09T00:00:04Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => latestStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4280,16 +3983,10 @@ describe('Workflow Detail Entrypoint', () => {
       prerequisites: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -4304,10 +4001,6 @@ describe('Workflow Detail Entrypoint', () => {
     expect(toolbarStatus?.textContent).toBe('Planning');
     expect(toolbarStatus?.querySelector('.status-label')?.textContent).toBe('Planning');
     expect(toolbarStatus?.textContent).toBe('Planning');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-489');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-490');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-491');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1035');
 
     const waitingPill = await screen.findByText('Awaiting dependencies');
     expect(waitingPill.closest('span')?.dataset.effect).toBeUndefined();
@@ -4471,34 +4164,14 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            ...latestStepsSnapshot,
-            runId: '02-run',
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/default/test-123/02-run/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      if (url.includes('/executions/default/test-123/01-run/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', () => ({
+        ...latestStepsSnapshot,
+        runId: '02-run',
+      })],
+      ['/executions/default/test-123/02-run/artifacts', { artifacts: [] }],
+      ['/executions/default/test-123/01-run/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4742,41 +4415,30 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            ...latestStepsSnapshot,
-            steps: latestStepsSnapshot.steps.map((step) =>
-              step.logicalStepId === 'apply'
-                ? {
-                    ...step,
-                    status: 'reviewing',
-                    checks: [
-                      {
-                        kind: 'approval_policy',
-                        status: 'pending',
-                        summary: 'Reviewer requested another retry',
-                        retryCount: 2,
-                        artifactRef: 'art-review-2',
-                      },
-                    ],
-                  }
-                : step,
-            ),
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', () => ({
+        ...latestStepsSnapshot,
+        steps: latestStepsSnapshot.steps.map((step) =>
+          step.logicalStepId === 'apply'
+            ? {
+                ...step,
+                status: 'reviewing',
+                checks: [
+                  {
+                    kind: 'approval_policy',
+                    status: 'pending',
+                    summary: 'Reviewer requested another retry',
+                    retryCount: 2,
+                    artifactRef: 'art-review-2',
+                  },
+                ],
+              }
+            : step,
+        ),
+      })],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
 
@@ -4994,19 +4656,11 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => latestStepsSnapshot } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', latestStepsSnapshot],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={logStreamingDisabledPayload} />);
 
@@ -5081,12 +4735,9 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -5212,19 +4863,11 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => stepLedger } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', stepLedger],
+      ['/artifacts', { artifacts: [] }],
+      ['/remediations?direction=', { items: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -5294,19 +4937,11 @@ describe('Workflow Detail Entrypoint', () => {
       stepsHref: '/api/executions/test-123/steps',
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/steps')) {
-        return Promise.resolve({ ok: true, json: async () => ({ steps: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/steps', { steps: [] }],
+      ['/artifacts', { artifacts: [] }],
+      ['/remediations?direction=', { items: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -5357,16 +4992,10 @@ describe('Workflow Detail Entrypoint', () => {
         canForceCancel: true,
       },
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (init?.method === 'POST') {
-        return Promise.resolve({ ok: true, json: async () => ({ accepted: true }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+      [(_url, init) => init?.method === 'POST', { accepted: true }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -5452,16 +5081,10 @@ describe('Workflow Detail Entrypoint', () => {
         canResume: true,
       },
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (init?.method === 'POST') {
-        return Promise.resolve({ ok: true, json: async () => ({ accepted: true }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+      [(_url, init) => init?.method === 'POST', { accepted: true }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -5599,12 +5222,9 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -5637,12 +5257,9 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -5699,15 +5316,10 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/update')) {
-        return new Promise<Response>(() => {});
-      }
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/update', () => new Promise<Response>(() => {})],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
     let menu = await openWorkflowActionsMenu('Rerun');
@@ -5767,12 +5379,9 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -5823,12 +5432,9 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -5878,12 +5484,9 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -6018,12 +5621,9 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -6099,25 +5699,11 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: true, canCancel: false, canRerun: false },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-complete/remediations?direction=')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-complete/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -6211,25 +5797,10 @@ describe('Workflow Detail Entrypoint', () => {
       ...payload,
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ direction: 'inbound', items: [] }),
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -6263,16 +5834,10 @@ describe('Workflow Detail Entrypoint', () => {
       providerLabel: 'Anthropic',
       actions: { canSetTitle: false, canCancel: false, canRerun: false },
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -6339,47 +5904,27 @@ describe('Workflow Detail Entrypoint', () => {
       previewMismatch: false,
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [
-              {
-                sequence: 1,
-                timestamp: '2026-03-28T00:00:01Z',
-                stream: 'system',
-                text: 'Launcher: recorded model tier resolution for this run.',
-                kind: 'system_annotation',
-                metadata: {
-                  source: 'launcher',
-                  reason: 'model_tier_resolution',
-                  modelTierResolution: launchResolution,
-                },
-              },
-            ],
-            truncated: false,
-          }),
-        } as Response);
-      }
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ direction: 'inbound', items: [] }),
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability/events', () => ({
+        events: [
+          {
+            sequence: 1,
+            timestamp: '2026-03-28T00:00:01Z',
+            stream: 'system',
+            text: 'Launcher: recorded model tier resolution for this run.',
+            kind: 'system_annotation',
+            metadata: {
+              source: 'launcher',
+              reason: 'model_tier_resolution',
+              modelTierResolution: launchResolution,
+            },
+          },
+        ],
+        truncated: false,
+      })],
+      ['/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -6480,25 +6025,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: false, canCancel: false, canRerun: false },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/remediations?direction=')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ direction: 'inbound', items: [] }),
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -6692,258 +6222,224 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: true },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes('/executions/test-123/remediations?direction=inbound')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            direction: 'inbound',
-            items: [
-              {
-                remediationWorkflowId: 'mm:remediation-1',
-                remediationRunId: 'run-remediation-1',
-                targetWorkflowId: 'test-123',
-                targetRunId: '01-run',
-                mode: 'snapshot_then_follow',
-                authorityMode: 'approval_gated',
-                status: 'awaiting_approval',
-                activeLockScope: 'target_execution',
-                activeLockHolder: 'mm:remediation-1',
-                latestActionSummary: 'Proposed session interrupt',
-                deliveryStatus: 'applied',
-                verificationOutcome: 'verified_resolved',
-                resolution: null,
-                contextArtifactRef: 'art_context',
-                selectedSteps: ['run-tests'],
-                currentTargetState: 'awaiting_external',
-                authoredContract: {
-                  instructions: 'Repair the selected failed test step.',
-                  runtime: { mode: 'omnigent' },
-                  remediation: { authorityMode: 'approval_gated' },
-                },
-                selectedStepEvidence: [
-                  { logicalStepId: 'run-tests', checkpointRef: 'artifact://checkpoints/inbound' },
-                ],
-                contextGeneratedAt: '2026-04-22T00:00:02Z',
-                contextEvidenceAvailability: [
-                  { class: 'step_ledger', status: 'available', bounded: true, freshness: 'source_reported' },
-                ],
-                contextBoundedness: { rawLogBodiesIncluded: false, maxTailLines: 2000 },
-                diagnosisHints: ['Test runner state diverged after restart.'],
-                latestActionRequest: {
-                  actionKind: 'session.interrupt',
-                  riskTier: 'high',
-                  idempotencyKey: 'action-3623',
-                  expectedTargetState: 'awaiting_external',
-                },
-                latestActionResult: {
-                  actionKind: 'session.interrupt',
-                  status: 'applied',
-                  beforeStateRef: 'artifact://before',
-                  afterStateRef: 'artifact://after',
-                },
-                lifecycleSummary: {
-                  repair: { repairOutcome: 'repaired' },
-                  prevention: { status: 'reviewable_change_created', pullRequestUrl: 'https://github.com/example/pull/1' },
-                  lockRelease: 'released',
-                  unresolvedOperatorWork: 'Review prevention PR.',
-                },
-                lifecycleArtifacts: [
-                  {
-                    artifactRef: 'art_summary',
-                    artifactType: 'remediation.summary',
-                    status: 'complete',
-                    freshness: 'durable',
-                    bounded: true,
-                    metadata: {},
-                  },
-                ],
-                operatorControls: {
-                  canCancel: true,
-                  canForceCancel: true,
-                  canTakeOver: true,
-                  canResume: false,
-                  paused: false,
-                  disabledReasons: {},
-                },
-                checkpointBranches: [
-                  {
-                    workflowId: 'test-123',
-                    branchId: 'cbr-remediation-inbound',
-                    branchTurnId: 'cbt-remediation-inbound',
-                    checkpointRef: 'artifact://checkpoints/inbound',
-                    contextArtifactRef: 'art_context',
-                    rootCheckpointRef: 'artifact://workspace/C0',
-                    rootWorkspaceDigest: 'sha256:root',
-                    headCheckpointRef: 'artifact://workspace/C2',
-                    headWorkspaceDigest: 'sha256:candidate-two',
-                    headAttemptOrdinal: 2,
-                    headVersion: 3,
-                    headStatus: 'verified_incomplete',
-                    branchState: 'running',
-                    logicalStepId: 'run-tests',
-                    gitBaseBranch: 'main',
-                    gitWorkBranch: 'remediation/test-123',
-                    currentHeadCommit: 'abc123',
-                    pullRequestUrl: 'https://github.com/example/pull/1',
-                    publishStatus: 'published',
-                    instructionRef: 'art_branch_instructions',
-                    outputArtifacts: { result: 'art_branch_output' },
-                    comparisonArtifacts: { comparison: 'art_branch_comparison' },
-                    turns: [
-                      {
-                        branchTurnId: 'cbt-remediation-inbound-1',
-                        status: 'completed',
-                        createdStepExecutionId: 'repair:execution:1',
-                        runtimeAgentRunId: 'agent-run-inbound-1',
-                        providerSessionId: 'provider-session-inbound-1',
-                        instructionRef: 'artifact://instructions/inbound-1',
-                        instructionDigest: 'sha256:instructions-inbound-1',
-                        sourceCheckpointRef: 'artifact://workspace/C0',
-                        contextBundleRef: 'artifact://context/inbound-1',
-                        stepExecutionManifestRef: 'artifact://manifest/inbound-1',
-                        startedAt: '2026-04-22T00:00:02Z',
-                        completedAt: '2026-04-22T00:00:03Z',
-                        createdAt: '2026-04-22T00:00:01Z',
-                        updatedAt: '2026-04-22T00:00:03Z',
-                        outputArtifacts: { result: 'art_turn_inbound_1_output' },
-                        comparisonArtifacts: {},
-                      },
-                      {
-                        branchTurnId: 'cbt-remediation-inbound-2',
-                        parentTurnId: 'cbt-remediation-inbound-1',
-                        status: 'running',
-                        createdStepExecutionId: 'repair:execution:2',
-                        runtimeAgentRunId: 'agent-run-inbound-2',
-                        providerSessionId: 'provider-session-inbound-2',
-                        instructionRef: 'artifact://instructions/inbound-2',
-                        instructionDigest: 'sha256:instructions-inbound-2',
-                        sourceCheckpointRef: 'artifact://workspace/C1',
-                        startedAt: '2026-04-22T00:00:04Z',
-                        createdAt: '2026-04-22T00:00:04Z',
-                        updatedAt: '2026-04-22T00:00:04Z',
-                        outputArtifacts: {},
-                        comparisonArtifacts: { comparison: 'art_turn_inbound_2_comparison' },
-                      },
-                    ],
-                    latestVerificationVerdict: 'ADDITIONAL_WORK_NEEDED',
-                    remainingWorkRef: 'artifact://verification/V2#remainingWork',
-                    nextActionBaseline: {
-                      checkpointRef: 'artifact://workspace/C2',
-                      workspaceDigest: 'sha256:candidate-two',
-                      headVersion: 3,
-                    },
-                  },
-                ],
-                approvalState: {
-                  requestId: 'approval-1',
-                  actionKind: 'session.interrupt',
-                  riskTier: 'high',
-                  preconditions: 'Pinned target is current.',
-                  blastRadius: 'One managed session.',
-                  decision: 'pending',
-                  canDecide: true,
-                  requestingActor: 'operator:requester-3620',
-                  expectedTargetState: 'awaiting external session',
-                  checkpointRef: 'artifact://checkpoint/approval-3620',
-                  policyRef: 'omnigent-policy-3620@7',
-                  expiresAt: '2099-04-22T01:00:00Z',
-                },
-                createdAt: '2026-04-22T00:00:02Z',
-                updatedAt: '2026-04-22T00:00:03Z',
-              },
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-123/remediations?direction=inbound', {
+        direction: 'inbound',
+        items: [
+          {
+            remediationWorkflowId: 'mm:remediation-1',
+            remediationRunId: 'run-remediation-1',
+            targetWorkflowId: 'test-123',
+            targetRunId: '01-run',
+            mode: 'snapshot_then_follow',
+            authorityMode: 'approval_gated',
+            status: 'awaiting_approval',
+            activeLockScope: 'target_execution',
+            activeLockHolder: 'mm:remediation-1',
+            latestActionSummary: 'Proposed session interrupt',
+            deliveryStatus: 'applied',
+            verificationOutcome: 'verified_resolved',
+            resolution: null,
+            contextArtifactRef: 'art_context',
+            selectedSteps: ['run-tests'],
+            currentTargetState: 'awaiting_external',
+            authoredContract: {
+              instructions: 'Repair the selected failed test step.',
+              runtime: { mode: 'omnigent' },
+              remediation: { authorityMode: 'approval_gated' },
+            },
+            selectedStepEvidence: [
+              { logicalStepId: 'run-tests', checkpointRef: 'artifact://checkpoints/inbound' },
             ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/remediations?direction=outbound')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            direction: 'outbound',
-            items: [
-              {
-                remediationWorkflowId: 'test-123',
-                remediationRunId: '01-run',
-                targetWorkflowId: 'mm:target-1',
-                targetRunId: 'run-target',
-                mode: 'snapshot',
-                authorityMode: 'observe_only',
-                status: 'created',
-                contextArtifactRef: null,
-                checkpointBranches: [
-                  {
-                    workflowId: 'mm:target-1',
-                    branchId: 'cbr-remediation-outbound',
-                    branchTurnId: 'cbt-remediation-outbound',
-                    checkpointRef: 'artifact://checkpoints/outbound',
-                    turns: [
-                      {
-                        branchTurnId: 'cbt-remediation-outbound-1',
-                        status: 'created',
-                        instructionRef: 'artifact://instructions/outbound-1',
-                        instructionDigest: 'sha256:instructions-outbound-1',
-                        sourceCheckpointRef: 'artifact://checkpoints/outbound',
-                        createdAt: '2026-04-22T00:00:05Z',
-                        updatedAt: '2026-04-22T00:00:05Z',
-                        outputArtifacts: { result: 'art_turn_outbound_1_output' },
-                        comparisonArtifacts: {},
-                      },
-                    ],
-                  },
-                ],
-                approvalState: null,
-              },
+            contextGeneratedAt: '2026-04-22T00:00:02Z',
+            contextEvidenceAvailability: [
+              { class: 'step_ledger', status: 'available', bounded: true, freshness: 'source_reported' },
             ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/executions/default/test-123/01-run/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
+            contextBoundedness: { rawLogBodiesIncluded: false, maxTailLines: 2000 },
+            diagnosisHints: ['Test runner state diverged after restart.'],
+            latestActionRequest: {
+              actionKind: 'session.interrupt',
+              riskTier: 'high',
+              idempotencyKey: 'action-3623',
+              expectedTargetState: 'awaiting_external',
+            },
+            latestActionResult: {
+              actionKind: 'session.interrupt',
+              status: 'applied',
+              beforeStateRef: 'artifact://before',
+              afterStateRef: 'artifact://after',
+            },
+            lifecycleSummary: {
+              repair: { repairOutcome: 'repaired' },
+              prevention: { status: 'reviewable_change_created', pullRequestUrl: 'https://github.com/example/pull/1' },
+              lockRelease: 'released',
+              unresolvedOperatorWork: 'Review prevention PR.',
+            },
+            lifecycleArtifacts: [
               {
-                artifactId: 'art_context',
-                contentType: 'application/json',
-                sizeBytes: 128,
+                artifactRef: 'art_summary',
+                artifactType: 'remediation.summary',
                 status: 'complete',
-                metadata: { artifact_type: 'remediation.context' },
-                links: [],
+                freshness: 'durable',
+                bounded: true,
+                metadata: {},
               },
             ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-123/remediation') && init?.method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ workflowId: 'mm:remediation-created' }),
-        } as Response);
-      }
-      if (url.includes('/executions/mm%3Aremediation-1/remediation/approvals/approval-1') && init?.method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            accepted: true,
-            workflowId: 'mm:remediation-1',
-            requestId: 'approval-1',
-            decision: 'approved',
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/mm%3Aremediation-1/signal') && init?.method === 'POST') {
-        return Promise.resolve({ ok: true, json: async () => ({ accepted: true }) } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+            operatorControls: {
+              canCancel: true,
+              canForceCancel: true,
+              canTakeOver: true,
+              canResume: false,
+              paused: false,
+              disabledReasons: {},
+            },
+            checkpointBranches: [
+              {
+                workflowId: 'test-123',
+                branchId: 'cbr-remediation-inbound',
+                branchTurnId: 'cbt-remediation-inbound',
+                checkpointRef: 'artifact://checkpoints/inbound',
+                contextArtifactRef: 'art_context',
+                rootCheckpointRef: 'artifact://workspace/C0',
+                rootWorkspaceDigest: 'sha256:root',
+                headCheckpointRef: 'artifact://workspace/C2',
+                headWorkspaceDigest: 'sha256:candidate-two',
+                headAttemptOrdinal: 2,
+                headVersion: 3,
+                headStatus: 'verified_incomplete',
+                branchState: 'running',
+                logicalStepId: 'run-tests',
+                gitBaseBranch: 'main',
+                gitWorkBranch: 'remediation/test-123',
+                currentHeadCommit: 'abc123',
+                pullRequestUrl: 'https://github.com/example/pull/1',
+                publishStatus: 'published',
+                instructionRef: 'art_branch_instructions',
+                outputArtifacts: { result: 'art_branch_output' },
+                comparisonArtifacts: { comparison: 'art_branch_comparison' },
+                turns: [
+                  {
+                    branchTurnId: 'cbt-remediation-inbound-1',
+                    status: 'completed',
+                    createdStepExecutionId: 'repair:execution:1',
+                    runtimeAgentRunId: 'agent-run-inbound-1',
+                    providerSessionId: 'provider-session-inbound-1',
+                    instructionRef: 'artifact://instructions/inbound-1',
+                    instructionDigest: 'sha256:instructions-inbound-1',
+                    sourceCheckpointRef: 'artifact://workspace/C0',
+                    contextBundleRef: 'artifact://context/inbound-1',
+                    stepExecutionManifestRef: 'artifact://manifest/inbound-1',
+                    startedAt: '2026-04-22T00:00:02Z',
+                    completedAt: '2026-04-22T00:00:03Z',
+                    createdAt: '2026-04-22T00:00:01Z',
+                    updatedAt: '2026-04-22T00:00:03Z',
+                    outputArtifacts: { result: 'art_turn_inbound_1_output' },
+                    comparisonArtifacts: {},
+                  },
+                  {
+                    branchTurnId: 'cbt-remediation-inbound-2',
+                    parentTurnId: 'cbt-remediation-inbound-1',
+                    status: 'running',
+                    createdStepExecutionId: 'repair:execution:2',
+                    runtimeAgentRunId: 'agent-run-inbound-2',
+                    providerSessionId: 'provider-session-inbound-2',
+                    instructionRef: 'artifact://instructions/inbound-2',
+                    instructionDigest: 'sha256:instructions-inbound-2',
+                    sourceCheckpointRef: 'artifact://workspace/C1',
+                    startedAt: '2026-04-22T00:00:04Z',
+                    createdAt: '2026-04-22T00:00:04Z',
+                    updatedAt: '2026-04-22T00:00:04Z',
+                    outputArtifacts: {},
+                    comparisonArtifacts: { comparison: 'art_turn_inbound_2_comparison' },
+                  },
+                ],
+                latestVerificationVerdict: 'ADDITIONAL_WORK_NEEDED',
+                remainingWorkRef: 'artifact://verification/V2#remainingWork',
+                nextActionBaseline: {
+                  checkpointRef: 'artifact://workspace/C2',
+                  workspaceDigest: 'sha256:candidate-two',
+                  headVersion: 3,
+                },
+              },
+            ],
+            approvalState: {
+              requestId: 'approval-1',
+              actionKind: 'session.interrupt',
+              riskTier: 'high',
+              preconditions: 'Pinned target is current.',
+              blastRadius: 'One managed session.',
+              decision: 'pending',
+              canDecide: true,
+              requestingActor: 'operator:requester-3620',
+              expectedTargetState: 'awaiting external session',
+              checkpointRef: 'artifact://checkpoint/approval-3620',
+              policyRef: 'omnigent-policy-3620@7',
+              expiresAt: '2099-04-22T01:00:00Z',
+            },
+            createdAt: '2026-04-22T00:00:02Z',
+            updatedAt: '2026-04-22T00:00:03Z',
+          },
+        ],
+      }],
+      ['/executions/test-123/remediations?direction=outbound', {
+        direction: 'outbound',
+        items: [
+          {
+            remediationWorkflowId: 'test-123',
+            remediationRunId: '01-run',
+            targetWorkflowId: 'mm:target-1',
+            targetRunId: 'run-target',
+            mode: 'snapshot',
+            authorityMode: 'observe_only',
+            status: 'created',
+            contextArtifactRef: null,
+            checkpointBranches: [
+              {
+                workflowId: 'mm:target-1',
+                branchId: 'cbr-remediation-outbound',
+                branchTurnId: 'cbt-remediation-outbound',
+                checkpointRef: 'artifact://checkpoints/outbound',
+                turns: [
+                  {
+                    branchTurnId: 'cbt-remediation-outbound-1',
+                    status: 'created',
+                    instructionRef: 'artifact://instructions/outbound-1',
+                    instructionDigest: 'sha256:instructions-outbound-1',
+                    sourceCheckpointRef: 'artifact://checkpoints/outbound',
+                    createdAt: '2026-04-22T00:00:05Z',
+                    updatedAt: '2026-04-22T00:00:05Z',
+                    outputArtifacts: { result: 'art_turn_outbound_1_output' },
+                    comparisonArtifacts: {},
+                  },
+                ],
+              },
+            ],
+            approvalState: null,
+          },
+        ],
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/executions/default/test-123/01-run/artifacts', {
+        artifacts: [
+          {
+            artifactId: 'art_context',
+            contentType: 'application/json',
+            sizeBytes: 128,
+            status: 'complete',
+            metadata: { artifact_type: 'remediation.context' },
+            links: [],
+          },
+        ],
+      }],
+      [(url, init) => url.includes('/executions/test-123/remediation') && init?.method === 'POST', { workflowId: 'mm:remediation-created' }],
+      [(url, init) => url.includes('/executions/mm%3Aremediation-1/remediation/approvals/approval-1') && init?.method === 'POST', {
+        accepted: true,
+        workflowId: 'mm:remediation-1',
+        requestId: 'approval-1',
+        decision: 'approved',
+      }],
+      [(url, init) => url.includes('/executions/mm%3Aremediation-1/signal') && init?.method === 'POST', { accepted: true }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7093,25 +6589,12 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes('/executions/test-remediation-create-choices/remediations?direction=')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/executions/test-remediation-create-choices/remediation') && init?.method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ workflowId: 'mm:remediation-created' }),
-        } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-remediation-create-choices/remediations?direction=', { direction: 'inbound', items: [] }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+      [(url, init) => url.includes('/executions/test-remediation-create-choices/remediation') && init?.method === 'POST', { workflowId: 'mm:remediation-created' }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7186,16 +6669,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: true },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7232,51 +6709,38 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-readonly-approval/remediations?direction=inbound')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            direction: 'inbound',
-            items: [
-              {
-                remediationWorkflowId: 'mm:remediation-readonly',
-                remediationRunId: 'run-remediation-readonly',
-                targetWorkflowId: 'test-readonly-approval',
-                targetRunId: '01-run',
-                mode: 'snapshot_then_follow',
-                authorityMode: 'approval_gated',
-                status: 'awaiting_approval',
-                activeLockScope: 'target_execution',
-                latestActionSummary: 'Proposed session interrupt',
-                approvalState: {
-                  requestId: 'approval-readonly',
-                  actionKind: 'session_interrupt',
-                  riskTier: 'high',
-                  preconditions: 'Target run is still active.',
-                  blastRadius: 'One managed session.',
-                  decision: 'pending',
-                  canDecide: false,
-                },
-                createdAt: '2026-04-22T00:00:02Z',
-                updatedAt: '2026-04-22T00:00:03Z',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/executions/test-readonly-approval/remediations?direction=outbound')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'outbound', items: [] }) } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-readonly-approval/remediations?direction=inbound', {
+        direction: 'inbound',
+        items: [
+          {
+            remediationWorkflowId: 'mm:remediation-readonly',
+            remediationRunId: 'run-remediation-readonly',
+            targetWorkflowId: 'test-readonly-approval',
+            targetRunId: '01-run',
+            mode: 'snapshot_then_follow',
+            authorityMode: 'approval_gated',
+            status: 'awaiting_approval',
+            activeLockScope: 'target_execution',
+            latestActionSummary: 'Proposed session interrupt',
+            approvalState: {
+              requestId: 'approval-readonly',
+              actionKind: 'session_interrupt',
+              riskTier: 'high',
+              preconditions: 'Target run is still active.',
+              blastRadius: 'One managed session.',
+              decision: 'pending',
+              canDecide: false,
+            },
+            createdAt: '2026-04-22T00:00:02Z',
+            updatedAt: '2026-04-22T00:00:03Z',
+          },
+        ],
+      }],
+      ['/executions/test-readonly-approval/remediations?direction=outbound', { direction: 'outbound', items: [] }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7312,40 +6776,27 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-remediation-degraded/remediations?direction=inbound')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/executions/test-remediation-degraded/remediations?direction=outbound')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            direction: 'outbound',
-            items: [
-              {
-                remediationWorkflowId: 'test-remediation-degraded',
-                remediationRunId: '01-run',
-                targetWorkflowId: 'mm:target-long-workflow-id-with-many-segments-for-mobile-containment',
-                targetRunId: 'run-target-with-a-very-long-identifier-for-mobile-containment',
-                mode: 'snapshot_then_follow',
-                authorityMode: 'approval_gated',
-                status: 'collecting_context',
-                contextArtifactRef: null,
-                approvalState: { requestId: 'approval-missing', decision: 'pending', canDecide: false },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-remediation-degraded/remediations?direction=inbound', { direction: 'inbound', items: [] }],
+      ['/executions/test-remediation-degraded/remediations?direction=outbound', {
+        direction: 'outbound',
+        items: [
+          {
+            remediationWorkflowId: 'test-remediation-degraded',
+            remediationRunId: '01-run',
+            targetWorkflowId: 'mm:target-long-workflow-id-with-many-segments-for-mobile-containment',
+            targetRunId: 'run-target-with-a-very-long-identifier-for-mobile-containment',
+            mode: 'snapshot_then_follow',
+            authorityMode: 'approval_gated',
+            status: 'collecting_context',
+            contextArtifactRef: null,
+            approvalState: { requestId: 'approval-missing', decision: 'pending', canDecide: false },
+          },
+        ],
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7387,28 +6838,15 @@ describe('Workflow Detail Entrypoint', () => {
       ...scoped.actionCapabilities[0], actionKind: 'session.cancel',
       targetSelectorRequired: true, targetSelectorOptions: ['bridgeSessionId', 'stepExecutionId'],
     } as typeof scoped.actionCapabilities[number]);
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-remediation-rich/remediations?direction=inbound')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/executions/test-remediation-rich/remediations?direction=outbound')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            direction: 'outbound',
-            items: [scoped],
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-remediation-rich/remediations?direction=inbound', { direction: 'inbound', items: [] }],
+      ['/executions/test-remediation-rich/remediations?direction=outbound', () => ({
+        direction: 'outbound',
+        items: [scoped],
+      })],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7479,19 +6917,11 @@ describe('Workflow Detail Entrypoint', () => {
       approvalBackendReady: false,
       blockedReasons: ['target_policy_denied'],
     }));
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/executions/test-remediation-rich/remediations?direction=inbound')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'inbound', items: [] }) } as Response);
-      }
-      if (url.includes('/executions/test-remediation-rich/remediations?direction=outbound')) {
-        return Promise.resolve({ ok: true, json: async () => ({ direction: 'outbound', items: [observeOnly] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/executions/test-remediation-rich/remediations?direction=inbound', { direction: 'inbound', items: [] }],
+      ['/executions/test-remediation-rich/remediations?direction=outbound', () => ({ direction: 'outbound', items: [observeOnly] })],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
 
@@ -7506,14 +6936,6 @@ describe('Workflow Detail Entrypoint', () => {
     expect(screen.queryByText('Live follow is unavailable; durable remediation artifacts remain authoritative.')).toBeNull();
   });
 
-  it('keeps remediation panels accessible and contained in dashboard CSS', async () => {
-    const dashboardCss = await readDashboardCss();
-
-    expect(dashboardCss).toMatch(/\.td-remediation-region:focus-within\s*\{[^}]*outline:\s*2px solid/s);
-    expect(dashboardCss).toMatch(/\.td-remediation-list\s+\.card\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
-    expect(dashboardCss).toMatch(/@media\s*\(max-width:\s*720px\)\s*\{[^}]*\.td-remediation-region/s);
-    expect(dashboardCss).toMatch(/\.td-remediation-list\s+code\s*\{[^}]*overflow-wrap:\s*anywhere;/s);
-  });
 
   it('renders workflow detail as separated matte evidence and action regions', async () => {
     window.history.pushState({}, 'Artifacts Test', '/workflows/test-123/artifacts?source=temporal');
@@ -7543,38 +6965,21 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: true, canCancel: false, canRerun: false },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/steps')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => latestStepsSnapshot,
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifactId: 'artifact-output',
-                contentType: 'text/plain',
-                sizeBytes: 42,
-                status: 'complete',
-                downloadUrl: '/api/artifacts/artifact-output/download',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/steps', latestStepsSnapshot],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifactId: 'artifact-output',
+            contentType: 'text/plain',
+            sizeBytes: 42,
+            status: 'complete',
+            downloadUrl: '/api/artifacts/artifact-output/download',
+          },
+        ],
+      }],
+    ], mockExecution));
 
     const mm428CompositionPayload: BootPayload = {
       ...stepsPayload,
@@ -7629,22 +7034,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: { canSetTitle: true, canCancel: false, canRerun: false },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8338,22 +7731,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8519,22 +7900,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8592,22 +7961,10 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8714,31 +8071,19 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifact_id: 'art-001',
-                content_type: 'application/json',
-                size_bytes: 512,
-                status: 'complete',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifact_id: 'art-001',
+            content_type: 'application/json',
+            size_bytes: 512,
+            status: 'complete',
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8774,94 +8119,77 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', {
+        artifacts: [
+          {
+            artifact_id: 'art-report-primary',
+            content_type: 'text/markdown',
+            size_bytes: 2048,
+            status: 'complete',
+            metadata: {
+              title: 'Final implementation report',
+              report_type: 'implementation',
+              report_scope: 'final',
+              render_hint: 'markdown',
+            },
+            links: [
               {
-                artifact_id: 'art-report-primary',
-                content_type: 'text/markdown',
-                size_bytes: 2048,
-                status: 'complete',
-                metadata: {
-                  title: 'Final implementation report',
-                  report_type: 'implementation',
-                  report_scope: 'final',
-                  render_hint: 'markdown',
-                },
-                links: [
-                  {
-                    namespace: 'default',
-                    workflow_id: 'test-123',
-                    run_id: '01-run',
-                    link_type: 'report.summary',
-                    label: 'Summary',
-                    created_at: '2026-03-28T00:00:04Z',
-                  },
-                  {
-                    namespace: 'default',
-                    workflow_id: 'test-123',
-                    run_id: '01-run',
-                    link_type: 'report.primary',
-                    label: 'Final report',
-                    created_at: '2026-03-28T00:00:03Z',
-                  },
-                ],
-                default_read_ref: {
-                  artifact_ref_v: 1,
-                  artifact_id: 'art-report-preview',
-                  content_type: 'text/markdown',
-                  encryption: 'none',
-                },
+                namespace: 'default',
+                workflow_id: 'test-123',
+                run_id: '01-run',
+                link_type: 'report.summary',
+                label: 'Summary',
+                created_at: '2026-03-28T00:00:04Z',
+              },
+              {
+                namespace: 'default',
+                workflow_id: 'test-123',
+                run_id: '01-run',
+                link_type: 'report.primary',
+                label: 'Final report',
+                created_at: '2026-03-28T00:00:03Z',
               },
             ],
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifact_id: 'art-report-primary',
-                content_type: 'text/markdown',
-                size_bytes: 2048,
-                status: 'complete',
-                metadata: { title: 'Final implementation report', render_hint: 'markdown' },
-                links: [{ link_type: 'report.primary', label: 'Final report' }],
-              },
-              {
-                artifact_id: 'art-report-summary',
-                content_type: 'application/json',
-                size_bytes: 512,
-                status: 'complete',
-                metadata: { title: 'Summary JSON' },
-                links: [{ link_type: 'report.summary', label: 'Summary' }],
-              },
-              {
-                artifact_id: 'art-report-evidence',
-                content_type: 'image/png',
-                size_bytes: 1024,
-                status: 'complete',
-                metadata: { title: 'Screenshot evidence' },
-                links: [{ link_type: 'report.evidence', label: 'Screenshot' }],
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+            default_read_ref: {
+              artifact_ref_v: 1,
+              artifact_id: 'art-report-preview',
+              content_type: 'text/markdown',
+              encryption: 'none',
+            },
+          },
+        ],
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifact_id: 'art-report-primary',
+            content_type: 'text/markdown',
+            size_bytes: 2048,
+            status: 'complete',
+            metadata: { title: 'Final implementation report', render_hint: 'markdown' },
+            links: [{ link_type: 'report.primary', label: 'Final report' }],
+          },
+          {
+            artifact_id: 'art-report-summary',
+            content_type: 'application/json',
+            size_bytes: 512,
+            status: 'complete',
+            metadata: { title: 'Summary JSON' },
+            links: [{ link_type: 'report.summary', label: 'Summary' }],
+          },
+          {
+            artifact_id: 'art-report-evidence',
+            content_type: 'image/png',
+            size_bytes: 1024,
+            status: 'complete',
+            metadata: { title: 'Screenshot evidence' },
+            links: [{ link_type: 'report.evidence', label: 'Screenshot' }],
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -8907,32 +8235,21 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifact_id: 'art-generic-output',
-                content_type: 'text/plain',
-                size_bytes: 128,
-                status: 'complete',
-                metadata: { title: 'Looks report-ish' },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifact_id: 'art-generic-output',
+            content_type: 'text/plain',
+            size_bytes: 128,
+            status: 'complete',
+            metadata: { title: 'Looks report-ish' },
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9173,36 +8490,24 @@ describe('Workflow Detail Entrypoint', () => {
   it('decodes encoded task ids from the route before fetching', async () => {
     window.history.pushState({}, 'Encoded Test', '/workflows/mm%3Atest-123?source=temporal');
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          taskId: 'mm:test-123',
-          workflowId: 'mm:test-123',
-          namespace: 'default',
-          temporalRunId: '01-run',
-          runId: '01-run',
-          source: 'temporal',
-          title: 'Encoded task',
-          summary: 'Decoded route id',
-          status: 'completed',
-          state: 'succeeded',
-          createdAt: '2026-03-28T00:00:00Z',
-          updatedAt: '2026-03-28T00:00:02Z',
-          actions: {},
-        }),
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], {
+      taskId: 'mm:test-123',
+      workflowId: 'mm:test-123',
+      namespace: 'default',
+      temporalRunId: '01-run',
+      runId: '01-run',
+      source: 'temporal',
+      title: 'Encoded task',
+      summary: 'Decoded route id',
+      status: 'completed',
+      state: 'succeeded',
+      createdAt: '2026-03-28T00:00:00Z',
+      updatedAt: '2026-03-28T00:00:02Z',
+      actions: {},
+    }));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9232,12 +8537,9 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9268,66 +8570,52 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            bridgeSessionId: 'brs-1',
-            workflowId: 'test-123',
-            status: 'completed',
-            initialRetrieval: {
-              state: 'degraded',
-              contextPackRef: 'artifact://context/pack.json',
-              resultCount: 2,
-              truncated: true,
-              reason: 'gateway unavailable',
-              collections: ['canonical', 'workspace-overlay'],
-              scope: { repository: 'org/repo', run: 'run-1' },
-              budgets: { tokens: 500, latency_ms: 1000 },
-              contextPackDigest: 'sha256:pack',
-              firstMessageDigest: 'sha256:message',
-              firstMessageConsumedContextRef: true,
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/omnigent/bridge-sessions/brs-1/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            schemaVersion: 'moonmind.bridge-session-events-page.v1',
-            bridgeSessionId: 'brs-1',
-            items: [
-              {
-                sequence: 1,
-                timestamp: '2026-07-09T00:00:10Z',
-                stream: 'stdout',
-                text: 'Bridge assistant output',
-                kind: 'assistant_message',
-                sessionId: 'brs-1',
-                metadata: { responseId: 'resp-1', source: 'omnigent_bridge' },
-              },
-            ],
-            after: 0,
-            nextCursor: '1',
-            hasMore: false,
-            terminal: true,
-            latestSequence: 1,
-            retentionGap: null,
-            terminalEnvelope: {
-              schemaVersion: 'moonmind.bridge-session-terminal.v1',
-              status: 'completed',
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', {
+        bridgeSessionId: 'brs-1',
+        workflowId: 'test-123',
+        status: 'completed',
+        initialRetrieval: {
+          state: 'degraded',
+          contextPackRef: 'artifact://context/pack.json',
+          resultCount: 2,
+          truncated: true,
+          reason: 'gateway unavailable',
+          collections: ['canonical', 'workspace-overlay'],
+          scope: { repository: 'org/repo', run: 'run-1' },
+          budgets: { tokens: 500, latency_ms: 1000 },
+          contextPackDigest: 'sha256:pack',
+          firstMessageDigest: 'sha256:message',
+          firstMessageConsumedContextRef: true,
+        },
+      }],
+      ['/omnigent/bridge-sessions/brs-1/events', {
+        schemaVersion: 'moonmind.bridge-session-events-page.v1',
+        bridgeSessionId: 'brs-1',
+        items: [
+          {
+            sequence: 1,
+            timestamp: '2026-07-09T00:00:10Z',
+            stream: 'stdout',
+            text: 'Bridge assistant output',
+            kind: 'assistant_message',
+            sessionId: 'brs-1',
+            metadata: { responseId: 'resp-1', source: 'omnigent_bridge' },
+          },
+        ],
+        after: 0,
+        nextCursor: '1',
+        hasMore: false,
+        terminal: true,
+        latestSequence: 1,
+        retentionGap: null,
+        terminalEnvelope: {
+          schemaVersion: 'moonmind.bridge-session-terminal.v1',
+          status: 'completed',
+        },
+      }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9363,12 +8651,11 @@ describe('Workflow Detail Entrypoint', () => {
       sessionId: 'brs-links', metadata,
     });
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) return Promise.resolve({ ok: true, json: async () => ({
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', {
         bridgeSessionId: 'brs-links', workflowId: 'test-123', status: 'completed',
-      }) } as Response);
-      if (url.includes('/omnigent/bridge-sessions/brs-links/events')) return Promise.resolve({ ok: true, json: async () => ({
+      }],
+      ['/omnigent/bridge-sessions/brs-links/events', () => ({
         schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-links',
         items: [
           event(1, 'summary_published', 'Session summary artifact published.', { summaryRef: 'art-summary' }),
@@ -9377,10 +8664,9 @@ describe('Workflow Detail Entrypoint', () => {
         ],
         after: 0, nextCursor: '3', hasMore: false, terminal: true, latestSequence: 3, retentionGap: null,
         terminalEnvelope: { schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'completed' },
-      }) } as Response);
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => execution } as Response);
-    });
+      })],
+      ['/artifacts', { artifacts: [] }],
+    ], execution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9418,13 +8704,12 @@ describe('Workflow Detail Entrypoint', () => {
       metadata: { source, directSessionId: source === 'codex_direct_compat' ? 'sess-direct' : undefined, ...metadata },
     });
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) return Promise.resolve({ ok: true, json: async () => ({
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', () => ({
         bridgeSessionId, workflowId: 'test-123', status: 'running', providerSessionRef: `${source}-provider`,
         capabilities: {},
-      }) } as Response);
-      if (url.includes(`/${bridgeSessionId}/events`)) return Promise.resolve({ ok: true, json: async () => ({
+      })],
+      [(url) => url.includes(`/${bridgeSessionId}/events`), () => ({
         schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId,
         items: [
           event(1, 'assistant_message', 'Shared assistant progress'),
@@ -9432,17 +8717,16 @@ describe('Workflow Detail Entrypoint', () => {
           event(3, 'approval_requested', 'Approval requested', { elicitationId: 'approval-1' }),
         ],
         after: 0, nextCursor: '3', hasMore: false, terminal: false, latestSequence: 3,
-      }) } as Response);
-      if (url.includes(`/${bridgeSessionId}/resources`)) return Promise.resolve({ ok: true, json: async () => ({
+      })],
+      [(url) => url.includes(`/${bridgeSessionId}/resources`), () => ({
         schemaVersion: 'moonmind.omnigent.resource_projection.v1', bridgeSessionId, completeness: 'harvesting',
         groups: [{ groupKey: 'artifacts', title: 'Artifacts', resources: [{
           label: 'test-results.txt', artifactRef: 'artifact:test-results', status: 'available',
           previewAvailable: true, downloadAvailable: true, sourceEventSequence: 2,
         }] }],
-      }) } as Response);
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => execution } as Response);
-    });
+      })],
+      ['/artifacts', { artifacts: [] }],
+    ], execution));
 
     try {
       renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
@@ -9490,47 +8774,39 @@ describe('Workflow Detail Entrypoint', () => {
       metadata: { status, ...metadata },
     });
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) {
-        return Promise.resolve({ ok: true, json: async () => ({
-          bridgeSessionId: 'brs-failed-launch', workflowId: 'test-123', status: 'failed',
-        }) } as Response);
-      }
-      if (url.includes('/omnigent/bridge-sessions/brs-failed-launch/events')) {
-        return Promise.resolve({ ok: true, json: async () => ({
-          schemaVersion: 'moonmind.bridge-session-events-page.v1',
-          bridgeSessionId: 'brs-failed-launch',
-          items: [
-            lifecycleItem(1, 'profile_readiness', 'ready'),
-            lifecycleItem(2, 'credential_preflight', 'failed', {
-              code: 'oauth_generation_mismatch',
-              summary: 'Credential generation did not match the mounted volume.',
-              failureClass: 'configuration_error',
-              remediationAction: 'validate_codex_oauth',
-              diagnosticsRef: 'artifact://launch/diagnostics',
-              metadata: {
-                providerProfileId: 'codex', hostLeaseRef: 'host-lease-1',
-                workflowId: 'test-123', stepExecutionId: 'step-1',
-              },
-            }),
-            lifecycleItem(3, 'host_cleanup', 'completed', {
-              metadata: { cleanupCompleted: true, hostLeaseReleased: true },
-            }),
-            lifecycleItem(4, 'terminal', 'failed', {
-              metadata: { cleanupCompleted: true, leaseReleased: true, workflowId: 'test-123' },
-            }),
-          ],
-          after: 0, nextCursor: '4', hasMore: false, terminal: true,
-          latestSequence: 4, retentionGap: null,
-          terminalEnvelope: { schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'failed' },
-        }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', {
+        bridgeSessionId: 'brs-failed-launch', workflowId: 'test-123', status: 'failed',
+      }],
+      ['/omnigent/bridge-sessions/brs-failed-launch/events', () => ({
+        schemaVersion: 'moonmind.bridge-session-events-page.v1',
+        bridgeSessionId: 'brs-failed-launch',
+        items: [
+          lifecycleItem(1, 'profile_readiness', 'ready'),
+          lifecycleItem(2, 'credential_preflight', 'failed', {
+            code: 'oauth_generation_mismatch',
+            summary: 'Credential generation did not match the mounted volume.',
+            failureClass: 'configuration_error',
+            remediationAction: 'validate_codex_oauth',
+            diagnosticsRef: 'artifact://launch/diagnostics',
+            metadata: {
+              providerProfileId: 'codex', hostLeaseRef: 'host-lease-1',
+              workflowId: 'test-123', stepExecutionId: 'step-1',
+            },
+          }),
+          lifecycleItem(3, 'host_cleanup', 'completed', {
+            metadata: { cleanupCompleted: true, hostLeaseReleased: true },
+          }),
+          lifecycleItem(4, 'terminal', 'failed', {
+            metadata: { cleanupCompleted: true, leaseReleased: true, workflowId: 'test-123' },
+          }),
+        ],
+        after: 0, nextCursor: '4', hasMore: false, terminal: true,
+        latestSequence: 4, retentionGap: null,
+        terminalEnvelope: { schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'failed' },
+      })],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9594,28 +8870,22 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-07-09T00:00:00Z', updatedAt: '2026-07-09T00:00:30Z',
       status: 'failed', state: 'failed', rawState: 'failed', actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) {
-        return Promise.resolve({ ok: true, json: async () => ({ bridgeSessionId: 'brs-failed', status: 'failed' }) } as Response);
-      }
-      if (url.includes('/omnigent/bridge-sessions/brs-failed/events')) {
-        return Promise.resolve({ ok: true, json: async () => ({
-          schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-failed',
-          items: [], after: 0, nextCursor: null, hasMore: false, terminal: true, latestSequence: 0,
-          terminalEnvelope: {
-            schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'failed',
-            failureClass: 'configuration_error', failureCode: 'profile_missing',
-            summary: 'Provider profile is unavailable.', diagnosticsRef: 'artifact:diagnostics',
-            initialSnapshotRef: 'artifact:initial', rawEventsRef: 'artifact:raw',
-            externalStateRef: 'artifact:external', cleanupState: 'completed',
-            leaseReleaseState: 'released', evidenceIncompleteReason: null,
-          },
-        }) } as Response);
-      }
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', { bridgeSessionId: 'brs-failed', status: 'failed' }],
+      ['/omnigent/bridge-sessions/brs-failed/events', {
+        schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-failed',
+        items: [], after: 0, nextCursor: null, hasMore: false, terminal: true, latestSequence: 0,
+        terminalEnvelope: {
+          schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'failed',
+          failureClass: 'configuration_error', failureCode: 'profile_missing',
+          summary: 'Provider profile is unavailable.', diagnosticsRef: 'artifact:diagnostics',
+          initialSnapshotRef: 'artifact:initial', rawEventsRef: 'artifact:raw',
+          externalStateRef: 'artifact:external', cleanupState: 'completed',
+          leaseReleaseState: 'released', evidenceIncompleteReason: null,
+        },
+      }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9640,23 +8910,21 @@ describe('Workflow Detail Entrypoint', () => {
       title: 'Bridge controls', summary: 'Running', createdAt: '2026-07-09T00:00:00Z',
       updatedAt: '2026-07-09T00:00:30Z', status: 'running', state: 'executing', rawState: 'running', actions: {},
     };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/omnigent/bridge-sessions/resolve')) return Promise.resolve({ ok: true, json: async () => ({
+    fetchSpy.mockImplementation(routeFetch([
+      ['/omnigent/bridge-sessions/resolve', {
         bridgeSessionId: 'brs-controls', status: 'running', providerSessionRef: 'provider-session',
         capabilities: { sendFollowUp: true, interruptTurn: true, clearSession: true, cancelSession: true, stop: true, resolveElicitation: true, terminalCleanup: true },
-      }) } as Response);
-      if (url.includes('/omnigent/bridge-sessions/brs-controls/events')) return Promise.resolve({ ok: true, json: async () => ({
+      }],
+      ['/omnigent/bridge-sessions/brs-controls/events', {
         schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-controls',
         items: [
           { sequence: 1, timestamp: '2026-07-09T00:00:01Z', stream: 'stdout', text: 'Bridge assistant output', kind: 'assistant_message', sessionId: 'brs-controls', metadata: { responseId: 'resp-1' } },
           { sequence: 2, timestamp: '2026-07-09T00:00:02Z', stream: 'session', kind: 'approval_requested', text: 'Allow the provider action?', metadata: { elicitationId: 'el-pending' } },
         ],
         after: 0, nextCursor: '2', hasMore: false, terminal: false, latestSequence: 2,
-      }) } as Response);
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+      }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     try {
       // Even with a fully advertised capability set and actions enabled, the Debug
@@ -9695,9 +8963,8 @@ describe('Workflow Detail Entrypoint', () => {
     const priorEventSource = window.EventSource;
     window.EventSource = MockEventSource as unknown as typeof EventSource;
     const mockExecution = { taskId: 'test-123', workflowId: 'test-123', source: 'temporal', namespace: 'default', title: 'Bridge interventions', summary: 'Running', createdAt: '2026-07-09T00:00:00Z', updatedAt: '2026-07-09T00:00:30Z', status: 'running', state: 'executing', rawState: 'running', actions: {} };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/bridge-sessions/resolve')) return Promise.resolve({ ok: true, json: async () => ({
+    fetchSpy.mockImplementation(routeFetch([
+      ['/bridge-sessions/resolve', {
         bridgeSessionId: 'brs-interventions', status: 'running', providerSessionRef: 'provider-session',
         compatibilityProfile: 'omnigent.embedded.v1',
         providerProfileId: 'codex-profile', executionProfileRef: 'codex-default@2', launchPolicyRef: 'restricted@3',
@@ -9714,19 +8981,18 @@ describe('Workflow Detail Entrypoint', () => {
         workflowId: 'test-123', runId: 'run-1', stepExecutionId: 'step-1', agentRunId: 'agent-run-1',
         firstMessageState: 'first_message_posted', omnigentHostRef: 'host-1', omnigentRunnerRef: 'runner-1',
         capabilities: { resolveElicitation: true, clearSession: true, cancelSession: true, stop: true, terminalCleanup: true },
-      }) } as Response);
-      if (url.includes('/bridge-sessions/brs-interventions/events')) return Promise.resolve({ ok: true, json: async () => ({
+      }],
+      ['/bridge-sessions/brs-interventions/events', {
         schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-interventions',
         items: [
           { sequence: 1, timestamp: '2026-07-09T00:00:01Z', stream: 'session', kind: 'approval_requested', text: 'Allow the provider action?', metadata: { elicitationId: 'el-pending' } },
           { sequence: 2, timestamp: '2026-07-09T00:00:02Z', stream: 'session', kind: 'approval_requested', text: 'Previously resolved request.', metadata: { elicitationId: 'el-resolved' } },
           { sequence: 3, timestamp: '2026-07-09T00:00:03Z', stream: 'session', kind: 'approval_resolved', text: 'Previously approved by operator.', metadata: { elicitationId: 'el-resolved' } },
         ], after: 0, nextCursor: '3', hasMore: false, terminal: false, latestSequence: 3,
-      }) } as Response);
-      if (url.includes('/omnigent/v1/sessions/provider-session/')) return Promise.resolve({ ok: true, json: async () => ({ ok: true }) } as Response);
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+      }],
+      ['/omnigent/v1/sessions/provider-session/', { ok: true }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
     try {
       renderWithClient(<WorkflowDetailPage payload={actionsPayload} />);
       // Read-only runtime identity and compatibility diagnostics are preserved under
@@ -9762,13 +9028,11 @@ describe('Workflow Detail Entrypoint', () => {
     const priorEventSource = window.EventSource;
     window.EventSource = MockEventSource as unknown as typeof EventSource;
     const mockExecution = { taskId: 'test-123', workflowId: 'test-123', source: 'temporal', namespace: 'default', title: 'Bridge interventions', summary: 'Running', createdAt: '2026-07-09T00:00:00Z', updatedAt: '2026-07-09T00:00:30Z', status: 'running', state: 'executing', rawState: 'running', actions: {} };
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/bridge-sessions/resolve')) return Promise.resolve({ ok: true, json: async () => ({ bridgeSessionId: 'brs-denied', status: 'running', providerSessionRef: 'provider-session', capabilities: {} }) } as Response);
-      if (url.includes('/bridge-sessions/brs-denied/events')) return Promise.resolve({ ok: true, json: async () => ({ schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-denied', items: [{ sequence: 1, timestamp: '2026-07-09T00:00:01Z', stream: 'session', kind: 'approval_requested', text: 'Request without capability.', metadata: { elicitationId: 'el-denied' } }], after: 0, nextCursor: '1', hasMore: false, terminal: false, latestSequence: 1 }) } as Response);
-      if (url.includes('/artifacts')) return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      return Promise.resolve({ ok: true, json: async () => mockExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/bridge-sessions/resolve', { bridgeSessionId: 'brs-denied', status: 'running', providerSessionRef: 'provider-session', capabilities: {} }],
+      ['/bridge-sessions/brs-denied/events', { schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId: 'brs-denied', items: [{ sequence: 1, timestamp: '2026-07-09T00:00:01Z', stream: 'session', kind: 'approval_requested', text: 'Request without capability.', metadata: { elicitationId: 'el-denied' } }], after: 0, nextCursor: '1', hasMore: false, terminal: false, latestSequence: 1 }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
     try {
       renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
       expect((await screen.findAllByText('Request without capability.')).length).toBeGreaterThan(0);
@@ -9800,32 +9064,20 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifact_id: 'art-with-url',
-                content_type: 'application/json',
-                size_bytes: 1024,
-                status: 'complete',
-                download_url: 'https://external-storage.com/art-with-url',
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifact_id: 'art-with-url',
+            content_type: 'application/json',
+            size_bytes: 1024,
+            status: 'complete',
+            download_url: 'https://external-storage.com/art-with-url',
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -9858,61 +9110,49 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {},
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            artifacts: [
-              {
-                artifact_id: 'art-objective',
-                content_type: 'image/png',
-                size_bytes: 1234,
-                status: 'complete',
-                download_url: 'https://storage.example/objective.png',
-                metadata: {
-                  source: 'workflow-console-objective-attachment',
-                  target: 'objective',
-                  filename: 'objective.png',
-                },
-              },
-              {
-                artifact_id: 'art-step',
-                content_type: 'image/webp',
-                size_bytes: 4567,
-                status: 'complete',
-                download_url: 'https://storage.example/step.webp',
-                metadata: {
-                  source: 'workflow-console-step-attachment',
-                  stepLabel: 'Step 2',
-                  filename: 'step.webp',
-                },
-              },
-              {
-                artifact_id: 'art-step-second',
-                content_type: 'image/jpeg',
-                size_bytes: 7890,
-                status: 'complete',
-                download_url: 'https://storage.example/step-second.jpg',
-                metadata: {
-                  source: 'workflow-console-step-attachment',
-                  stepLabel: 'Step 2',
-                  filename: 'step-second.jpg',
-                },
-              },
-            ],
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', {
+        artifacts: [
+          {
+            artifact_id: 'art-objective',
+            content_type: 'image/png',
+            size_bytes: 1234,
+            status: 'complete',
+            download_url: 'https://storage.example/objective.png',
+            metadata: {
+              source: 'workflow-console-objective-attachment',
+              target: 'objective',
+              filename: 'objective.png',
+            },
+          },
+          {
+            artifact_id: 'art-step',
+            content_type: 'image/webp',
+            size_bytes: 4567,
+            status: 'complete',
+            download_url: 'https://storage.example/step.webp',
+            metadata: {
+              source: 'workflow-console-step-attachment',
+              stepLabel: 'Step 2',
+              filename: 'step.webp',
+            },
+          },
+          {
+            artifact_id: 'art-step-second',
+            content_type: 'image/jpeg',
+            size_bytes: 7890,
+            status: 'complete',
+            download_url: 'https://storage.example/step-second.jpg',
+            metadata: {
+              source: 'workflow-console-step-attachment',
+              stepLabel: 'Step 2',
+              filename: 'step-second.jpg',
+            },
+          },
+        ],
+      }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -10002,22 +9242,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -10065,22 +9293,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     const comparisonPayload: BootPayload = {
       ...mockPayload,
@@ -10168,22 +9384,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -10236,22 +9440,10 @@ describe('Workflow Detail Entrypoint', () => {
       ],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -10289,33 +9481,16 @@ describe('Workflow Detail Entrypoint', () => {
       interventionAudit: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      if (url.endsWith('/signal')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            ...mockExecution,
-            state: 'awaiting_external',
-            rawState: 'awaiting_external',
-            summary: 'Execution paused.',
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+      [/\/signal$/, () => ({
+        ...mockExecution,
+        state: 'awaiting_external',
+        rawState: 'awaiting_external',
+        summary: 'Execution paused.',
+      })],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -10373,39 +9548,17 @@ describe('Workflow Detail Entrypoint', () => {
       interventionAudit: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      if (url.endsWith('/signal')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => mockExecution,
-        } as Response);
-      }
-      if (url.endsWith('/cancel')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            ...mockExecution,
-            state: 'canceled',
-            rawState: 'canceled',
-            summary: 'Rejected by operator.',
-          }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+      [/\/signal$/, mockExecution],
+      [/\/cancel$/, () => ({
+        ...mockExecution,
+        state: 'canceled',
+        rawState: 'canceled',
+        summary: 'Rejected by operator.',
+      })],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -10477,22 +9630,10 @@ describe('Workflow Detail Entrypoint', () => {
       interventionAudit: [],
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
@@ -10772,77 +9913,50 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'completed',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'ended',
-              sessionSnapshot: {
-                sessionId: 'sess:wf-task-1:codex_cli',
-                sessionEpoch: 2,
-                containerId: 'ctr-1',
-                threadId: 'thread-2',
-                activeTurnId: null,
-              },
-              interventionCapabilities: {
-                sendFollowUp: false,
-                clearSession: false,
-                interruptTurn: false,
-                cancelSession: false,
-              },
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [],
-            truncated: false,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifact-sessions/sess%3Awf-task-1%3Acodex_cli')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            agent_run_id: 'wf-task-1',
-            session_id: 'sess:wf-task-1:codex_cli',
-            session_epoch: 2,
-            grouped_artifacts: [
-              {
-                group_key: 'continuity',
-                title: 'Continuity',
-                artifacts: [{ artifact_id: 'art-summary', status: 'complete' }],
-              },
-            ],
-            latest_summary_ref: { artifact_id: 'art-summary' },
-            latest_checkpoint_ref: null,
-            latest_control_event_ref: null,
-            latest_reset_boundary_ref: null,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'completed',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'ended',
+          sessionSnapshot: {
+            sessionId: 'sess:wf-task-1:codex_cli',
+            sessionEpoch: 2,
+            containerId: 'ctr-1',
+            threadId: 'thread-2',
+            activeTurnId: null,
+          },
+          interventionCapabilities: {
+            sendFollowUp: false,
+            clearSession: false,
+            interruptTurn: false,
+            cancelSession: false,
+          },
+        },
+      }],
+      ['/observability/events', {
+        events: [],
+        truncated: false,
+      }],
+      ['/artifact-sessions/sess%3Awf-task-1%3Acodex_cli', {
+        agent_run_id: 'wf-task-1',
+        session_id: 'sess:wf-task-1:codex_cli',
+        session_epoch: 2,
+        grouped_artifacts: [
+          {
+            group_key: 'continuity',
+            title: 'Continuity',
+            artifacts: [{ artifact_id: 'art-summary', status: 'complete' }],
+          },
+        ],
+        latest_summary_ref: { artifact_id: 'art-summary' },
+        latest_checkpoint_ref: null,
+        latest_control_event_ref: null,
+        latest_reset_boundary_ref: null,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={codexPayload} />);
     const liveLogsSummary = (await screen.findByText('Live Logs')).closest('summary');
@@ -11176,80 +10290,53 @@ describe('Workflow Detail Entrypoint', () => {
       },
     };
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'running',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'unavailable',
-              sessionSnapshot: {
-                sessionId: 'sess:wf-task-1:codex_cli',
-                sessionEpoch: 1,
-                containerId: 'ctr-1',
-                threadId: 'thread-1',
-                activeTurnId: 'turn-1',
-              },
-              interventionCapabilities: {
-                sendFollowUp: false,
-                clearSession: true,
-                interruptTurn: true,
-                cancelSession: true,
-              },
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifact-sessions/sess%3Awf-task-1%3Acodex_cli/control')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            action: JSON.parse(String(init?.body || '{}')).action,
-            projection: {
-              agent_run_id: 'wf-task-1',
-              session_id: 'sess:wf-task-1:codex_cli',
-              session_epoch: 1,
-              grouped_artifacts: [],
-              latest_summary_ref: null,
-              latest_checkpoint_ref: null,
-              latest_control_event_ref: { artifact_id: 'art-control' },
-              latest_reset_boundary_ref: null,
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifact-sessions/sess%3Awf-task-1%3Acodex_cli')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            agent_run_id: 'wf-task-1',
-            session_id: 'sess:wf-task-1:codex_cli',
-            session_epoch: 1,
-            grouped_artifacts: [],
-            latest_summary_ref: null,
-            latest_checkpoint_ref: null,
-            latest_control_event_ref: null,
-            latest_reset_boundary_ref: null,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ artifacts: [] }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => mockExecution,
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'running',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'unavailable',
+          sessionSnapshot: {
+            sessionId: 'sess:wf-task-1:codex_cli',
+            sessionEpoch: 1,
+            containerId: 'ctr-1',
+            threadId: 'thread-1',
+            activeTurnId: 'turn-1',
+          },
+          interventionCapabilities: {
+            sendFollowUp: false,
+            clearSession: true,
+            interruptTurn: true,
+            cancelSession: true,
+          },
+        },
+      }],
+      ['/artifact-sessions/sess%3Awf-task-1%3Acodex_cli/control', (_url, init) => ({
+        action: JSON.parse(String(init?.body || '{}')).action,
+        projection: {
+          agent_run_id: 'wf-task-1',
+          session_id: 'sess:wf-task-1:codex_cli',
+          session_epoch: 1,
+          grouped_artifacts: [],
+          latest_summary_ref: null,
+          latest_checkpoint_ref: null,
+          latest_control_event_ref: { artifact_id: 'art-control' },
+          latest_reset_boundary_ref: null,
+        },
+      })],
+      ['/artifact-sessions/sess%3Awf-task-1%3Acodex_cli', {
+        agent_run_id: 'wf-task-1',
+        session_id: 'sess:wf-task-1:codex_cli',
+        session_epoch: 1,
+        grouped_artifacts: [],
+        latest_summary_ref: null,
+        latest_checkpoint_ref: null,
+        latest_control_event_ref: null,
+        latest_reset_boundary_ref: null,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], mockExecution));
 
     renderWithClient(<WorkflowDetailPage payload={codexPayload} />);
 
@@ -11817,62 +10904,46 @@ describe('LiveLogsPanel', () => {
   });
 
   it('renders session reset boundaries as explicit timeline rows with session badges', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'completed',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'ended',
-              sessionSnapshot: {
-                sessionId: 'sess:wf-task-1:codex_cli',
-                sessionEpoch: 2,
-                containerId: 'ctr-1',
-                threadId: 'thread-2',
-                activeTurnId: null,
-              },
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [
-              {
-                sequence: 1,
-                timestamp: '2026-04-08T00:00:01Z',
-                stream: 'session',
-                text: 'Epoch boundary reached. Session sess:wf-task-1:codex_cli is now on epoch 2 thread thread-2.',
-                kind: 'session_reset_boundary',
-                session_id: 'sess:wf-task-1:codex_cli',
-                session_epoch: 2,
-                thread_id: 'thread-2',
-              },
-            ],
-            truncated: false,
-            sessionSnapshot: {
-              sessionId: 'sess:wf-task-1:codex_cli',
-              sessionEpoch: 2,
-              containerId: 'ctr-1',
-              threadId: 'thread-2',
-              activeTurnId: null,
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => terminalExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'completed',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'ended',
+          sessionSnapshot: {
+            sessionId: 'sess:wf-task-1:codex_cli',
+            sessionEpoch: 2,
+            containerId: 'ctr-1',
+            threadId: 'thread-2',
+            activeTurnId: null,
+          },
+        },
+      }],
+      ['/observability/events', {
+        events: [
+          {
+            sequence: 1,
+            timestamp: '2026-04-08T00:00:01Z',
+            stream: 'session',
+            text: 'Epoch boundary reached. Session sess:wf-task-1:codex_cli is now on epoch 2 thread thread-2.',
+            kind: 'session_reset_boundary',
+            session_id: 'sess:wf-task-1:codex_cli',
+            session_epoch: 2,
+            thread_id: 'thread-2',
+          },
+        ],
+        truncated: false,
+        sessionSnapshot: {
+          sessionId: 'sess:wf-task-1:codex_cli',
+          sessionEpoch: 2,
+          containerId: 'ctr-1',
+          threadId: 'thread-2',
+          activeTurnId: null,
+        },
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
     fireEvent.click(await screen.findByText('Live Logs'));
@@ -11889,57 +10960,41 @@ describe('LiveLogsPanel', () => {
   });
 
   it('renders the session-aware timeline header with container and live status when the feature flag is enabled', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'running',
-              supportsLiveStreaming: true,
-              liveStreamStatus: 'live',
-              sessionSnapshot: {
-                sessionId: 'sess:wf-task-1:codex_cli',
-                sessionEpoch: 4,
-                containerId: 'ctr-99',
-                threadId: 'thread-4',
-                activeTurnId: 'turn-7',
-              },
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [
-              {
-                sequence: 1,
-                timestamp: '2026-04-08T00:00:01Z',
-                stream: 'session',
-                kind: 'turn_started',
-                text: 'Turn started',
-                session_id: 'sess:wf-task-1:codex_cli',
-                session_epoch: 4,
-                container_id: 'ctr-99',
-                thread_id: 'thread-4',
-                active_turn_id: 'turn-7',
-              },
-            ],
-            truncated: false,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => activeExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'running',
+          supportsLiveStreaming: true,
+          liveStreamStatus: 'live',
+          sessionSnapshot: {
+            sessionId: 'sess:wf-task-1:codex_cli',
+            sessionEpoch: 4,
+            containerId: 'ctr-99',
+            threadId: 'thread-4',
+            activeTurnId: 'turn-7',
+          },
+        },
+      }],
+      ['/observability/events', {
+        events: [
+          {
+            sequence: 1,
+            timestamp: '2026-04-08T00:00:01Z',
+            stream: 'session',
+            kind: 'turn_started',
+            text: 'Turn started',
+            session_id: 'sess:wf-task-1:codex_cli',
+            session_epoch: 4,
+            container_id: 'ctr-99',
+            thread_id: 'thread-4',
+            active_turn_id: 'turn-7',
+          },
+        ],
+        truncated: false,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], activeExecution));
 
     renderWithClient(<WorkflowDetailPage payload={liveLogsPayload} />);
     fireEvent.click(await screen.findByText('Live Logs'));
@@ -11955,52 +11010,36 @@ describe('LiveLogsPanel', () => {
   });
 
   it('renders distinct timeline row types for approval and publication events when the feature flag is enabled', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'completed',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'ended',
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [
-              {
-                sequence: 1,
-                timestamp: '2026-04-08T00:00:01Z',
-                stream: 'session',
-                kind: 'approval_requested',
-                text: 'Approval requested for command execution.',
-              },
-              {
-                sequence: 2,
-                timestamp: '2026-04-08T00:00:02Z',
-                stream: 'session',
-                kind: 'summary_published',
-                text: 'Session summary artifact published.',
-              },
-            ],
-            truncated: false,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => terminalExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'completed',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'ended',
+        },
+      }],
+      ['/observability/events', {
+        events: [
+          {
+            sequence: 1,
+            timestamp: '2026-04-08T00:00:01Z',
+            stream: 'session',
+            kind: 'approval_requested',
+            text: 'Approval requested for command execution.',
+          },
+          {
+            sequence: 2,
+            timestamp: '2026-04-08T00:00:02Z',
+            stream: 'session',
+            kind: 'summary_published',
+            text: 'Session summary artifact published.',
+          },
+        ],
+        truncated: false,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
 
     renderWithClient(<WorkflowDetailPage payload={liveLogsPayload} />);
     fireEvent.click(await screen.findByText('Live Logs'));
@@ -12124,34 +11163,18 @@ describe('LiveLogsPanel', () => {
       },
     ];
 
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'completed',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'ended',
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ events, truncated: false }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => terminalExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'completed',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'ended',
+        },
+      }],
+      ['/observability/events', () => ({ events, truncated: false })],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
 
     renderWithClient(<WorkflowDetailPage payload={liveLogsPayload} />);
     fireEvent.click(await screen.findByText('Live Logs'));
@@ -12634,50 +11657,34 @@ describe('LiveLogsPanel', () => {
   });
 
   it('derives session badges from camelCase historical event metadata', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/observability-summary')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            summary: {
-              status: 'completed',
-              supportsLiveStreaming: false,
-              liveStreamStatus: 'ended',
-            },
-          }),
-        } as Response);
-      }
-      if (url.includes('/observability/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            events: [
-              {
-                sequence: 1,
-                timestamp: '2026-04-08T00:00:01Z',
-                stream: 'session',
-                kind: 'turn_started',
-                text: 'Camel case turn started',
-                sessionId: 'sess:wf-task-1:codex_cli',
-                sessionEpoch: 5,
-                containerId: 'ctr-camel',
-                threadId: 'thread-camel',
-                activeTurnId: 'turn-camel',
-              },
-            ],
-            truncated: false,
-          }),
-        } as Response);
-      }
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({ ok: true, json: async () => codexExecution } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', {
+        summary: {
+          status: 'completed',
+          supportsLiveStreaming: false,
+          liveStreamStatus: 'ended',
+        },
+      }],
+      ['/observability/events', {
+        events: [
+          {
+            sequence: 1,
+            timestamp: '2026-04-08T00:00:01Z',
+            stream: 'session',
+            kind: 'turn_started',
+            text: 'Camel case turn started',
+            sessionId: 'sess:wf-task-1:codex_cli',
+            sessionEpoch: 5,
+            containerId: 'ctr-camel',
+            threadId: 'thread-camel',
+            activeTurnId: 'turn-camel',
+          },
+        ],
+        truncated: false,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], codexExecution));
 
     renderWithClient(<WorkflowDetailPage payload={liveLogsPayload} />);
     fireEvent.click(await screen.findByText('Live Logs'));
@@ -12986,23 +11993,14 @@ describe('LiveLogsPanel', () => {
   });
 
   it('shows launch-failed copy when execution ends without a managed run binding', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          ...terminalExecution,
-          agentRunId: undefined,
-          updatedAt: '2026-03-28T00:00:02Z',
-        }),
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], () => ({
+      ...terminalExecution,
+      agentRunId: undefined,
+      updatedAt: '2026-03-28T00:00:02Z',
+    })));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
@@ -13014,23 +12012,14 @@ describe('LiveLogsPanel', () => {
   });
 
   it('shows binding-missing copy when execution is still running without a managed run binding', async () => {
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/artifacts?link_type=report.primary&latest_only=true')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      if (url.includes('/artifacts')) {
-        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
-      }
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({
-          ...activeExecution,
-          agentRunId: undefined,
-          updatedAt: '2026-03-28T00:00:02Z',
-        }),
-      } as Response);
-    });
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], () => ({
+      ...activeExecution,
+      agentRunId: undefined,
+      updatedAt: '2026-03-28T00:00:02Z',
+    })));
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 

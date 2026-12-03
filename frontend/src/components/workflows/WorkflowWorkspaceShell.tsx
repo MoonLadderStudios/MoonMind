@@ -76,8 +76,6 @@ export function WorkflowWorkspaceShell({
       primaryLabel="Workflow detail"
       data-sidebar-collapsed={effectiveDisplayMode === 'sidebar' ? 'false' : 'true'}
       data-workflow-list-display-mode={effectiveDisplayMode}
-      data-jira-issue="MM-997 MM-999 MM-1000 MM-1002 MM-1005 MM-1008 MM-1138"
-      data-source-issue="MM-975"
     >
       {children}
     </CollectionWorkspace>
