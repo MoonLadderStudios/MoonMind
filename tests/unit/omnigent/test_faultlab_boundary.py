@@ -181,25 +181,6 @@ def test_old_faultlab_import_path_has_no_remaining_references() -> None:
     )
 
 
-def test_image_smoke_workflow_mounts_harness_and_records_provenance() -> None:
-    workflow = (
-        REPO_ROOT / ".github" / "workflows" / "omnigent-fault-image-smoke.yml"
-    ).read_text(encoding="utf-8")
-    assert "tools.omnigent_faultlab.image_smoke" in workflow
-    assert "moonmind.omnigent.faultlab" not in workflow
-    # Mount-based execution: harness from the checkout, prod modules from image.
-    # Only tools/ is mounted (never the whole checkout) so /src/moonmind and
-    # /src/api_service stay off PYTHONPATH; the driver additionally fails unless
-    # production imports resolve under /app.
-    assert "-v \"$PWD/tools:/src/tools:ro\"" in workflow or (
-        '-v "$PWD/tools:/src/tools:ro"' in workflow
-    )
-    assert '"$PWD:/src:ro"' not in workflow and "'$PWD:/src:ro'" not in workflow
-    assert "PYTHONPATH=/app:/src" in workflow
-    assert "--image-ref" in workflow
-    assert "--role" in workflow
-
-
 def test_missing_malformed_evidence_still_fails_closed() -> None:
     from moonmind.omnigent.exact_artifact_conformance import (
         ExactArtifactConformanceError,

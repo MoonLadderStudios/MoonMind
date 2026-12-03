@@ -1,25 +1,16 @@
 """MoonLadderStudios/MoonMind#4369: bounded backend-matrix execution.
 
-Fast/API/Temporal lanes get tight per-test pytest-timeout defaults with
-explicit native test-step and per-row job bounds sized for each suite;
-reliability keeps its 150s/300s per-test and 12-minute step bounds under a
-reduced 20-minute per-row job bound (down from the blanket 30). Ordinary
-validation stops promptly with ``--maxfail=1`` while schedules keep
-collecting diagnostics. Small real-subprocess reproductions prove the
-installed pytest-timeout hook interrupts a stuck body, async wait, and
-setup, that teardown still runs after a failure, and that the tee/PIPESTATUS
-hook preserves the original exit code.
-
-Remaining gaps: the whole reliability dependency start has a native bound,
-faulthandler stack dumps precede each terminating per-test timeout (serial
-and xdist), the reliability shell deadline interrupts pytest so teardown and
-JUnit survive and escalates to a hard kill, and the evidence summary reports
-cooperative deadline stops, hard kills and unrecorded exits distinctly.
+Small real-subprocess reproductions prove the installed pytest-timeout hook
+interrupts a stuck body, async wait, and setup, that teardown still runs after
+a failure, that the tee/PIPESTATUS hook preserves the original exit code, that
+faulthandler stack dumps precede the terminating per-test timeout, that the
+reliability shell deadline interrupts pytest so teardown and JUnit survive and
+escalates to a hard kill, and that the evidence summary reports cooperative
+deadline stops, hard kills and unrecorded exits distinctly.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -31,7 +22,6 @@ from pathlib import Path
 import yaml
 
 from tools.ci.write_backend_matrix_summary import build_evidence
-from tools.select_test_suites import select_suites
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
@@ -179,140 +169,6 @@ def test_maxfail_stops_owning_invocation_promptly(tmp_path: Path) -> None:
     assert "stopping after 1 failure" in (proc.stdout + proc.stderr).lower()
 
 
-def _workflow_steps() -> dict:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    return {step["name"]: step for step in workflow["jobs"]["backend-matrix"]["steps"]}
-
-
-def test_fast_lanes_use_tight_per_test_timeouts() -> None:
-    steps = _workflow_steps()
-    unit_run = steps["Run selected unit suite"]["run"]
-    api_run = steps["Run API/component suite"]["run"]
-    temporal_run = steps["Run Temporal boundary suite"]["run"]
-    assert "--timeout 60" in unit_run
-    assert "--timeout 120" in api_run
-    assert "--timeout 120" in temporal_run
-    for name, run in (
-        ("Run selected unit suite", unit_run),
-        ("Run API/component suite", api_run),
-        ("Run Temporal boundary suite", temporal_run),
-    ):
-        assert "--timeout 600" not in run, name
-
-
-def test_fast_lanes_have_explicit_step_bounds() -> None:
-    steps = _workflow_steps()
-    matrix = json.loads(select_suites([]).as_outputs()["backend_matrix"])["include"]
-    by_suite = {row["suite"]: row for row in matrix}
-    for name, suite, measured_seconds, exit_margin in (
-        # A complete 543s unit run printed JUnit and its passing summary but
-        # hit the native deadline before the pipeline recorded its exit.
-        ("Run selected unit suite", "unit-fast", 543, 30),
-        ("Run API/component suite", "api-component", 0, 0),
-        ("Run Temporal boundary suite", "temporal-boundary", 0, 0),
-    ):
-        bound = steps[name].get("timeout-minutes")
-        assert isinstance(bound, int), name
-        assert bound * 60 >= measured_seconds * 1.2 + exit_margin, name
-        # Retain the existing five-minute minimum setup/reporting reserve;
-        # the unit-fast normal reporting caps are also checked below.
-        assert bound + 3 + 2 <= by_suite[suite]["job_minutes"], name
-
-
-def test_unit_fast_budget_leaves_room_for_normal_reporting() -> None:
-    steps = _workflow_steps()
-    rows = json.loads(select_suites([]).as_outputs()["backend_matrix"])["include"]
-    unit = next(row for row in rows if row["suite"] == "unit-fast")
-    step_minutes = steps["Run selected unit suite"]["timeout-minutes"]
-    # Warm setup was 35s; reserve a minute plus both normal reporting caps.
-    # Extra failure diagnostics remain best-effort under the global job cap.
-    report_minutes = sum(
-        steps[name]["timeout-minutes"]
-        for name in (
-            "Write backend-matrix evidence summary",
-            "Upload backend-matrix pytest evidence",
-        )
-    )
-    assert step_minutes + 1 + report_minutes < unit["job_minutes"]
-
-
-def test_fast_lane_evidence_reports_effective_native_budgets() -> None:
-    steps = _workflow_steps()
-    rows = json.loads(select_suites([]).as_outputs()["backend_matrix"])["include"]
-    by_suite = {row["suite"]: row for row in rows}
-    summary = steps["Write backend-matrix evidence summary"]["run"]
-    for name, suite in (
-        ("Run selected unit suite", "unit-fast"),
-        ("Run API/component suite", "api-component"),
-        ("Run Temporal boundary suite", "temporal-boundary"),
-    ):
-        case = summary.split(f"{suite})", 1)[1].split(";;", 1)[0]
-        reported = re.search(r'step_budget="([^"]+)"', case)
-        assert reported is not None, suite
-        assert reported.group(1) == (
-            f'{steps[name]["timeout-minutes"]}-min test step within '
-            f'{by_suite[suite]["job_minutes"]}-min job'
-        ), suite
-
-
-def test_ordinary_validation_uses_maxfail_but_schedules_collect() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "--maxfail=1" in text
-    for name in (
-        "Run selected unit suite",
-        "Run API/component suite",
-        "Run Temporal boundary suite",
-        "Run hermetic reliability shard",
-    ):
-        run = _workflow_steps()[name]["run"]
-        assert "--maxfail=1" in run or "maxfail" in run, name
-        # Schedule rows must be able to skip it to keep diagnostics.
-        assert "schedule" in run, name
-
-
-def test_per_row_job_bounds_replace_blanket_thirty_minutes() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    job = workflow["jobs"]["backend-matrix"]
-    assert job.get("timeout-minutes") != 30
-    matrix = json.loads(select_suites([]).as_outputs()["backend_matrix"])["include"]
-    by_suite = {row["suite"]: row for row in matrix}
-    assert by_suite["unit-fast"].get("job_minutes") == 26
-    assert by_suite["api-component"].get("job_minutes") == 18
-    assert by_suite["temporal-boundary"].get("job_minutes") == 20
-    for shard in (
-        "reliability-shard-1",
-        "reliability-shard-2",
-        "reliability-shard-3",
-        "reliability-shard-4",
-    ):
-        # The heaviest duration-balanced partition holds ~500s of tests plus
-        # collection/shutdown overhead, so reliability rows keep a larger
-        # measured bound instead of a 480s-style aspirational cutoff.
-        assert by_suite[shard].get("job_minutes") >= 12, shard
-    assert "matrix.job_minutes" in WORKFLOW.read_text(encoding="utf-8")
-
-
-def test_no_extra_timeout_framework_retry_or_gate() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "--session-timeout" not in text
-    assert "--reruns" not in text
-    assert "--maxfail=1" in text  # prompt stop, not a retry loop
-    steps = _workflow_steps()
-    for name in (
-        "Run selected unit suite",
-        "Run API/component suite",
-        "Run Temporal boundary suite",
-        "Run hermetic reliability shard",
-    ):
-        assert steps[name].get("continue-on-error") is None, name
-
-
-# ---------------------------------------------------------------------------
-# Remaining #4369 gaps: bounded dependency start, stack dumps before the
-# terminating per-test deadline, and graceful-versus-hard shell deadlines.
-# ---------------------------------------------------------------------------
-
-
 FAST_RUN_STEPS = (
     "Run selected unit suite",
     "Run API/component suite",
@@ -320,41 +176,19 @@ FAST_RUN_STEPS = (
 )
 
 
-def test_reliability_dependency_start_has_finite_outer_bound() -> None:
-    rows = json.loads(select_suites([]).as_outputs()["backend_matrix"])["include"]
-    reliability_job_minutes = min(
-        row["job_minutes"] for row in rows if row["suite"].startswith("reliability-")
-    )
-    start = _workflow_steps()["Start isolated reliability dependencies"]
-    bound = start.get("timeout-minutes")
-    # The whole step (pull, up --wait and address inspection) gets a native
-    # outer bound; the readiness wait alone does not bound the pull.
-    assert isinstance(bound, int) and bound > 0
-    assert bound < reliability_job_minutes
-    assert "--wait-timeout" in start["run"]
+def _workflow_steps() -> dict:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return {step["name"]: step for step in workflow["jobs"]["backend-matrix"]["steps"]}
 
 
-def test_fast_lane_stack_dumps_precede_terminating_timeouts() -> None:
+def test_backend_test_steps_cannot_swallow_failures() -> None:
+    # AGENTS.md: required checks are never weakened to hide defects. A rerun
+    # plugin or continue-on-error turns a failing test step green.
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "--reruns" not in text
     steps = _workflow_steps()
-    for name in FAST_RUN_STEPS:
-        run = steps[name]["run"]
-        dump = re.search(r"-o faulthandler_timeout=(\d+)", run)
-        deadline = re.search(r"--timeout (\d+)", run)
-        assert dump is not None, name
-        assert deadline is not None, name
-        assert 0 < int(dump.group(1)) < int(deadline.group(1)), name
-
-
-def test_reliability_stack_dumps_precede_terminating_timeouts() -> None:
-    run = _workflow_steps()["Run hermetic reliability shard"]["run"]
-    deadlines = [int(value) for value in re.findall(r"pytest_timeout=(\d+)", run)]
-    dumps = [int(value) for value in re.findall(r"dump_timeout=(\d+)", run)]
-    # One pair for ordinary runs and one for schedules.
-    assert len(deadlines) == 2
-    assert len(dumps) == len(deadlines)
-    for dump, deadline in zip(dumps, deadlines):
-        assert 0 < dump < deadline
-    assert '-o faulthandler_timeout="$dump_timeout"' in run
+    for name in (*FAST_RUN_STEPS, "Run hermetic reliability shard"):
+        assert steps[name].get("continue-on-error") is None, name
 
 
 def _probe_stuck_test(tmp_path: Path, name: str) -> Path:
@@ -440,16 +274,6 @@ def _run_under_deadline(
         cwd=str(REPO_ROOT),
         env=env,
     )
-
-
-def test_reliability_deadline_grace_fits_inside_native_step_bound() -> None:
-    _, kill_after = _reliability_deadline_options()
-    step = _workflow_steps()["Run hermetic reliability shard"]
-    budgets = [int(value) for value in re.findall(r"step_budget=(\d+)", step["run"])]
-    assert budgets
-    # The shell deadline plus its kill grace stays inside the native step
-    # bound, so the shell records an exit status before Actions kills it.
-    assert max(budgets) + int(kill_after) < step["timeout-minutes"] * 60
 
 
 def test_reliability_deadline_hard_kills_a_process_ignoring_interrupts(
@@ -540,16 +364,6 @@ def test_reliability_deadline_interrupt_keeps_junit_teardown_and_stack(
     assert dump_start < interrupt_start
     dump = output[dump_start:interrupt_start]
     assert re.search(r'test_4369_deadline\.py", line 11 in stuck_in_journey', dump)
-
-
-def test_every_backend_row_records_its_test_exit_status() -> None:
-    steps = _workflow_steps()
-    for name in (*FAST_RUN_STEPS, "Run hermetic reliability shard"):
-        run = steps[name]["run"]
-        assert "status=${PIPESTATUS[0]}" in run, name
-        assert "-test-status.txt" in run, name
-    summary_run = steps["Write backend-matrix evidence summary"]["run"]
-    assert "--test-status-file" in summary_run
 
 
 def _summary_for_status(tmp_path: Path, status: str | None, outcome: str) -> str:

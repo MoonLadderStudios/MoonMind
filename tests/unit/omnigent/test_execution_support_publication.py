@@ -3,8 +3,7 @@
 Source issue: MoonLadderStudios/MoonMind#3885.
 
 These cover the derivation the protected live-conformance publish job runs
-(`.github/workflows/omnigent-live-conformance.yml`). Asserting the workflow
-calls this module is a separate contract test; what the module produces is
+(`.github/workflows/omnigent-live-conformance.yml`). What the module produces is
 asserted here, because an index shape checked only as YAML text is not evidence
 that the index is correct.
 """

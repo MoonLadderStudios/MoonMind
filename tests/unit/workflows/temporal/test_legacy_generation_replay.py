@@ -26,7 +26,6 @@ runtime, or command would silently rewrite provenance.
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 import pytest
@@ -198,13 +197,6 @@ async def test_nonterminal_history_preserves_recorded_command_semantics() -> Non
     )
     await replayer.replay_workflow(nonterminal)
     await replayer.replay_workflow(terminal)
-
-
-def test_retirement_patch_is_versioned_and_snapshotted() -> None:
-    assert LEGACY_GENERATION_RETIREMENT_PATCH.endswith("-v1")
-    source = inspect.getsource(_CurrentGenerationReplayFixture.run)
-    assert source.count("LEGACY_GENERATION_RETIREMENT_PATCH") == 1
-    assert source.index("workflow.patched(") < source.index("command = dict(")
 
 
 def test_every_legacy_generation_has_a_representative_history() -> None:

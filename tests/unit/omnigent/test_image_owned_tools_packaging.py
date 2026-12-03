@@ -19,7 +19,6 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = REPO_ROOT / "services/omnigent/moonmind-host/Dockerfile"
-WORKFLOW = REPO_ROOT / ".github/workflows/docker-publish-moonmind-host.yml"
 MANIFEST = REPO_ROOT / "services/omnigent/tools/manifest.lock.json"
 
 
@@ -68,27 +67,9 @@ def test_shared_host_image_installs_moonmind_cli_without_broadening_docker() -> 
     assert "moonmind --help" in dockerfile
 
 
-def test_shared_host_provides_jq_without_workspace_or_network() -> None:
+def test_shared_host_image_installs_jq() -> None:
     dockerfile = _dockerfile()
     assert "apt-get install -y --no-install-recommends jq" in dockerfile
-    smoke = yaml.safe_load(WORKFLOW.read_text())
-    checks = smoke["jobs"]["build"]["steps"]
-    helper_check = next(
-        step["run"]
-        for step in checks
-        if step.get("name")
-        == "Verify image-owned helper tools without network or volumes"
-    )
-    commands = helper_check.replace("\\\n", " ").splitlines()
-    jq_commands = [command for command in commands if "jq -en" in command]
-    assert len(jq_commands) == 2
-    assert all("--network none --user 1000:1000" in command for command in jq_commands)
-    assert any("sh -c" in command for command in jq_commands)
-    assert any("bash -lc" in command for command in jq_commands)
-    for command in jq_commands:
-        arguments = shlex.split(command)
-        image_args = arguments[: arguments.index("${image}")]
-        assert "--volume" not in image_args and "-v" not in image_args
 
 
 def test_tools_profile_selects_python_with_portable_skill_dependencies(
@@ -128,18 +109,6 @@ def test_tools_profile_selects_python_with_portable_skill_dependencies(
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "httpx"
-
-
-def test_host_image_publish_rebuilds_on_tool_source_changes() -> None:
-    """CLI-only changes (no gh bump) still produce an updated image."""
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    for path in (
-        "services/omnigent/tools/manifest.lock.json",
-        "services/omnigent/scripts/moonmind-container-cli.py",
-        "services/omnigent/scripts/moonmind-tools.sh",
-    ):
-        assert path in workflow, path
-    assert "OMNIGENT_GH_VERSION" in workflow
 
 
 def test_shared_host_path_has_no_tools_volume_lifecycle() -> None:

@@ -17,6 +17,7 @@ from moonmind.schemas.agent_runtime_models import (
     ProfileSelector,
 )
 from moonmind.workflows.temporal.workflows.agent_run import (
+    MANAGED_RUNTIME_PROFILE_TIER_POLICY_VERSION,
     MoonMindAgentRun,
     DEFAULT_ACTIVITY_CATALOG,
     _SLOT_WAIT_TIMEOUT_SECONDS,
@@ -162,6 +163,10 @@ async def mock_provider_profile_list(request: dict) -> dict:
             "enabled": True,
         },
     ]
+    profiles.extend(
+        dict(profiles[0], profile_id=profile_id)
+        for profile_id in _extra_provider_profile_ids
+    )
     if runtime_id == "claude_code":
         profiles.append(
             {
@@ -226,10 +231,14 @@ async def mock_provider_profile_ensure_manager(request: dict) -> dict:
 
 @_activity.defn(name="provider_profile.reset_manager")
 async def mock_provider_profile_reset_manager(request: dict) -> dict:
+    global _provider_profile_reset_manager_count
+    _provider_profile_reset_manager_count += 1
     return {"reset": True, "workflow_id": f"provider-profile-manager:{request.get('runtime_id', 'test')}"}
 
 
+_extra_provider_profile_ids: list[str] = []
 _provider_profile_ensure_manager_count = 0
+_provider_profile_reset_manager_count = 0
 _provider_profile_manager_state_count = 0
 _provider_profile_manager_state_mode = "running"
 
@@ -246,6 +255,16 @@ async def mock_provider_profile_manager_state(request: dict) -> dict:
             "status": "RUNNING",
             "inspection_succeeded": False,
             "inspection_status": "QUERY_TIMEOUT",
+        }
+    if _provider_profile_manager_state_mode == "stopped":
+        return {"running": False, "workflow_id": workflow_id, "status": "COMPLETED"}
+    if _provider_profile_manager_state_mode == "idle":
+        return {
+            "running": True,
+            "workflow_id": workflow_id,
+            "status": "RUNNING",
+            "inspection_succeeded": True,
+            "requester_pending": False,
         }
     return {
         "running": True,
@@ -978,6 +997,518 @@ async def test_slot_wait_preserves_durable_request_when_manager_inspection_is_am
         ).replay_workflow(history)
     finally:
         _provider_profile_manager_state_mode = "running"
+
+
+_ADMISSION_TASK_QUEUE = "agent-run-task-queue-admission"
+_ADMISSION_SIGNALS = {
+    "workflow_execution_signaled_event_attributes": {
+        "Pause": "pause",
+        "Resume": "resume",
+        "slot_assigned": "slot_assigned",
+    },
+    "signal_external_workflow_execution_initiated_event_attributes": {
+        "sync_profiles": "sync_profiles",
+        "request_slot": "request_slot",
+        "release_slot": "release_slot",
+    },
+}
+
+
+def _admission_effects(history, labels: set[str]) -> list[str]:
+    """Project an AgentRun history onto its admission and launch effects in order."""
+
+    effects: list[str] = []
+    for event in history.events:
+        for field, names in _ADMISSION_SIGNALS.items():
+            if event.HasField(field):
+                effects.append(names.get(getattr(event, field).signal_name, ""))
+        if (
+            event.HasField("activity_task_scheduled_event_attributes")
+            and event.activity_task_scheduled_event_attributes.activity_type.name
+            == "agent_runtime.launch"
+        ):
+            effects.append("launch")
+    return [effect for effect in effects if effect in labels]
+
+
+async def _start_admission_workers(
+    stack, env, *, manager, activities=_COMMON_AGENT_RUN_ACTIVITIES
+) -> None:
+    await stack.enter_async_context(
+        Worker(
+            env.client,
+            task_queue=_ADMISSION_TASK_QUEUE,
+            workflows=[MoonMindAgentRun, manager],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        )
+    )
+    activity_queues = {
+        DEFAULT_ACTIVITY_CATALOG.resolve_activity(name).task_queue
+        for name in (
+            "provider_profile.list",
+            "agent_runtime.launch",
+            "agent_runtime.cancel",
+        )
+    }
+    for task_queue in sorted(activity_queues):
+        await stack.enter_async_context(
+            Worker(env.client, task_queue=task_queue, activities=activities)
+        )
+
+
+async def _start_admission_manager(env, manager, payload: dict):
+    return await env.client.start_workflow(
+        manager.run,
+        {"runtime_id": "claude_code", **payload},
+        id="provider-profile-manager:claude_code",
+        task_queue=_ADMISSION_TASK_QUEUE,
+    )
+
+
+def _admission_request(name: str, **overrides) -> AgentExecutionRequest:
+    return AgentExecutionRequest(
+        agent_kind="managed",
+        agent_id="claude_code",
+        execution_profile_ref="default-managed",
+        correlation_id=f"{name}:corr",
+        idempotency_key=f"{name}:idem",
+        **overrides,
+    )
+
+
+async def _wait_for_managed_launch() -> None:
+    for _ in range(100):
+        if _managed_launch_requests:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError("managed launch activity was not invoked")
+
+
+async def _wait_for_manager_requests(manager_handle, count: int) -> dict:
+    for _ in range(100):
+        state = await manager_handle.query("get_state")
+        requests = state.get("request_payloads", state.get("resolved_profiles"))
+        if len(requests) >= count:
+            return state
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"manager did not receive {count} slot request(s): {state}")
+
+
+async def _complete_managed_run(handle) -> AgentRunResult:
+    await handle.signal(MoonMindAgentRun.completion_signal, {"summary": "Success"})
+    result = await asyncio.wait_for(handle.result(), timeout=15)
+    assert result.summary == "Success"
+    return result
+
+
+async def _replay_agent_run(history) -> None:
+    await Replayer(
+        workflows=[MoonMindAgentRun],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ).replay_workflow(history)
+
+
+def _reset_admission_counters() -> None:
+    global _provider_profile_ensure_manager_count
+    global _provider_profile_reset_manager_count
+    global _provider_profile_manager_state_count
+    _managed_launch_requests.clear()
+    _extra_provider_profile_ids.clear()
+    _provider_profile_ensure_manager_count = 0
+    _provider_profile_reset_manager_count = 0
+    _provider_profile_manager_state_count = 0
+
+
+async def test_agent_run_paused_before_admission_requests_no_slot_until_resumed():
+    """A run paused before admission neither requests capacity nor launches."""
+    from contextlib import AsyncExitStack
+
+    _reset_admission_counters()
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with AsyncExitStack() as stack:
+            await _start_admission_workers(
+                stack, env, manager=MockProviderProfileManager
+            )
+            manager_handle = await _start_admission_manager(
+                env, MockProviderProfileManager, {"assign_slots": True}
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                _admission_request("pause-before-slot"),
+                id="test-agent-run-paused-before-slot",
+                task_queue=_ADMISSION_TASK_QUEUE,
+                start_signal="Pause",
+            )
+
+            # Far longer than admission takes: an ungated run would have asked
+            # the manager for a slot and launched by now.
+            await env.sleep(_SLOT_WAIT_TIMEOUT_SECONDS * 3)
+            manager_state = await manager_handle.query(
+                MockProviderProfileManager.get_state
+            )
+            assert manager_state["resolved_profiles"] == []
+            assert _managed_launch_requests == []
+
+            await handle.signal("Resume")
+            await _wait_for_managed_launch()
+            manager_state = await manager_handle.query(
+                MockProviderProfileManager.get_state
+            )
+            assert manager_state["resolved_profiles"] == ["default-managed"]
+            await _complete_managed_run(handle)
+            history = await handle.fetch_history()
+
+    # A running manager is reused: admission never starts or resets one.
+    assert _provider_profile_ensure_manager_count == 0
+    assert _provider_profile_reset_manager_count == 0
+    assert _admission_effects(
+        history,
+        {"pause", "resume", "sync_profiles", "request_slot", "slot_assigned", "launch"},
+    ) == [
+        "pause",
+        "resume",
+        "sync_profiles",
+        "request_slot",
+        "slot_assigned",
+        "launch",
+    ]
+    await _replay_agent_run(history)
+
+
+async def test_agent_run_paused_after_slot_grant_launches_only_after_resume():
+    """A slot granted while paused does not launch, and the pause costs no budget."""
+    from contextlib import AsyncExitStack
+
+    budget_seconds = 600
+    _reset_admission_counters()
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with AsyncExitStack() as stack:
+            await _start_admission_workers(
+                stack, env, manager=MockProviderProfileManager
+            )
+            manager_handle = await _start_admission_manager(
+                env, MockProviderProfileManager, {"assign_slots": False}
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                _admission_request(
+                    "pause-after-slot",
+                    timeout_policy={
+                        "timeout_seconds": budget_seconds,
+                        "execution_budget_mode": "flat",
+                    },
+                ),
+                id="test-agent-run-paused-after-slot",
+                task_queue=_ADMISSION_TASK_QUEUE,
+            )
+            await _wait_for_manager_requests(manager_handle, 1)
+
+            await handle.signal("Pause")
+            await handle.signal("slot_assigned", {"profile_id": "default-managed"})
+            await env.sleep(30)
+            assert _managed_launch_requests == []
+            # Stay paused well past the run's whole execution budget.
+            await env.sleep(budget_seconds * 6)
+            assert _managed_launch_requests == []
+
+            await handle.signal("Resume")
+            await _wait_for_managed_launch()
+            await _complete_managed_run(handle)
+            history = await handle.fetch_history()
+
+    assert _admission_effects(
+        history, {"pause", "resume", "request_slot", "slot_assigned", "launch"}
+    ) == [
+        "request_slot",
+        "pause",
+        "slot_assigned",
+        "resume",
+        "launch",
+    ]
+    await _replay_agent_run(history)
+
+
+@pytest.mark.parametrize(
+    ("manager_state_mode", "expected_requests", "expected_ensures"),
+    [
+        # Already queued: re-signalling would duplicate the durable request.
+        ("running", 1, 0),
+        # Responsive but not holding this request: re-request, no restart.
+        ("idle", 2, 0),
+        # Gone: start it again, then re-request; leases are never reset.
+        ("stopped", 2, 1),
+    ],
+)
+async def test_slot_wait_timeout_recovers_according_to_manager_inspection(
+    manager_state_mode, expected_requests, expected_ensures
+):
+    """A slot wait that times out inspects the manager before any recovery."""
+    from contextlib import AsyncExitStack
+
+    global _provider_profile_manager_state_mode
+
+    _reset_admission_counters()
+    _provider_profile_manager_state_mode = manager_state_mode
+    try:
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with AsyncExitStack() as stack:
+                await _start_admission_workers(
+                    stack, env, manager=RuntimeUpdateProviderProfileManager
+                )
+                manager_handle = await _start_admission_manager(
+                    env,
+                    RuntimeUpdateProviderProfileManager,
+                    {"assignable_profile_id": "never-assign"},
+                )
+                handle = await env.client.start_workflow(
+                    MoonMindAgentRun.run,
+                    _admission_request(
+                        f"slot-timeout-{manager_state_mode}",
+                        parameters={"priority": 7},
+                    ),
+                    id=f"test-agent-run-slot-timeout-{manager_state_mode}",
+                    task_queue=_ADMISSION_TASK_QUEUE,
+                )
+                await _wait_for_manager_requests(manager_handle, 1)
+
+                # The first inspection explains the wait; the second follows
+                # the slot-wait timeout and decides recovery.
+                await env.sleep(_SLOT_WAIT_TIMEOUT_SECONDS + 5)
+                for _ in range(100):
+                    if _provider_profile_manager_state_count >= 2:
+                        break
+                    await asyncio.sleep(0.05)
+                # Let the recovery that follows the inspection settle without
+                # reaching the next slot-wait timeout.
+                await env.sleep(5)
+                manager_state = await manager_handle.query(
+                    RuntimeUpdateProviderProfileManager.get_state
+                )
+
+                await handle.cancel()
+                with pytest.raises(WorkflowFailureError):
+                    await handle.result()
+                history = await handle.fetch_history()
+    finally:
+        _provider_profile_manager_state_mode = "running"
+
+    assert _provider_profile_manager_state_count >= 2
+    requests = manager_state["request_payloads"]
+    assert len(requests) == expected_requests
+    assert {request["execution_profile_ref"] for request in requests} == {
+        "default-managed"
+    }
+    assert {request["priority"] for request in requests} == {7}
+    assert _provider_profile_ensure_manager_count == expected_ensures
+    assert _provider_profile_reset_manager_count == 0
+    assert _managed_launch_requests == []
+    await _replay_agent_run(history)
+
+
+async def test_agent_run_starts_a_missing_manager_before_requesting_a_slot():
+    """Admission starts an absent provider-profile manager instead of failing."""
+    from contextlib import AsyncExitStack
+
+    from temporalio.common import WorkflowIDConflictPolicy
+
+    _reset_admission_counters()
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+
+        @_activity.defn(name="provider_profile.ensure_manager")
+        async def start_manager(request: dict) -> dict:
+            global _provider_profile_ensure_manager_count
+            _provider_profile_ensure_manager_count += 1
+            started = await env.client.start_workflow(
+                MockProviderProfileManager.run,
+                {"runtime_id": request["runtime_id"]},
+                id="provider-profile-manager:claude_code",
+                task_queue=_ADMISSION_TASK_QUEUE,
+                id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            )
+            return {"started": True, "workflow_id": started.id}
+
+        activities = [
+            (
+                start_manager
+                if activity is mock_provider_profile_ensure_manager
+                else activity
+            )
+            for activity in _COMMON_AGENT_RUN_ACTIVITIES
+        ]
+        async with AsyncExitStack() as stack:
+            await _start_admission_workers(
+                stack, env, manager=MockProviderProfileManager, activities=activities
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                _admission_request("missing-manager"),
+                id="test-agent-run-missing-manager",
+                task_queue=_ADMISSION_TASK_QUEUE,
+            )
+            await _wait_for_managed_launch()
+            manager_state = await env.client.get_workflow_handle(
+                "provider-profile-manager:claude_code"
+            ).query(MockProviderProfileManager.get_state)
+            await _complete_managed_run(handle)
+            history = await handle.fetch_history()
+
+    assert _provider_profile_ensure_manager_count == 1
+    assert manager_state["resolved_profiles"] == ["default-managed"]
+    # Without a parent, the launch binds to the AgentRun itself.
+    assert (
+        _managed_launch_requests[-1]["workflow_id"] == "test-agent-run-missing-manager"
+    )
+    await _replay_agent_run(history)
+
+
+async def test_profile_edit_preempts_a_simultaneously_assigned_slot():
+    """An edit that lands with the slot releases that slot and requests the new one."""
+    from contextlib import AsyncExitStack
+
+    _reset_admission_counters()
+    inspection_entered = asyncio.Event()
+    finish_inspection = asyncio.Event()
+
+    @_activity.defn(name="provider_profile.manager_state")
+    async def held_first_inspection(request: dict) -> dict:
+        if not inspection_entered.is_set():
+            inspection_entered.set()
+            await finish_inspection.wait()
+        return await mock_provider_profile_manager_state(request)
+
+    activities = [
+        (
+            held_first_inspection
+            if activity is mock_provider_profile_manager_state
+            else activity
+        )
+        for activity in _COMMON_AGENT_RUN_ACTIVITIES
+    ]
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with AsyncExitStack() as stack:
+            await _start_admission_workers(
+                stack,
+                env,
+                manager=RuntimeUpdateProviderProfileManager,
+                activities=activities,
+            )
+            manager_handle = await _start_admission_manager(
+                env,
+                RuntimeUpdateProviderProfileManager,
+                {"assignable_profile_id": "alternate-managed"},
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                _admission_request(
+                    "edit-races-slot", parameters={"profileId": "default-managed"}
+                ),
+                id="test-agent-run-edit-races-slot",
+                task_queue=_ADMISSION_TASK_QUEUE,
+            )
+            # While the run inspects its slot wait, the old slot is granted and
+            # the operator edits the profile: both land before the run looks.
+            await asyncio.wait_for(inspection_entered.wait(), timeout=15)
+            await handle.signal(
+                "update_runtime_selection",
+                {
+                    "executionProfileRef": "alternate-managed",
+                    "parametersPatch": {"profileId": "alternate-managed"},
+                },
+            )
+            await handle.signal("slot_assigned", {"profile_id": "default-managed"})
+            finish_inspection.set()
+
+            await _wait_for_managed_launch()
+            manager_state = await manager_handle.query(
+                RuntimeUpdateProviderProfileManager.get_state
+            )
+            await _complete_managed_run(handle)
+            history = await handle.fetch_history()
+
+    assert _managed_launch_requests[-1]["request"]["executionProfileRef"] == (
+        "alternate-managed"
+    )
+    assert [
+        request["execution_profile_ref"]
+        for request in manager_state["request_payloads"]
+    ] == ["default-managed", "alternate-managed"]
+    assert [release["profile_id"] for release in manager_state["release_payloads"]] == [
+        "default-managed"
+    ]
+    assert _admission_effects(
+        history, {"request_slot", "slot_assigned", "release_slot", "launch"}
+    )[:6] == [
+        "request_slot",
+        "slot_assigned",
+        "release_slot",
+        "request_slot",
+        "slot_assigned",
+        "launch",
+    ]
+    await _replay_agent_run(history)
+
+
+@pytest.mark.parametrize("edited_profile", ["late-managed", "missing-managed"])
+async def test_slot_wait_profile_edit_is_validated_against_a_refreshed_snapshot(
+    edited_profile,
+):
+    """An edited profile is judged by the current profile list, not the stale one."""
+    from contextlib import AsyncExitStack
+
+    _reset_admission_counters()
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with AsyncExitStack() as stack:
+            await _start_admission_workers(
+                stack, env, manager=RuntimeUpdateProviderProfileManager
+            )
+            manager_handle = await _start_admission_manager(
+                env,
+                RuntimeUpdateProviderProfileManager,
+                {"assignable_profile_id": "late-managed"},
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                _admission_request("edit-after-sync"),
+                id=f"test-agent-run-edit-{edited_profile}",
+                task_queue=_ADMISSION_TASK_QUEUE,
+            )
+            await _wait_for_manager_requests(manager_handle, 1)
+            # The profile is created after the run took its first snapshot.
+            _extra_provider_profile_ids.append("late-managed")
+            await handle.signal(
+                "update_runtime_selection",
+                {
+                    "executionProfileRef": edited_profile,
+                    "parametersPatch": {"profileId": edited_profile},
+                },
+            )
+
+            if edited_profile == "late-managed":
+                await _wait_for_managed_launch()
+                await _complete_managed_run(handle)
+            else:
+                with pytest.raises(WorkflowFailureError) as failure:
+                    await asyncio.wait_for(handle.result(), timeout=15)
+                assert failure.value.cause.type == "ProfileResolutionError"
+                assert failure.value.cause.non_retryable
+            manager_state = await manager_handle.query(
+                RuntimeUpdateProviderProfileManager.get_state
+            )
+            history = await handle.fetch_history()
+
+    requested = [
+        request["execution_profile_ref"]
+        for request in manager_state["request_payloads"]
+    ]
+    if edited_profile == "late-managed":
+        assert requested == ["default-managed", "late-managed"]
+        assert _managed_launch_requests[-1]["request"]["executionProfileRef"] == (
+            "late-managed"
+        )
+    else:
+        assert requested == ["default-managed"]
+        assert _managed_launch_requests == []
+    await _replay_agent_run(history)
 
 
 @pytest.mark.asyncio
@@ -1774,6 +2305,10 @@ async def test_agent_run_binds_managed_launch_to_parent_workflow_for_new_histori
             assert (
                 _managed_launch_requests[-1]["workflow_id"]
                 == "test-parent-managed-binding"
+            )
+            assert (
+                _managed_launch_requests[-1]["profile_tier_policy_version"]
+                == MANAGED_RUNTIME_PROFILE_TIER_POLICY_VERSION
             )
 
             await child_handle.signal(
@@ -2878,11 +3413,13 @@ async def test_profile_selector_falls_back_to_lower_priority_when_high_disabled(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("removed_runtime", ["codex_cloud", "jules", "jules_api"])
+@pytest.mark.parametrize(
+    "removed_runtime", ["codex_cloud", "jules", "jules_api", "auto"]
+)
 async def test_removed_external_agent_fails_without_registered_cloud_activities(
     removed_runtime,
 ):
-    """Queued retired targets terminate before capacity, paid work or retry."""
+    """Retired targets and the planning-time ``auto`` sentinel stop before capacity."""
     from temporalio.client import WorkflowFailureError
     from uuid import uuid4
     from temporalio.api.enums.v1 import EventType

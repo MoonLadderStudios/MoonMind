@@ -406,13 +406,36 @@ def test_section29_2_writes_accept_no_client_chosen_scope_or_subject():
         assert "subject" not in parameters
 
 
-def test_section29_3_writes_pass_through_backend_validation():
+@pytest.mark.asyncio
+async def test_section29_3_writes_pass_through_backend_validation(
+    settings_async_session,
+):
     """§29.3 — a setting cannot bypass backend validation."""
-    method = SettingsCatalogService.apply_overrides
-    source = inspect.getsource(method)
-    assert "_validate_values" in source, (
-        "apply_overrides must invoke _validate_values; backend validation is non-bypassable."
+    from sqlalchemy import select
+
+    from api_service.db.models import SettingsOverride
+    from api_service.services.settings_catalog import SettingsValidationError
+
+    entry = SettingRegistryEntry(
+        key="test.retries",
+        title="Retries",
+        category="Test",
+        section="user-workspace",
+        value_type="integer",
+        ui="number",
+        default_value=3,
+        order=1,
     )
+    async with settings_async_session() as session:
+        service = SettingsCatalogService(registry=(entry,), env={}, session=session)
+        with pytest.raises(SettingsValidationError) as rejected:
+            await service.apply_overrides(changes={entry.key: "three"})
+
+        assert [(issue.key, issue.code) for issue in rejected.value.issues] == [
+            (entry.key, "type_mismatch")
+        ]
+        assert (await session.scalars(select(SettingsOverride))).all() == []
+        assert (await service.effective_value_async(entry.key)).value == 3
 
 
 def test_section29_4_generic_override_cannot_carry_raw_secret_plaintext():
@@ -438,15 +461,45 @@ def test_section29_5_settings_ui_cannot_retrieve_secret_plaintext():
     assert "secret.ciphertext" not in router_body
 
 
-def test_section29_6_secret_ref_can_be_validated_without_revealing_value():
+@pytest.mark.asyncio
+async def test_section29_6_secret_ref_can_be_validated_without_revealing_value(
+    settings_async_session,
+):
     """§29.6 — a SecretRef can be validated and audited without revealing the referenced value."""
+    import json
+
+    from api_service.db.models import ManagedSecret, SecretStatus
     from api_service.services.secrets import SecretsService
 
-    source = inspect.getsource(SecretsService.validate_secret_ref)
-    # The validator returns a dict with metadata fields; no key in that dict
-    # should be `plaintext`/`value`.
-    assert '"plaintext"' not in source
-    assert "'plaintext'" not in source
+    plaintext = "guardrail-canary-" + "f" * 24
+    async with settings_async_session() as session:
+        session.add(
+            ManagedSecret(
+                slug="guardrail-token",
+                ciphertext=plaintext,
+                status=SecretStatus.ACTIVE,
+                details={},
+            )
+        )
+        await session.commit()
+
+        validation = await SecretsService.validate_secret_ref(
+            session, "guardrail-token"
+        )
+
+    assert validation["valid"] is True
+    assert plaintext not in json.dumps(validation, default=str)
+
+    def keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield key
+                yield from keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from keys(item)
+
+    assert not {"plaintext", "ciphertext", "value", "secret"} & set(keys(validation))
 
 
 def test_section29_7_provider_profile_references_secrets_without_embedding():

@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import json
 from datetime import datetime, timezone
 from itertools import count
@@ -3787,14 +3786,124 @@ def test_activity_result_retryable_allows_empty_assistant_turn_recovery() -> Non
     assert retryable is True
 
 
-def test_agent_runtime_retry_classification_is_patch_gated() -> None:
-    source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("classification_patched", "expected_launches"),
+    [(True, 1), (False, 2)],
+    ids=["new-history", "pre-patch-history"],
+)
+async def test_agent_runtime_retry_classification_applies_only_to_patched_histories(
+    monkeypatch: pytest.MonkeyPatch,
+    classification_patched: bool,
+    expected_launches: int,
+) -> None:
+    """A provider no-retry verdict stops new runs; older histories keep their retry."""
 
-    patch_guard = source.index("RUN_AGENT_RUNTIME_RETRY_CLASSIFICATION_PATCH")
-    classifier = source.index("self._activity_result_retryable(")
+    from moonmind.schemas.agent_runtime_models import AgentRunResult
 
-    assert "workflow.patched(" in source[:patch_guard]
-    assert patch_guard < classifier
+    workflow = MoonMindRunWorkflow()
+    workflow._owner_id = "owner-1"
+    launches: list[str] = []
+    enabled = {"run-typed-agent-outcomes-v1"}
+    if classification_patched:
+        enabled.add(run_workflow_module.RUN_AGENT_RUNTIME_RETRY_CLASSIFICATION_PATCH)
+
+    async def fake_execute_activity(
+        activity_type: str, _payload: Any, **_kwargs: Any
+    ) -> Any:
+        assert activity_type == "artifact.read"
+        return json.dumps(
+            {
+                "plan_version": "1.0",
+                "metadata": {
+                    "title": "Retry classification",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "registry_snapshot": {
+                        "digest": "reg:sha256:123",
+                        "artifact_ref": "art:sha256:456",
+                    },
+                },
+                "policy": {"failure_mode": "FAIL_FAST", "max_concurrency": 1},
+                "nodes": [
+                    {
+                        "id": "implement",
+                        "tool": {"type": "agent_runtime", "name": "openclaw"},
+                        "inputs": {"instructions": "Implement the change."},
+                    }
+                ],
+                "edges": [],
+            }
+        ).encode("utf-8")
+
+    async def fake_execute_child_workflow(
+        _workflow_type: str, _request: Any, **kwargs: Any
+    ) -> AgentRunResult:
+        launches.append(str(kwargs["id"]))
+        if len(launches) == 1:
+            return AgentRunResult(
+                summary="Provider capacity refused the turn.",
+                failureClass="execution_error",
+                providerFailure={
+                    "providerErrorClass": "capacity",
+                    "retryDisposition": "no_retry",
+                    "failureId": "original",
+                },
+            )
+        return AgentRunResult(summary="Recovered on retry.")
+
+    async def no_manifest(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    workflow_info = type(
+        "WorkflowInfo",
+        (),
+        {
+            "task_queue": "mm.workflow.user.v2",
+            "namespace": "default",
+            "workflow_id": "wf-1",
+            "run_id": "run-1",
+            "search_attributes": {},
+            "parent": None,
+        },
+    )
+    monkeypatch.setattr(run_workflow_module.workflow, "info", workflow_info)
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "now", lambda: datetime.now(timezone.utc)
+    )
+    monkeypatch.setattr(run_workflow_module.workflow, "upsert_memo", lambda _memo: None)
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "upsert_search_attributes",
+        lambda _attributes: None,
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "wait_condition", _immediate_wait_condition
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "patched", lambda patch_id: patch_id in enabled
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "execute_activity", fake_execute_activity
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "execute_child_workflow",
+        fake_execute_child_workflow,
+    )
+    monkeypatch.setattr(workflow, "_record_step_execution_manifest", no_manifest)
+
+    if classification_patched:
+        with pytest.raises(ValueError, match="capacity"):
+            await workflow._run_execution_stage(
+                parameters={"publishMode": "none"}, plan_ref="plan-1"
+            )
+    else:
+        await workflow._run_execution_stage(
+            parameters={"publishMode": "none"}, plan_ref="plan-1"
+        )
+
+    expected = ["wf-1:agent:implement", "wf-1:agent:implement:attempt2:retry1"]
+    assert launches == expected[:expected_launches]
 
 
 def test_activity_result_provider_failure_summary_ignores_generic_activity_failure() -> None:

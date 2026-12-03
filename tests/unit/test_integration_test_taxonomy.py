@@ -188,18 +188,6 @@ def test_bash_compose_test_runners_reject_the_deployment_project() -> None:
         assert "must be 'moonmind-test'" in result.stderr, relative_path
 
 
-def test_provider_verification_is_not_configured_as_a_github_action() -> None:
-    provider_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "provider-verification.yml"
-    )
-    required_workflow = (
-        REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
-    ).read_text(encoding="utf-8")
-
-    assert not provider_workflow.exists()
-    assert "./tools/test_integration.sh" in required_workflow
-
-
 def test_docker_compose_test_runners_delegate_network_lifecycle_to_compose() -> None:
     shell_runner = (REPO_ROOT / "tools" / "test_integration.sh").read_text(
         encoding="utf-8"

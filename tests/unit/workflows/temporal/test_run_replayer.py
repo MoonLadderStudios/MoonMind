@@ -1,9 +1,10 @@
-import inspect
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from temporalio import activity, workflow
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
@@ -25,7 +26,6 @@ from moonmind.workflows.temporal.workflows.run import (
     RUN_BOUNDED_STORY_LOOP_PROGRESS_BUDGET_PATCH,
     RUN_CANONICAL_GIT_REPOSITORY_PROJECTION_PATCH,
     RUN_CANONICAL_NO_COMMIT_OUTCOME_PATCH,
-    RUN_CANONICAL_NO_COMMIT_SEARCH_PRESET_PATCH,
     RUN_MANAGED_SESSION_CHECKPOINT_LOCATOR_PATCH,
     RUN_MOONSPEC_TITLE_REMEDIATION_DETECTION_PATCH,
     RUN_OMNIGENT_AGENT_PROFILE_SNAPSHOT_COMPILER_PATCH,
@@ -974,48 +974,109 @@ async def test_canonical_repository_projection_pre_and_post_patch_histories_repl
     await replayer.replay_workflow(current_history)
 
 
-def test_canonical_repository_projection_patch_is_snapshotted_before_input_parse(
+class _FirstYield(Exception):
+    """Raised where the run could first wait on the Temporal server."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("patched", "start"),
+    [
+        (True, "immediate"),
+        (True, "paused"),
+        (True, "scheduled"),
+        (False, "immediate"),
+    ],
+    ids=[
+        "new-history",
+        "new-history-paused",
+        "new-history-scheduled",
+        "pre-patch-history",
+    ],
+)
+async def test_run_fixes_start_patch_decisions_before_it_can_yield(
+    monkeypatch: pytest.MonkeyPatch,
+    patched: bool,
+    start: str,
 ) -> None:
-    source = inspect.getsource(MoonMindRunWorkflow.run)
-    patch_name = "RUN_CANONICAL_GIT_REPOSITORY_PROJECTION_PATCH"
+    """Start-time decisions hold for the whole run, so make them in its first task.
 
-    assert RUN_CANONICAL_GIT_REPOSITORY_PROJECTION_PATCH.endswith("-v1")
-    assert source.count(patch_name) == 1
-    assert source.index(patch_name) < source.index("_initialize_from_payload")
+    A history that began before a marker existed must keep the old path even
+    when a newer worker continues it after a pause or scheduled start, so the
+    repository projection, no-commit outcome, and search-preset decisions are
+    taken before the run's first wait.
+    """
 
+    from moonmind.workflows.temporal.workflows import run as run_module
 
-def test_plan_routed_moonspec_patch_is_snapshotted_before_node_execution() -> None:
-    """MoonLadderStudios/MoonMind#3238 keeps the cutover replay-stable."""
+    async def first_yield(*_args: Any, **_kwargs: Any) -> Any:
+        raise _FirstYield
 
-    source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
-    patch_name = "RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH"
-    assert RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH.endswith("-v1")
-    assert source.count(patch_name) == 1
-    snapshot_index = source.index(patch_name)
-    node_loop_index = source.index("for index, node in enumerate(ordered_nodes")
-    assert snapshot_index < node_loop_index
-
-
-def test_canonical_no_commit_patch_is_snapshotted_at_workflow_start() -> None:
-    source = inspect.getsource(MoonMindRunWorkflow.run)
-    patch_name = "RUN_CANONICAL_NO_COMMIT_OUTCOME_PATCH"
-
-    assert RUN_CANONICAL_NO_COMMIT_OUTCOME_PATCH.endswith("-v1")
-    assert source.count(patch_name) == 1
-    assert source.index(patch_name) < source.index(
-        "Starting MoonMind.UserWorkflow workflow"
+    monkeypatch.setattr(run_module.workflow, "patched", lambda _patch_id: patched)
+    monkeypatch.setattr(
+        run_module.workflow,
+        "info",
+        lambda: SimpleNamespace(
+            namespace="default",
+            workflow_id="wf-start-snapshot",
+            run_id="run-1",
+            task_queue="mm.workflow.user.v2",
+            continued_run_id=None,
+            parent=None,
+            search_attributes={},
+        ),
+    )
+    monkeypatch.setattr(run_module.workflow, "memo", lambda: {})
+    monkeypatch.setattr(run_module.workflow, "now", lambda: datetime.now(timezone.utc))
+    monkeypatch.setattr(run_module.workflow, "upsert_memo", lambda _memo: None)
+    monkeypatch.setattr(
+        run_module.workflow, "upsert_search_attributes", lambda _attributes: None
+    )
+    for primitive in (
+        "wait_condition",
+        "sleep",
+        "execute_activity",
+        "execute_local_activity",
+        "execute_child_workflow",
+        "start_child_workflow",
+    ):
+        monkeypatch.setattr(run_module.workflow, primitive, first_yield)
+    monkeypatch.setattr(run_module, "execute_typed_activity", first_yield)
+    monkeypatch.setattr(
+        MoonMindRunWorkflow,
+        "_trusted_owner_metadata",
+        lambda self: ("user", "owner-1"),
     )
 
+    run = MoonMindRunWorkflow()
+    run._paused = start == "paused"
+    payload: dict[str, Any] = {
+        "workflowType": "MoonMind.UserWorkflow",
+        "initialParameters": {
+            "repository": {
+                "provider": "git",
+                "connectionRef": "repository-connection:git-default",
+                "repository": {"name": "MoonLadderStudios/Tactics"},
+                "branch": {"name": "main"},
+            },
+            "workflow": {"instructions": "Resolve GitHub issues."},
+        },
+    }
+    if start == "scheduled":
+        payload["scheduledFor"] = "2999-01-01T00:00:00Z"
+    if not patched:
+        # Before the marker a canonical repository object was rejected at
+        # parse, so a pre-patch history replays that same rejection.
+        with pytest.raises(ApplicationError, match="repository must be a string"):
+            await run.run(payload)
+        return
 
-def test_canonical_no_commit_search_preset_patch_is_snapshotted_at_workflow_start() -> None:
-    source = inspect.getsource(MoonMindRunWorkflow.run)
-    patch_name = "RUN_CANONICAL_NO_COMMIT_SEARCH_PRESET_PATCH"
+    with pytest.raises(_FirstYield):
+        await run.run(payload)
 
-    assert RUN_CANONICAL_NO_COMMIT_SEARCH_PRESET_PATCH.endswith("-v1")
-    assert source.count(patch_name) == 1
-    assert source.index(patch_name) < source.index(
-        "Starting MoonMind.UserWorkflow workflow"
-    )
+    assert run._repo == "MoonLadderStudios/Tactics"
+    assert run._canonical_no_commit_outcome_enabled is True
+    assert run._canonical_no_commit_search_preset_enabled is True
 
 
 @pytest.mark.asyncio
