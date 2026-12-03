@@ -1,6 +1,4 @@
-import asyncio
 import atexit
-import inspect
 import os
 import select
 import signal
@@ -29,22 +27,6 @@ _COMPONENT_TEST_PATH_PREFIXES = (
     Path("tests/unit/api_service"),
     Path("tests/component/api"),
 )
-
-_TEMPORAL_BOUNDARY_TEST_PATHS = {
-    Path("tests/unit/workflows/temporal/test_agent_runtime_activities.py"),
-    Path("tests/unit/workflows/temporal/test_agent_session_replayer.py"),
-    Path("tests/unit/workflows/temporal/test_openclaw_activities.py"),
-    Path("tests/unit/workflows/temporal/test_run_replayer.py"),
-    Path("tests/unit/workflows/temporal/test_run_ungated_continuation_disposition.py"),
-    Path("tests/unit/workflows/temporal/test_typed_activity_boundaries.py"),
-    Path("tests/unit/workflows/temporal/workflows/test_run_dependency_signals.py"),
-    Path(
-        "tests/unit/workflows/temporal/workflows/"
-        "test_run_dependency_wait_through_rerun.py"
-    ),
-    Path("tests/unit/workflows/temporal/workflows/test_run_scheduling.py"),
-    Path("tests/unit/workflows/temporal/workflows/test_run_signals_updates.py"),
-}
 
 _TEMPORAL_BOUNDARY_TEST_PATH_PREFIXES = (Path("tests/unit/workflows/temporal"),)
 
@@ -119,7 +101,7 @@ def _is_component_test_path(path: Path) -> bool:
 
 
 def _is_temporal_boundary_test_path(path: Path) -> bool:
-    return path in _TEMPORAL_BOUNDARY_TEST_PATHS or any(
+    return any(
         _path_is_relative_to(path, prefix)
         for prefix in _TEMPORAL_BOUNDARY_TEST_PATH_PREFIXES
     )
@@ -211,46 +193,6 @@ async def deployment_without_recorded_connections(monkeypatch, tmp_path):
     engine = await record_repository_connections(monkeypatch, tmp_path)
     yield
     await engine.dispose()
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> bool | None:
-    """Execute `@pytest.mark.asyncio` tests without requiring pytest-asyncio."""
-
-    if "asyncio" not in pyfuncitem.keywords:
-        return None
-
-    test_function = pyfuncitem.obj
-    if not inspect.iscoroutinefunction(test_function):
-        return None
-
-    signature = inspect.signature(test_function)
-    bound_args = {
-        name: pyfuncitem.funcargs[name]
-        for name in signature.parameters
-        if name in pyfuncitem.funcargs
-    }
-
-    async def _run_test_with_keepalive():
-        stop_event = asyncio.Event()
-
-        async def _keepalive() -> None:
-            try:
-                while not stop_event.is_set():
-                    await asyncio.sleep(0.01)
-            except asyncio.CancelledError:
-                # Keepalive cancellation is an expected shutdown path for this helper task.
-                pass
-
-        keepalive_task = asyncio.create_task(_keepalive())
-        try:
-            await test_function(**bound_args)
-        finally:
-            stop_event.set()
-            await keepalive_task
-
-    asyncio.run(_run_test_with_keepalive())
-    return True
 
 
 # Every time-skipping environment starts the test server the image pre-warms.

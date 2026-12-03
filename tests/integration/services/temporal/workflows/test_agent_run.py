@@ -2129,71 +2129,58 @@ async def test_agent_run_reconciles_managed_quota_after_no_progress_cancel(
         _managed_cancel_count = 0
 
 
-@pytest.mark.asyncio
-@pytest.mark.xfail(
-    reason=(
-        "Slot release on cancellation requires both manager-side lease verification "
-        "(Task 1) and parent-initiated defensive release (Task 4). This test runs "
-        "MoonMindAgentRun without a MoonMind.UserWorkflow parent, so only the manager-side "
-        "verification path (via _verify_lease_holders on next loop iteration) can "
-        "reclaim the slot. Full reliability also needs Task 4's parent fallback, "
-        "which this test setup does not exercise."
-    ),
-    strict=False,
-)
 async def test_cancellation_releases_provider_profile_slot():
-    """Verify that cancelling a managed AgentRun releases its provider-profile slot.
+    """Cancelling a running managed AgentRun releases its provider-profile slot.
 
-    Regression test for the provider-profile slot leak bug where `CancelledError`
-    handler wrapped the release_slot signal in `asyncio.shield()`, which does not
-    work with Temporal's workflow-level cancellation.
-
-    The fix implements two complementary paths:
-    1. Manager-side: _verify_lease_holders() reclaims slots from terminated
-       workflows on each manager loop iteration (Task 1).
-    2. Parent-side: MoonMind.UserWorkflow sends release_slot defensively when a child
-       exits in a terminal state (Task 4).
-
-    This test runs AgentRun without a MoonMind.UserWorkflow parent, so only the
-    manager-side path is exercised. The slot should be reclaimed within one
-    manager loop iteration (~60s max in production, immediate in this test
-    via time-skipping).
+    AgentRun's own cancellation handler signals ``release_slot`` to the
+    manager, so the slot is freed without a MoonMind.UserWorkflow parent and
+    without waiting for the manager's lease-holder verification.
     """
+    _managed_launch_requests.clear()
     async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue="agent-run-task-queue",
-            workflows=[MoonMindAgentRun, MockProviderProfileManager],
-            activities=_COMMON_AGENT_RUN_ACTIVITIES,
-            workflow_runner=UnsandboxedWorkflowRunner(),
+        async with (
+            Worker(
+                env.client,
+                task_queue="agent-run-task-queue",
+                workflows=[MoonMindAgentRun, MockProviderProfileManager],
+                activities=_COMMON_AGENT_RUN_ACTIVITIES,
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "provider_profile.list"
+                ).task_queue,
+                activities=_COMMON_AGENT_RUN_ACTIVITIES,
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "agent_runtime.launch"
+                ).task_queue,
+                activities=_COMMON_AGENT_RUN_ACTIVITIES,
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "agent_runtime.cancel"
+                ).task_queue,
+                activities=[mock_cancel],
+            ),
         ):
             request = AgentExecutionRequest(
                 agent_kind="managed",
-                agent_id="test_agent",
+                agent_id="claude_code",
                 execution_profile_ref="default-managed",
                 correlation_id="corr-cancel-slot",
                 idempotency_key="idem-cancel-slot",
             )
-
-            # Start dummy manager that assigns slots
-            runtime_mapping = {
-                "claude_code": "claude_code",
-                "claude": "claude_code",
-                "codex": "codex_cli",
-            }
-            runtime_id = runtime_mapping.get(request.agent_id, request.agent_id)
-            manager_id = f"provider-profile-manager:{runtime_id}"
             manager_handle = await env.client.start_workflow(
                 MockProviderProfileManager.run,
                 {"runtime_id": request.agent_id, "assign_slots": True},
-                id=manager_id,
+                id="provider-profile-manager:claude_code",
                 task_queue="agent-run-task-queue",
             )
-
-            # Give the manager time to start
-            await asyncio.sleep(0.1)
-
-            # Start AgentRun workflow
             agent_handle = await env.client.start_workflow(
                 MoonMindAgentRun.run,
                 request,
@@ -2201,36 +2188,24 @@ async def test_cancellation_releases_provider_profile_slot():
                 task_queue="agent-run-task-queue",
             )
 
-            # Wait for the AgentRun to acquire a slot (it will be waiting for slot_assigned signal)
-            # The manager should have assigned the slot by now
-            await asyncio.sleep(0.5)
+            # Cancel only once the run holds the slot and its agent is running.
+            async with asyncio.timeout(15):
+                while True:
+                    manager_state = await manager_handle.query("get_state")
+                    if (
+                        manager_state["leases"].get("default-managed")
+                        == "test-workflow-cancel-slot"
+                        and _managed_launch_requests
+                    ):
+                        break
+                    await asyncio.sleep(0.05)
 
-            # Verify the manager holds the lease
-            manager_state_before = await manager_handle.query("get_state")
-            assert "default-managed" in manager_state_before.get(
-                "leases", {}
-            ), f"Expected manager to hold slot before cancellation, state={manager_state_before}"
-
-            # Cancel the AgentRun workflow while it's waiting for slot assignment or running
             await agent_handle.cancel()
+            with pytest.raises(WorkflowFailureError):
+                await asyncio.wait_for(agent_handle.result(), timeout=15)
 
-            # Wait for cancellation to be processed
-            await asyncio.sleep(0.5)
-
-            # Query manager state after cancellation
-            try:
-                manager_state_after = await manager_handle.query("get_state")
-            except Exception:
-                # Manager might have shut down; check if slot is released via direct query
-                manager_state_after = {"leases": {}}
-
-            # The slot should be released after cancellation
-            # This assertion will FAIL initially (documenting the bug)
-            assert (
-                "default-managed" not in manager_state_after.get("leases", {})
-                or manager_state_after.get("leases", {}).get("default-managed")
-                != "test-workflow-cancel-slot"
-            ), f"Slot was NOT released after cancellation. Manager state: {manager_state_after}"
+            manager_state = await manager_handle.query("get_state")
+            assert "default-managed" not in manager_state["leases"], manager_state
 
 
 # ── OpenRouter-specific integration tests (Phase 2) ──

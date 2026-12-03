@@ -83,7 +83,6 @@ OWNERSHIP_FULL_EXACT = {
     "tools/verify_test_shard_ownership.py",
     "tools/ci/hermetic_shards.py",
     "tests/.hermetic-test-durations.json",
-    "tools/ci/refresh_reliability_durations.py",
     "tools/ci/write_backend_matrix_summary.py",
 }
 
@@ -316,13 +315,9 @@ RELIABILITY_JOURNEY_EXACT = {
     "moonmind/schemas/temporal_models.py",
     "tests/helpers/codex_session_runtime.py",
     "tools/select_test_suites.py",
-    # MoonLadderStudios/MoonMind#4366, #4629: reliability sharding inputs.
-    # The committed pytest-split duration hints, the validate/import helper,
-    # and the per-shard evidence hook (also the exact node-ID plugin) are
-    # consumed by the reliability shards; a change to any of them must re-run
-    # the corpus that reads them.
-    "tests/.reliability-test-durations.json",
-    "tools/ci/refresh_reliability_durations.py",
+    # MoonLadderStudios/MoonMind#4366, #4629: the reliability shards load
+    # the per-shard evidence hook (also the exact node-ID plugin); a change
+    # to it must re-run the corpus that loads it.
     "tools/ci/write_backend_matrix_summary.py",
 }
 

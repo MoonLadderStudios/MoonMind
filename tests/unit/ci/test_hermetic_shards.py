@@ -234,7 +234,19 @@ def test_mixed_quality_runs_within_shard_fail(evidence):
 
 
 @pytest.mark.parametrize(
-    "contents", [None, "not-json", "{}", '{"bad":1}', '{"x::y":-1}', '{"x::y":NaN}']
+    "contents",
+    [
+        None,
+        "not-json",
+        "[1, 2]",
+        "{}",
+        '{"bad":1}',
+        '{"x::y":"slow"}',
+        '{"x::y":-1}',
+        '{"x::y":true}',
+        '{"x::y":NaN}',
+        '{"x::y":Infinity}',
+    ],
 )
 def test_bad_or_missing_hints_keep_no_history_partition(tmp_path, contents):
     path = tmp_path / "hints.json"
@@ -245,7 +257,8 @@ def test_bad_or_missing_hints_keep_no_history_partition(tmp_path, contents):
 
 def test_valid_stale_hint_is_advisory_not_selection(tmp_path):
     path = tmp_path / "hints.json"
-    path.write_text('{"tests/integration/removed.py::test_old":3.5}')
+    # A genuinely ~0s observation is a usable hint, not a reason to discard.
+    path.write_text('{"tests/integration/removed.py::test_old":3.5,"a.py::b":0.0}')
     assert subject.durations_pytest_args(path) == ["--durations-path", str(path)]
 
 

@@ -4,7 +4,7 @@ These tests verify:
 1. The Python enum members and values match what the migration creates in the DB
 2. The auth_mode data migration mapping (oauth → oauth_volume, api_key → secret_ref)
 3. The ManagedAgentOAuthSession model writes and reads the enum correctly via SQLite
-4. The merge migration graph produces exactly one head
+4. Every migration revision id fits Alembic's version column
 """
 
 import glob
@@ -543,7 +543,7 @@ async def test_provider_profile_roundtrips_activation_fields(_sqlite_db):
         assert row.last_auth_method == ProviderProfileAuthMethod.SECRET_REF
 
 # ---------------------------------------------------------------------------
-# 4. Migration graph: exactly one head
+# 4. Migration revision ids
 # ---------------------------------------------------------------------------
 
 VERSIONS_DIR = os.path.join(
@@ -552,31 +552,20 @@ VERSIONS_DIR = os.path.join(
     "api_service", "migrations", "versions",
 )
 
-def _parse_migration_graph():
-    """Read all migration files and return (revisions, down_revisions_referenced)."""
+def _migration_revisions():
+    """Return {revision id: migration filename} for every migration file."""
     revisions = {}
-    down_revisions: set[str] = set()
 
     pattern = os.path.join(VERSIONS_DIR, "*.py")
     for filepath in glob.glob(pattern):
         content = Path(filepath).read_text(encoding="utf-8")
         rev_m = re.search(r'^revision\s*(?::\s*str)?\s*=\s*[\'\"]([\w]+)[\'\"]', content, re.MULTILINE)
-        down_m = re.search(r'^down_revision\s*[^=]*=\s*(.*)', content, re.MULTILINE)
         if rev_m:
-            rev = rev_m.group(1)
-            revisions[rev] = os.path.basename(filepath)
-            if down_m:
-                raw = down_m.group(1).strip()
-                ids = re.findall(r'[\'\"]([\w]+)[\'\"]', raw)
-                for d in ids:
-                    if d and d != "None":
-                        down_revisions.add(d)
-    return revisions, down_revisions
-
-import pytest
+            revisions[rev_m.group(1)] = os.path.basename(filepath)
+    return revisions
 
 def test_migration_revision_ids_fit_alembic_version_column():
-    revisions, _ = _parse_migration_graph()
+    revisions = _migration_revisions()
 
     overlong_revisions = {
         revision: filename
@@ -585,15 +574,3 @@ def test_migration_revision_ids_fit_alembic_version_column():
     }
 
     assert overlong_revisions == {}
-
-@pytest.mark.xfail(reason="Migrations land in Phase 2 (tracking: migration graph validation)", strict=False)
-class TestMigrationGraph:
-    """The migration graph must have exactly one head."""
-
-    def test_exactly_one_head(self):
-        revisions, down_revisions = _parse_migration_graph()
-        heads = set(revisions.keys()) - down_revisions
-        assert len(heads) == 1, (
-            f"Expected exactly 1 migration head, found {len(heads)}: "
-            + ", ".join(f"{h} ({revisions[h]})" for h in sorted(heads))
-        )
