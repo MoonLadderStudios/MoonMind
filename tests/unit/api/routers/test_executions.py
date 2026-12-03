@@ -22386,7 +22386,7 @@ def _mm3788_legacy_recovery_parameters() -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------
 # MoonLadderStudios/MoonMind#3835 — a per-step runtime override is new admission
-# in its own right. The top-level ``select_runtime`` gate only covers the
+# in its own right. The top-level selection gate only covers the
 # workflow runtime, so a direct ``steps[i].runtime.mode`` under an allowed
 # top-level runtime must not bypass the direct-lane cutoff.
 # ---------------------------------------------------------------------------

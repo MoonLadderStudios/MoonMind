@@ -57,6 +57,7 @@ INSTALLED_PACK_IDS = (
     "ukgc-rts-security",
     "owasp-asvs-l1",
     "endpoint-best-practices",
+    "network-best-practices",
 )
 # Separately licensed packs live with their license and notice.
 PACK_FILES = {"owasp-asvs-l1": "owasp-asvs/owasp-asvs-l1.json"}

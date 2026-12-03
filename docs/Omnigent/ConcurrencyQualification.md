@@ -320,7 +320,7 @@ opt-in, never required on a pull request, and never run from an untrusted fork.
   The operational admission subset (reconciler, schema, WebSocket, worker and
   container backends, janitor) fails closed on unknown. Prior-run observations,
   exact-image conformance, and protected-live evidence remain visible as
-  diagnostics and support gates; they do not prevent a safe explicit first
+  diagnostics; they do not prevent a safe explicit first
   launch or disable local work when release evidence expires. The selected
   launch policy and host still validate image digests and required capabilities.
 - **Transient** capabilities (`provider_capacity`, `host_capacity`,
@@ -336,19 +336,13 @@ deployment that is merely full must never produce it.
 `advertised_concurrency_ceiling()` reports the validated level or a lower
 operator ceiling, whichever is smaller. A combination with no concurrency
 evidence advertises `0`, not `1`: unqualified is not implicitly qualified at
-one. The configured operator ceiling is never rewritten by this call.
-
-The operator-visible consumer is the runtime-provider migration projection
-(`build_runtime_provider_migration_status()`), which reports an
-`advertisedConcurrency` view per exact combination: the `validatedLevel` its
-protected row observed, the `operatorCeiling` configured through
-`MOONMIND_OMNIGENT_GENERIC_HOST_CAPACITY`, the `advertisedLevel` that is the
-smaller of the two, and `limitedBy` naming which bound is binding
-(`unqualified`, `qualified_level`, or `operator_ceiling`). A row admission would
-refuse — expired, or older than `MAX_EXECUTION_SUPPORT_EVIDENCE_AGE` — advertises
-`0`: `advertised_concurrency_ceiling()` asks
+one. The configured operator ceiling is never rewritten by this call. A row
+admission would refuse — expired, or older than
+`MAX_EXECUTION_SUPPORT_EVIDENCE_AGE` — also advertises `0`:
+`advertised_concurrency_ceiling()` asks
 `validate_protected_execution_support_evidence()` rather than deciding freshness
-itself, so the advertisement cannot outlive the admission window.
+itself, so the advertisement cannot outlive the admission window. No API
+currently projects the advertised level.
 
 ## Cleanup and repeated waves
 

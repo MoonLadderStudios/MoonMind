@@ -1364,10 +1364,7 @@ async def _validate_plan_admission_authority(
 
     try:
         protected_evidence = validate_protected_execution_support_evidence(
-            support_evidence,
-            expected_source_commit=(
-                os.getenv("MOONMIND_SOURCE_COMMIT", "").strip() or None
-            ),
+            support_evidence
         )
         assert_protected_evidence_matches_plan(protected_evidence, persisted.payload)
     except Exception as exc:

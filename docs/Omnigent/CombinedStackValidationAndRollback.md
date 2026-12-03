@@ -1,17 +1,11 @@
 # Combined Stack Validation and Rollback
 
-Release support and default promotion are separate from successful local stack
-startup. The authoritative phase, evidence requirements, support statuses, and
-direct-runtime retirement gates are defined in
-[`CodexSupportAndCutover.md`](./CodexSupportAndCutover.md). Local validation must
-not promote a rollout phase without the protected-live artifact required there.
-Promotion binds every `codex-omnigent-support-matrix/v1` row to independently
-re-validated observed evidence: the mounted
-promotion document names the support-matrix version, covered rows, image
-digests, architecture, and the exact evidence generation and expiry, and the
-launch boundary re-parses each artifact's observed per-row result before it
-authorizes any phase above the deployed one. Rollback to an earlier deployed
-phase stays available without rewriting those immutable per-run snapshots.
+Release support and default selection are separate from successful local stack
+startup. Codex support statuses and direct-runtime retirement are defined in
+[`CodexSupportAndCutover.md`](./CodexSupportAndCutover.md); default selection
+and rollback controls in [`RuntimeProviderRollout.md`](./RuntimeProviderRollout.md).
+Local validation does not mark a row supported without the protected-live
+evidence it requires, and rollback never rewrites immutable per-run snapshots.
 
 **Document Class:** Canonical declarative  
 **Audience:** Local and self-hosted MoonMind operators  
@@ -382,7 +376,9 @@ and replay for every required release row. Published stock-image proxy compatibi
 on-demand lifecycle, and failure-path scenarios can be gated independently in
 provider environments. A passed release matrix records exact images,
 architecture, advertised capabilities, workflow/session/lease identities,
-lifecycle ordering, evidence refs, and cleanup results. The rollout gate accepts
-only a schema-valid release manifest for the deployed commit with immutable image
-digests, all rows and authority fields present, and an unexpired `expiresAt`;
-missing, expired, malformed, or mutable-image evidence fails closed.
+lifecycle ordering, evidence refs, and cleanup results. The publish job
+publishes only when every required report passed and every browser row carries
+its controlling assertions and complete authority chain. It writes the
+`execution-support-evidence.json` that the explicit `protected` evidence policy
+reads; admission accepts an entry only while it is fresh, passing, and matches
+the exact plan.

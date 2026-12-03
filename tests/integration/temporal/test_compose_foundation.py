@@ -292,32 +292,28 @@ def test_api_host_port_mapping_and_optional_env_file_for_mm_969():
     assert api_env["MOONMIND_DEPLOYMENT_PROJECT_NAME"] == (
         "${MOONMIND_DEPLOYMENT_PROJECT_NAME:-${COMPOSE_PROJECT_NAME:-moonmind}}"
     )
-    # Release-support evidence the Omnigent catalog reads must have a working
-    # default in the canonical deployment (MoonLadderStudios/MoonMind#3710):
-    # without one, every catalog response permanently reports the support
-    # failures even after both gates pass.
-    assert api_env["MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST"] == (
-        "${MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST:-"
-        "/workspace/omnigent-evidence/acceptance-manifest.json}"
-    )
+    # The protected/deployment evidence policy reads its documents from the
+    # mounted evidence directory; the retired release-support projection and
+    # cutover promotion inputs are not wired.
     assert api_env["MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE"] == (
         "${MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE:-"
         "/workspace/omnigent-evidence/execution-support-evidence.json}"
     )
-    assert api_env["MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE"] == (
-        "${MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE:-"
-        "/workspace/omnigent-evidence/exact-artifact-projection.json}"
-    )
-    assert api_env["MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION"] == (
-        "${MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION:-"
-        "/workspace/omnigent-evidence/live-health-projection.json}"
-    )
-    # ...and the directory those defaults point at must actually be mounted.
-    # The API now mounts the evidence dir read-write for materialization.
+    for retired in (
+        "MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST",
+        "MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE",
+        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
+        "MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF",
+        "MOONMIND_SOURCE_COMMIT",
+    ):
+        assert retired not in api_env
     assert (
         "${MOONMIND_OMNIGENT_EVIDENCE_DIR:-./var/omnigent-evidence}"
         ":/workspace/omnigent-evidence:rw"
     ) in services["api"]["volumes"]
+    assert not any(
+        "/workspace/cutover" in str(volume) for volume in services["api"]["volumes"]
+    )
     for worker_name in (
         "temporal-worker-agent-runtime",
         "temporal-worker-core",

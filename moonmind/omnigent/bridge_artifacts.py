@@ -12,12 +12,13 @@ import json
 import logging
 import mimetypes
 import os.path
+import re
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from re import sub
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -1784,7 +1785,7 @@ class LocalOmnigentArtifactGateway(OmnigentArtifactGateway):
 
 
 def _safe_artifact_segment(value: object) -> str:
-    text = sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "").strip()).strip("-")
+    text = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "").strip()).strip("-")
     if text in {".", ".."}:
         return "segment"
     return text[:120] or "run"
@@ -1878,6 +1879,51 @@ def _optional_resource_harvest_failed(manifest: dict[str, Any]) -> bool:
     )
 
 
+_CLAUDE_QUOTA_RESET = re.compile(
+    r"you've hit your (?:weekly |session |usage )?limit\s*·\s*resets\s+"
+    r"(1[0-2]|[1-9])(?::([0-5][0-9]))?(am|pm)\s+\(UTC\)",
+    re.IGNORECASE,
+)
+
+
+def _native_quota_reset_at(message: Any, snapshot: Mapping[str, Any]) -> str | None:
+    """Resolve Claude's UTC clock against the original observation on recovery."""
+    if not isinstance(message, str):
+        return None
+    match = _CLAUDE_QUOTA_RESET.fullmatch(message.strip())
+    if match is None:
+        return None
+    observed_at = snapshot.get("providerFailureObservedAt")
+    if not observed_at:
+        # Omnigent writes the message and timestamp together. Session updated_at
+        # also advances on metadata edits long after a terminal failure.
+        labels = snapshot.get("labels")
+        if (
+            not isinstance(labels, Mapping)
+            or labels.get("omnigent.last_task_error_message") != message
+        ):
+            return None
+        observed_at = labels.get("omnigent.last_task_error_at")
+    if not isinstance(observed_at, str):
+        return None
+    try:
+        if observed_at.isdecimal():  # Omnigent stores epoch seconds in its labels.
+            observed = datetime.fromtimestamp(int(observed_at), tz=UTC)
+        else:
+            observed = datetime.fromisoformat(observed_at)
+            if observed.tzinfo is None:
+                return None
+            observed = observed.astimezone(UTC)
+        hour = int(match[1]) % 12 + (12 if match[3].lower() == "pm" else 0)
+        observed_minute = observed.replace(second=0, microsecond=0)
+        reset = observed_minute.replace(hour=hour, minute=int(match[2] or 0))
+        if reset < observed_minute:
+            reset += timedelta(days=1)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return reset.isoformat()
+
+
 def _snapshot_provider_failure(
     snapshot: Mapping[str, Any],
 ) -> ProviderFailureEvent | None:
@@ -1902,6 +1948,15 @@ def _snapshot_provider_failure(
             if classification is not None:
                 source["providerErrorClass"] = classification.provider_error_class
                 event = provider_failure_event_from_metadata(source)
+        if (
+            event is not None
+            and event.provider_error_class == "rate_limit"
+            and not event.reset_at
+            and event.retry_after_seconds is None
+        ):
+            reset_at = _native_quota_reset_at(source.get("message"), snapshot)
+            if reset_at is not None:
+                event = replace(event, reset_at=reset_at)
     if (
         event is not None
         and event.retry_disposition == "unknown"

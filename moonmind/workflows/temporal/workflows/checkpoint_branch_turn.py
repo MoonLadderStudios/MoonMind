@@ -22,11 +22,7 @@ with workflow.unsafe.imports_passed_through():
     from sqlalchemy import select
 
     from api_service.db.base import async_session_maker
-    from api_service.db.models import (
-        OmnigentBridgeSessionEvent,
-        TemporalArtifact,
-        TemporalArtifactRetentionClass,
-    )
+    from api_service.db.models import TemporalArtifact, TemporalArtifactRetentionClass
     from api_service.services.checkpoint_branch_service import CheckpointBranchService
     from api_service.services.checkpoint_branch_turn_execution import (
         admit_checkpoint_branch_turn_instruction,
@@ -172,133 +168,6 @@ def _safe_ref_list(value: Any, *, path: str) -> list[str]:
     return result
 
 
-def _safe_authority_evidence(authority_chain: Mapping[str, Any]) -> dict[str, Any]:
-    """Project proof, never live host/provider authority, into branch evidence."""
-
-    chain = _mapping(authority_chain)
-    workspace = _mapping(chain.get("workspace"))
-    runtime = _mapping(chain.get("runtime"))
-    egress = _mapping(runtime.get("egress"))
-    publication = _mapping(chain.get("publication"))
-    terminal = _mapping(chain.get("terminal"))
-    evidence_refs = _mapping(publication.get("evidenceRefs"))
-    safe_publication_refs: dict[str, str] = {}
-    for key, value in evidence_refs.items():
-        if key == "pullRequestUrl":
-            parsed = urlsplit(str(value or "").strip())
-            if parsed.scheme != "https" or not parsed.netloc or parsed.username:
-                raise CheckpointBranchRetainedEvidenceError(
-                    "publication pullRequestUrl must be a credential-free HTTPS URL"
-                )
-            safe_publication_refs[str(key)] = str(value).strip()
-        else:
-            safe_publication_refs[str(key)] = _require_durable_artifact_ref(
-                value, path=f"authority.publication.evidenceRefs.{key}"
-            )
-    reasons: list[dict[str, Any]] = []
-    for item in chain.get("reasons") or []:
-        if not isinstance(item, Mapping):
-            continue
-        reasons.append(
-            {
-                key: item.get(key)
-                for key in (
-                    "stage",
-                    "code",
-                    "failureClass",
-                    "remediationAction",
-                )
-                if item.get(key) is not None
-            }
-        )
-    projected = {
-        "schemaVersion": str(chain.get("schemaVersion") or ""),
-        "workspace": {
-            key: workspace.get(key)
-            for key in (
-                "locatorKind",
-                "identityVerified",
-                "repository",
-                "sourceBranch",
-                "sourceCommit",
-                "candidateHead",
-                "materializationAction",
-                "sourceKind",
-            )
-            if workspace.get(key) is not None
-        },
-        "runtime": {
-            key: runtime.get(key)
-            for key in (
-                "hostMode",
-                "executionProfileRef",
-                "launchPolicyRef",
-                "policyRef",
-                "providerProfileId",
-                "credentialGeneration",
-                "mountClasses",
-                "capabilityClasses",
-                "controlCapabilities",
-            )
-            if runtime.get(key) is not None
-        },
-        "publication": {
-            key: publication.get(key)
-            for key in (
-                "publishMode",
-                "outputBranch",
-                "repositoryMutationAuthorized",
-                "githubMutationRequired",
-                "publicationState",
-            )
-            if publication.get(key) is not None
-        },
-        "terminal": {
-            key: terminal.get(key)
-            for key in (
-                "harvestState",
-                "cleanupMode",
-                "cleanupCompleted",
-                "leaseReleased",
-                "janitorRequired",
-                "releaseOrdering",
-            )
-            if terminal.get(key) is not None
-        },
-        "reasons": reasons,
-    }
-    projected["workspace"]["restoreInputRefs"] = _safe_ref_list(
-        workspace.get("restoreInputRefs") or [],
-        path="authority.workspace.restoreInputRefs",
-    )
-    projected["runtime"]["egress"] = {
-        key: egress.get(key)
-        for key in (
-            "profileDigest",
-            "appliedRuleDigest",
-            "validationState",
-            "validatedAt",
-        )
-        if egress.get(key) is not None
-    }
-    projected["publication"]["declaredOutputRefs"] = _safe_ref_list(
-        publication.get("declaredOutputRefs") or [],
-        path="authority.publication.declaredOutputRefs",
-    )
-    projected["publication"]["evidenceRefs"] = safe_publication_refs
-    _validate_secret_and_path_safety(projected, path="authorityEvidence")
-    scan = scan_outbound_text(
-        json.dumps(projected, sort_keys=True),
-        location="checkpointBranch.retainedAuthority",
-        high_security_mode=True,
-    )
-    if not scan.allowed:
-        raise CheckpointBranchRetainedEvidenceError(
-            "retained authority evidence contains credential-like content"
-        )
-    return projected
-
-
 def _safe_capture_evidence(capture: Mapping[str, Any]) -> dict[str, Any]:
     safe: dict[str, Any] = {}
     for key in (
@@ -409,34 +278,16 @@ def checkpoint_branch_turn_terminal_disposition(
     *,
     result: AgentRunResult,
     checkpoint_ref: str | None,
-    authority_chain: Mapping[str, Any] | None,
 ) -> str:
     """Classify terminal delivery without confusing it with repair success."""
 
-    chain = _mapping(authority_chain)
-    terminal = _mapping(chain.get("terminal"))
-    reason_codes = {
-        str(item.get("code") or "").strip().lower()
-        for item in chain.get("reasons", [])
-        if isinstance(item, Mapping)
-    }
     provider_code = str(result.provider_error_code or "").strip().lower()
-    codes = {provider_code, *reason_codes}
     if result.failure_class == "canceled":
         return "canceled"
-    if any(
-        "delivery_unknown" in code or "ambiguous_terminal" in code
-        for code in codes
-    ):
+    if "delivery_unknown" in provider_code or "ambiguous_terminal" in provider_code:
         return "delivery_unknown"
-    if any("resume_unavailable" in code for code in codes):
+    if "resume_unavailable" in provider_code:
         return "resume_unavailable"
-    if chain and (
-        terminal.get("cleanupCompleted") is False
-        or terminal.get("leaseReleased") is False
-        or terminal.get("janitorRequired") is True
-    ):
-        return "cleanup_failure"
     if result.failure_class or result.provider_error_code:
         return "provider_failure"
     if not checkpoint_ref:
@@ -579,30 +430,6 @@ def build_branch_turn_verification_handoff(
             "sourceRunId": source_run_id,
         },
     }
-
-
-async def _load_authority_chain(bridge_session_id: str | None) -> dict[str, Any]:
-    if not bridge_session_id:
-        return {}
-    async with async_session_maker() as session:
-        event = (
-            await session.execute(
-                select(OmnigentBridgeSessionEvent)
-                .where(
-                    OmnigentBridgeSessionEvent.bridge_session_id
-                    == bridge_session_id,
-                    OmnigentBridgeSessionEvent.event_type
-                    == "lifecycle.authority_chain",
-                )
-                .order_by(OmnigentBridgeSessionEvent.sequence.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-    if event is None:
-        return {}
-    metadata = _mapping(event.metadata_)
-    inner = _mapping(metadata.get("metadata"))
-    return _mapping(inner.get("authorityChain"))
 
 
 async def _write_result_artifact(
@@ -1084,13 +911,6 @@ async def persist_checkpoint_branch_turn_terminal(
             _validate_secret_and_path_safety(
                 provider_session_id, path="capture.omnigentSessionId"
             )
-        authority_chain = _mapping(result.metadata.get("authorityChain"))
-        if not authority_chain:
-            authority_chain = await _load_authority_chain(
-                str(capture.get("bridgeSessionId") or "").strip() or None
-            )
-        safe_authority = _safe_authority_evidence(authority_chain)
-
         safe_output_refs = _safe_ref_list(
             result.output_refs, path="agentResult.outputRefs"
         )
@@ -1107,7 +927,6 @@ async def persist_checkpoint_branch_turn_terminal(
             *_artifact_refs_in(result.summary),
             *_artifact_refs_in(result.metrics),
             *_artifact_refs_in(safe_capture),
-            *_artifact_refs_in(safe_authority),
             *_artifact_refs_in(safe_saved_candidate),
         ]
         if checkpoint_model is not None:
@@ -1199,9 +1018,6 @@ async def persist_checkpoint_branch_turn_terminal(
         safe_capture = _mapping(
             _replace_artifact_refs(safe_capture, replacements)
         )
-        safe_authority = _mapping(
-            _replace_artifact_refs(safe_authority, replacements)
-        )
         safe_saved_candidate = _mapping(
             _replace_artifact_refs(safe_saved_candidate, replacements)
         )
@@ -1242,14 +1058,9 @@ async def persist_checkpoint_branch_turn_terminal(
         disposition = checkpoint_branch_turn_terminal_disposition(
             result=result,
             checkpoint_ref=checkpoint_ref,
-            authority_chain=authority_chain,
         )
         outcome = str(payload.get("outcome") or "failed").strip().lower()
-        if disposition in {
-            "delivery_unknown",
-            "resume_unavailable",
-            "cleanup_failure",
-        }:
+        if disposition in {"delivery_unknown", "resume_unavailable"}:
             outcome = "blocked"
         elif result.failure_class or result.provider_error_code or not checkpoint_ref:
             outcome = "canceled" if result.failure_class == "canceled" else "failed"
@@ -1264,7 +1075,6 @@ async def persist_checkpoint_branch_turn_terminal(
             "retryRecommendation": result.retry_recommendation,
             "metadata": {
                 "omnigentCheckpointCapture": safe_capture,
-                "authorityEvidence": safe_authority,
                 **(
                     {
                         "savedWorkspaceCheckpoint": safe_saved_candidate,
@@ -1325,7 +1135,6 @@ async def persist_checkpoint_branch_turn_terminal(
             "deliveryOutcome": outcome,
             "terminalDisposition": disposition,
             "checkpointCaptured": checkpoint_ref is not None,
-            "authorityEvidence": safe_authority,
             "verificationPending": outcome == "succeeded",
             "failureClass": result.failure_class,
             "providerErrorCode": result.provider_error_code,

@@ -899,10 +899,8 @@ def test_environment_read_negative_fixtures(source: str, tmp_path) -> None:
 # it is either removed or given a register row naming its consumer.
 # ---------------------------------------------------------------------------
 
-# The one module allowed to hold the versioned direct-vs-generic rollout
-# decision, and the one module allowed to hold the deployment runtime default.
+# The one module allowed to hold the deployment runtime default.
 VERSIONED_ROLLOUT_AUTHORITY_MODULES = (
-    "moonmind/omnigent/cutover.py",
     "moonmind/workflows/executions/runtime_defaults.py",
 )
 

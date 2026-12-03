@@ -832,9 +832,7 @@ const readyOmnigentCatalog = {
   ineligibleProviderProfiles: [],
   hostModes: ["on_demand_docker"],
   gateReasons: [],
-  supportGateReasons: [],
   compatibilityDiagnostics: {},
-  cutover: {},
   admissionReadiness: {},
 } satisfies components["schemas"]["OmnigentCodexCatalogReadiness"];
 const readyAgentProfiles = [{
