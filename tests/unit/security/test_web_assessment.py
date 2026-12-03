@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -25,6 +26,7 @@ from moonmind.security.web_assessments import (
     SECRET_ENV,
     build_web_assessment_job,
     build_web_assessment_plan,
+    path_admitted,
     render_web_assessment_plan,
     web_policy_admits,
 )
@@ -98,6 +100,13 @@ def spec(assessment: WebAssessment, **overrides) -> dict:
         {"startPaths": ["/logout"]},
         {"routes": [{"path": "/api"}]},  # start path "/" is not admitted
         {"exclusions": ["/"]},
+        # Exclusions that canonically cover the whole origin.
+        {"exclusions": ["/;x"]},
+        {"exclusions": ["/x/%2e%2e"]},
+        # An exclusion with no single meaning on the server would match
+        # nothing, so it is refused at admission.
+        {"exclusions": ["/a%2Fb"]},
+        {"exclusions": ["/a%zz"]},
         {"routes": [{"path": "/../etc"}]},
         {"identity": {**FORM, "credentialRef": "plain-secret-value"}},
         {"identity": {**FORM, "loggedInMarker": None}},
@@ -243,6 +252,191 @@ def test_plan_context_carries_scope_and_is_deterministic():
         web(identity=FORM, startPaths=["/", "/api"])
     )
     json.loads(render_web_assessment_plan(assessment))
+
+
+# -- canonical paths ---------------------------------------------------------
+
+EXCLUDING = {"exclusions": ["/logout", "/account/delete"]}
+#: Spellings a server can resolve to an excluded route.
+EXCLUDED_SPELLINGS = [
+    "/logout;jsessionid=ABC",
+    "/%6cogout",
+    "/%6Cogout",
+    "/Logout",
+    "/LOGOUT/now",
+    "//logout",
+    "/./logout",
+    "/x/../logout",
+    "/x/%2e%2e/logout",
+    "/x/..;/logout",
+    "/account/delete;jsessionid=ABC",
+    "/account/%64elete",
+    "/Account/Delete",
+    "/account//delete",
+    "/account/./delete",
+    "/account/x/../delete/item",
+    "//Account/./%64elete;x=1",
+]
+#: Paths whose meaning depends on the server: an escaped separator, parameter
+#: delimiter or NUL, a backslash, a malformed escape, or a climb above the root.
+AMBIGUOUS_PATHS = [
+    "/a%2Fb",
+    "/a%2fb",
+    "/a%5Cb",
+    "/a\\b",
+    "/a%3Bb",
+    "/a%00",
+    "/a%zz",
+    "/a%2",
+    "/a%",
+    "/..",
+    "/../logout",
+    "/x/%2e%2e/%2E%2E/admin",
+]
+#: Admitted routes compared canonically: path -> admitted. Routes stay case
+#: sensitive and dot segments cannot climb out of them.
+ROUTE_SCOPES = {
+    "api": (
+        {
+            "routes": [{"path": "/api"}],
+            "startPaths": ["/api"],
+            "exclusions": ["/api/admin"],
+        },
+        {
+            "/api/v1": True,
+            "/%61pi/v1": True,
+            "/api;v=1/v1": True,
+            "//api/v1": True,
+            "/api/x/../v1": True,
+            "/API": False,
+            "/apix": False,
+            "/api/../admin": False,
+            "/api/%2e%2e/admin": False,
+            "/api/x/../../admin": False,
+            "/api/./admin": False,
+            "/api/Admin": False,
+        },
+    ),
+    "encoded": (
+        {
+            "routes": [{"path": "/files/a%20b"}, {"path": "/caf%C3%A9"}],
+            "startPaths": ["/files/a%20b"],
+            "exclusions": [],
+        },
+        {
+            "/files/a%20b": True,
+            "/files/a%20b/c": True,
+            "/%66iles/a%20b": True,
+            "/caf%C3%A9": True,
+            "/caf%c3%a9/menu": True,
+            "/files/a%20c": False,
+            "/files": False,
+            "/caf%C3%A8": False,
+            "/CAF%C3%A9": False,
+        },
+    ),
+}
+# commons-httpclient's getEscapedPath() returns the path as sent, escapes and
+# dot segments intact; a WHATWG URL would resolve them before the guard ran.
+_RAW_URI = r"""
+class RawURI {
+  constructor(value) {
+    const parts = /^[a-z]+:\/\/([^/?#]*)([^?#]*)/.exec(value);
+    this.value = value;
+    this.host = parts[1].replace(/:[0-9]+$/, "");
+    this.path = parts[2];
+  }
+  toString() { return this.value; }
+  getHost() { return this.host; }
+  getEscapedPath() { return this.path; }
+}
+var Java = {type: () => RawURI};
+"""
+_SEND = """
+const rows = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify(rows.map(([url, method]) => {
+  let uri = new URI(url);
+  const header = {getURI: () => uri, setURI: (value) => { uri = value; }, getMethod: () => method};
+  sendingRequest({getRequestHeader: () => header}, 0, {});
+  return uri.toString();
+})));
+"""
+
+
+def run_guard(assessment: WebAssessment, driver: str, rows: list) -> list:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable; real script is qualified by upstream-image CI")
+    plan = build_web_assessment_plan(assessment)
+    guard = plan["jobs"][0]["parameters"]["inline"]
+    result = subprocess.run(
+        [node, "-e", _RAW_URI + guard + driver, json.dumps(rows)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def guard_admits(assessment: WebAssessment, paths: list[str]) -> dict[str, bool]:
+    sent = run_guard(assessment, _SEND, [[ORIGIN + path, "GET"] for path in paths])
+    return {path: DENIED_HOST not in url for path, url in zip(paths, sent)}
+
+
+@pytest.mark.parametrize("path", EXCLUDED_SPELLINGS + AMBIGUOUS_PATHS)
+def test_mirror_refuses_excluded_spellings_and_ambiguous_paths(path):
+    assert not path_admitted(web(**EXCLUDING), path)
+
+
+def test_guard_refuses_excluded_spellings_and_ambiguous_paths():
+    paths = EXCLUDED_SPELLINGS + AMBIGUOUS_PATHS
+    admitted = guard_admits(web(**EXCLUDING), paths)
+    assert [path for path in paths if admitted[path]] == []
+    assert guard_admits(web(**EXCLUDING), ["/", "/account", "/logoutx"]) == {
+        "/": True,
+        "/account": True,
+        "/logoutx": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/Logout", "/%6cogout", "/logout;jsessionid=ABC", "/account/%64elete"],
+)
+def test_admission_refuses_start_paths_that_spell_an_exclusion(path):
+    with pytest.raises(ValueError, match="start paths"):
+        web(**EXCLUDING, startPaths=[path])
+
+
+@pytest.mark.parametrize(
+    "scope_name, path",
+    [(name, path) for name, (_, cases) in ROUTE_SCOPES.items() for path in cases],
+)
+def test_mirror_compares_routes_canonically(scope_name, path):
+    overrides, cases = ROUTE_SCOPES[scope_name]
+    assert path_admitted(web(**overrides), path) is cases[path]
+
+
+@pytest.mark.parametrize("scope_name", ROUTE_SCOPES)
+def test_guard_compares_routes_canonically(scope_name):
+    overrides, cases = ROUTE_SCOPES[scope_name]
+    assert guard_admits(web(**overrides), list(cases)) == cases
+
+
+def test_guard_and_mirror_share_one_canonical_form():
+    from moonmind.schemas.repository_scanner_models import canonical_path
+
+    paths = EXCLUDED_SPELLINGS + AMBIGUOUS_PATHS
+    paths += [path for _, cases in ROUTE_SCOPES.values() for path in cases]
+    driver = (
+        "process.stdout.write(JSON.stringify("
+        "JSON.parse(process.argv[1]).map((path) => canonical(path))));"
+    )
+    assert run_guard(web(), driver, paths) == [canonical_path(p) for p in paths]
+    assert canonical_path("//Account/./%64elete;x=1") == "/Account/delete"
+    assert canonical_path("/caf%c3%a9/") == "/caf%C3%A9"
+    assert canonical_path("/x/..;/logout") == "/logout"
+    assert canonical_path("/a%2Fb") is None
 
 
 def test_identity_secret_is_a_placeholder_and_authentication_is_verified():
@@ -577,6 +771,23 @@ def test_web_assessment_outside_scope_is_refused(overrides, scope_overrides, rea
     with pytest.raises(PermissionError, match=reason):
         resolved_job_within_scope(job, scope(**scope_overrides), ())
     assert not selection_within_scope(job, scope(**scope_overrides))
+
+
+def test_scope_exclusions_bind_every_case_of_a_job_route():
+    target = {
+        "webOrigin": ORIGIN,
+        "webRoutes": [{"path": "/api", "methods": ["GET"]}],
+        "webExclusions": ["/API/internal"],
+    }
+    admitted = scope(targets=[target, {"artifactRef": "art_openapi"}])
+    api_only = {"routes": [{"path": "/api"}], "startPaths": ["/api"]}
+    # The scope's exclusion covers /api/internal in any case, so a job
+    # testing /api must exclude it, in any case.
+    with pytest.raises(PermissionError, match="exclusion"):
+        resolved_job_within_scope(scoped(**api_only, exclusions=[]), admitted, ())
+    resolved_job_within_scope(
+        scoped(**api_only, exclusions=["/api/Internal"]), admitted, ()
+    )
 
 
 def test_web_assessment_for_another_assessment_is_refused():

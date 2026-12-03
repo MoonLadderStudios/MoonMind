@@ -816,7 +816,9 @@ class AssessmentTarget(_Model):
             if not any(
                 route_within(path, r.path) and "GET" in r.methods
                 for r in self.web_routes
-            ) or any(route_within(path, e) for e in self.web_exclusions):
+            ) or any(
+                route_within(path, e, ignore_case=True) for e in self.web_exclusions
+            ):
                 raise ValueError(
                     "real-time channels need admitted, unexcluded GET routes"
                 )
@@ -831,7 +833,10 @@ class AssessmentTarget(_Model):
                     if not any(
                         route_within(path, route.path) and method in route.methods
                         for route in self.web_routes
-                    ) or any(route_within(path, e) for e in self.web_exclusions):
+                    ) or any(
+                        route_within(path, e, ignore_case=True)
+                        for e in self.web_exclusions
+                    ):
                         raise ValueError(
                             "real-time endpoints require admitted, unexcluded routes"
                         )
@@ -1222,10 +1227,14 @@ def _web_target_within_scope(web, scope: AdmittedAssessmentScope):
         if not all(admitted(route.path, m) for m in route.methods):
             raise PermissionError("web route or method is not admitted")
         # The job must exclude at least what the scope excludes below it.
+        # Exclusions ignore case, so an exclusion overlaps a route in any case.
         for excluded in target.web_exclusions:
             if (
-                route_within(excluded, route.path) or route_within(route.path, excluded)
-            ) and not any(route_within(excluded, e) for e in web.exclusions):
+                route_within(excluded, route.path, ignore_case=True)
+                or route_within(route.path, excluded, ignore_case=True)
+            ) and not any(
+                route_within(excluded, e, ignore_case=True) for e in web.exclusions
+            ):
                 raise PermissionError("web assessment omits an admitted exclusion")
     api = web.api_definition
     artifacts = {t.artifact_ref for t in scope.targets if t.artifact_ref}
