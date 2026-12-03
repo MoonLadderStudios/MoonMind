@@ -1,11 +1,12 @@
-"""Historical ManifestIngest reads and mutation denial — MoonLadderStudios/MoonMind#4189.
+"""Historical ``MoonMind.ManifestIngest`` rows stay readable, never controllable.
 
-The retired ``MoonMind.ManifestIngest`` type has no registration, worker, or
-launch path, but its old-release rows must stay readable through the generic
-execution list/detail surfaces. These tests drive the real executions router
+The retired type has no registration, worker, or launch path, but its
+old-release rows must stay readable through the generic execution list,
+detail, and artifact surfaces. These tests drive the real executions router
 and the real ``TemporalExecutionService`` over a populated database (no
-``describe_execution`` mock) and prove that restoring reads does not make the
-historical row controllable.
+``describe_execution`` mock) and prove that reading a historical row does not
+make it controllable. Rejection of new Manifest work lives in
+``test_retired_manifest_admission.py``.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ async def _historical_app(tmp_path: Path, *, owner_id: str | None, **record_fiel
     from moonmind.workflows.temporal.service import TemporalExecutionService
 
     engine = create_async_engine(
-        f"sqlite+aiosqlite:///{tmp_path}/historical_manifest_4189.db", future=True
+        f"sqlite+aiosqlite:///{tmp_path}/historical_manifest.db", future=True
     )
     factory = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with engine.begin() as conn:
@@ -217,6 +218,26 @@ async def test_degraded_historical_row_does_not_acquire_system_ownership(
         assert payload["state"] == "failed"
         assert payload["closeStatus"] != "completed"
         assert payload["planArtifactRef"] is None
+
+
+def test_rows_without_a_stored_entry_still_decode_as_manifest() -> None:
+    # Old-release rows may predate the ``entry`` column; the workflow type
+    # alone must still place them under the historical ``manifest`` entry.
+    from api_service.api.routers.executions import (
+        _normalize_entry_value,
+        _resolve_execution_entry,
+    )
+
+    assert _normalize_entry_value("manifest") == "manifest"
+    assert _normalize_entry_value("MoonMind.ManifestIngest") is None
+    historical = SimpleNamespace(
+        entry=None, workflow_type=SimpleNamespace(value="MoonMind.ManifestIngest")
+    )
+    assert _resolve_execution_entry(historical, {}) == "manifest"
+    ordinary = SimpleNamespace(
+        entry=None, workflow_type=SimpleNamespace(value="MoonMind.UserWorkflow")
+    )
+    assert _resolve_execution_entry(ordinary, {}) == "user_workflow"
 
 
 @pytest.mark.asyncio

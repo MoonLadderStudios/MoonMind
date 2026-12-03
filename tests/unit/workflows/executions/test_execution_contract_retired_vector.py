@@ -48,3 +48,21 @@ def test_strip_absent_vector_fields() -> None:
         "followUpRetrieval": {"enabled": False},
     }
     assert strip_absent_vector_fields(params) == {"instructions": "hi"}
+
+
+def test_rejects_snake_case_follow_up_retrieval() -> None:
+    with pytest.raises(WorkflowContractError, match="4105"):
+        reject_retired_vector_fields(
+            {"follow_up_retrieval": {"collections": ["repo"]}},
+            field_path="payload",
+        )
+
+
+def test_strip_keeps_explicit_requirements_and_is_idempotent() -> None:
+    # Stripping never turns an explicit requirement into an empty success.
+    explicit = {"rag": {"collections": ["docs"], "required": True}}
+    assert strip_absent_vector_fields(dict(explicit)) == explicit
+
+    residue = {"instructions": "hi", "rag": {}, "followUpRetrieval": {"enabled": False}}
+    once = strip_absent_vector_fields(dict(residue))
+    assert strip_absent_vector_fields(dict(once)) == once == {"instructions": "hi"}
