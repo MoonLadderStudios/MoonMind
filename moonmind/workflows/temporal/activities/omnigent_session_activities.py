@@ -48,6 +48,7 @@ from moonmind.schemas.agent_runtime_models import (
 from moonmind.schemas.omnigent_session_models import (
     OMNIGENT_SESSION_COMPATIBILITY_VERSION,
     OMNIGENT_SESSION_FEATURE_GENERATION,
+    SUPERVISOR_ROLLBACK_POLICY_VERSION,
     OmnigentFailureAuthorityRequest,
     OmnigentPersistDecisionRequest,
     OmnigentPersistFailureRequest,
@@ -399,26 +400,6 @@ def _enforce_session_worker_authority_barrier(plan: Any) -> None:
         ) from exc
 
 
-def _assert_rollback_allows_new_admission(
-    feature_flags: Any, *, recorded_execution_owner: str
-) -> None:
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SessionRollbackContext,
-        resolve_rollback_effect,
-        rollback_mode_from_settings,
-    )
-
-    rollback = resolve_rollback_effect(
-        mode=rollback_mode_from_settings(feature_flags),
-        context=SessionRollbackContext(
-            admittedViaSupervisor=True,
-            recordedExecutionOwner=recorded_execution_owner,
-        ),
-    )
-    if not rollback.new_supervisor_admission_allowed:
-        raise ValueError("recorded rollback generation blocks new supervisor admission")
-
-
 def _refuse_retired_realizer(realizer_ref: str | None) -> None:
     """Stop a recorded plan whose realizer was removed, without retrying."""
 
@@ -439,8 +420,6 @@ async def omnigent_evaluate_session_admission_activity(
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Freeze the admission decision before a new child is launched."""
-
-    from moonmind.config.settings import settings
 
     request = OmnigentSessionAdmissionRequest.model_validate(payload)
     plan = None
@@ -480,10 +459,8 @@ async def omnigent_evaluate_session_admission_activity(
             )
         else:
             _enforce_session_worker_authority_barrier(plan)
-        _assert_rollback_allows_new_admission(
-            settings.feature_flags,
-            recorded_execution_owner=plan.payload.executionRealizerRef,
-        )
+        # A recorded plan is already admitted work: stopping new work is
+        # decided when a plan is compiled, never here.
         capacity_authority = await _plan_capacity_authority(
             plan, execution_profile_ref=request.execution_profile_ref
         )
@@ -506,17 +483,9 @@ async def omnigent_evaluate_session_admission_activity(
             raise ValueError("admitted Omnigent execution plan is unavailable")
         _refuse_retired_realizer(plan.payload.executionRealizerRef)
 
-    # Reference-only plans follow the same rollback control as fully bound
-    # plans. Plan-less requests ran only on the removed profile-bound
-    # supervisor host, so they are not admitted to it; the execution Activity
-    # reports their typed retirement.
-    _assert_rollback_allows_new_admission(
-        settings.feature_flags,
-        recorded_execution_owner=(
-            plan.payload.executionRealizerRef if plan is not None else ""
-        ),
-    )
-
+    # Plan-less requests ran only on the removed profile-bound supervisor
+    # host, so they are not admitted to it; the execution Activity reports
+    # their typed retirement.
     capacity_authority = (
         await _plan_capacity_authority(
             plan, execution_profile_ref=request.execution_profile_ref
@@ -1333,10 +1302,6 @@ async def _validate_plan_admission_authority(
         raise ValueError("execution plan lacks persisted admission evidence")
     if admission_authority is None:
         return
-
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
 
     if (
         admission_authority.featureGeneration

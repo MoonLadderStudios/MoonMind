@@ -17,11 +17,10 @@ matrix this support state qualifies are reconciled in
 > Ordinary new work (Workflow Create, schedule create) resolves through the
 > shared runtime-target selection boundary
 > (`moonmind.workflows.executions.new_work_runtime`). Besides the rollout
-> policy, future admission answers to the bounded direct-retirement cutoff
-> `MOONMIND_CODEX_DIRECT_RETIRED_AT` (`moonmind.omnigent.codex_cutover_drain`),
-> the code-owned retirement class
-> (`moonmind.omnigent.legacy_retirement.assert_runtime_new_admission`), and the
-> deployment-owned rollback list `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`.
+> policy, whose deployment-owned rollback list
+> `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` stops new Omnigent work, future
+> admission answers only to the bounded direct-retirement cutoff
+> `MOONMIND_CODEX_DIRECT_RETIRED_AT` (`moonmind.omnigent.codex_cutover_drain`).
 > The retired Codex phase settings are no longer read.
 
 ## Compatibility inventory
@@ -107,7 +106,7 @@ runtime capabilities.
 | Cancellation, timeout, failure, cleanup, janitor | static/on-demand | implemented; live support pending | `tests/integration/omnigent/test_execute_fake_server.py`, `tests/unit/omnigent/test_oauth_host_janitor.py`; live lifecycle artifact required |
 | Checkpoint capture, reattach, cold restore, branches | external-state plus workspace evidence | partially implemented; unsupported as a complete matrix | [`CheckpointBranchSystem.md`](../Workflows/CheckpointBranchSystem.md); capture/restore/branch live evidence required |
 | Operator/autonomous remediation | policy-bound actions | ordinary capability checks; live qualification unverified; autonomous gate closed | Existing action/admission/verification owners in [`WorkflowRemediation.md`](../Workflows/WorkflowRemediation.md) and [`RemediationVerificationCadence.md`](../Workflows/RemediationVerificationCadence.md); `TemporalExecutionService` rejects `admin_auto` |
-| Initial/follow-up RAG | none; native retrieval is not provided | retired; explicit `rag`/`followUpRetrieval` requests are rejected before launch | `tests/unit/config/test_vector_free_regression_4114.py` |
+| Initial/follow-up RAG | none; native retrieval is not provided | retired; explicit `rag`/`followUpRetrieval` requests are rejected before launch | `tests/unit/workflows/executions/test_execution_contract_retired_vector.py` |
 | Persistent policy and agent-profile UI | immutable selected versions | partial; unsupported as a complete matrix | persisted policy/profile UI and snapshot evidence required |
 | Enforced egress | host/runtime boundary | partial; unsupported | enforcement and denial evidence required; declarations alone do not qualify |
 | Architecture and images | `linux/amd64`; digest-pinned server/host | amd64 evidence contract implemented; other architectures unsupported until proven | `moonmind/omnigent/conformance.py`; each supported architecture requires immutable-image live evidence |

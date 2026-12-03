@@ -1,26 +1,26 @@
-"""Installed-graph qualification of the built test-runtime image (#4111).
+"""Installed dependency graph of the built test-runtime image.
 
 The integration-ci row runs this module inside the ``test-runtime`` target of
 ``api_service/Dockerfile``, which extends the shared ``runtime-dependencies``
 layer installed from ``poetry export`` output. Enumerating installed package
-metadata here qualifies the dependency graph the image actually ships rather
-than the runner's own environment. The distribution guard and its negative
-controls stay owned by ``tests/unit/config/test_vector_free_regression_4114.py``.
+metadata here checks the dependency graph the image actually ships rather
+than the runner's own environment.
 """
 
 from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import re
 import shutil
 
 import pytest
 
-from tests.unit.config.test_vector_free_regression_4114 import (
-    check_dependency_vector_free,
-)
-
 pytestmark = [pytest.mark.integration, pytest.mark.integration_ci]
+
+# Distributions removed with the Qdrant/RAG and native Manifest products,
+# matched on PEP 503-normalized names.
+_RETIRED_DISTRIBUTION = re.compile(r"^(qdrant(-client)?|llama-index(-.+)?|mem0ai)$")
 
 
 def _installed_distribution_names() -> list[str]:
@@ -35,7 +35,8 @@ def _installed_distribution_names() -> list[str]:
 def test_installed_image_graph_carries_no_retired_distribution() -> None:
     names = _installed_distribution_names()
     assert names, "expected installed distributions to enumerate"
-    assert check_dependency_vector_free(names) == []
+    normalized = (re.sub(r"[-_.]+", "-", name).lower() for name in names)
+    assert [name for name in normalized if _RETIRED_DISTRIBUTION.match(name)] == []
 
 
 def test_installed_image_has_no_local_agent_toolchain() -> None:

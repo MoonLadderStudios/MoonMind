@@ -852,12 +852,10 @@ def reissue_ordinary_admission_for_saved_plan(
     and that path is their exit condition.
     """
 
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     if require_certification:

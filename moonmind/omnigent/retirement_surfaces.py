@@ -18,8 +18,8 @@ scheme-prefixed ``SurfaceRef`` — plus two operations the retirement guard need
     derived from code and deployment configuration rather than a hand-maintained
     list. The completeness guard compares this against the inventory, so adding a
     new legacy realizer, direct runtime strategy, provider-specific host script,
-    duplicate Compose service, or legacy image variable fails CI until it is
-    classified with a retirement class.
+    duplicate Compose service, or legacy image variable fails CI until a row
+    names its consumer and removal condition.
 
 Discovery is deliberately derived from authorities that already exist:
 

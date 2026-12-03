@@ -1699,12 +1699,11 @@ async def test_task_shaped_create_preserves_image_input_attachments(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_manifest_execution_status_and_node_page_contract(tmp_path):
-    """Retirement regression — MoonLadderStudios/MoonMind#4190.
+    """Native ManifestIngest admission is retired.
 
-    Native ManifestIngest admission is retired: creation is rejected
-    actionably and no Manifest-only status/node routes remain. Historical
-    rows stay readable through the generic authorized readers covered in
-    tests/unit/config/test_manifest_remediation_4190.py.
+    Creation is rejected actionably and no Manifest-only status/node routes
+    remain. Historical rows stay readable through the generic authorized
+    readers covered in tests/unit/api/routers/test_manifest_historical_reads.py.
     """
     original_db_url = db_base.DATABASE_URL
     original_engine = db_base.engine

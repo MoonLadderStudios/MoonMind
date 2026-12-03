@@ -1119,13 +1119,6 @@ class FeatureFlagsSettings(BaseSettings):
             "pr,draft_pr to forbid direct branch pushes; defaults to all."
         ),
     )
-    omnigent_session_supervisor_rollback_mode: str = Field(
-        "none",
-        validation_alias=AliasChoices(
-            "FEATURE_FLAGS__OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE",
-            "OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE",
-        ),
-    )
     preset_catalog: bool = Field(
         True,
         validation_alias=AliasChoices(

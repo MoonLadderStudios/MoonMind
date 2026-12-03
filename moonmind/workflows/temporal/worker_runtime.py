@@ -42,10 +42,10 @@ from moonmind.config.container_backend_settings import (
     resolve_container_backend_settings,
 )
 from moonmind.config.logging import configure_logging, default_log_fields_from_env
-from moonmind.config.settings import settings
-from moonmind.omnigent.legacy_retirement import (
+from moonmind.config.obsolete_configuration import (
     enforce_obsolete_configuration_at_startup,
 )
+from moonmind.config.settings import settings
 from moonmind.runtime_intent import (
     MODEL_SELECTION_KEYS,
     SELECTION_DERIVED_KEYS,
