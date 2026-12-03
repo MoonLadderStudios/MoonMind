@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from moonmind.security.secret_shapes import contains_secret_material
+
 JiraActionName = Literal[
     "create_issue",
     "create_issue_link",
@@ -84,19 +86,9 @@ class JiraIssueInputValue(BaseModel):
             return None
         normalized = str(value).strip()
         lowered = normalized.lower()
-        if any(
+        if contains_secret_material(normalized) or any(
             marker in lowered
-            for marker in (
-                "token=",
-                "password=",
-                "bearer ",
-                "authorization:",
-                "ghp_",
-                "github_pat_",
-                "akia",
-                "atatt",
-                "-----begin",
-            )
+            for marker in ("token=", "password=", "bearer ", "authorization:")
         ):
             raise ValueError("Jira issue input values must not contain secrets")
         return normalized

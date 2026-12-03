@@ -12,12 +12,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from moonmind.config.settings import settings as app_settings
+from moonmind.security.secret_shapes import (
+    AUTHORIZATION_PATTERN,
+    PRIVATE_KEY_BLOCK_PATTERN,
+    PROVIDER_TOKEN_PATTERN,
+    find_secret_assignments,
+)
 from moonmind.utils.logging import redact_sensitive_text
 
 # Stable, non-sensitive reference for the outbound scan policy/pattern set. It is
 # recorded as bounded scan evidence (not the detected values) so a durable audit
 # can name which scanner policy produced an allow/block/error outcome.
-OUTBOUND_SCAN_POLICY_REF = "moonmind.security.outbound_scan.v1"
+OUTBOUND_SCAN_POLICY_REF = "moonmind.security.outbound_scan.v2"
 
 
 class OutboundScanDecision(StrEnum):
@@ -95,30 +101,6 @@ class OutboundScanResult(BaseModel):
         }
 
 
-_SECRET_ASSIGNMENT_PATTERN = re.compile(
-    r"(?i)\b(?:token|password|secret|api[_-]?key|credential)\s*[:=]\s*"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;\"']+)"
-)
-_AUTHORIZATION_PATTERN = re.compile(
-    r"(?i)\b(?:authorization\s*:\s*)?bearer\s+[A-Za-z0-9._~+/=-]+"
-)
-_GITHUB_TOKEN_PATTERN = re.compile(
-    r"(?i)\b(?:ghp|gho|ghu|ghs|ghr|github_pat)[_-][A-Za-z0-9_-]{20,}\b"
-)
-_PRIVATE_KEY_PATTERN = re.compile(
-    r"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
-)
-
-# Redaction sentinels emitted by moonmind.utils.logging.redact_sensitive_text
-# (``[REDACTED]``, ``[REDACTED_PRIVATE_KEY]``, ``[REDACTED_AUTHORIZATION]``,
-# ``[REDACTED_AUTH_PATH]``). A credential-shaped match whose value is exactly
-# one of these sentinels carries no secret and must not block publication of
-# an already-redacted comment.
-_REDACTED_SENTINEL_VALUE_PATTERN = re.compile(
-    r"^\[REDACTED(?:_[A-Z0-9]+)?\]$", re.IGNORECASE
-)
-
-
 # Maximum characters kept from a caller-supplied scan location before it is
 # copied into findings, diagnostics, or audit metadata. Locations are
 # operator-controlled strings (file paths, ranges) but may contain sensitive
@@ -146,18 +128,6 @@ def is_binary_git_diff_marker(diff_text: str) -> bool:
         return False
     first_line = diff_text.splitlines()[0] if diff_text.splitlines() else ""
     return first_line.startswith("Binary files ") and first_line.endswith(" differ")
-
-
-def _credential_value_is_redacted_sentinel(match_text: str) -> bool:
-    """Return True when a credential match value is only a redaction sentinel."""
-    separator = max(match_text.rfind("="), match_text.rfind(":"))
-    value = match_text[separator + 1 :].strip() if separator != -1 else ""
-    if len(value) >= 2 and (
-        (value.startswith('"') and value.endswith('"'))
-        or (value.startswith("'") and value.endswith("'"))
-    ):
-        value = value[1:-1].strip()
-    return bool(_REDACTED_SENTINEL_VALUE_PATTERN.match(value))
 
 
 def _operator_requires_enforcement() -> bool:
@@ -353,28 +323,20 @@ def _scan_text_for_findings(text: str, *, location: str) -> list[OutboundFinding
         return []
 
     safe_location = _sanitize_scan_location(location, default="outbound.text")
-    findings: list[OutboundFinding] = []
-    for category, pattern in (
-        ("private_key", _PRIVATE_KEY_PATTERN),
-        ("authorization", _AUTHORIZATION_PATTERN),
-        ("token", _GITHUB_TOKEN_PATTERN),
-        ("credential", _SECRET_ASSIGNMENT_PATTERN),
-    ):
-        for match in pattern.finditer(text):
-            if (
-                category == "credential"
-                and _credential_value_is_redacted_sentinel(match.group(0))
-            ):
-                continue
-            redacted_preview = redact_sensitive_text(match.group(0))
-            findings.append(
-                OutboundFinding(
-                    category=category,
-                    location=safe_location,
-                    redacted_preview=redacted_preview,
-                )
-            )
-    return findings
+    matches: list[tuple[str, re.Match[str]]] = [
+        *(("private_key", m) for m in PRIVATE_KEY_BLOCK_PATTERN.finditer(text)),
+        *(("authorization", m) for m in AUTHORIZATION_PATTERN.finditer(text)),
+        *(("token", m) for m in PROVIDER_TOKEN_PATTERN.finditer(text)),
+        *(("credential", m) for m in find_secret_assignments(text)),
+    ]
+    return [
+        OutboundFinding(
+            category=category,
+            location=safe_location,
+            redacted_preview=redact_sensitive_text(match.group(0)),
+        )
+        for category, match in matches
+    ]
 
 
 def push_scan_coverage_error(

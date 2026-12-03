@@ -26,6 +26,10 @@ from api_service.db.models import (
 from moonmind.config.settings import AppSettings
 from moonmind.config.settings import settings as app_settings
 from moonmind.runtime_identity import normalize_runtime_id
+from moonmind.security.secret_shapes import (
+    PROVIDER_TOKEN_PREFIX_PATTERN,
+    contains_secret_material,
+)
 
 if TYPE_CHECKING:
     from api_service.services.settings_change_publisher import SettingsChangePublisher
@@ -49,7 +53,6 @@ SettingActivationState = Literal[
 ]
 SettingMigrationState = Literal["renamed", "deprecated", "removed", "type_changed"]
 _MAX_OVERRIDE_VALUE_BYTES = 16 * 1024
-_SECRET_PREFIXES = ("ghp_", "github_pat_", "AIza", "AKIA")
 _UNSAFE_FIELD_TOKENS = (
     "secret",
     "token",
@@ -2602,7 +2605,7 @@ class SettingsCatalogService:
                     safe[key] = "[redacted]"
                 continue
             if isinstance(value, str) and (
-                any(prefix in value for prefix in _SECRET_PREFIXES)
+                contains_secret_material(value)
                 or any(token in value.lower() for token in _UNSAFE_STRING_TOKENS)
             ):
                 safe[key] = "[redacted]"
@@ -2740,7 +2743,7 @@ class SettingsCatalogService:
                         rule="secret_ref_syntax",
                     )
                 )
-            elif any(value.startswith(prefix) for prefix in _SECRET_PREFIXES):
+            elif PROVIDER_TOKEN_PREFIX_PATTERN.match(value):
                 issues.append(
                     self._validation_issue(
                         entry,
@@ -3214,10 +3217,10 @@ class SettingsCatalogService:
         if isinstance(value, str):
             normalized = value.lower()
             if allow_profile_ref_string_tokens:
-                return any(prefix in value for prefix in _SECRET_PREFIXES) or bool(
+                return contains_secret_material(value) or bool(
                     _UNSAFE_PROFILE_REF_ASSIGNMENT_RE.search(normalized)
                 )
-            return any(prefix in value for prefix in _SECRET_PREFIXES) or any(
+            return contains_secret_material(value) or any(
                 token in normalized for token in _UNSAFE_STRING_TOKENS
             )
         if isinstance(value, dict):
@@ -3655,7 +3658,7 @@ class SettingsCatalogService:
     def _contains_secret_like_value(self, value: Any) -> bool:
         if isinstance(value, str):
             normalized = value.lower()
-            return any(prefix in value for prefix in _SECRET_PREFIXES) or any(
+            return contains_secret_material(value) or any(
                 marker in normalized for marker in _SECRET_LIKE_SUBSTRINGS
             )
         if isinstance(value, dict):

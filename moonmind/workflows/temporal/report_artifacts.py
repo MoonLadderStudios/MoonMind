@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.workflows.temporal.artifacts import TemporalArtifactValidationError
 
 REPORT_ARTIFACT_LINK_TYPES = frozenset(
@@ -108,8 +109,8 @@ _SECRET_KEY_PATTERN = re.compile(
     r"(?i)(token|password|secret|cookie|session|credential|grant|authorization|api[_-]?key)"
 )
 _SECRET_VALUE_PATTERN = re.compile(
-    r"(?i)(ghp_|github_pat_|AIza|ATATT|AKIA|token\s*[=:]|password\s*[=:]|"
-    r"authorization\s*:|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+    SECRET_MATERIAL_PATTERN.pattern
+    + r"|(?i:token\s*[=:]|password\s*[=:]|authorization\s*:)"
 )
 
 @dataclass(frozen=True, slots=True)

@@ -30,6 +30,11 @@ import json
 import re
 from typing import Any, Literal, Mapping, Sequence
 
+from moonmind.security.secret_shapes import (
+    PRIVATE_KEY_BLOCK_PATTERN,
+    PROVIDER_TOKEN_PATTERN,
+)
+
 SAVED_WORK_MANIFEST_SCHEMA_VERSION = "saved-work-manifest/v1"
 SAVED_WORK_CAPTURE_CONTRACT_VERSION = "saved-work-capture/v1"
 SAVED_WORK_SCAN_POLICY_REF = "moonmind.saved_work.scan.v1"
@@ -108,10 +113,8 @@ _CREDENTIAL_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:\"[^\"]+\"|'[^']+'|[^\s,;\"']+)"
     ),
     re.compile(r"(?i)\b(?:authorization\s*:\s*)?bearer\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?i)\b(?:ghp|gho|ghu|ghs|ghr|github_pat)[_-][A-Za-z0-9_-]{20,}\b"),
-    re.compile(
-        r"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
-    ),
+    PROVIDER_TOKEN_PATTERN,
+    PRIVATE_KEY_BLOCK_PATTERN,
 )
 
 _RUNTIME_CREDENTIAL_PATH_HINTS: tuple[str, ...] = (

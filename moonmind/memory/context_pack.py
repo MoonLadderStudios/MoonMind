@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 MemoryPlane = Literal["planning", "history", "long_term", "document"]
 DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS = 4096
 MEMORY_CONTEXT_BUILDER_VERSION = "memory-context-builder-v1"
-_SECRETISH_RE = re.compile(
-    r"(ghp_|github_pat_|AIza|ATATT|AKIA|"
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----)",
-    re.IGNORECASE,
-)
+_SECRETISH_RE = SECRET_MATERIAL_PATTERN
 
 
 class MemoryContextBudgetExceeded(ValueError):

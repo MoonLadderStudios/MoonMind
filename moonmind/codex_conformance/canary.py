@@ -17,6 +17,8 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from moonmind.security.secret_shapes import CREDENTIAL_VALUE_PATTERN
+
 CANARY_SCENARIO_VERSION = "codex-long-command-v1"
 DEFAULT_MARKER_PATH = "var/conformance/long_command_result.json"
 DEFAULT_MAX_RESULT_AGE_HOURS = 72
@@ -49,12 +51,7 @@ CANARY_FAILURE_CODES = frozenset(
 )
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ghp_[A-Za-z0-9_]{20,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"ATATT[0-9A-Za-z_-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    CREDENTIAL_VALUE_PATTERN,
     re.compile(r"(?i)(authorization|token|password|api[_-]?key|secret)\s*[=:]\s*\S+"),
 )
 

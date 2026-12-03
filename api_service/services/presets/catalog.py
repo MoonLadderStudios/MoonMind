@@ -44,6 +44,7 @@ from moonmind.runtime_intent import (
     validate_model_selection_authoring,
     validate_runtime_tier_intent,
 )
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.workflows.checkpoint_branches import (
     CheckpointBranchGitBindingError,
     _validate_work_branch,
@@ -114,11 +115,8 @@ _SECRET_LIKE_KEY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _SECRET_LIKE_VALUE_PATTERN = re.compile(
-    r"(token=|password=|"
-    r"authorization[ \t]*:[ \t]*bearer[ \t]+\S+|"
-    r"ghp_|github_pat_|akia[0-9a-z]{16}|aiza|atatt|"
-    r"-----begin [a-z ]*private key)",
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern
+    + r"|(?i:token=|password=|authorization[ \t]*:[ \t]*bearer[ \t]+\S+)"
 )
 _STEP_RESERVED_KEYS = frozenset(
     {
