@@ -27,6 +27,7 @@ on:
       - "moonmind/schemas/**"
       - "moonmind/provider_profiles/model_tiers.py"
       - "moonmind/utils/logging.py"
+      - "moonmind/security/secret_shapes.py"
       - ".github/workflows/docker-publish-repository-security.yml"
   pull_request:
     paths:
