@@ -24,7 +24,14 @@ _SENSITIVE_KEY_PATTERN = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:token|secret|password|key|credential|auth|authorization)(?:$|[^a-z0-9])"
 )
 _COOKIE_HEADER_PATTERN = re.compile(r"(?im)\b((?:set-)?cookie\s*:)\s*[^\r\n]+")
-_SECRET_ASSIGNMENT_HEAD = SECRET_ASSIGNMENT_KEY + r"(?P<separator>\s*[:=]\s*)"
+# Every operator the outbound scan accepts (``=>``, ``:=``, ``==``), so a
+# finding's preview never keeps the value. A two-character operator counts only
+# before a space, quote or the end of text: in a dotenv line ``NAME=>value``
+# the ``>`` belongs to the credential and is masked with it.
+_SECRET_ASSIGNMENT_OPERATOR = r"(?:(?:=>|[:=]=)(?=[\s\"'\\]|\Z)|[:=])"
+_SECRET_ASSIGNMENT_HEAD = (
+    SECRET_ASSIGNMENT_KEY + rf"(?P<separator>\s*{_SECRET_ASSIGNMENT_OPERATOR}\s*)"
+)
 _SECRET_ASSIGNMENT_PREFIX_PATTERN = re.compile(SECRET_ASSIGNMENT_KEY + r"\s*\Z")
 _SECRET_ASSIGNMENT_HEAD_PATTERN = re.compile(_SECRET_ASSIGNMENT_HEAD)
 _QUOTED_SECRET_VALUE = r"\\*\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?"

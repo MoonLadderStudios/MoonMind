@@ -401,3 +401,14 @@ def test_prose_and_code_without_a_secret_value_stay_allowed(text: str) -> None:
     result = scan_outbound_text(text, location="comment.body", high_security_mode=True)
 
     assert result.decision == "allow", result.findings
+
+
+@pytest.mark.parametrize("separator", [" => ", " := ", " == ", "=>", ":="])
+def test_credential_findings_never_retain_the_assigned_value(separator: str) -> None:
+    plaintext = "opaque-pass-value-42"
+    text = "'pass" + "word'" + separator + "'" + plaintext + "'"
+
+    result = scan_outbound_text(text, location="comment.body", high_security_mode=True)
+
+    assert result.decision == "block"
+    assert plaintext not in str(result.model_dump())

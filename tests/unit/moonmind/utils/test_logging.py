@@ -382,3 +382,13 @@ def test_redactor_leaves_credential_flags_without_a_value_alone():
     text = "run: tool --token --verbose\nretry with --password-file creds.txt --token-url https://x"
 
     assert redact_sensitive_text(text) == text
+
+
+@pytest.mark.parametrize("separator", [" => ", " := ", " == ", "=>", ":="])
+def test_redactor_consumes_every_assignment_operator_the_scanner_accepts(separator):
+    plaintext = "opaque-pass-value-42"
+
+    safe = redact_sensitive_text("'pass" + "word'" + separator + "'" + plaintext + "'")
+
+    assert plaintext not in safe
+    assert safe.startswith("'pass" + "word'" + separator)

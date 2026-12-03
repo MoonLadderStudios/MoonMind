@@ -128,11 +128,19 @@ SECRET_FLAG_PATTERN = re.compile(
 
 # Values that name or compute a secret instead of carrying one.
 _REFERENCE_VALUE = re.compile(r"(?i)^(?:\$|\{\{|<|%\(|(?:env|secret|vault|ref)://)")
-_STRUCTURAL_VALUE = re.compile(r"[()\[\]{}]")
+# A call or subscript (``getpass()``, ``os.environ[``), possibly cut short
+# where the value pattern stops at a quote or comma, and a format field
+# (``{token}``). Brackets elsewhere are ordinary password characters.
+_EXPRESSION_HEAD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[(\[]")
+_ATTRIBUTE_ACCESS = re.compile(r"\.[A-Za-z_][A-Za-z0-9_]*")
+_FORMAT_FIELD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_.]*\}")
 _NON_SECRET_SCALAR = re.compile(r"(?i)^(?:true|false|null|none|nil|yes|no|on|off|~)$")
-# Redaction sentinels (``[REDACTED]``), masks (``****``) and placeholders
-# such as ``MOONMIND-REDACTED``.
-_PLACEHOLDER_VALUE = re.compile(r"(?i)redacted|^[*x.\-]+$")
+# Complete redaction sentinels (``[REDACTED]``, ``[REDACTED_PRIVATE_KEY]``,
+# ``MOONMIND-REDACTED``) and masks (``****``). A password that merely
+# contains the word is still a password.
+_PLACEHOLDER_VALUE = re.compile(
+    r"(?i)\[REDACTED(?:_[A-Z0-9]+)*\]|(?:[A-Z0-9]+[-_])?REDACTED|[*x.\-]+"
+)
 _ENV_NAME_VALUE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 # Names code assigns or annotates: ``settings.api_key``, ``new_password``,
 # ``_token``, ``SecretStr`` and builtin types. A plain word such as
@@ -146,11 +154,40 @@ _CODE_NAME_VALUE = re.compile(
 )
 
 
+def _is_code_expression(value: str) -> bool:
+    """Return whether an unquoted value is a call, subscript or format field."""
+
+    if _FORMAT_FIELD.fullmatch(value):
+        return True
+    head = _EXPRESSION_HEAD.match(value)
+    if head is None:
+        return False
+    depth = 0
+    index = head.end() - 1
+    while index < len(value):
+        char = value[index]
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            # Below zero closes the code that encloses the assignment.
+            depth -= 1
+        elif depth <= 0:
+            # Between brackets only attribute access continues an expression,
+            # so ``Pass[w0rd]2026`` stays a literal.
+            access = _ATTRIBUTE_ACCESS.match(value, index)
+            if access is None:
+                return False
+            index = access.end()
+            continue
+        index += 1
+    return True
+
+
 def assignment_carries_literal(match: re.Match[str]) -> bool:
     """Return whether a :data:`SECRET_ASSIGNMENT_PATTERN` match holds a value.
 
-    References (``${TOKEN}``, ``{{ secrets.X }}``, ``env://``), code
-    (``os.environ["X"]``, ``request.form.get(...)``), null-like scalars,
+    References (``${TOKEN}``, ``{{ secrets.X }}``, ``env://``), calls and
+    subscripts (``os.environ["X"]``, ``request.form.get(...)``), null-like scalars,
     placeholders, redaction sentinels, quoted environment variable names and
     names in code syntax (``password: str``, ``api_key=api_key,``) carry no
     secret. Everything else does, including a plain word in a ``.env`` line.
@@ -162,7 +199,7 @@ def assignment_carries_literal(match: re.Match[str]) -> bool:
     value = value.rstrip("\\").strip()
     if (
         not any(char.isalnum() for char in value)
-        or _PLACEHOLDER_VALUE.search(value)
+        or _PLACEHOLDER_VALUE.fullmatch(value)
         or _REFERENCE_VALUE.match(value)
     ):
         return False
@@ -173,7 +210,7 @@ def assignment_carries_literal(match: re.Match[str]) -> bool:
         # An empty value followed by the next key, not a value on its own line.
         return False
     value = value.rstrip(":")
-    if _STRUCTURAL_VALUE.search(value) or _NON_SECRET_SCALAR.match(value):
+    if _is_code_expression(value) or _NON_SECRET_SCALAR.match(value):
         return False
     code_syntax = separator != separator.strip() or match.string[
         match.end() : match.end() + 1

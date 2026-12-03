@@ -93,6 +93,12 @@ def _assignment(key: str, separator: str, value: str) -> str:
         _assignment("x-api-" + "key", ": ", "k3y-value"),
         _assignment("pass" + "word", "=\n", "split-node-value"),
         _assignment("client_" + "secret", ":\n  ", "9f8e7d6c5b4a"),
+        # Literal passwords may hold brackets or the word "redacted".
+        _assignment("pass" + "word", "=", "P@ss(w0rd)2026"),
+        _assignment("pass" + "word", "=", "Pass[w0rd]2026"),
+        _assignment("pass" + "word", "=", "{w0rd}2026"),
+        _assignment("pass" + "word", "=", '"NotRedacted123!"'),
+        _assignment("api_" + "key", ": ", "redacted-but-real-42"),
     ],
 )
 def test_key_matcher_handles_prefixes_quoting_and_export(text: str) -> None:
@@ -125,6 +131,13 @@ def test_key_matcher_handles_prefixes_quoting_and_export(text: str) -> None:
         _assignment("api_" + "key", ": ", '"****"'),
         _assignment("DB_" + "PASSWORD", "=\n", "OTHER_SETTING=1"),
         _assignment("pass" + "word", ":\n  ", "name: database"),
+        _assignment("pass" + "word", " = ", "getpass()"),
+        _assignment("api_" + "key", "=", "load_key(path).strip()"),
+        "connect(" + _assignment("pass" + "word", "=", "get_password())"),
+        _assignment("token", " = ", "tokens[0]"),
+        'f"' + _assignment("token", "=", "{token}") + '"',
+        _assignment("pass" + "word", "=", "[REDACTED_PRIVATE_KEY]"),
+        _assignment("pass" + "word", "=", "REDACTED"),
     ],
 )
 def test_references_code_and_prose_carry_no_secret(text: str) -> None:
