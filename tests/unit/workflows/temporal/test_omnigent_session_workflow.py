@@ -1104,7 +1104,7 @@ def _apply_new_work_stop(monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=lambda stop: str(stop))
+@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=str)
 async def test_recorded_plan_admission_ignores_new_work_stops(
     monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]
 ) -> None:
@@ -1174,7 +1174,7 @@ async def test_recorded_plan_admission_ignores_new_work_stops(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=lambda stop: str(stop))
+@pytest.mark.parametrize("stop", _NEW_WORK_STOPS, ids=str)
 async def test_reference_only_recorded_plan_admission_ignores_new_work_stops(
     monkeypatch: pytest.MonkeyPatch, stop: dict[str, str]
 ) -> None:
