@@ -6810,42 +6810,25 @@ async def test_omnigent_required_capability_authority_reaches_adapter(
 
 
 @pytest.mark.parametrize(
-    ("provider_code", "authority_chain", "expected"),
+    ("provider_code", "expected"),
     [
-        (
-            "omnigent_embedded_control_delivery_unknown",
-            {},
-            "delivery_unknown",
-        ),
-        ("checkpoint_resume_unavailable", {}, "resume_unavailable"),
-        (
-            None,
-            {
-                "terminal": {
-                    "cleanupCompleted": False,
-                    "leaseReleased": False,
-                    "janitorRequired": True,
-                }
-            },
-            "cleanup_failure",
-        ),
+        ("omnigent_embedded_control_delivery_unknown", "delivery_unknown"),
+        ("checkpoint_resume_unavailable", "resume_unavailable"),
     ],
 )
 async def test_checkpoint_branch_turn_preserves_escaped_terminal_disposition(
-    provider_code: str | None,
-    authority_chain: dict,
+    provider_code: str,
     expected: str,
 ) -> None:
     result = AgentRunResult(
         summary="bounded terminal evidence",
         providerErrorCode=provider_code,
-        failureClass="system_error" if provider_code else None,
+        failureClass="system_error",
     )
 
     assert checkpoint_branch_turn_terminal_disposition(
         result=result,
         checkpoint_ref="artifact://checkpoint/branch-turn",
-        authority_chain=authority_chain,
     ) == expected
 
 
@@ -6854,18 +6837,10 @@ async def test_checkpoint_branch_turn_success_remains_verification_pending() -> 
         outputRefs=["artifact://output/branch-turn"],
         metadata={"omnigentCheckpointCapture": {"bridgeSessionId": "bridge-1"}},
     )
-    authority_chain = {
-        "terminal": {
-            "cleanupCompleted": True,
-            "leaseReleased": True,
-            "janitorRequired": False,
-        }
-    }
 
     assert checkpoint_branch_turn_terminal_disposition(
         result=result,
         checkpoint_ref="artifact://checkpoint/branch-turn",
-        authority_chain=authority_chain,
     ) == "verification_pending"
 
 

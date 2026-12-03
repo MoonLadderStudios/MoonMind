@@ -22,6 +22,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from api_service.db.models import (
     Base,
+    OmnigentBridgeSessionEvent,
     TemporalArtifact,
     TemporalArtifactLink,
     TemporalArtifactPin,
@@ -866,7 +867,6 @@ async def _terminal_activity_database(tmp_path, monkeypatch):
             "terminal": await _seed("terminal"),
             "capture": await _seed("capture-manifest"),
             "cleanup": await _seed("resource-manifest"),
-            "publication": await _seed("publication"),
             "checkpoint": checkpoint_ref,
         }
     return engine, sessions, refs
@@ -944,14 +944,6 @@ async def test_terminal_activity_retry_reuses_exact_owned_artifacts(
                     "omnigentSessionId": "fresh-session-turn-1",
                     "terminalRef": refs["terminal"],
                 },
-                "authorityChain": {
-                    "schemaVersion": "omnigent-authority-chain-v1",
-                    "terminal": {
-                        "cleanupCompleted": True,
-                        "leaseReleased": True,
-                        "janitorRequired": False,
-                    },
-                },
             },
         },
         "checkpoint": {},
@@ -1000,15 +992,6 @@ async def test_terminal_activity_persists_successful_verification_handoff(
                 "omnigentCheckpointCapture": {
                     "omnigentSessionId": "fresh-session-turn-1",
                     "terminalRef": refs["terminal"],
-                },
-                "authorityChain": {
-                    "schemaVersion": "omnigent-authority-chain-v1",
-                    "terminal": {
-                        "cleanupCompleted": True,
-                        "leaseReleased": True,
-                        "janitorRequired": False,
-                        "releaseOrdering": "release_last",
-                    },
                 },
             },
         },
@@ -1254,20 +1237,6 @@ async def test_terminal_activity_retains_saved_manifest_dependencies(
             },
             "resume_unavailable",
         ),
-        (
-            {
-                "metadata": {
-                    "authorityChain": {
-                        "terminal": {
-                            "cleanupCompleted": False,
-                            "leaseReleased": False,
-                            "janitorRequired": True,
-                        }
-                    }
-                }
-            },
-            "cleanup_failure",
-        ),
         ({}, "terminal_checkpoint_missing"),
     ],
 )
@@ -1302,6 +1271,82 @@ async def test_terminal_activity_persists_failure_dispositions(
     )
     assert result["status"] == expected_status
     assert result["terminalDisposition"] == expected_disposition
+    await engine.dispose()
+
+
+@pytest.mark.parametrize("source", ["bridge_session_event", "result_metadata"])
+async def test_terminal_activity_does_not_classify_from_authority_chain(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Nothing produces authority-chain evidence, so the terminal ignores it.
+
+    MoonLadderStudios/MoonMind#5525: a stale chain claiming failed cleanup, in
+    the bridge session events or in the result metadata, neither blocks the
+    turn as ``cleanup_failure`` nor reaches the retained evidence.
+    """
+
+    engine, sessions, _refs = await _terminal_activity_database(tmp_path, monkeypatch)
+    stale_chain = {
+        "terminal": {
+            "cleanupCompleted": False,
+            "leaseReleased": False,
+            "janitorRequired": True,
+        }
+    }
+    metadata: dict = {
+        "omnigentCheckpointCapture": {"bridgeSessionId": "fresh-bridge-turn-1"}
+    }
+    if source == "result_metadata":
+        metadata["authorityChain"] = stale_chain
+    else:
+        async with sessions() as session:
+            session.add(
+                OmnigentBridgeSessionEvent(
+                    event_id="event-authority-chain",
+                    bridge_session_id="fresh-bridge-turn-1",
+                    sequence=1,
+                    deduplication_key="authority-chain",
+                    timestamp=datetime.now(UTC),
+                    direction="lifecycle",
+                    event_type="lifecycle.authority_chain",
+                    metadata_={"metadata": {"authorityChain": stale_chain}},
+                )
+            )
+            await session.commit()
+
+    result = await _terminal_activity_environment().run(
+        persist_checkpoint_branch_turn_terminal,
+        {
+            "workflowId": "source-workflow",
+            "branchId": "branch-1",
+            "branchTurnId": "turn-1",
+            "principal": "service:test",
+            "sourceNamespace": "default",
+            "sourceRunId": "source-run",
+            "outcome": "failed",
+            "agentResult": {"summary": "no checkpoint", "metadata": metadata},
+            "checkpoint": {},
+        },
+    )
+
+    assert result["status"] == "failed"
+    assert result["terminalDisposition"] == "terminal_checkpoint_missing"
+    async with sessions() as session:
+        artifacts = TemporalArtifactService(
+            get_temporal_artifact_repository(session),
+            store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
+        )
+        for ref in (result["agentResultRef"], result["diagnosticsRef"]):
+            _artifact, body = await artifacts.read(
+                artifact_id=ref.removeprefix("artifact://"),
+                access=access_for_test(
+                    "service:checkpoint-branch-turn",
+                    admitted_principal="workflow:source-workflow",
+                ),
+            )
+            stored = json.loads(body)
+            assert "authorityEvidence" not in stored
+            assert "authorityEvidence" not in stored.get("metadata", {})
     await engine.dispose()
 
 
@@ -1460,21 +1505,6 @@ async def test_terminal_handoff_pins_every_retained_ref_across_lifecycle_sweep(
                         "resourceManifestRef": refs["cleanup"],
                         "headRef": refs["head"],
                         "workspaceCheckpointRef": refs["workspace"],
-                    },
-                    "authorityChain": {
-                        "schemaVersion": "omnigent-authority-chain-v1",
-                        "workspace": {"restoreInputRefs": [refs["workspace"]]},
-                        "publication": {
-                            "declaredOutputRefs": [refs["output"]],
-                            "evidenceRefs": {
-                                "commitRef": refs["publication"]
-                            },
-                        },
-                        "terminal": {
-                            "cleanupCompleted": True,
-                            "leaseReleased": True,
-                            "janitorRequired": False,
-                        },
                     },
                 },
             },
