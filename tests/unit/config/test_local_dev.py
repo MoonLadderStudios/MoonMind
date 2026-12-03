@@ -155,14 +155,10 @@ def test_docker_compose_has_temporal_worker_auto_start_configured():
     compose_data = yaml.safe_load(compose_path.read_text())
     services = compose_data.get("services", {})
 
-    worker_fleets = [
-        "temporal-worker-workflow",
-        "temporal-worker-artifacts",
-        "temporal-worker-llm",
-        "temporal-worker-sandbox",
-        "temporal-worker-agent-runtime",
-        "temporal-worker-integrations",
-    ]
+    worker_fleets = sorted(
+        name for name in services if name.startswith("temporal-worker-")
+    )
+    assert "temporal-worker-core" in worker_fleets
 
     for fleet in worker_fleets:
         assert (
@@ -284,9 +280,13 @@ def test_sandbox_worker_uses_internal_egress_network_for_mm_785():
             ("github", ".com"),
             ("anthropic", ".com"),
             ("opencode", ".ai"),
-            ("registry", ".npmjs", ".org"),
         ]
     }
+    # Package registries are a separate, deployment-switchable allowlist.
+    registry_domains = Path(
+        "docker/moonmind-egress/package-registry-domains.txt"
+    ).read_text(encoding="utf-8").split()
+    assert "".join(("registry", ".npmjs", ".org")) in registry_domains
     assert "http_access deny all" in squid_config
     assert "^/mcp/container/tools/call$" in squid_config
     assert (
@@ -325,6 +325,7 @@ def test_sandbox_worker_uses_internal_egress_network_for_mm_785():
     assert "read_timeout 300 seconds" in squid_config
     assert "::/0" in squid_config
     assert expected_proxy_domains <= set(squid_config.split())
+    assert "http_access allow allowed_package_registry_domains" in squid_config
 
 
 def test_api_service_runs_with_container_init():
@@ -372,7 +373,7 @@ def test_api_service_enables_omnigent_with_stock_images_by_default():
         assert api_env[legacy_name] == f"${{{legacy_name}:-}}"
     for worker_name in (
         "temporal-worker-agent-runtime",
-        "temporal-worker-integrations",
+        "temporal-worker-core",
     ):
         worker_env = _env_map(
             compose_data["services"][worker_name]["environment"]
@@ -438,12 +439,9 @@ def test_moonmind_application_services_use_deployment_image_variable():
     application_services = [
         "api",
         "init-db",
-        "temporal-worker-workflow",
-        "temporal-worker-artifacts",
-        "temporal-worker-llm",
+        "temporal-worker-core",
         "temporal-worker-sandbox",
         "temporal-worker-agent-runtime",
-        "temporal-worker-integrations",
     ]
 
     for service_name in application_services:

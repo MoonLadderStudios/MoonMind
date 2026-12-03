@@ -72,7 +72,7 @@ def test_runtime_check_rejects_attempt_route_and_legacy_ui_copy(tmp_path: Path) 
         'BANNED_EXECUTION_RESPONSE_KEYS = {"taskId", "agentRunId", "taskStatus"}\n',
     )
     _write(
-        tmp_path / "tests/contract/test_temporal_execution_api.py",
+        tmp_path / "tests/unit/api/contract/test_temporal_execution_api.py",
         'BANNED_EXECUTION_SCHEMA_FIELDS = {"taskId", "agentRunId", "taskStatus"}\n',
     )
 
@@ -97,7 +97,7 @@ def test_required_guard_sets_validate_assigned_literals(tmp_path: Path) -> None:
         'assert "attempt" in some_other_guard\n',
     )
     _write(
-        tmp_path / "tests/contract/test_temporal_execution_api.py",
+        tmp_path / "tests/unit/api/contract/test_temporal_execution_api.py",
         "BANNED_EXECUTION_SCHEMA_FIELDS = {\n"
         "    'attempt',\n"
         "    'attempts',\n"
@@ -149,7 +149,7 @@ def test_runtime_check_rejects_preset_task_copy_and_moonspec_spelling(
     )
     _write(tmp_path / "tests/unit/api/test_executions_temporal.py", guard_terms)
     _write(
-        tmp_path / "tests/contract/test_temporal_execution_api.py",
+        tmp_path / "tests/unit/api/contract/test_temporal_execution_api.py",
         schema_guard_terms,
     )
 

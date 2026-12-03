@@ -253,6 +253,21 @@ def test_api_router_change_selects_unit_fast_and_component() -> None:
     assert outputs["full_backend"] == "false"
 
 
+def test_moved_contract_test_selects_the_shard_that_runs_it() -> None:
+    outputs = _outputs(["tests/unit/api/contract/test_temporal_execution_api.py"])
+
+    assert outputs["api_component"] == "true"
+    assert outputs["full_backend"] == "false"
+
+
+@pytest.mark.parametrize(
+    "retired_root", ["tests/contract/test_new.py", "tests/api_service/test_new.py"]
+)
+def test_uncollected_test_roots_are_not_known_backend_paths(retired_root) -> None:
+    # No CI job collects these roots, so a test added there must not look owned.
+    assert _outputs([retired_root])["full_backend"] == "true"
+
+
 def test_db_change_selects_component_and_integration_ci() -> None:
     outputs = _outputs(["api_service/db/models.py"])
 

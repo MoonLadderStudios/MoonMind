@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from tools import verify_test_shard_ownership
 from tools.verify_test_shard_ownership import (
     CONTROLLER_JOURNEY_PATHS,
+    OPERATOR_RUN_SUITES,
     RELIABILITY_MATRIX_OWNER,
     RELIABILITY_SHARD_NAMES,
     CollectedNode,
@@ -21,6 +23,7 @@ from tools.verify_test_shard_ownership import (
     verify_physical_hermetic_partitions,
     verify_physical_reliability_partitions,
     verify_audited_test_domains,
+    verify_operator_run_suites,
 )
 from tools.verify_test_shard_ownership import (
     _run_collection_command as _real_run_collection_command,
@@ -126,6 +129,21 @@ def test_integration_test_without_execution_owner_is_reported(markers) -> None:
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "tests/contract/test_api.py",
+        "tests/api_service/test_assets.py",
+        "tests/test_root_level.py",
+        "tests/provider/test_recorded_fixture.py",
+    ],
+)
+def test_test_outside_the_collected_roots_has_no_ci_owner(path) -> None:
+    node = _node(path)
+
+    assert verify([node]) == [f"{node.nodeid}: no CI owner"]
+
+
+@pytest.mark.parametrize(
     "provider_marker",
     [
         "provider_verification",
@@ -134,10 +152,53 @@ def test_integration_test_without_execution_owner_is_reported(markers) -> None:
         "requires_deployment",
     ],
 )
-def test_credentialed_integration_is_outside_provider_free_ownership(
+def test_external_resource_test_needs_a_listed_operator_run_gate(
     provider_marker,
 ) -> None:
-    assert verify([_node("tests/integration/test_live.py", provider_marker)]) == []
+    listed = _node(
+        "tests/integration/security/test_restricted_egress_live.py", provider_marker
+    )
+    unlisted = _node("tests/provider/acme/test_live.py", provider_marker)
+
+    assert listed.path in OPERATOR_RUN_SUITES
+    assert verify([listed]) == []
+    assert verify([unlisted]) == [
+        f"{unlisted.nodeid}: external-resource test is not listed in "
+        "OPERATOR_RUN_SUITES with the gate that runs it"
+    ]
+
+
+def test_listed_operator_run_suite_must_still_collect_an_external_test() -> None:
+    nodes = [_node(path, "requires_credentials") for path in OPERATOR_RUN_SUITES]
+    assert verify_operator_run_suites(nodes) == []
+
+    stale = "tests/provider/github/test_github_issue_lifecycle_4186_provider.py"
+    errors = verify_operator_run_suites(
+        [*(node for node in nodes if node.path != stale), _node(stale)]
+    )
+    assert errors == [
+        f"{stale}: listed in OPERATOR_RUN_SUITES but collects no "
+        "external-resource test; remove the entry"
+    ]
+
+
+def test_cli_collects_the_whole_tests_tree(monkeypatch, capsys) -> None:
+    collected_args = []
+
+    def collect(args, plugins):
+        collected_args.append(args)
+        plugins[0].nodes = [_node("tests/contract/test_api.py")]
+        return pytest.ExitCode.OK
+
+    monkeypatch.setattr(verify_test_shard_ownership.pytest, "main", collect)
+    monkeypatch.setattr(
+        verify_test_shard_ownership, "verify_audited_test_domains", lambda nodes: []
+    )
+    monkeypatch.setattr("sys.argv", ["verify_test_shard_ownership.py"])
+
+    assert verify_test_shard_ownership.main() == 1
+    assert collected_args[0][0] == "tests"
+    assert "tests/contract/test_api.py: no CI owner" in capsys.readouterr().out
 
 
 def test_host_owned_integration_nodes_have_their_actual_runner_owner() -> None:

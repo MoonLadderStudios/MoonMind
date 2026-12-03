@@ -701,7 +701,7 @@ def test_selector_fast_policy_executes_real_rejection_before_admission(tmp_path)
     for path in (
         "tools/verify_workflow_terminology.py",
         "tests/unit/api/test_executions_temporal.py",
-        "tests/contract/test_temporal_execution_api.py",
+        "tests/unit/api/contract/test_temporal_execution_api.py",
     ):
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)

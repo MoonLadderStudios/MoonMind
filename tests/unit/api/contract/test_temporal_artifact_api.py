@@ -169,7 +169,7 @@ def test_temporal_artifact_latest_report_contract() -> None:
         namespace="moonmind",
         workflow_id="wf-1",
         run_id="run-1",
-        principal=ANY,
+        access=ANY,
         link_type="report.primary",
         latest_only=True,
     )
