@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import re
 import argparse
-import ast
 import json
 import os
 import shlex
@@ -41,7 +40,11 @@ import yaml
 from tools.ci.run_credential_free_host_recovery import (
     TEST_FILE, TEST_NAME, SEED_READER_TEST_FILE, SEED_READER_TEST_NAME,
 )
-from tools.select_test_suites import AUDITED_HERMETIC_TEST_PATHS
+from tools.select_test_suites import (
+    AUDITED_HERMETIC_TEST_PATHS,
+    imported_modules,
+    module_name,
+)
 
 PROVIDER_MARKERS = {"provider_verification", "requires_credentials"}
 EXTERNAL_RESOURCE_MARKERS = PROVIDER_MARKERS | {"requires_gpu", "requires_deployment"}
@@ -259,27 +262,10 @@ def verify_audited_test_domains(
     nodes: list[CollectedNode], *, repo_root: Path = REPO_ROOT
 ) -> list[str]:
     """Shadow the narrow test-only map against real collection and consumers."""
-    domain_modules = {
-        path.removesuffix(".py").replace("/", ".")
-        for path in AUDITED_HERMETIC_TEST_PATHS
-    }
+    domain_modules = {module_name(path) for path in AUDITED_HERMETIC_TEST_PATHS}
     affected = set(AUDITED_HERMETIC_TEST_PATHS)
     for path in {node.path for node in nodes}:
-        tree = ast.parse((repo_root / path).read_text())
-        references = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                references.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                references.add(node.module)
-                references.update(
-                    node.module + "." + alias.name for alias in node.names
-                )
-        if any(
-            ref == module or ref.startswith(module + ".")
-            for ref in references
-            for module in domain_modules
-        ):
+        if domain_modules & imported_modules((repo_root / path).read_text(), path):
             affected.add(path)
     errors = []
     for path in sorted(affected):

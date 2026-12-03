@@ -259,7 +259,8 @@ def test_db_change_selects_component_and_integration_ci() -> None:
     assert outputs["unit_fast"] == "true"
     assert outputs["api_component"] == "true"
     assert outputs["integration_ci"] == "true"
-    assert outputs["temporal_boundary"] == "false"
+    # Temporal tests import the models too.
+    assert outputs["temporal_boundary"] == "true"
 
 
 def test_service_change_selects_component_suite() -> None:
@@ -284,7 +285,6 @@ def test_temporal_workflow_change_selects_temporal_boundary() -> None:
 
     assert outputs["unit_fast"] == "true"
     assert outputs["temporal_boundary"] == "true"
-    assert outputs["api_component"] == "false"
     assert outputs["reliability_journey"] == "true"
 
 
@@ -503,11 +503,7 @@ def test_main_rejects_interactive_stdin(monkeypatch, capsys) -> None:
 @pytest.mark.parametrize(
     "changed_path",
     [
-        "api_service/api/routers/workflows.py",
-        "api_service/services/artifact_service.py",
-        "api_service/services/managed_agent_provider_profiles.py",
         "api_service/services/omnigent_hosts.py",
-        "api_service/services/workspace_checkpoints.py",
         "moonmind/omnigent/bridge_store.py",
         "moonmind/workflows/temporal/workflows/run_bounded_story_loop.py",
         # A deleted legacy recovery path must still select the replacement gate.

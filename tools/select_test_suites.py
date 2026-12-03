@@ -23,6 +23,8 @@ qualified run is executed from this selector.
 
 from __future__ import annotations
 
+import ast
+import functools
 import json
 import os
 import sys
@@ -143,29 +145,20 @@ FORCE_FULL_EXACT = {
 FORCE_FULL_PREFIXES = (".github/workflows/",)
 
 API_COMPONENT_EXACT = {
-    "api_service/auth_providers.py",
     "tools/export_openapi.py",
     "tools/generate_openapi_types.py",
     "frontend/src/generated/openapi.ts",
 }
 
+# Routers, services and the database layer reach component tests through the
+# mounted application.
 API_COMPONENT_PREFIXES = (
     "api_service/api/",
     "api_service/db/",
     "api_service/services/",
-    "tests/unit/api/",
-    "tests/unit/api_service/",
-    "tests/component/api/",
 )
 
-API_COMPONENT_GLOBS = ("api_service/auth*",)
-
 TEMPORAL_BOUNDARY_EXACT = {
-    "moonmind/schemas/managed_session_models.py",
-    # MoonLadderStudios/MoonMind#3959: the mechanical catalog generator must
-    # select the drift and composition checks (tests/unit/workflows/temporal/
-    # test_workflow_catalog_generator.py).
-    "tools/generate_temporal_catalog.py",
     # The namespace bootstrap script is the Search Attribute registration
     # authority the generator cites; registry edits must re-run the drift and
     # composition checks.
@@ -179,18 +172,16 @@ TEMPORAL_BOUNDARY_EXACT = {
     "moonmind/workflows/executions/execution_contract.py",
 }
 
+# Workflows, activities, adapters and their payload schemas reach the
+# Temporal tests through worker registration rather than a direct import.
 TEMPORAL_BOUNDARY_PREFIXES = (
     "moonmind/workflows/adapters/",
     "moonmind/workflows/temporal/",
-    "tests/unit/workflows/adapters/",
-    "tests/unit/workflows/temporal/",
-    "tests/integration/workflows/temporal/",
 )
 
 TEMPORAL_BOUNDARY_GLOBS = (
     "moonmind/schemas/*workflow*",
     "moonmind/schemas/*temporal*",
-    "api_service/worker*",
 )
 
 INTEGRATION_CI_EXACT = {
@@ -268,7 +259,6 @@ INTEGRATION_CI_PREFIXES = (
     "api_service/auth/",
     "moonmind/config/",
     "moonmind/workflows/temporal/runtime/",
-    "tests/integration/",
     "api_service/db/",
     "api_service/migrations/",
     "migrations/",
@@ -286,29 +276,18 @@ INTEGRATION_CI_PREFIXES = (
 
 INTEGRATION_CI_EXCLUDED_PREFIXES = ("tests/integration/reliability/",)
 
+# The resolver's subprocess journeys run these Skill scripts without
+# importing them.
 UNIT_SLOW_PREFIXES = (
-    "tests/unit/api/routers/test_agent_runs.py",
-    # The resolver's subprocess journeys retain their existing required owner
-    # on direct test/helper changes as well as on full-backend runs.
-    "tests/unit/test_pr_resolver_wait_polling.py",
     ".agents/skills/pr-resolver/",
     ".agents/skills/fix-comments/",
 )
 
 RELIABILITY_JOURNEY_EXACT = {
-    "api_service/main.py",
-    "api_service/services/recurring_workflows_service.py",
-    "api_service/services/single_user_conversion.py",
-    "moonmind/workflows/executions/preset_readiness.py",
-    "api_service/api/routers/recurring_workflows.py",
     "frontend/src/entrypoints/schedules.tsx",
     ".github/workflows/pytest-unit-tests.yml",
     "api_service/Dockerfile",
     "docker-compose.test.yaml",
-    "moonmind/schemas/agent_runtime_models.py",
-    "moonmind/schemas/managed_session_models.py",
-    "moonmind/schemas/temporal_models.py",
-    "tests/helpers/codex_session_runtime.py",
     "tools/select_test_suites.py",
     # MoonLadderStudios/MoonMind#4366, #4629: the reliability shards load
     # the per-shard evidence hook (also the exact node-ID plugin); a change
@@ -316,30 +295,22 @@ RELIABILITY_JOURNEY_EXACT = {
     "tools/ci/write_backend_matrix_summary.py",
 }
 
+# Data, scripts and packaging the journeys load without importing, and
+# layers they reach through the worker, the app or a Skill.
 RELIABILITY_JOURNEY_PREFIXES = (
     # Saved-preset journeys read seeded definitions and catalog readiness.
     "api_service/data/presets/",
     "api_service/services/presets/",
-    "moonmind/schemas/container_job_models.py",
     "tools/test_worker_count.py",
-    "moonmind/container_job_cli.py",
     "services/omnigent/scripts/moonmind-container-cli.py",
     "moonmind/workflows/skills/deployment_",
     "tests/fixtures/reliability/",
     ".agents/skills/",
     "api_service/docker/",
-    "api_service/api/routers/workflows",
-    "api_service/services/artifact",
     "api_service/services/checkpoint_",
-    "api_service/services/managed_agent_provider",
-    "api_service/services/omnigent",
-    "api_service/services/workspace",
     "docker/",
-    "moonmind/omnigent/",
     "moonmind/workflows/adapters/",
     "moonmind/workflows/temporal/",
-    "tests/integration/omnigent/",
-    "tests/integration/reliability/",
 )
 
 RELIABILITY_JOURNEY_GLOBS = (
@@ -655,6 +626,152 @@ def _matches(path: str, *, exact=(), prefixes=(), globs=()) -> bool:
     )
 
 
+# --- Import-derived selection ---
+#
+# A changed Python file selects every shard that collects a test-tree file
+# importing it. Imports are direct: a support module under tests/ passes on
+# its importers' shards, but production and test modules do not, because
+# following their imports selects every shard for most modules. A conftest
+# reaches every test below it.
+
+
+def module_name(path: str) -> str | None:
+    """Return the dotted import name of a repository ``.py`` path."""
+    if not path.endswith(".py"):
+        return None
+    parts = PurePosixPath(path).with_suffix("").parts
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    # import_module() also loads names a statement cannot spell.
+    return ".".join(parts) or None
+
+
+def imported_modules(source: str | bytes, path: str) -> frozenset[str]:
+    """Return every dotted name a file imports, with each parent package."""
+    tree = ast.parse(source)
+    package = (module_name(path) or "").split(".")
+    if not path.endswith("/__init__.py"):
+        package = package[:-1]
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level - 1 > len(package):
+                    continue
+                base = package[: len(package) - node.level + 1]
+                module = ".".join([*base, *([node.module] if node.module else [])])
+            else:
+                module = node.module or ""
+            names.add(module)
+            names.update(
+                f"{module}.{alias.name}".lstrip(".")
+                for alias in node.names
+                if alias.name != "*"
+            )
+        elif (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", None))
+            == "import_module"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            names.add(node.args[0].value)
+    return frozenset(
+        ".".join(parts[:end])
+        for name in names
+        if name and not name.startswith(".")
+        for parts in [name.split(".")]
+        for end in range(1, len(parts) + 1)
+    )
+
+
+@functools.cache
+def _test_tree() -> dict[str, frozenset[str]]:
+    """Map each test-tree file to the dotted names it imports."""
+    tree = {}
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        try:
+            tree[relative] = imported_modules(path.read_bytes(), relative)
+        except (SyntaxError, ValueError):
+            # Newer syntax than this interpreter: assume it imports anything.
+            tree[relative] = frozenset({"*"})
+    return tree
+
+
+@functools.cache
+def _test_tree_importers() -> dict[str, frozenset[str]]:
+    importers: dict[str, set[str]] = {}
+    for path, names in _test_tree().items():
+        for name in names:
+            importers.setdefault(name, set()).add(path)
+    return {name: frozenset(paths) for name, paths in importers.items()}
+
+
+@functools.cache
+def _slow_test_paths() -> frozenset[str]:
+    return frozenset((REPO_ROOT / "tools/ci/slow-test-paths.txt").read_text().split())
+
+
+def _collecting_suites(path: str) -> set[str]:
+    """Return the shards whose collection includes a test-tree file."""
+    if PurePosixPath(path).name == "conftest.py":
+        directory = path.rpartition("/")[0] + "/"
+        return set().union(
+            *(
+                _collecting_suites(other)
+                for other in _test_tree()
+                if other.startswith(directory)
+                and PurePosixPath(other).name != "conftest.py"
+            )
+        )
+    suites = {"unit_slow"} if path in _slow_test_paths() else set()
+    if path.startswith("tests/unit/workflows/temporal/"):
+        suites.add("temporal_boundary")
+    elif path.startswith(
+        ("tests/unit/api/", "tests/unit/api_service/", "tests/component/api/")
+    ):
+        suites.add("api_component")
+    elif path.startswith("tests/unit/"):
+        suites.add("unit_fast")
+    elif path.startswith("tests/integration/reliability/"):
+        suites.add("reliability_journey")
+    elif path in INTEGRATION_LANE_EXACT:
+        suites.update(
+            "integration_" + lane.replace("-", "_")
+            for lane in INTEGRATION_LANE_EXACT[path]
+        )
+    elif path.startswith("tests/integration/host_update/"):
+        suites.update(("integration_hermetic", "integration_controller_journey"))
+    elif path.startswith("tests/integration/"):
+        suites.add("integration_hermetic")
+    return suites
+
+
+def collecting_suites(path: str) -> frozenset[str]:
+    """Return the shards that collect a changed file or a test importing it."""
+    suites = _collecting_suites(path) if path.startswith("tests/") else set()
+    name = module_name(path)
+    if name is None:
+        return frozenset(suites)
+    importers = _test_tree_importers()
+    seen = {path}
+    pending = [name]
+    while pending:
+        for importer in importers.get(pending.pop(), set()) | importers.get("*", set()):
+            if importer not in seen:
+                seen.add(importer)
+                suites |= _collecting_suites(importer)
+                if not PurePosixPath(importer).name.startswith("test_") and (
+                    importer_name := module_name(importer)
+                ):
+                    pending.append(importer_name)
+    return frozenset(suites)
+
+
 def _is_force_full_event(event_name: str | None, ref_name: str | None) -> bool:
     if event_name in {"workflow_dispatch", "schedule"}:
         return True
@@ -678,11 +795,7 @@ def _is_backend_path(path: str) -> bool:
         or any(path.startswith(prefix) for prefix in BACKEND_PREFIXES)
         or _matches(
             path,
-            globs=(
-                API_COMPONENT_GLOBS
-                + TEMPORAL_BOUNDARY_GLOBS
-                + RELIABILITY_JOURNEY_GLOBS
-            ),
+            globs=TEMPORAL_BOUNDARY_GLOBS + RELIABILITY_JOURNEY_GLOBS,
         )
     )
 
@@ -880,23 +993,26 @@ def select_suites(
         )
         for path in paths
     )
+    collected_by = set().union(*map(collecting_suites, backend_paths))
     selection = SuiteSelection(
         unit_fast=bool(backend_paths) or profile_authoring_changed,
         # A unit test can add a slow marker without changing conftest. The
         # real collection inventory, not the previous file list, owns it.
-        unit_slow=any(path.startswith("tests/unit/") for path in backend_paths)
+        unit_slow="unit_slow" in collected_by
+        or any(path.startswith("tests/unit/") for path in backend_paths)
         or any(_matches(path, prefixes=UNIT_SLOW_PREFIXES) for path in backend_paths),
-        api_component=profile_authoring_changed
+        api_component="api_component" in collected_by
+        or profile_authoring_changed
         or any(
             _matches(
                 path,
                 exact=API_COMPONENT_EXACT,
                 prefixes=API_COMPONENT_PREFIXES,
-                globs=API_COMPONENT_GLOBS,
             )
             for path in backend_paths
         ),
-        temporal_boundary=any(
+        temporal_boundary="temporal_boundary" in collected_by
+        or any(
             _matches(
                 path,
                 exact=TEMPORAL_BOUNDARY_EXACT,
@@ -911,10 +1027,10 @@ def select_suites(
                 exact=INTEGRATION_CI_EXACT,
                 prefixes=INTEGRATION_CI_PREFIXES,
             )
-            and not _matches(path, prefixes=INTEGRATION_CI_EXCLUDED_PREFIXES)
             for path in backend_paths
         ),
-        reliability_journey=any(
+        reliability_journey="reliability_journey" in collected_by
+        or any(
             _matches(
                 path,
                 exact=RELIABILITY_JOURNEY_EXACT,
@@ -963,6 +1079,11 @@ def select_suites(
         )
 
     lanes = _integration_lanes(paths, selection)
+    lanes.update(
+        lane
+        for lane in INTEGRATION_LANES
+        if "integration_" + lane.replace("-", "_") in collected_by
+    )
     return replace(
         selection,
         host_recovery=selection.exact_artifact or selection.omnigent_conformance,
