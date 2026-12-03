@@ -448,6 +448,17 @@ secret and misconfiguration scanning from the `security-code-supply-chain` and
 `security-image-sbom` presets; supply their retained summaries in `reportRefs`.
 OWASP does not certify ASVS conformance, and MoonMind makes no conformance claim.
 
+## General best practices for networks
+
+Select `network-best-practices` edition `2026-11` for a network
+[security plan](SecurityPlans.md). Its eleven requirements are MoonMind's own
+original statements, attributed in the pack, not benchmark or vendor text.
+NET-1 to NET-5 are complete objectives over the offline
+[network configuration analyzer](NetworkConfigAssessment.md), NET-6 to NET-10
+need agent review of the sanitized exports, and NET-11 needs the operator's
+approved configuration standard. PCI DSS Requirement 1, ISO/IEC 27001 A.8.20 to
+A.8.22 and GLI-GSF-1 GIS-5 and GIS-8 are also tagged `network`.
+
 ## ISO/IEC 27001 ISMS readiness
 
 Select `iso-27001-readiness` edition `2022+Amd1:2024`, or use the

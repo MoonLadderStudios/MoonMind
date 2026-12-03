@@ -132,10 +132,8 @@ LIVE_ENVIRONMENT = {**ENVIRONMENT, "assets": [*ENVIRONMENT["assets"], "93.184.21
 
 
 def test_endpoint_is_a_planning_subject():
-    assert SUBJECT_TYPES == ("application", "endpoint")
+    assert SUBJECT_TYPES == ("application", "endpoint", "network")
     assert require_subject_type("endpoint") == "endpoint"
-    with pytest.raises(SecurityPlanError):
-        require_subject_type("network")
 
 
 def test_an_endpoint_plan_lists_the_planned_job_its_authority_and_inputs():
@@ -185,7 +183,7 @@ def test_requirements_a_standard_does_not_tag_for_endpoints_must_be_not_applicab
     }
     assert {"2.2.1", "6.3.3", "10.2.1"} <= tagged
     assert "9.2.1" not in tagged  # Facility entry is not a host requirement.
-    assert pack_subjects(standard) == ("application", "endpoint")
+    assert pack_subjects(standard) == ("application", "endpoint", "network")
     assert pack_subjects(endpoint_pack()) == ("endpoint",)
     raw = draft()
     raw["standards"].append(
