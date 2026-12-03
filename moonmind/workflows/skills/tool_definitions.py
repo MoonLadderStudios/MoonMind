@@ -33,11 +33,12 @@ JIRA_IMPLEMENT_TASKS_TOOL_NAME = "story.create_jira_implement_tasks"
 GITHUB_CREATE_ISSUES_TOOL_NAME = "story.create_github_issues"
 GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME = "story.create_github_issue_implement_workflows"
 DOCUMENT_UPDATE_TASKS_TOOL_NAME = "story.create_document_update_tasks"
-# Breakdown runs planned before the orchestrate presets were retired still name
-# these child tools, and their registry snapshots pin each one's original
-# authority: Jira on the generic sandbox contract, GitHub on integration:github.
-# story_output_tools keeps compatibility handlers for both. Drop the names with
-# those handlers once no running or retained history plans either one.
+# Breakdown runs submitted before the orchestrate presets were retired still
+# name these child tools. Their registry snapshots pin each one's original
+# authority (Jira on the generic sandbox contract, GitHub on integration:github),
+# and staying in the story tool sets keeps their saved steps planned as native
+# tools; story_output_tools keeps compatibility handlers for both. Drop the
+# names with those handlers once no running or retained history plans either.
 RETIRED_JIRA_ORCHESTRATE_TASKS_TOOL_NAME = "story.create_jira_orchestrate_tasks"
 RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME = (
     "story.create_github_issue_orchestrate_workflows"
@@ -46,12 +47,14 @@ JIRA_STORY_TOOL_NAMES = frozenset(
     {
         JIRA_CREATE_ISSUES_TOOL_NAME,
         JIRA_IMPLEMENT_TASKS_TOOL_NAME,
+        RETIRED_JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
     }
 )
 GITHUB_STORY_TOOL_NAMES = frozenset(
     {
         GITHUB_CREATE_ISSUES_TOOL_NAME,
         GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
+        RETIRED_GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
     }
 )
 STORY_OUTPUT_TASK_TOOLS = (

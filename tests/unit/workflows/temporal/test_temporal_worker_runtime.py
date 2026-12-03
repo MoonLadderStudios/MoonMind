@@ -2541,6 +2541,54 @@ def test_github_story_tools_route_as_direct_story_output_tools() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "story.create_jira_orchestrate_tasks",
+        "story.create_github_issue_orchestrate_workflows",
+    ],
+)
+def test_runtime_planner_keeps_retired_orchestrate_child_tools_native(
+    tool_name: str,
+) -> None:
+    """A breakdown submitted before the retirement still creates children natively."""
+
+    from moonmind.workflows.executions.execution_contract import (
+        workflow_step_tool_type,
+    )
+
+    saved_step = {
+        "id": "tpl:breakdown-orchestrate:1.0.0:03:6bfb1360",
+        "title": "Create dependent child workflow executions",
+        "type": "skill",
+        "skill": {"id": tool_name},
+        "instructions": "Create dependent child workflow executions.",
+    }
+    assert workflow_step_tool_type(saved_step) == "skill"
+
+    plan = _build_runtime_planner()(
+        inputs={
+            "task": {
+                "instructions": "Create child workflows.",
+                "repository": "MoonLadderStudios/MoonMind",
+                "runtime": {"mode": "codex_cli"},
+                "publish": {"mode": "none"},
+                "steps": [saved_step],
+            }
+        },
+        parameters={},
+        snapshot=SimpleNamespace(
+            digest="reg:sha256:test",
+            artifact_ref="art_registry_123",
+        ),
+    )
+
+    node = plan["nodes"][0]
+    assert node["tool"] == {"type": "skill", "name": tool_name}
+    assert "selectedSkill" not in node["inputs"]
+    assert node["inputs"]["publishMode"] == "none"
+
+
 def test_runtime_planner_preserves_github_orchestration_for_direct_story_tool() -> None:
     planner = _build_runtime_planner()
     snapshot = SimpleNamespace(
