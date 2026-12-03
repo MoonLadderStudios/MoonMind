@@ -11,6 +11,7 @@ once a row is removed, startup fails.
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Mapping
 
@@ -148,6 +149,30 @@ class ObsoleteConfigurationError(RuntimeError):
     """Raised at startup when a deployment supplies obsolete configuration."""
 
 
+# Settings also read the whole feature-flag group from this one JSON value,
+# matching each key to a field name or alias case-insensitively.
+_FEATURE_FLAGS_JSON = "FEATURE_FLAGS"
+_FEATURE_FLAGS_PREFIX = "FEATURE_FLAGS__"
+
+
+def _feature_flags_json_keys(raw: Any) -> dict[str, Any]:
+    """Each key of a ``FEATURE_FLAGS`` JSON object as its ``FEATURE_FLAGS__`` name."""
+
+    try:
+        parsed = json.loads(str(raw or ""))
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    keys: dict[str, Any] = {}
+    for key, value in parsed.items():
+        name = str(key).strip().upper()
+        if not name.startswith(_FEATURE_FLAGS_PREFIX):
+            name = _FEATURE_FLAGS_PREFIX + name
+        keys[name] = value
+    return keys
+
+
 def assert_obsolete_configuration(
     env: Mapping[str, str],
     *,
@@ -159,23 +184,35 @@ def assert_obsolete_configuration(
     operator warning naming its replacement. After removal the same variable is
     rejected outright instead of being silently ignored. A blank value or the
     shipped default is treated as omitted. Names and the shipped default match
-    case-insensitively, as settings read them.
+    case-insensitively, as settings read them. A key of the ``FEATURE_FLAGS``
+    JSON value counts as its ``FEATURE_FLAGS__`` variable, because settings
+    read it the same way.
     """
 
     if configuration is None:
         configuration = OBSOLETE_CONFIGURATION
-    supplied: dict[str, list[str]] = {}
-    for key, raw in env.items():
-        value = str(raw or "").strip()
+    # Each supplied value, and whether it came from the FEATURE_FLAGS JSON.
+    supplied: dict[str, list[tuple[str, bool]]] = {}
+
+    def supply(name: str, raw: Any, *, from_json: bool = False) -> None:
+        value = "" if raw is None else str(raw).strip()
         if value:
-            supplied.setdefault(str(key).strip().upper(), []).append(value)
+            supplied.setdefault(name.strip().upper(), []).append((value, from_json))
+
+    for key, raw in env.items():
+        supply(str(key), raw)
+        if str(key).strip().upper() == _FEATURE_FLAGS_JSON:
+            for name, value in _feature_flags_json_keys(raw).items():
+                supply(name, value, from_json=True)
     warnings: list[str] = []
     rejected: list[str] = []
     for entry in configuration:
-        if all(
-            value.casefold() == entry.shipped_default.casefold()
-            for value in supplied.get(entry.variable.upper(), ())
-        ):
+        offending = [
+            from_json
+            for value, from_json in supplied.get(entry.variable.upper(), ())
+            if value.casefold() != entry.shipped_default.casefold()
+        ]
+        if not offending:
             continue
         action = (
             f"set {entry.replacement} instead" if entry.replacement else "remove it"
@@ -185,7 +222,12 @@ def assert_obsolete_configuration(
             if entry.retirement_path_id
             else ""
         )
-        message = f"{entry.variable} is obsolete; {action}{owner}."
+        where = (
+            f" (a key of the {_FEATURE_FLAGS_JSON} JSON value)"
+            if any(offending)
+            else ""
+        )
+        message = f"{entry.variable}{where} is obsolete; {action}{owner}."
         if entry.removed:
             rejected.append(f"{message} {entry.guidance}".strip())
         elif entry.deprecated:

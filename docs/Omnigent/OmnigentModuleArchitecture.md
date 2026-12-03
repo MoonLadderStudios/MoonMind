@@ -515,7 +515,8 @@ their deprecation window and still honored; the Pi alias is not deprecated.
 The generic aliases stay until the release controller stops recording a
 `codex` host image, which it still renders as `OMNIGENT_HOST_IMAGE_REF`. The
 retired session supervisor rollback mode (`OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE`,
-also with the `FEATURE_FLAGS__` prefix) fails startup for one release unless
+also with the `FEATURE_FLAGS__` prefix or as a key of the `FEATURE_FLAGS` JSON
+value) fails startup for one release unless
 it is `none`, so a stop an operator still sets cannot silently re-enable new
 work; the error names the equivalent rollback control.
 

@@ -6,6 +6,7 @@ MoonLadderStudios/MoonMind#5342, MoonLadderStudios/MoonMind#5526.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 
@@ -194,3 +195,41 @@ def test_the_default_supervisor_rollback_mode_starts_cleanly(
 ) -> None:
     name = f"{prefix}OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE"
     assert assert_obsolete_configuration({name: value}) == ()
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "omnigent_session_supervisor_rollback_mode",
+        "OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE",
+        "FEATURE_FLAGS__OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE",
+    ),
+)
+def test_a_supervisor_rollback_mode_in_the_feature_flags_json_fails_startup(
+    key: str,
+) -> None:
+    """Settings also read the mode from a key of the FEATURE_FLAGS JSON value."""
+
+    env = {"feature_flags": json.dumps({key: "complete_stop"})}
+    with pytest.raises(ObsoleteConfigurationError) as excinfo:
+        assert_obsolete_configuration(env)
+    message = str(excinfo.value)
+    assert (
+        "FEATURE_FLAGS__OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE "
+        "(a key of the FEATURE_FLAGS JSON value) is obsolete; "
+        f"set {RUNTIME_PROVIDER_ROLLBACK_ENV} instead"
+    ) in message
+    assert "stop_all_new_omnigent_work" in message
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        json.dumps({"omnigent_session_supervisor_rollback_mode": "none"}),
+        json.dumps({"preset_catalog": False}),
+        "not json",
+        "[]",
+    ),
+)
+def test_feature_flags_json_without_a_retired_mode_starts_cleanly(value: str) -> None:
+    assert assert_obsolete_configuration({"FEATURE_FLAGS": value}) == ()

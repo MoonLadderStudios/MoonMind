@@ -64,7 +64,7 @@ Separate a supported-but-busy Profile from an unsupported configuration and an u
 
 Controls apply when a plan is compiled, so they affect future admission only: session admission never consults them, and an interrupted Step's successor that cannot be recompiled keeps its recorded plan. A stop never substitutes another account or runtime. The direct lane closes separately at `MOONMIND_CODEX_DIRECT_RETIRED_AT`.
 
-The former `OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE` is folded in: startup rejects any value but `none` with an error naming the equivalent control, so a kept stop never silently re-enables work. Persisted plans keep their recorded `rollbackPolicyVersion`. Rolling back to an older installation is a separate operation subject to real data/schema/history compatibility.
+The former `OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE` is folded in: startup rejects any value but `none`, including one set as a key of the `FEATURE_FLAGS` JSON value, with an error naming the equivalent control, so a kept stop never silently re-enables work. Persisted plans keep their recorded `rollbackPolicyVersion`. Rolling back to an older installation is a separate operation subject to real data/schema/history compatibility.
 
 ## 6. Recorded plan authority
 
