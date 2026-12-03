@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -406,6 +407,65 @@ def test_guard_refuses_excluded_spellings_and_ambiguous_paths():
 def test_admission_refuses_start_paths_that_spell_an_exclusion(path):
     with pytest.raises(ValueError, match="start paths"):
         web(**EXCLUDING, startPaths=[path])
+
+
+def api_only(**overrides) -> WebAssessment:
+    return web(
+        **{
+            "routes": [{"path": "/api", "methods": ["GET", "POST"]}],
+            "exclusions": ["/api/admin"],
+            "startPaths": ["/api"],
+            **overrides,
+        }
+    )
+
+
+def in_context(plan: dict, url: str) -> bool:
+    (context,) = plan["env"]["contexts"]
+
+    def matches(patterns: list[str]) -> bool:
+        return any(
+            re.fullmatch(re.sub(r"\\Q(.*?)\\E", lambda m: re.escape(m[1]), p), url)
+            for p in patterns
+        )
+
+    return matches(context["includePaths"]) and not matches(context["excludePaths"])
+
+
+#: Paths that resolve inside the route and outside the exclusion but are not
+#: spelled that way. ZAP's context and its message export match URLs as
+#: spelled, so the plan must not send them.
+SPELLED_OUTSIDE_CONTEXT = ["/%61pi", "/api;v=1", "/%61pi/me", "/api/admin/%2e%2e/me"]
+
+
+@pytest.mark.parametrize("path", SPELLED_OUTSIDE_CONTEXT)
+def test_admission_refuses_plan_paths_spelled_outside_the_context(path):
+    # The guard still lets such a request through when ZAP finds one.
+    assert path_admitted(api_only(), path)
+    plan = build_web_assessment_plan(api_only())
+    assert not in_context(plan, ORIGIN + path)
+    with pytest.raises(ValueError, match="start paths"):
+        api_only(startPaths=[path])
+    form = {**FORM, "verificationPath": "/api/me", "loginPath": "/api/login"}
+    with pytest.raises(ValueError, match="identity verification"):
+        api_only(identity={**form, "verificationPath": path})
+    with pytest.raises(ValueError, match="form login"):
+        api_only(identity={**form, "loginPath": path})
+    graphql = {"format": "graphql", "inputArtifactRef": "art_graph"}
+    with pytest.raises(ValueError, match="GraphQL endpoint"):
+        api_only(mode="api", apiDefinition={**graphql, "endpointPath": path})
+
+
+def test_every_path_the_plan_sends_is_in_its_context():
+    assessment = api_only(
+        startPaths=["/api", "/api/v1;x=1"],
+        identity={**FORM, "verificationPath": "/api/me", "loginPath": "/api/login"},
+    )
+    plan = build_web_assessment_plan(assessment)
+    (context,) = plan["env"]["contexts"]
+    sent = [*context["urls"], context["authentication"]["parameters"]["loginPageUrl"]]
+    sent += [r["url"] for job in jobs(plan, "requestor") for r in job["requests"]]
+    assert sent and all(in_context(plan, url) for url in sent)
 
 
 @pytest.mark.parametrize(

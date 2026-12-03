@@ -823,10 +823,18 @@ class WebAssessment(Contract):
             raise ValueError("an exclusion cannot cover the whole origin")
 
         def admitted(path: str, method: str = "GET") -> bool:
+            # ZAP's context and its message export match a URL as spelled, so
+            # a path the plan sends must also be spelled inside its route and
+            # outside every exclusion, or its requests leave crawl and evidence.
+            def spelled(prefix: str) -> bool:
+                return prefix == "/" or path == prefix or path.startswith(prefix + "/")
+
             return not any(
-                route_within(path, e, ignore_case=True) for e in self.exclusions
+                spelled(e) or route_within(path, e, ignore_case=True)
+                for e in self.exclusions
             ) and any(
-                route_within(path, r.path) and method in r.methods for r in self.routes
+                spelled(r.path) and route_within(path, r.path) and method in r.methods
+                for r in self.routes
             )
 
         if not all(admitted(p) for p in self.start_paths):
