@@ -17,11 +17,16 @@ the vendored copies. The projection recipe lives in the bundle
 - `moonspec/bundle/templates/` to `.specify/templates/`
 - `moonspec/bundle/commands/markdown/` to `.specify/templates/commands/`
 - `moonspec/bundle/scripts/bash/` to `.specify/scripts/bash/`
-- `moonspec/bundle/presets/moonspec-orchestrate.yaml` to
-  `api_service/data/presets/moonspec-orchestrate.yaml`
+- `moonspec/bundle/presets/` files to `api_service/data/presets/`
 - `moonspec/bundle/docs/MoonSpecDocumentModel.md` to
   `docs/Workflows/MoonSpecDocumentModel.md`
 - `moonspec/bundle/commands/gemini/` to `.gemini/commands/`
+
+MoonMind does not vendor the MoonSpec Orchestrate entry point (its skill,
+command files, and preset): the implement presets compose the individual
+MoonSpec skills instead. `EXCLUDED_BUNDLE_SOURCES` in the sync tool skips those
+sources, and `--check` reports a reintroduced copy as stale. Drop an entry once
+the upstream projection stops mapping it.
 
 Vendored copies preserve their bundle bytes, with one consumer adaptation:
 YAML presets mapped into `api_service/data/presets/` omit the upstream

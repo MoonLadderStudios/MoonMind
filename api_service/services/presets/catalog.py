@@ -87,21 +87,12 @@ _SUPPORTED_INPUT_TYPES = frozenset(
     }
 )
 _JIRA_BREAKDOWN_SLUG = "jira-breakdown"
-_JIRA_BREAKDOWN_ORCHESTRATE_SLUG = "jira-breakdown-orchestrate"
 _JIRA_BREAKDOWN_IMPLEMENT_SLUG = "jira-breakdown-implement"
-_JIRA_BREAKDOWN_COMPOSITE_SLUGS = frozenset(
-    {_JIRA_BREAKDOWN_ORCHESTRATE_SLUG, _JIRA_BREAKDOWN_IMPLEMENT_SLUG}
-)
-_GITHUB_ISSUE_BREAKDOWN_SLUGS = frozenset(
-    {
-        "github-issue-breakdown-implement",
-        "github-issue-breakdown-orchestrate",
-    }
-)
+_JIRA_BREAKDOWN_COMPOSITE_SLUGS = frozenset({_JIRA_BREAKDOWN_IMPLEMENT_SLUG})
+_GITHUB_ISSUE_BREAKDOWN_SLUGS = frozenset({"github-issue-breakdown-implement"})
 _JIRA_BREAKDOWN_PROJECT_DEFAULT_SLUGS = frozenset(
     {
         _JIRA_BREAKDOWN_SLUG,
-        _JIRA_BREAKDOWN_ORCHESTRATE_SLUG,
         _JIRA_BREAKDOWN_IMPLEMENT_SLUG,
     }
 )
@@ -180,8 +171,6 @@ _STEP_KINDS = (_STEP_KIND, _INCLUDE_KIND, _SECURITY_PLAN_RUN_KIND)
 _STEP_TYPE_TOOL = "tool"
 _STEP_TYPE_SKILL = "skill"
 _STEP_TYPE_PRESET = "preset"
-_RUNTIME_ONLY_ORCHESTRATE_SLUGS = {"jira-orchestrate", "moonspec-orchestrate"}
-_ORCHESTRATION_MODE_INPUT = "orchestration_mode"
 _BATCH_WORKFLOWS_SLUG = "batch-workflows"
 _BATCH_GITHUB_WORKFLOWS_SLUG = "batch-github-workflows"
 _REMOVED_BATCH_WORKFLOWS_INPUTS = frozenset({"target_preset_version"})
@@ -846,24 +835,6 @@ def _repository_from_context(context: Mapping[str, Any] | None) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
-
-
-def _normalize_runtime_orchestration_mode(
-    *,
-    slug: str,
-    submitted: Mapping[str, Any],
-    resolved: dict[str, Any],
-) -> dict[str, Any]:
-    if slug not in _RUNTIME_ONLY_ORCHESTRATE_SLUGS:
-        return resolved
-    if (
-        _ORCHESTRATION_MODE_INPUT not in submitted
-        and _ORCHESTRATION_MODE_INPUT not in resolved
-    ):
-        return resolved
-    normalized = dict(resolved)
-    normalized[_ORCHESTRATION_MODE_INPUT] = "runtime"
-    return normalized
 
 
 def _jira_project_default_for_repository(repository: str | None) -> str | None:
@@ -3029,11 +3000,6 @@ class PresetCatalogService:
                         schema=child_schema,
                         submitted=submitted_child_inputs,
                     )
-                    child_inputs = _normalize_runtime_orchestration_mode(
-                        slug=child_template.slug,
-                        submitted=submitted_child_inputs,
-                        resolved=child_inputs,
-                    )
                 except PresetValidationError as exc:
                     message = (
                         f"Preset include input mapping is incompatible at "
@@ -3230,11 +3196,6 @@ class PresetCatalogService:
         validated_inputs = self._resolve_inputs(
             schema=effective_schema,
             submitted=submitted_inputs,
-        )
-        validated_inputs = _normalize_runtime_orchestration_mode(
-            slug=template.slug,
-            submitted=submitted_inputs,
-            resolved=validated_inputs,
         )
         _validate_breakdown_source_inputs(
             slug=template.slug,

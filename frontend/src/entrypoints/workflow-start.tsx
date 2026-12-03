@@ -114,16 +114,6 @@ const MODEL_OPTIONS_DATALIST_ID = "queue-model-options";
 const EFFORT_OPTIONS_DATALIST_ID = "queue-effort-options";
 const REPOSITORY_OPTIONS_DATALIST_ID = "queue-repository-options";
 const BRANCH_OPTIONS_DATALIST_ID = "queue-branch-options";
-const JIRA_ORCHESTRATE_PRESET_SLUG = "jira-orchestrate";
-const MOONSPEC_ORCHESTRATE_PRESET_SLUG = "moonspec-orchestrate";
-const HIDDEN_PRESET_INPUT_KEYS: Record<string, Set<string>> = {
-  [JIRA_ORCHESTRATE_PRESET_SLUG]: new Set([
-    "orchestrationmode",
-    "sourcedesignpath",
-    "constraints",
-  ]),
-  [MOONSPEC_ORCHESTRATE_PRESET_SLUG]: new Set(["orchestrationmode"]),
-};
 const LAST_REPOSITORY_OPTION_PREFERENCE_KEY =
   "moonmind.workflow-start.last-repository-option";
 // Text-first branch picker (MoonLadderStudios/MoonMind#4054). Authored text is
@@ -3237,22 +3227,6 @@ function presetOptionLabel(item: TemplateOption, items: TemplateOption[]): strin
   return titleCollides ? `${item.title} (${item.slug})` : item.title;
 }
 
-export function preferredTemplate(items: TemplateOption[]): TemplateOption | null {
-  const preferredSlugs = [
-    JIRA_ORCHESTRATE_PRESET_SLUG,
-    MOONSPEC_ORCHESTRATE_PRESET_SLUG,
-  ];
-
-  for (const slug of preferredSlugs) {
-    const preferred = items.find((item) => item.slug === slug);
-    if (preferred) {
-      return preferred;
-    }
-  }
-
-  return items[0] || null;
-}
-
 function formatAttachmentBytes(value: number): string {
   const bytes = Math.max(0, Number(value) || 0);
   if (bytes < 1024) {
@@ -3555,29 +3529,6 @@ function isJiraProjectInputKey(rawKey: string): boolean {
 function isRepositoryInputKey(rawKey: string): boolean {
   const normalizedKey = normalizeTemplateInputKey(rawKey);
   return normalizedKey === "repository" || normalizedKey === "repo";
-}
-
-function isVisiblePresetInput(
-  presetSlug: string | undefined,
-  definition: PresetInputDefinition,
-): boolean {
-  return isVisiblePresetInputName(presetSlug, definition.name);
-}
-
-function isVisiblePresetInputName(
-  presetSlug: string | undefined,
-  rawName: string,
-): boolean {
-  if (isFeatureRequestInputKey(rawName)) {
-    return false;
-  }
-  const hiddenKeys = presetSlug
-    ? HIDDEN_PRESET_INPUT_KEYS[presetSlug]
-    : undefined;
-  if (hiddenKeys?.has(normalizeTemplateInputKey(rawName))) {
-    return false;
-  }
-  return true;
 }
 
 function schemaContractHasFields(detail: Pick<PresetDetail, "inputSchema"> | null | undefined): boolean {
@@ -11746,9 +11697,7 @@ function WorkflowStartPageContent({
               const showSkillArgsField = showAdvancedStepOptions;
               const visiblePresetInputs = step.presetDetail
                 ? (step.presetDetail.inputs || []).filter(
-                    (definition) =>
-                      isVisiblePresetInput(step.presetDetail?.slug, definition) &&
-                      !isFeatureRequestInputKey(definition.name),
+                    (definition) => !isFeatureRequestInputKey(definition.name),
                   )
                 : [];
               const visiblePresetSchemaFields = schemaContractHasFields(
@@ -11757,7 +11706,7 @@ function WorkflowStartPageContent({
                 ? Object.entries(
                     schemaProperties(step.presetDetail?.inputSchema),
                   ).filter(([name]) => {
-                    if (!isVisiblePresetInputName(step.presetDetail?.slug, name)) {
+                    if (isFeatureRequestInputKey(name)) {
                       return false;
                     }
                     const uiSchema = capabilityFieldUiSchema(

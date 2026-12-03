@@ -70,17 +70,23 @@ def _run(root: Path, *flags: str) -> int:
     )
 
 
-def _add_preset(source_root: Path, content: str, *, target: str | None = None) -> Path:
+def _add_preset(
+    source_root: Path,
+    content: str,
+    *,
+    target: str | None = None,
+    name: str = "moonspec-example.yaml",
+) -> Path:
     bundle = source_root / "bundle"
-    preset = bundle / "presets" / "moonspec-orchestrate.yaml"
+    preset = bundle / "presets" / name
     preset.parent.mkdir()
     preset.write_text(content, encoding="utf-8")
     recipe = bundle / "projections" / "moonmind.yaml"
-    target = target or "api_service/data/presets/moonspec-orchestrate.yaml"
+    target = target or f"api_service/data/presets/{name}"
     recipe.write_text(
         recipe.read_text(encoding="utf-8").replace(
             "unexpectedLegacy:\n",
-            "  - from: presets/moonspec-orchestrate.yaml\n"
+            f"  - from: presets/{name}\n"
             f"    to: {target}\n"
             "    mode: file\n"
             "unexpectedLegacy:\n",
@@ -96,12 +102,12 @@ def _add_preset(source_root: Path, content: str, *, target: str | None = None) -
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_preset_projection_removes_only_legacy_global_scope(tmp_path, scope_line, newline):
     source_root = _make_bundle(tmp_path)
-    prefix = "# Canonical workflow instructions stay unchanged.\nslug: moonspec-orchestrate\n"
+    prefix = "# Canonical workflow instructions stay unchanged.\nslug: moonspec-example\n"
     suffix = "steps:\n  - title: Preserve nested scope\n    scope: execution\n"
     source_bytes = (prefix + scope_line + suffix).replace("\n", newline).encode("utf-8")
     source = _add_preset(source_root, "")
     source.write_bytes(source_bytes)
-    target = tmp_path / "api_service/data/presets/moonspec-orchestrate.yaml"
+    target = tmp_path / "api_service/data/presets/moonspec-example.yaml"
 
     assert _run(tmp_path, "--write") == 0
     assert target.read_bytes() == (prefix + suffix).replace("\n", newline).encode("utf-8")
@@ -118,15 +124,15 @@ def test_preset_projection_removes_only_legacy_global_scope(tmp_path, scope_line
 )
 def test_preset_projection_still_checks_all_generated_bytes(tmp_path, capsys, edit):
     source_root = _make_bundle(tmp_path)
-    _add_preset(source_root, "slug: moonspec-orchestrate\nscope: global\n")
+    _add_preset(source_root, "slug: moonspec-example\nscope: global\n")
     assert _run(tmp_path, "--write") == 0
-    target = tmp_path / "api_service/data/presets/moonspec-orchestrate.yaml"
+    target = tmp_path / "api_service/data/presets/moonspec-example.yaml"
     target.write_text(target.read_text(encoding="utf-8") + edit, encoding="utf-8")
 
     assert _run(tmp_path, "--check") == 1
     assert "content differs from moonspec/bundle" in capsys.readouterr().err
     assert _run(tmp_path, "--write") == 0
-    assert target.read_text(encoding="utf-8") == "slug: moonspec-orchestrate\n"
+    assert target.read_text(encoding="utf-8") == "slug: moonspec-example\n"
 
 
 @pytest.mark.parametrize(
@@ -134,11 +140,11 @@ def test_preset_projection_still_checks_all_generated_bytes(tmp_path, capsys, ed
 )
 def test_preset_projection_rejects_unsupported_source_scope(tmp_path, capsys, scope):
     source_root = _make_bundle(tmp_path)
-    _add_preset(source_root, f"slug: moonspec-orchestrate\nscope: {scope}\n")
+    _add_preset(source_root, f"slug: moonspec-example\nscope: {scope}\n")
 
     assert _run(tmp_path, "--write") == 1
     assert "unsupported preset scope" in capsys.readouterr().err
-    assert not (tmp_path / "api_service/data/presets/moonspec-orchestrate.yaml").exists()
+    assert not (tmp_path / "api_service/data/presets/moonspec-example.yaml").exists()
     assert not (tmp_path / ".agents").exists()
 
 
@@ -146,7 +152,7 @@ def test_preset_projection_rejects_unsupported_source_scope(tmp_path, capsys, sc
     "content",
     [
         "scope: global\nscope: global\n",
-        "{scope: global, slug: moonspec-orchestrate}\n",
+        "{scope: global, slug: moonspec-example}\n",
         "scope: >-\n  global\n",
     ],
 )
@@ -161,7 +167,7 @@ def test_preset_projection_rejects_ambiguous_scope_syntax(tmp_path, capsys, cont
 
 def test_preset_projection_tracks_upstream_changes(tmp_path, capsys):
     source_root = _make_bundle(tmp_path)
-    source = _add_preset(source_root, "slug: moonspec-orchestrate\nscope: global\n")
+    source = _add_preset(source_root, "slug: moonspec-example\nscope: global\n")
     assert _run(tmp_path, "--write") == 0
     source.write_text(
         source.read_text(encoding="utf-8") + "title: Canonical upstream update\n",
@@ -171,15 +177,15 @@ def test_preset_projection_tracks_upstream_changes(tmp_path, capsys):
     assert _run(tmp_path, "--check") == 1
     assert "content differs from moonspec/bundle" in capsys.readouterr().err
     assert _run(tmp_path, "--write") == 0
-    target = tmp_path / "api_service/data/presets/moonspec-orchestrate.yaml"
+    target = tmp_path / "api_service/data/presets/moonspec-example.yaml"
     assert target.read_text(encoding="utf-8") == (
-        "slug: moonspec-orchestrate\ntitle: Canonical upstream update\n"
+        "slug: moonspec-example\ntitle: Canonical upstream update\n"
     )
 
 
 def test_other_projection_targets_remain_byte_identical(tmp_path):
     source_root = _make_bundle(tmp_path)
-    content = "slug: moonspec-orchestrate\nscope: global\n"
+    content = "slug: moonspec-example\nscope: global\n"
     _add_preset(source_root, content, target="docs/preset-example.yaml")
 
     assert _run(tmp_path, "--write") == 0
@@ -309,6 +315,51 @@ def test_write_prunes_stale_projection_managed_files_only(tmp_path):
     assert not legacy.exists()
     assert (foreign_skill / "SKILL.md").is_file()
     assert foreign_command.is_file()
+
+
+def test_moonmind_omits_the_moonspec_orchestrate_entry_point(tmp_path, capsys):
+    source_root = _make_bundle(tmp_path)
+    bundle = source_root / "bundle"
+    orchestrate_skill = bundle / "skills" / "moonspec-orchestrate"
+    (orchestrate_skill / "agents").mkdir(parents=True)
+    (orchestrate_skill / "SKILL.md").write_text(
+        "---\nname: moonspec-orchestrate\n---\n", encoding="utf-8"
+    )
+    (orchestrate_skill / "agents" / "openai.yaml").write_text(
+        "wrapper: true\n", encoding="utf-8"
+    )
+    (bundle / "commands" / "gemini" / "moonspec.orchestrate.toml").write_text(
+        "description = 'orchestrate'\n", encoding="utf-8"
+    )
+    _add_preset(
+        source_root,
+        "slug: moonspec-orchestrate\nscope: global\n",
+        name="moonspec-orchestrate.yaml",
+    )
+    omitted = [
+        tmp_path / ".agents" / "skills" / "moonspec-orchestrate" / "SKILL.md",
+        tmp_path / ".agents" / "skills" / "moonspec-orchestrate" / "agents" / "openai.yaml",
+        tmp_path / ".gemini" / "commands" / "moonspec.orchestrate.toml",
+        tmp_path / "api_service" / "data" / "presets" / "moonspec-orchestrate.yaml",
+    ]
+
+    assert _run(tmp_path, "--write") == 0
+    assert (tmp_path / ".agents" / "skills" / "moonspec-verify" / "SKILL.md").is_file()
+    assert not any(path.exists() for path in omitted)
+    assert not (tmp_path / ".agents" / "skills" / "moonspec-orchestrate").exists()
+    assert _run(tmp_path, "--check") == 0
+
+    for path in omitted:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("reintroduced\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert _run(tmp_path, "--check") == 1
+    err = capsys.readouterr().err
+    for path in omitted:
+        assert f"stale projection-managed file: {path.relative_to(tmp_path)}" in err
+    assert _run(tmp_path, "--write") == 0
+    assert not any(path.exists() for path in omitted)
 
 
 def test_write_prunes_duplicate_stale_matches_once(tmp_path):

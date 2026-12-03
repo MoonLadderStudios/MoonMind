@@ -38,13 +38,11 @@ from moonmind.workflows.skills.tool_definitions import (
     DOCUMENT_UPDATE_TASKS_TOOL_NAME,
     GITHUB_CREATE_ISSUES_TOOL_NAME,
     GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
-    GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
     GITHUB_STORY_TOOL_NAMES,
     JIRA_CHECK_BLOCKERS_TOOL_NAME,
     JIRA_CREATE_ISSUES_TOOL_NAME,
     JIRA_IMPLEMENT_TASKS_TOOL_NAME,
     JIRA_LOAD_PRESET_BRIEF_TOOL_NAME,
-    JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
     JIRA_STORY_TOOL_NAMES,
     JIRA_UPDATE_ISSUE_STATUS_TOOL_NAME,
     default_registry_tool_payload,
@@ -128,31 +126,16 @@ _SOURCE_DOCUMENT_PATH_RE = re.compile(
     r"(?P<path>(?:docs/(?:[A-Za-z0-9_.@+=-]+/)*[A-Za-z0-9_.@+=-]+|"
     r"(?<![A-Za-z0-9_])AGENTS)\.md)"
 )
-_DOWNSTREAM_PRESET_ORCHESTRATE = "orchestrate"
-_DOWNSTREAM_PRESET_IMPLEMENT = "implement"
-_DOWNSTREAM_PRESETS: dict[str, dict[str, str]] = {
-    _DOWNSTREAM_PRESET_ORCHESTRATE: {
-        "slug": "jira-orchestrate",
-        "label": "Jira Orchestrate",
-        "idempotencyPrefix": "jira-orchestrate",
-    },
-    _DOWNSTREAM_PRESET_IMPLEMENT: {
-        "slug": "jira-implement",
-        "label": "Jira Implement",
-        "idempotencyPrefix": "jira-implement",
-    },
+# Breakdown presets queue one child workflow per created issue.
+_JIRA_DOWNSTREAM_PRESET: dict[str, str] = {
+    "slug": "jira-implement",
+    "label": "Jira Implement",
+    "idempotencyPrefix": "jira-implement",
 }
-_GITHUB_DOWNSTREAM_PRESETS: dict[str, dict[str, str]] = {
-    _DOWNSTREAM_PRESET_ORCHESTRATE: {
-        "slug": "github-issue-orchestrate",
-        "label": "GitHub Issue Orchestrate",
-        "idempotencyPrefix": "github-issue-orchestrate",
-    },
-    _DOWNSTREAM_PRESET_IMPLEMENT: {
-        "slug": "github-issue-implement",
-        "label": "GitHub Issue Implement",
-        "idempotencyPrefix": "github-issue-implement",
-    },
+_GITHUB_DOWNSTREAM_PRESET: dict[str, str] = {
+    "slug": "github-issue-implement",
+    "label": "GitHub Issue Implement",
+    "idempotencyPrefix": "github-issue-implement",
 }
 JIRA_DESCRIPTION_MAX_CHARS = 32767
 JIRA_DESCRIPTION_TRUNCATION_SUFFIX = "\n\n[Truncated by MoonMind before Jira export]"
@@ -1777,9 +1760,8 @@ def _downstream_task_payload(
     traceability: Mapping[str, Any],
     depends_on: list[str],
     source_issue_key: str,
-    target_preset: str = _DOWNSTREAM_PRESET_ORCHESTRATE,
 ) -> tuple[str, dict[str, Any]]:
-    preset = _DOWNSTREAM_PRESETS[target_preset]
+    preset = _JIRA_DOWNSTREAM_PRESET
     preset_label = preset["label"]
     preset_slug = preset["slug"]
     issue_key = _string(mapping.get("issueKey") or mapping.get("issue_key"))
@@ -1873,13 +1855,13 @@ async def _create_jira_downstream_tasks_from_issue_mappings(
     _context: Mapping[str, Any] | None = None,
     *,
     execution_creator: ExecutionCreator | None = None,
-    target_preset: str,
+    idempotency_prefix: str | None = None,
 ) -> ToolResult:
     """Create dependent downstream Jira workflow executions from ordered issue mappings."""
 
-    preset = _DOWNSTREAM_PRESETS[target_preset]
+    preset = _JIRA_DOWNSTREAM_PRESET
     preset_label = preset["label"]
-    preset_idempotency_prefix = preset["idempotencyPrefix"]
+    preset_idempotency_prefix = idempotency_prefix or preset["idempotencyPrefix"]
 
     if execution_creator is None:
         raise ValueError(
@@ -1990,7 +1972,6 @@ async def _create_jira_downstream_tasks_from_issue_mappings(
             traceability=traceability,
             depends_on=depends_on,
             source_issue_key=source_issue_key,
-            target_preset=target_preset,
         )
         idempotency_key = _stable_idempotency_key(
             source_issue_key=source_issue_key,
@@ -2117,22 +2098,6 @@ async def _create_jira_downstream_tasks_from_issue_mappings(
         },
     )
 
-async def create_jira_orchestrate_tasks_from_issue_mappings(
-    inputs: Mapping[str, Any],
-    _context: Mapping[str, Any] | None = None,
-    *,
-    execution_creator: ExecutionCreator | None = None,
-) -> ToolResult:
-    """Create dependent Jira Orchestrate workflow executions from ordered issue mappings."""
-
-    return await _create_jira_downstream_tasks_from_issue_mappings(
-        inputs,
-        _context,
-        execution_creator=execution_creator,
-        target_preset=_DOWNSTREAM_PRESET_ORCHESTRATE,
-    )
-
-
 async def create_jira_implement_tasks_from_issue_mappings(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
@@ -2145,7 +2110,6 @@ async def create_jira_implement_tasks_from_issue_mappings(
         inputs,
         _context,
         execution_creator=execution_creator,
-        target_preset=_DOWNSTREAM_PRESET_IMPLEMENT,
     )
 
 
@@ -2259,9 +2223,8 @@ def _github_downstream_workflow_payload(
     traceability: Mapping[str, Any],
     depends_on: list[str],
     source_issue_key: str,
-    target_preset: str,
 ) -> tuple[str, dict[str, Any]]:
-    preset = _GITHUB_DOWNSTREAM_PRESETS[target_preset]
+    preset = _GITHUB_DOWNSTREAM_PRESET
     preset_label = preset["label"]
     preset_slug = preset["slug"]
     repository = _string(
@@ -2320,7 +2283,7 @@ def _github_downstream_workflow_payload(
         issue_number=issue_number,
         summary=summary,
     )
-    # Acceptance A (issue #4178): downstream GitHub orchestrate/implement
+    # Acceptance A (issue #4178): downstream GitHub implement
     # children are real orchestration producers for the shared admission
     # boundary. The child brief infers ENTRYPOINT_ORCHESTRATION from these
     # trusted signals via _github_admission_entrypoint (orchestrationRunId /
@@ -2391,13 +2354,13 @@ async def _create_github_downstream_workflows_from_issue_mappings(
     _context: Mapping[str, Any] | None = None,
     *,
     execution_creator: ExecutionCreator | None = None,
-    target_preset: str,
+    idempotency_prefix: str | None = None,
 ) -> ToolResult:
     """Create dependent downstream GitHub issue workflows from ordered mappings."""
 
-    preset = _GITHUB_DOWNSTREAM_PRESETS[target_preset]
+    preset = _GITHUB_DOWNSTREAM_PRESET
     preset_label = preset["label"]
-    preset_idempotency_prefix = preset["idempotencyPrefix"]
+    preset_idempotency_prefix = idempotency_prefix or preset["idempotencyPrefix"]
 
     if execution_creator is None:
         raise ValueError(
@@ -2479,7 +2442,6 @@ async def _create_github_downstream_workflows_from_issue_mappings(
             traceability=traceability,
             depends_on=depends_on,
             source_issue_key=source_issue_key,
-            target_preset=target_preset,
         )
         idempotency_key = _stable_idempotency_key(
             source_issue_key=source_issue_key,
@@ -2601,22 +2563,6 @@ async def _create_github_downstream_workflows_from_issue_mappings(
     )
 
 
-async def create_github_issue_orchestrate_workflows_from_issue_mappings(
-    inputs: Mapping[str, Any],
-    _context: Mapping[str, Any] | None = None,
-    *,
-    execution_creator: ExecutionCreator | None = None,
-) -> ToolResult:
-    """Create dependent GitHub Issue Orchestrate workflows from issue mappings."""
-
-    return await _create_github_downstream_workflows_from_issue_mappings(
-        inputs,
-        _context,
-        execution_creator=execution_creator,
-        target_preset=_DOWNSTREAM_PRESET_ORCHESTRATE,
-    )
-
-
 async def create_github_issue_implement_workflows_from_issue_mappings(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
@@ -2629,7 +2575,6 @@ async def create_github_issue_implement_workflows_from_issue_mappings(
         inputs,
         _context,
         execution_creator=execution_creator,
-        target_preset=_DOWNSTREAM_PRESET_IMPLEMENT,
     )
 
 
@@ -4173,7 +4118,7 @@ async def check_jira_blockers(
     *,
     jira_service_factory: JiraServiceFactory = JiraToolService,
 ) -> ToolResult:
-    """Deterministically stop Jira Orchestrate only for true inbound blockers."""
+    """Deterministically stop Jira issue work only for true inbound blockers."""
 
     target_issue_key = _blocker_preflight_target_issue_key(inputs)
     link_type = _blocker_preflight_link_type(inputs)
@@ -10296,21 +10241,6 @@ def register_story_output_tool_handlers(
         handler=_create_jira_issues,
     )
 
-    async def _create_jira_orchestrate_tasks(
-        inputs: Mapping[str, Any],
-        context: Mapping[str, Any] | None = None,
-    ) -> ToolResult:
-        return await create_jira_orchestrate_tasks_from_issue_mappings(
-            inputs,
-            context,
-            execution_creator=execution_creator,
-        )
-
-    dispatcher.register_skill(
-        skill_name=JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
-        handler=_create_jira_orchestrate_tasks,
-    )
-
     async def _create_jira_implement_tasks(
         inputs: Mapping[str, Any],
         context: Mapping[str, Any] | None = None,
@@ -10324,6 +10254,26 @@ def register_story_output_tool_handlers(
     dispatcher.register_skill(
         skill_name=JIRA_IMPLEMENT_TASKS_TOOL_NAME,
         handler=_create_jira_implement_tasks,
+    )
+    # Breakdown runs planned before the orchestrate presets were retired still
+    # name the orchestrate child tool; they get the implement children that
+    # replaced it. Keeping the original idempotency prefix lets a retry reuse
+    # children it already created. Drop both aliases once no running or
+    # retained history plans either retired name.
+    async def _create_retired_jira_orchestrate_tasks(
+        inputs: Mapping[str, Any],
+        context: Mapping[str, Any] | None = None,
+    ) -> ToolResult:
+        return await _create_jira_downstream_tasks_from_issue_mappings(
+            inputs,
+            context,
+            execution_creator=execution_creator,
+            idempotency_prefix="jira-orchestrate",
+        )
+
+    dispatcher.register_skill(
+        skill_name="story.create_jira_orchestrate_tasks",
+        handler=_create_retired_jira_orchestrate_tasks,
     )
 
     async def _create_github_issues(
@@ -10341,21 +10291,6 @@ def register_story_output_tool_handlers(
         handler=_create_github_issues,
     )
 
-    async def _create_github_issue_orchestrate_workflows(
-        inputs: Mapping[str, Any],
-        context: Mapping[str, Any] | None = None,
-    ) -> ToolResult:
-        return await create_github_issue_orchestrate_workflows_from_issue_mappings(
-            inputs,
-            context,
-            execution_creator=execution_creator,
-        )
-
-    dispatcher.register_skill(
-        skill_name=GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
-        handler=_create_github_issue_orchestrate_workflows,
-    )
-
     async def _create_github_issue_implement_workflows(
         inputs: Mapping[str, Any],
         context: Mapping[str, Any] | None = None,
@@ -10369,6 +10304,21 @@ def register_story_output_tool_handlers(
     dispatcher.register_skill(
         skill_name=GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
         handler=_create_github_issue_implement_workflows,
+    )
+    async def _create_retired_github_issue_orchestrate_workflows(
+        inputs: Mapping[str, Any],
+        context: Mapping[str, Any] | None = None,
+    ) -> ToolResult:
+        return await _create_github_downstream_workflows_from_issue_mappings(
+            inputs,
+            context,
+            execution_creator=execution_creator,
+            idempotency_prefix="github-issue-orchestrate",
+        )
+
+    dispatcher.register_skill(
+        skill_name="story.create_github_issue_orchestrate_workflows",
+        handler=_create_retired_github_issue_orchestrate_workflows,
     )
 
     async def _check_jira_blockers(
@@ -10488,7 +10438,6 @@ def register_story_output_tool_handlers(
 __all__ = [
     "GITHUB_CREATE_ISSUES_TOOL_NAME",
     "GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME",
-    "GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME",
     "JIRA_CHECK_BLOCKERS_TOOL_NAME",
     "JIRA_CREATE_ISSUES_TOOL_NAME",
     "JIRA_IMPLEMENT_TASKS_TOOL_NAME",
@@ -10502,14 +10451,11 @@ __all__ = [
     "resolve_pull_request_target",
     "finalize_github_issue_failed_attempt",
     "GITHUB_STORY_TOOL_NAMES",
-    "JIRA_ORCHESTRATE_TASKS_TOOL_NAME",
     "JIRA_STORY_TOOL_NAMES",
     "check_jira_blockers",
     "create_github_issue_implement_workflows_from_issue_mappings",
-    "create_github_issue_orchestrate_workflows_from_issue_mappings",
     "create_github_issues_from_stories",
     "create_jira_issues_from_stories",
-    "create_jira_orchestrate_tasks_from_issue_mappings",
     "create_jira_implement_tasks_from_issue_mappings",
     "discover_documents",
     "create_document_update_tasks_from_paths",

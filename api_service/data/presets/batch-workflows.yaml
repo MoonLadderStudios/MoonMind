@@ -34,11 +34,6 @@ annotations:
       jira_issue_key: '{{ target.jiraIssue.key }}'
       constraints: '{{ shared.constraints }}'
       run_verify: '{{ shared.run_verify }}'
-    preset:jira-orchestrate:
-      jira_issue: '{{ target.jiraIssue }}'
-      jira_issue_key: '{{ target.jiraIssue.key }}'
-      constraints: '{{ shared.constraints }}'
-      run_verify: '{{ shared.run_verify }}'
   inputSchema:
     type: object
     required:
@@ -61,7 +56,6 @@ annotations:
         enum:
         - skill:jira-verify
         - preset:jira-implement
-        - preset:jira-orchestrate
       max_workflows:
         type: string
         title: Max workflows
@@ -72,7 +66,7 @@ annotations:
         type: boolean
         title: Run verification
         description: Run verification in child implement workflows.
-        default: true
+        default: false
       update_status:
         type: boolean
         title: Update Jira status on PASS
@@ -107,9 +101,7 @@ annotations:
       widget: checkbox
       visibleWhen:
         field: run_ref
-        oneOf:
-        - preset:jira-implement
-        - preset:jira-orchestrate
+        equals: preset:jira-implement
     update_status:
       widget: checkbox
       visibleWhen:
@@ -131,11 +123,10 @@ annotations:
         map:
           'skill:jira-verify': none
           'preset:jira-implement': pr
-          'preset:jira-orchestrate': pr
   defaults:
     run_ref: skill:jira-verify
     max_workflows: '25'
-    run_verify: true
+    run_verify: false
     update_status: false
     publish_mode: none
 inputs:
@@ -157,7 +148,6 @@ inputs:
   options:
   - skill:jira-verify
   - preset:jira-implement
-  - preset:jira-orchestrate
 - name: max_workflows
   label: Max Workflows
   type: text
@@ -172,7 +162,7 @@ inputs:
   label: Run Verification
   type: boolean
   required: false
-  default: true
+  default: false
 - name: update_status
   label: Update Jira Status On PASS
   type: boolean

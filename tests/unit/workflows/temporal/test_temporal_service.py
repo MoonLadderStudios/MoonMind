@@ -5259,7 +5259,7 @@ async def test_request_rerun_creates_fresh_execution_when_temporal_reports_compl
 
 
 @pytest.mark.asyncio
-async def test_fresh_rerun_expands_unexpanded_jira_orchestrate_template(
+async def test_fresh_rerun_expands_unexpanded_jira_implement_template(
     tmp_path, mock_client_adapter
 ):
     async with temporal_db(tmp_path) as session:
@@ -5269,7 +5269,7 @@ async def test_fresh_rerun_expands_unexpanded_jira_orchestrate_template(
         source = await service.create_execution(
             workflow_type="MoonMind.UserWorkflow",
             owner_id=uuid4(),
-            title="Run Jira Orchestrate for MM-820",
+            title="Run Jira Implement for MM-820",
             input_artifact_ref=None,
             plan_artifact_ref=None,
             manifest_artifact_ref=None,
@@ -5280,26 +5280,20 @@ async def test_fresh_rerun_expands_unexpanded_jira_orchestrate_template(
                 "targetRuntime": "codex_cli",
                 "publishMode": "pr",
                 "workflow": {
-                    "title": "Run Jira Orchestrate for MM-820",
-                    "instructions": "Use the existing Jira Orchestrate workflow.",
+                    "title": "Run Jira Implement for MM-820",
+                    "instructions": "Use the existing Jira Implement workflow.",
                     "tool": {
                         "type": "skill",
-                        "name": "jira-orchestrate",
+                        "name": "jira-implement",
                     },
-                    "skill": {"name": "jira-orchestrate"},
+                    "skill": {"name": "jira-implement"},
                     "inputs": {
                         "jira_issue_key": "MM-820",
-                        "source_design_path": (
-                            "docs/Steps/StepExecutionsAndCheckpointing.md"
-                        ),
                         "constraints": "Do not run implementation inline.",
                     },
                     "runtime": {"mode": "codex_cli"},
                     "publish": {"mode": "pr"},
-                    "taskTemplate": {
-                        "slug": "jira-orchestrate",
-                        "version": "1.0.0",
-                    },
+                    "taskTemplate": {"slug": "jira-implement"},
                 },
             },
             idempotency_key=None,
@@ -5318,19 +5312,15 @@ async def test_fresh_rerun_expands_unexpanded_jira_orchestrate_template(
             plan_artifact_ref=None,
             parameters_patch=None,
             title=None,
-            idempotency_key="rerun-jira-orchestrate-template",
+            idempotency_key="rerun-jira-implement-template",
         )
         rerun = await service.describe_execution(response["workflow_id"])
 
     workflow_payload = rerun.parameters["workflow"]
-    assert rerun.parameters["stepCount"] == 14
-    assert len(workflow_payload["steps"]) == 14
-    assert workflow_payload["steps"][0]["tool"]["id"] == "jira.check_blockers"
-    assert workflow_payload["steps"][3]["tool"]["id"] == "jira.update_issue_status"
-    assert workflow_payload["steps"][7]["skill"]["id"] == "moonspec-tasks"
-    assert workflow_payload["steps"][9]["skill"]["id"] == "moonspec-implement"
-    assert workflow_payload["steps"][13]["skill"]["id"] == "jira-issue-updater"
-    assert workflow_payload["appliedStepTemplates"][0]["slug"] == "jira-orchestrate"
+    assert rerun.parameters["stepCount"] == len(workflow_payload["steps"])
+    assert workflow_payload["steps"][0]["tool"]["id"] == "jira.load_preset_brief"
+    assert workflow_payload["steps"][-1]["tool"]["id"] == "jira.update_issue_status"
+    assert workflow_payload["appliedStepTemplates"][0]["slug"] == "jira-implement"
     assert workflow_payload["recovery"] == {
         "kind": "exact_full_rerun",
         "sourceWorkflowId": source.workflow_id,

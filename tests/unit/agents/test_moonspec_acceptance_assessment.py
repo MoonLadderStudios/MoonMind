@@ -5,7 +5,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SKILLS_DIR = REPO_ROOT / ".agents" / "skills"
 BUNDLE_DIR = REPO_ROOT / "moonspec" / "bundle"
-PRESET_PATH = REPO_ROOT / "api_service" / "data" / "presets" / "moonspec-orchestrate.yaml"
 
 
 def _read(path: Path) -> str:
@@ -55,40 +54,8 @@ def test_mm1135_assess_skill_defines_verdicts_statuses_and_backlog() -> None:
     assert "MoonSpec Assess" in agent
 
 
-def test_mm1135_orchestrate_preset_runs_assessment_without_new_inputs() -> None:
-    preset = yaml.safe_load(_read(PRESET_PATH))
-
-    input_names = {item["name"] for item in preset["inputs"]}
-    assert input_names == {
-        "feature_request",
-        "source_design_path",
-        "constraints",
-        "run_verify",
-    }
-
-    skill_ids = [step["skill"]["id"] for step in preset["steps"]]
-    assert "moonspec-assess" in skill_ids
-    assert skill_ids.index("moonspec-specify") < skill_ids.index("moonspec-assess")
-    assert skill_ids.index("moonspec-assess") < skill_ids.index("moonspec-plan")
-
-    assess_step = next(
-        (step for step in preset["steps"] if step["skill"]["id"] == "moonspec-assess"),
-        None,
-    )
-    assert (
-        assess_step is not None
-    ), "Step with skill ID 'moonspec-assess' not found in preset steps"
-    assert "source-acceptance.json" in assess_step["instructions"]
-    assert "acceptance-assessment.json" in assess_step["instructions"]
-
-
 def test_mm1135_downstream_skills_consume_assessment_artifacts() -> None:
     expected = {
-        "moonspec-orchestrate": [
-            "moonspec-assess",
-            "the original source acceptance matrix",
-            "a single story may span multiple implementation surfaces",
-        ],
         "moonspec-plan": [
             "artifacts/moonspec/source-acceptance.json",
             "artifacts/moonspec/acceptance-assessment.json",

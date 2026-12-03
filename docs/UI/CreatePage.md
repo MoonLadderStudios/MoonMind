@@ -104,8 +104,8 @@ Example unexpanded preset:
 ```json
 {
   "type": "preset",
-  "presetId": "jira-orchestrate",
-  "title": "Jira Orchestrate",
+  "presetId": "jira-implement",
+  "title": "Jira Implement",
   "inputs": {"jira_issue": {"key": "PROJ-123"}},
   "expansionState": "not_expanded"
 }
@@ -119,10 +119,10 @@ Capabilities expose a normalized contract:
 
 ```json
 {
-  "id": "jira-orchestrate",
+  "id": "jira-implement",
   "kind": "preset",
-  "label": "Jira Orchestrate",
-  "description": "Build and execute a workflow from a Jira issue.",
+  "label": "Jira Implement",
+  "description": "Implement a Jira issue and open a pull request.",
   "inputSchema": {},
   "uiSchema": {},
   "defaults": {}
@@ -164,7 +164,7 @@ uiSchema:
     allowManualKeyEntry: true
 ```
 
-Equivalent safe semantic or colocated widget hints are supported. The page understands a reusable Jira picker, not a special Jira Orchestrate page branch.
+Equivalent safe semantic or colocated widget hints are supported. The page understands a reusable Jira picker, not a special Jira Implement page branch.
 
 The local widget registry provides text, textarea/markdown, numeric, boolean, select, multi-select, structured JSON, Jira/GitHub issue, repository/branch, profile/model, and file-reference controls. Unknown widgets use a safe standard field when possible; otherwise they show an unsupported-widget error while preserving entered values. Widget availability never overrides target authorization or an authoritative binding.
 
@@ -328,7 +328,7 @@ Required production-boundary coverage includes:
 - Apply/Reapply and unexpanded Submit preserve explicit policy and current bindings.
 - Auto and omission resolve identically; the explanation accurately shows child output and merge behavior.
 - Retired workspace fallback values do not become active hidden defaults; affected historical operator intent is preserved or explicitly reviewed.
-- Main Jira/GitHub batches, both breakdown families, document orchestration, PR/Dependabot batches, direct resolvers, and the review loop use the same control.
+- Main Jira/GitHub batches, both breakdown families, PR/Dependabot batches, direct resolvers, and the review loop use the same control.
 - Existing PR targets derive head/base correctly, non-default bases survive fan-out, and stale async responses cannot change targets.
 - None, incompatible resolvers, shared-branch batches, and missing prerequisite-code handoffs fail visibly before prohibited effects.
 - Edit/rerun/schedule/remediation reconstruction preserves authored versus derived values and reports legacy ambiguity.

@@ -352,7 +352,7 @@ async def _persist_child_run_task_input_snapshot(
 ) -> str:
     """Persist the original workflow payload for worker-created child runs.
 
-    Jira Orchestrate creates child executions from a worker activity, bypassing
+    Breakdown story tools create child executions from a worker activity, bypassing
     the API route that normally stores the authoritative edit/rerun snapshot.
     The detail UI intentionally gates edit and rerun actions on this compact
     artifact ref so that reconstruction does not depend on mutable workflow
@@ -416,7 +416,7 @@ async def _persist_child_run_task_input_snapshot(
     return artifact_id
 
 
-def _build_jira_orchestrate_execution_creator():
+def _build_story_output_execution_creator():
     async def _create_execution(**kwargs):
         async with get_async_session_context() as session:
             kwargs["initial_parameters"] = await _expand_preset_for_child_run(
@@ -3201,7 +3201,7 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
 
         register_story_output_tool_handlers(
             dispatcher,
-            execution_creator=_build_jira_orchestrate_execution_creator(),
+            execution_creator=_build_story_output_execution_creator(),
             artifact_reader=_read_story_output_artifact,
         )
 

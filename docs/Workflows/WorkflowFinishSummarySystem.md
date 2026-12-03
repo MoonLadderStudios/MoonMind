@@ -206,7 +206,7 @@ For MoonSpec publication gates:
       "docker_registry_unauthorized"
     ],
     "publishContext": {
-      "branch": "jira-orchestrate-example",
+      "branch": "jira-implement-example",
       "baseRef": "origin/main",
       "headSha": "abc123",
       "commitCount": 6,
@@ -237,7 +237,7 @@ For managed agent runtime failures:
     "partialSuccess": {
       "moonSpecVerdict": "FULLY_IMPLEMENTED",
       "pullRequestUrl": "https://github.com/org/repo/pull/123",
-      "branch": "jira-orchestrate-example",
+      "branch": "jira-implement-example",
       "headSha": "abc123"
     }
   }

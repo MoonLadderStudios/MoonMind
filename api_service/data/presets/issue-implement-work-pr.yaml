@@ -58,7 +58,7 @@ inputs:
   label: Run Verification
   type: boolean
   required: false
-  default: true
+  default: false
 - name: constraints
   label: Constraints
   type: textarea

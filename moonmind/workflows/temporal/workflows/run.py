@@ -1228,11 +1228,13 @@ RUN_LOGICAL_STEP_EXECUTION_BUDGET_PATCH = "run-logical-step-execution-budget-v1"
 RUN_INTERRUPTED_STEP_INSTALLED_ADMISSION_PATCH = (
     "run-interrupted-step-installed-admission-v1"
 )
-# GitHub and Jira Orchestrate run the same remediation loop, then hand off the
-# PR in a further fresh Omnigent sandbox that restores the verified candidate.
-# A history that launched a doc-reconciliation Step before MoonMind#4808
-# restored the candidate into it and publishes that Step's completed archive.
-# Older histories retain their recorded clean-checkout commands.
+# The retired GitHub and Jira Orchestrate presets ran the same remediation loop,
+# then handed off the PR in a further fresh Omnigent sandbox that restores the
+# verified candidate. A history that launched a doc-reconciliation Step before
+# MoonMind#4808 restored the candidate into it and publishes that Step's
+# completed archive. Older histories retain their recorded clean-checkout
+# commands. Remove this once no running or retained history was planned from
+# an orchestrate preset.
 RUN_OMNIGENT_ORCHESTRATE_PUBLICATION_CHECKPOINT_RESTORE_PATCH = (
     "run-omnigent-orchestrate-publication-checkpoint-restore-v1"
 )

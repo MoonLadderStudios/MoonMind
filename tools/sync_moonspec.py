@@ -4,8 +4,9 @@
 This is the canonical MoonSpec projection tool. It reads the bundle manifest
 (``moonspec/bundle/moonspec.bundle.yaml``) and the consumer projection recipe
 it names (``projections/moonmind.yaml``), then vendors every mapped bundle file
-as a real file. Files are byte-identical except for the MoonMind preset
-adapter, which removes the obsolete top-level ``scope: global`` field.
+outside ``EXCLUDED_BUNDLE_SOURCES`` as a real file. Files are byte-identical
+except for the MoonMind preset adapter, which removes the obsolete top-level
+``scope: global`` field.
 
 Vendored copies are committed. Provenance is the ``moonspec`` submodule
 gitlink: the pinned submodule commit records exactly which bundle version the
@@ -53,6 +54,18 @@ DIRECTORY_OWNERSHIP = {
     ".specify/templates/commands": "full",
 }
 
+# Bundle exports MoonMind does not ship. MoonMind's implement presets compose
+# the individual MoonSpec skills, and current models no longer benefit from
+# the orchestrate wrapper around them. Excluded entries are never vendored, and
+# --check reports a reintroduced copy as stale. Drop an entry once the MoonSpec
+# MoonMind projection stops mapping it. A trailing slash excludes a directory.
+EXCLUDED_BUNDLE_SOURCES = (
+    "skills/moonspec-orchestrate/",
+    "commands/markdown/moonspec.orchestrate.md",
+    "commands/gemini/moonspec.orchestrate.toml",
+    "presets/moonspec-orchestrate.yaml",
+)
+
 
 @dataclass(frozen=True)
 class PlannedFile:
@@ -66,9 +79,18 @@ class PlannedFile:
 class Projection:
     files: list[PlannedFile]
     directory_targets: dict[Path, str]
+    excluded_targets: list[Path]
     unexpected_patterns: list[str]
     skill_prefix: str
     command_file_prefix: str
+
+
+def _is_excluded_source(source_rel: Path) -> bool:
+    path = source_rel.as_posix()
+    return any(
+        path.startswith(entry) if entry.endswith("/") else path == entry
+        for entry in EXCLUDED_BUNDLE_SOURCES
+    )
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -182,6 +204,7 @@ def _plan(source_root: Path, projection_name: str, repo_root: Path) -> Projectio
     repo_root = repo_root.resolve(strict=False)
     files: list[PlannedFile] = []
     directory_targets: dict[Path, str] = {}
+    excluded_targets: list[Path] = []
     for mapping in mappings:
         if not isinstance(mapping, dict):
             raise ValueError(f"{recipe_path} mappings must be mappings")
@@ -194,6 +217,9 @@ def _plan(source_root: Path, projection_name: str, repo_root: Path) -> Projectio
             repo_root / to_rel, repo_root, "target", follow_final=False
         )
         if mode == "file":
+            if _is_excluded_source(source.relative_to(bundle_root)):
+                excluded_targets.append(target)
+                continue
             if not source.is_file():
                 raise ValueError(f"mapped source file does not exist: {source}")
             files.append(
@@ -225,6 +251,9 @@ def _plan(source_root: Path, projection_name: str, repo_root: Path) -> Projectio
                     "target",
                     follow_final=False,
                 )
+                if _is_excluded_source(child.relative_to(bundle_root)):
+                    excluded_targets.append(target_file)
+                    continue
                 files.append(
                     PlannedFile(
                         source=child,
@@ -244,6 +273,7 @@ def _plan(source_root: Path, projection_name: str, repo_root: Path) -> Projectio
     return Projection(
         files=files,
         directory_targets=directory_targets,
+        excluded_targets=excluded_targets,
         unexpected_patterns=unexpected,
         skill_prefix=skill_prefix,
         command_file_prefix=command_file_prefix,
@@ -281,6 +311,11 @@ def _stale_paths(plan: Projection, repo_root: Path) -> Iterator[Path]:
                     continue
                 seen.add(path)
                 yield path
+    for path in plan.excluded_targets:
+        if path in seen or not (path.is_file() or path.is_symlink()):
+            continue
+        seen.add(path)
+        yield path
     for pattern in plan.unexpected_patterns:
         try:
             matches = sorted(repo_root.glob(pattern))

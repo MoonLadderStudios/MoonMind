@@ -67,9 +67,7 @@ SUPPORTED_RUN_REFS = frozenset(
     {
         ("jira", "skill", "jira-verify"),
         ("jira", "preset", "jira-implement"),
-        ("jira", "preset", "jira-orchestrate"),
         ("github", "preset", "github-issue-implement"),
-        ("github", "preset", "github-issue-orchestrate"),
     }
 )
 _GITHUB_RANGE_PATTERN = re.compile(r"^(?P<start>\d+)-(?P<end>\d+)$")
@@ -108,7 +106,7 @@ class TargetConfig:
     target_slug: str
     publish_mode: str = "pr"
     constraints: str = ""
-    run_verify: bool = True
+    run_verify: bool = False
     update_status: bool = False
     required_capabilities: list[str] = field(default_factory=list)
 
@@ -428,7 +426,7 @@ def child_goal_for_target(
         return None
     if (
         target_kind == "preset"
-        and target_slug in {"jira-implement", "jira-orchestrate"}
+        and target_slug == "jira-implement"
         and provider == "jira"
     ):
         issue = (
@@ -436,12 +434,11 @@ def child_goal_for_target(
         )
         key = _text(issue.get("key")) or _text(target.get("ref"))
         if key:
-            action = "Orchestrate" if target_slug == "jira-orchestrate" else "Implement"
-            return f"{action} Jira issue {key}."
+            return f"Implement Jira issue {key}."
         return None
     if (
         target_kind == "preset"
-        and target_slug in {"github-issue-implement", "github-issue-orchestrate"}
+        and target_slug == "github-issue-implement"
         and provider == "github"
     ):
         issue = (
@@ -456,19 +453,9 @@ def child_goal_for_target(
         number = issue.get("number")
         ref = _text(target.get("ref"))
         if repository and number is not None:
-            action = (
-                "Orchestrate"
-                if target_slug == "github-issue-orchestrate"
-                else "Implement"
-            )
-            return f"{action} GitHub issue {repository}#{number}."
+            return f"Implement GitHub issue {repository}#{number}."
         if ref:
-            action = (
-                "Orchestrate"
-                if target_slug == "github-issue-orchestrate"
-                else "Implement"
-            )
-            return f"{action} GitHub issue {ref}."
+            return f"Implement GitHub issue {ref}."
         return None
     return None
 
@@ -479,7 +466,7 @@ def bind_child_inputs(
     target_slug: str,
     constraints: str,
     fallback_repository: str | None = None,
-    run_verify: bool = True,
+    run_verify: bool = False,
     update_status: bool = False,
 ) -> dict[str, Any] | None:
     """Apply the default issue bindings for the selected child target.
@@ -515,7 +502,7 @@ def bind_child_inputs(
         return inputs
     if (
         target_kind == "preset"
-        and target_slug in {"jira-implement", "jira-orchestrate"}
+        and target_slug == "jira-implement"
         and provider == "jira"
     ):
         issue = (
@@ -533,7 +520,7 @@ def bind_child_inputs(
         return inputs
     if (
         target_kind == "preset"
-        and target_slug in {"github-issue-implement", "github-issue-orchestrate"}
+        and target_slug == "github-issue-implement"
         and provider == "github"
     ):
         issue = (
@@ -1455,7 +1442,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--run-verify",
         dest="run_verify",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
     )
     parser.add_argument(
         "--update-status",

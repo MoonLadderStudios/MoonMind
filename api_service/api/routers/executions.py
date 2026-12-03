@@ -291,6 +291,7 @@ from moonmind.workflows.executions.preset_expansion import (
 from moonmind.workflows.executions.preset_goal_scheduler import (
     GoalPresetSchedule,
     goal_from_payloads,
+    run_goal_as_instructions,
     schedule_preset_from_goal,
     workflow_is_already_authored,
 )
@@ -9581,10 +9582,12 @@ async def _expand_goal_preset_for_workflow_submission(
     if not explicit_template:
         if workflow_is_already_authored(task_payload):
             return
-        schedule = schedule_preset_from_goal(
-            goal_from_payloads(task_payload=task_payload, parameter_payload=request_payload)
+        goal = goal_from_payloads(
+            task_payload=task_payload, parameter_payload=request_payload
         )
+        schedule = schedule_preset_from_goal(goal)
         if schedule is None:
+            run_goal_as_instructions(task_payload, goal)
             return
 
     target_runtime = await _preset_expansion_target_runtime(

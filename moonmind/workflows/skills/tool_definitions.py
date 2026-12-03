@@ -29,25 +29,19 @@ JIRA_UPDATE_ISSUE_STATUS_TOOL_NAME = "jira.update_issue_status"
 
 
 JIRA_CREATE_ISSUES_TOOL_NAME = "story.create_jira_issues"
-JIRA_ORCHESTRATE_TASKS_TOOL_NAME = "story.create_jira_orchestrate_tasks"
 JIRA_IMPLEMENT_TASKS_TOOL_NAME = "story.create_jira_implement_tasks"
 GITHUB_CREATE_ISSUES_TOOL_NAME = "story.create_github_issues"
-GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME = (
-    "story.create_github_issue_orchestrate_workflows"
-)
 GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME = "story.create_github_issue_implement_workflows"
 DOCUMENT_UPDATE_TASKS_TOOL_NAME = "story.create_document_update_tasks"
 JIRA_STORY_TOOL_NAMES = frozenset(
     {
         JIRA_CREATE_ISSUES_TOOL_NAME,
-        JIRA_ORCHESTRATE_TASKS_TOOL_NAME,
         JIRA_IMPLEMENT_TASKS_TOOL_NAME,
     }
 )
 GITHUB_STORY_TOOL_NAMES = frozenset(
     {
         GITHUB_CREATE_ISSUES_TOOL_NAME,
-        GITHUB_ORCHESTRATE_WORKFLOWS_TOOL_NAME,
         GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
     }
 )
@@ -439,10 +433,7 @@ def default_registry_tool_payload(*, name: str) -> dict[str, Any]:
             },
         }
 
-    if name in {
-        "story.create_github_issue_implement_workflows",
-        "story.create_github_issue_orchestrate_workflows",
-    }:
+    if name == GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME:
         return {
             "name": name,
             "description": (

@@ -74,7 +74,7 @@ annotations:
         type: boolean
         title: Run verification
         description: Run the MoonSpec verification and remediation gate before pull request creation and GitHub issue handoff.
-        default: true
+        default: false
       completion_target_ref:
         type: string
         title: Completion target ref
@@ -91,7 +91,7 @@ annotations:
       allowManualIssueEntry: true
   defaults:
     completion_target_ref: ''
-    run_verify: true
+    run_verify: false
 inputs:
 - name: github_issue_ref
   label: GitHub Issue Reference
@@ -107,7 +107,7 @@ inputs:
   label: Run Verification
   type: boolean
   required: false
-  default: true
+  default: false
 - name: completion_target_ref
   description: Optional refs/heads/ branch ref; blank uses the remote default branch.
   label: Completion Target Ref
