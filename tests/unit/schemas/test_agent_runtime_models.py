@@ -195,6 +195,35 @@ def test_agent_execution_request_rejects_retired_retrieval_fields() -> None:
         )
 
 
+def test_agent_execution_request_keeps_vector_free_inputs_verbatim() -> None:
+    """Ordinary inputs admit unchanged without any retrieval settings."""
+    explicit = {
+        "instructions": "summarize the attached notes",
+        "workspaceSpec": {"mode": "scoped"},
+    }
+    request = AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="corr-1",
+        idempotencyKey="idem-1",
+        parameters=dict(explicit),
+        skill={"name": "document-update"},
+        inputRefs=["artifact://tenant/repo/input.md"],
+    )
+    dumped = request.model_dump(by_alias=True)
+    assert dumped["parameters"] == explicit
+    assert dumped["inputRefs"] == ["artifact://tenant/repo/input.md"]
+    assert dumped["skill"] == {"name": "document-update"}
+
+    omitted = AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="corr-2",
+        idempotencyKey="idem-2",
+    )
+    assert omitted.model_dump(by_alias=True)["parameters"] == {}
+
+
 @pytest.mark.parametrize("value", [0, -1, True, "500"])
 def test_agent_execution_request_rejects_invalid_retrieval_token_budget(
     value: object,
