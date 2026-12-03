@@ -12,7 +12,7 @@ A dependency orders work; it does not transfer code, grant publication authority
 
 ## 2. Read the waiting state
 
-The gate runs after initialization and before planning/execution. It performs an immediate status reconciliation, receives durable `DependencyResolved` signals, and reconciles uncertain delivery every 30 seconds. All prerequisites must reach MoonMind `completed`.
+The gate runs after initialization and before planning/execution. It performs an immediate status reconciliation and is released by durable `DependencyResolved` signals; a backstop reconciliation for lost delivery starts at 30 seconds and backs off to every 30 minutes. All prerequisites must reach MoonMind `completed`. A gate still unresolved after 30 days fails the run with `failureCategory = dependency_wait_deadline_exceeded`. While the gate is open, the shown wait duration is derived from its published start.
 
 | Observation | Operator interpretation |
 | --- | --- |

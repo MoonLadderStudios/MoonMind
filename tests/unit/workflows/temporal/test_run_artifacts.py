@@ -1509,6 +1509,249 @@ async def test_jira_blocker_recheck_wait_honors_pause_before_activity(
     assert workflow._jira_blocker_wait_summary is None
 
 
+def _bounded_jira_wait_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    probe_results: list[dict[str, Any]],
+) -> tuple[MoonMindRunWorkflow, list[str], list[dict[str, Any]]]:
+    """Patch the workflow APIs for a bounded agent_runtime Jira wait."""
+    workflow = MoonMindRunWorkflow()
+    workflow._owner_id = "owner-1"
+    events: list[str] = []
+    probe_payloads: list[dict[str, Any]] = []
+    clock = iter(range(10_000))
+
+    async def fake_execute_activity(
+        activity_type: str, payload: Any, **_kwargs: Any
+    ) -> Any:
+        events.append(f"probe:{activity_type}")
+        probe_payloads.append(_normalize_payload(payload))
+        return probe_results.pop(0)
+
+    async def fake_execute_child_workflow(
+        workflow_type: str, _request: Any, **kwargs: Any
+    ) -> Any:
+        events.append(f"child:{workflow_type}:{kwargs['id']}")
+        return {"metadata": {"decision": "continue", "blockingIssues": []}}
+
+    async def fake_noop_async(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "now",
+        lambda: datetime(2026, 12, 3, tzinfo=timezone.utc)
+        + run_workflow_module.timedelta(seconds=next(clock)),
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "patched",
+        lambda patch_id: patch_id
+        in {
+            run_workflow_module.RUN_BOUNDED_IDLE_WAITS_PATCH,
+            run_workflow_module.RUN_JIRA_BLOCKER_WAIT_COALESCING_PATCH,
+        },
+    )
+    monkeypatch.setattr(run_workflow_module.workflow, "upsert_memo", lambda _memo: None)
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "upsert_search_attributes",
+        lambda _attributes: None,
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "wait_condition", _timeout_wait_condition
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "execute_activity", fake_execute_activity
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "execute_child_workflow",
+        fake_execute_child_workflow,
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "info",
+        lambda: SimpleNamespace(
+            task_queue="mm.workflow.user.v2",
+            namespace="default",
+            workflow_id="wf-1",
+            run_id="run-1",
+        ),
+    )
+    monkeypatch.setattr(
+        MoonMindRunWorkflow, "_wait_if_paused_at_safe_boundary", fake_noop_async
+    )
+    return workflow, events, probe_payloads
+
+
+def _check_blockers_registry() -> Any:
+    from moonmind.workflows.skills.tool_definitions import (
+        default_registry_tool_payload,
+    )
+
+    definitions = parse_tool_registry(
+        {"skills": [default_registry_tool_payload(name="jira.check_blockers")]}
+    )
+    snapshot = run_workflow_module.ToolRegistrySnapshot(
+        digest=compute_registry_digest(skills=definitions),
+        artifact_ref="art_registry",
+        skills=definitions,
+    )
+
+    async def load_registry_snapshot() -> Any:
+        return snapshot
+
+    return load_registry_snapshot
+
+
+@pytest.mark.asyncio
+async def test_bounded_agent_jira_recheck_starts_agent_only_after_blockers_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = {
+        "status": "COMPLETED",
+        "outputs": {
+            "targetIssueKey": "MM-686",
+            "decision": "blocked",
+            "blockingIssues": [{"issueKey": "MM-685", "done": False}],
+            "summary": "Blocked by MM-685.",
+        },
+    }
+    continue_result = {
+        "status": "COMPLETED",
+        "outputs": {"targetIssueKey": "MM-686", "decision": "continue"},
+    }
+    workflow, events, probe_payloads = _bounded_jira_wait_harness(
+        monkeypatch, probe_results=[blocked, blocked, continue_result]
+    )
+    agent_request = SimpleNamespace(agent_id="agent-1")
+
+    result, skipped = await workflow._wait_for_jira_blocker_resolution(
+        execution_result=blocked,
+        agent_request=agent_request,
+        node_id="check-blockers",
+        tool_name="jira.check_blockers",
+        tool_type="agent_runtime",
+        failure_mode="FAIL_FAST",
+        node_inputs={"instructions": "Check blockers for MM-686."},
+        registry_snapshot_loader=_check_blockers_registry(),
+    )
+
+    assert skipped is False
+    assert result["outputs"]["decision"] == "continue"
+    # Unchanged blockers are observed by the deterministic tool; the agent
+    # step runs again once, after the tool reports them clear.
+    assert events == [
+        "probe:mm.tool.execute",
+        "probe:mm.tool.execute",
+        "probe:mm.tool.execute",
+        "child:MoonMind.AgentRun:wf-1:agent:check-blockers:jira-blocker-recheck3",
+    ]
+    for index, payload in enumerate(probe_payloads, start=1):
+        assert payload["invocation_payload"]["tool"] == {
+            "type": "skill",
+            "name": "jira.check_blockers",
+        }
+        assert payload["invocation_payload"]["inputs"] == {
+            "targetIssueKey": "MM-686",
+            "blockerPreflight": {"targetIssueKey": "MM-686"},
+        }
+        assert payload["registry_snapshot_ref"] == "art_registry"
+        assert payload["idempotency_key"].endswith(
+            f":check-blockers:execution:1:execute_jira_blocker_recheck_{index}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_bounded_agent_jira_recheck_without_tool_fails_without_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = {
+        "status": "COMPLETED",
+        "outputs": {
+            "decision": "blocked",
+            "blockingIssues": [{"issueKey": "MM-685", "done": False}],
+        },
+    }
+    workflow, events, _payloads = _bounded_jira_wait_harness(
+        monkeypatch, probe_results=[]
+    )
+
+    result, skipped = await workflow._wait_for_jira_blocker_resolution(
+        execution_result=blocked,
+        agent_request=SimpleNamespace(agent_id="agent-1"),
+        node_id="check-blockers",
+        tool_name="jira.check_blockers",
+        tool_type="agent_runtime",
+        failure_mode="FAIL_FAST",
+        node_inputs={},
+        registry_snapshot_loader=_check_blockers_registry(),
+    )
+
+    assert skipped is False
+    assert events == []
+    assert result["status"] == "FAILED"
+    assert result["outputs"]["error"] == "jira_blocker_recheck_unavailable"
+
+
+def test_unchanged_visibility_ticks_issue_no_upserts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workflow = MoonMindRunWorkflow()
+    workflow._owner_type = "user"
+    workflow._owner_id = "owner-1"
+    upserts: list[str] = []
+    clock = iter(range(10_000))
+    started = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "now",
+        lambda: started + run_workflow_module.timedelta(minutes=next(clock)),
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "patched",
+        lambda patch_id: patch_id
+        in {
+            run_workflow_module.RUN_SKIP_UNCHANGED_VISIBILITY_UPSERTS_PATCH,
+            run_workflow_module.RUN_STATUS_MEMO_UPSERT_PATCH,
+        },
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "info",
+        lambda: SimpleNamespace(parent=None, workflow_id="wf-1"),
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "upsert_memo",
+        lambda memo: upserts.append("memo:" + ",".join(sorted(memo))),
+    )
+    monkeypatch.setattr(
+        run_workflow_module.workflow,
+        "upsert_search_attributes",
+        lambda _pairs: upserts.append("search_attributes"),
+    )
+    workflow._declared_dependencies = ["prerequisite"]
+    workflow._dependency_wait_started_at = started
+    workflow._waiting_reason = "dependency_wait"
+    workflow._set_state("waiting_on_dependencies", summary="Waiting on 1 prerequisite.")
+    first = list(upserts)
+    assert len(first) == 3
+
+    # A wait tick: time, mm_updated_at and the wait duration move on.
+    for _tick in range(3):
+        workflow._update_dependency_wait_duration()
+        workflow._set_state("waiting_on_dependencies")
+    assert upserts == first
+
+    # A real change publishes again.
+    workflow._set_state("planning", summary="Planning execution strategy.")
+    assert len(upserts) == 5
+    assert upserts[3] == "search_attributes"
+
+
 def test_compact_jira_blocker_recheck_payload_strips_large_context() -> None:
     workflow = MoonMindRunWorkflow()
     payload = {

@@ -1,11 +1,12 @@
 import asyncio
+import copy
 import dataclasses
 import hashlib
 import json
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Optional, TypedDict, cast
 
@@ -256,6 +257,7 @@ from moonmind.workflows.skills.tool_definitions import (
     validate_tool_dispatch_authority,
 )
 from moonmind.workflows.skills.tool_registry import (
+    ToolRegistryError,
     ToolRegistrySnapshot,
     compute_registry_digest,
     parse_tool_registry,
@@ -362,6 +364,14 @@ DEFAULT_ACTIVITY_RETRY_POLICY = RetryPolicy(
     maximum_attempts=5,
 )
 DEPENDENCY_RECONCILE_INTERVAL = timedelta(seconds=30)
+# Idle waits (dependency backstop, Jira blocker and recurring admission
+# rechecks) double their recheck interval from DEPENDENCY_RECONCILE_INTERVAL up
+# to this cap, and end after IDLE_WAIT_DEADLINE. A 30 s tick costs roughly a
+# dozen history events, so a fixed interval reached Temporal's default
+# 51,200-event limit in about 30-40 hours and the server terminated the run
+# without finalization. The cap keeps a deadline-long wait far below that.
+IDLE_WAIT_MAX_RECHECK_INTERVAL = timedelta(minutes=30)
+IDLE_WAIT_DEADLINE = timedelta(days=30)
 _TERMINAL_LAST_ERROR_UNSET = object()
 JIRA_BLOCKER_RECHECK_MIN_ACTIVITY_ATTEMPTS = 3
 
@@ -569,6 +579,13 @@ RUN_BLOCKED_STEP_FAILURE_CATEGORY_PATCH = "run-blocked-step-failure-category-v1"
 RUN_WORKSPACE_BLOCK_FAILURE_POLICY_PATCH = "run-workspace-block-failure-policy-v1"
 RUN_JIRA_BLOCKER_WAIT_COALESCING_PATCH = "run-jira-blocker-wait-coalescing-v1"
 RUN_JIRA_BLOCKER_RECHECK_RETRY_FLOOR_PATCH = "run-jira-blocker-recheck-retry-floor-v1"
+# Skip search-attribute and memo upserts whose published values are unchanged
+# (mm_updated_at and wait durations alone do not count as a change).
+RUN_SKIP_UNCHANGED_VISIBILITY_UPSERTS_PATCH = "run-skip-unchanged-visibility-upserts-v1"
+# Back off idle-wait rechecks, bound each wait with IDLE_WAIT_DEADLINE, and
+# recheck agent_runtime Jira blockers with jira.check_blockers instead of an
+# AgentRun child.
+RUN_BOUNDED_IDLE_WAITS_PATCH = "run-bounded-idle-waits-v1"
 RUN_JIRA_BLOCKER_RECHECK_ASSESSMENT_CONTEXT_PATCH = (
     "run-jira-blocker-recheck-assessment-context-v1"
 )
@@ -1302,6 +1319,16 @@ RUN_REMEDIATION_CONTINUE_MANAGED_SESSION_PATCH = (
 )
 
 
+def idle_wait_recheck_interval(rechecks: int, deadline: datetime) -> timedelta:
+    """Return the next idle-wait timer: doubling, capped, and ending at deadline."""
+    interval = DEPENDENCY_RECONCILE_INTERVAL * (2 ** min(max(rechecks, 0), 16))
+    remaining = deadline - workflow.now()
+    return max(
+        timedelta(seconds=1),
+        min(interval, IDLE_WAIT_MAX_RECHECK_INTERVAL, remaining),
+    )
+
+
 def _normalize_git_branch_ref(value: Any) -> str:
     """Return the short branch identity used by managed Git boundaries."""
 
@@ -1991,6 +2018,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._jira_blocker_wait_issue_keys: list[str] = []
         self._jira_blocker_wait_summary: str | None = None
         self._jira_blocker_wait_published_signature: str | None = None
+        self._published_visibility: dict[str, Any] = {}
 
         # Action flags
         self._cancel_requested = False
@@ -12141,6 +12169,26 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     message=message,
                 )
 
+    def _expire_dependency_wait(self) -> None:
+        unresolved = [
+            workflow_id
+            for workflow_id in self._declared_dependencies
+            if workflow_id in self._unresolved_dependency_ids
+        ]
+        self._failed_dependency_id = unresolved[0] if unresolved else None
+        self._dependency_resolution = DEPENDENCY_RESOLUTION_FAILED
+        self._dependency_failure = {
+            "failedDependencyId": self._failed_dependency_id,
+            "terminalState": None,
+            "closeStatus": None,
+            "failureCategory": "dependency_wait_deadline_exceeded",
+            "message": (
+                f"Prerequisite execution(s) {', '.join(unresolved)} did not "
+                f"complete within the {IDLE_WAIT_DEADLINE.days}-day dependency "
+                "wait limit."
+            ),
+        }
+
     def _raise_for_dependency_failure(self) -> None:
         if self._dependency_failure is None:
             return
@@ -12196,6 +12244,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             pause_safe_boundary_enabled = workflow.patched(
                 RUN_DEPENDENCY_PAUSE_SAFE_BOUNDARY_PATCH
             )
+            # DependencyResolved wakes the gate; the reconcile is a backstop
+            # for a lost signal, so it backs off and the wait is bounded.
+            bounded_wait = workflow.patched(RUN_BOUNDED_IDLE_WAITS_PATCH)
+            deadline = self._dependency_wait_started_at + IDLE_WAIT_DEADLINE
+            reconciles = 0
             while not self._cancel_requested and (
                 (self._dependency_failure is None and self._unresolved_dependency_ids)
                 or self._paused
@@ -12207,15 +12260,28 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         self._update_search_attributes()
                         self._update_memo()
                     continue
+                if (
+                    bounded_wait
+                    and self._dependency_failure is None
+                    and self._unresolved_dependency_ids
+                    and workflow.now() >= deadline
+                ):
+                    self._expire_dependency_wait()
+                    continue
                 try:
                     await workflow.wait_condition(
                         lambda: self._cancel_requested
                         or (pause_safe_boundary_enabled and self._paused)
                         or (self._dependency_failure is not None and not self._paused)
                         or (not self._paused and not self._unresolved_dependency_ids),
-                        timeout=DEPENDENCY_RECONCILE_INTERVAL,
+                        timeout=(
+                            idle_wait_recheck_interval(reconciles, deadline)
+                            if bounded_wait
+                            else DEPENDENCY_RECONCILE_INTERVAL
+                        ),
                     )
                 except asyncio.TimeoutError:
+                    reconciles += 1
                     await self._reconcile_dependencies(dependency_ids)
                     self._update_dependency_wait_duration()
                     self._update_search_attributes()
@@ -15273,6 +15339,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                 workflow_parameters=parameters,
                                 failure_mode=failure_mode,
                                 step_retry_overrides_enabled=step_retry_overrides_enabled,
+                                registry_snapshot_loader=load_registry_snapshot,
                             )
                         )
                         if self._cancel_requested:
@@ -17959,9 +18026,29 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         invocation_payload = execute_payload.get("invocation_payload")
         if not isinstance(invocation_payload, Mapping):
             return dict(execute_payload)
-        original_inputs = invocation_payload.get("inputs")
-        if not isinstance(original_inputs, Mapping):
+        compact_inputs = self._jira_blocker_recheck_inputs(
+            invocation_payload.get("inputs")
+        )
+        if compact_inputs is None:
             return dict(execute_payload)
+
+        compact_invocation = {
+            key: value
+            for key, value in invocation_payload.items()
+            if key not in {"inputs", "previousOutputs", "previous_outputs"}
+        }
+        compact_invocation["inputs"] = compact_inputs
+
+        compact_payload = dict(execute_payload)
+        compact_payload["invocation_payload"] = compact_invocation
+        return compact_payload
+
+    def _jira_blocker_recheck_inputs(
+        self, original_inputs: Any
+    ) -> dict[str, Any] | None:
+        """The target issue and link type a blocker recheck needs, or None."""
+        if not isinstance(original_inputs, Mapping):
+            return None
 
         def first_text(*values: Any) -> str | None:
             for value in values:
@@ -17991,7 +18078,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             nested.get("issue_key"),
         )
         if not target_issue_key:
-            return dict(execute_payload)
+            return None
 
         link_type = first_text(
             original_inputs.get("linkType"),
@@ -18005,17 +18092,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             blocker_preflight["linkType"] = link_type
             compact_inputs["linkType"] = link_type
         compact_inputs["blockerPreflight"] = blocker_preflight
-
-        compact_invocation = {
-            key: value
-            for key, value in invocation_payload.items()
-            if key not in {"inputs", "previousOutputs", "previous_outputs"}
-        }
-        compact_invocation["inputs"] = compact_inputs
-
-        compact_payload = dict(execute_payload)
-        compact_payload["invocation_payload"] = compact_invocation
-        return compact_payload
+        return compact_inputs
 
     def _enter_jira_blocker_wait(
         self,
@@ -18066,6 +18143,111 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if self._waiting_reason == "jira_blocker_wait":
             self._waiting_reason = None
         self._attention_required = False
+
+    def _jira_blocker_wait_expired_result(self) -> dict[str, Any]:
+        issue_keys = ", ".join(self._jira_blocker_wait_issue_keys) or "unknown"
+        return {
+            "status": "FAILED",
+            "outputs": {
+                "error": "jira_blocker_wait_deadline_exceeded",
+                "summary": (
+                    f"Jira blockers ({issue_keys}) stayed unresolved for the "
+                    f"{IDLE_WAIT_DEADLINE.days}-day Jira blocker wait limit; "
+                    "rerun the step after they resolve."
+                ),
+            },
+        }
+
+    async def _probe_agent_step_jira_blockers(
+        self,
+        *,
+        node_id: str,
+        blocked_result: Any,
+        node_inputs: Mapping[str, Any] | None,
+        registry_snapshot_loader: Callable[[], Awaitable[ToolRegistrySnapshot]] | None,
+        workflow_parameters: Mapping[str, Any] | None,
+        recheck_count: int,
+    ) -> Any:
+        """Recheck an agent step's blockers with jira.check_blockers, no agent."""
+        probe_inputs = self._jira_blocker_recheck_inputs(
+            node_inputs
+        ) or self._jira_blocker_recheck_inputs(
+            self._get_from_result(blocked_result, "outputs")
+        )
+        snapshot = None
+        definition = None
+        if probe_inputs and registry_snapshot_loader is not None:
+            snapshot = await registry_snapshot_loader()
+            try:
+                definition = snapshot.get_tool(name=JIRA_CHECK_BLOCKERS_TOOL_NAME)
+            except ToolRegistryError:
+                definition = None
+        if snapshot is None or definition is None:
+            return {
+                "status": "FAILED",
+                "outputs": {
+                    "error": "jira_blocker_recheck_unavailable",
+                    "summary": (
+                        "Jira blockers are unresolved and this agent step has no "
+                        f"{JIRA_CHECK_BLOCKERS_TOOL_NAME} tool or target issue "
+                        "to recheck them without relaunching the agent; rerun "
+                        "the step after they resolve."
+                    ),
+                },
+            }
+        trusted_registry = workflow.patched(RUN_TRUSTED_TOOL_REGISTRY_PATCH)
+        execution_principal = (workflow_parameters or {}).get("executionPrincipal")
+        if trusted_registry:
+            validate_machine_tool_authority(definition, execution_principal)
+        route = DEFAULT_ACTIVITY_CATALOG.resolve_skill(definition)
+        info = workflow.info()
+        payload = {
+            "registry_snapshot_ref": snapshot.artifact_ref,
+            "principal": self._principal(),
+            "invocation_payload": {
+                "id": node_id,
+                "tool": {"type": "skill", "name": JIRA_CHECK_BLOCKERS_TOOL_NAME},
+                "skill": {"name": JIRA_CHECK_BLOCKERS_TOOL_NAME},
+                "inputs": probe_inputs,
+                "options": {},
+            },
+            "context": {
+                "namespace": info.namespace,
+                "workflow_id": info.workflow_id,
+                "run_id": info.run_id,
+                "node_id": node_id,
+                **(
+                    {"execution_principal": execution_principal}
+                    if trusted_registry
+                    else {}
+                ),
+            },
+            "idempotency_key": (
+                step_execution_operation_idempotency_key(
+                    workflow_id=info.workflow_id,
+                    run_id=info.run_id,
+                    logical_step_id=node_id,
+                    execution_ordinal=self._step_execution_for(node_id) or 1,
+                    operation="execute",
+                )
+                + f"_jira_blocker_recheck_{recheck_count}"
+            ),
+        }
+        return await workflow.execute_activity(
+            route.activity_type,
+            payload,
+            cancellation_type=ActivityCancellationType.TRY_CANCEL,
+            **self._execute_kwargs_for_route(
+                route,
+                max_attempts_override=(
+                    self._jira_blocker_recheck_retry_attempts_override(
+                        route=route,
+                        execute_payload=payload,
+                        step_retry_overrides_enabled=False,
+                    )
+                ),
+            ),
+        )
 
     async def _reexecute_jira_blocker_agent_runtime(
         self,
@@ -18322,6 +18504,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         workflow_parameters: Mapping[str, Any] | None = None,
         agent_request: Any = None,
         step_retry_overrides_enabled: bool = False,
+        registry_snapshot_loader: (
+            Callable[[], Awaitable[ToolRegistrySnapshot]] | None
+        ) = None,
     ) -> tuple[Any, bool]:
         skipped = False
         recheck_count = 0
@@ -18329,6 +18514,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         preserve_assessment_context = workflow.patched(
             RUN_JIRA_BLOCKER_RECHECK_ASSESSMENT_CONTEXT_PATCH
         )
+        bounded_wait = workflow.patched(RUN_BOUNDED_IDLE_WAITS_PATCH)
+        deadline = workflow.now() + IDLE_WAIT_DEADLINE
         if preserve_assessment_context:
             outputs = self._get_from_result(current_result, "outputs")
             if isinstance(outputs, Mapping):
@@ -18347,6 +18534,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 node_id=node_id,
                 execution_result=current_result,
             )
+            if bounded_wait and workflow.now() >= deadline:
+                current_result = self._jira_blocker_wait_expired_result()
+                break
             try:
                 await workflow.wait_condition(
                     lambda: (
@@ -18354,7 +18544,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         or self._jira_blocker_wait_skipped
                         or self._paused
                     ),
-                    timeout=DEPENDENCY_RECONCILE_INTERVAL,
+                    timeout=(
+                        idle_wait_recheck_interval(recheck_count, deadline)
+                        if bounded_wait
+                        else DEPENDENCY_RECONCILE_INTERVAL
+                    ),
                 )
             except asyncio.TimeoutError:
                 # Timeout is the expected path for periodic blocker rechecks.
@@ -18400,7 +18594,49 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 }
                 break
             if str(tool_type or "").strip().lower() == "agent_runtime":
-                if agent_request is not None:
+                launch_agent = True
+                if bounded_wait:
+                    # Observe the blocker deterministically; the agent step
+                    # runs again only once its blockers no longer hold.
+                    try:
+                        probe_result = await self._probe_agent_step_jira_blockers(
+                            node_id=node_id,
+                            blocked_result=current_result,
+                            node_inputs=node_inputs,
+                            registry_snapshot_loader=registry_snapshot_loader,
+                            workflow_parameters=workflow_parameters,
+                            recheck_count=recheck_count,
+                        )
+                    except Exception as exc:
+                        diagnostic = self._record_failure_diagnostic(
+                            exc,
+                            stage=self._state,
+                            step_id=node_id,
+                            step_title=f"Re-check of Jira blockers for {tool_name}",
+                            source="activity",
+                        )
+                        self._mark_step_terminal(
+                            node_id,
+                            status="failed",
+                            updated_at=workflow.now(),
+                            summary=diagnostic["message"],
+                            last_error=diagnostic["category"],
+                        )
+                        if failure_mode == "FAIL_FAST":
+                            raise
+                        break
+                    launch_agent = self._activity_result_status(
+                        probe_result
+                    ) == "COMPLETED" and not self._jira_blocker_waitable_result(
+                        probe_result,
+                        tool_type="skill",
+                        tool_name=JIRA_CHECK_BLOCKERS_TOOL_NAME,
+                    )
+                    if not launch_agent:
+                        current_result = probe_result
+                if not launch_agent:
+                    pass  # The probe's still-blocked observation is current.
+                elif agent_request is not None:
                     child_workflow_id = (
                         f"{workflow.info().workflow_id}:agent:{node_id}:"
                         f"jira-blocker-recheck{recheck_count}"
@@ -23165,6 +23401,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         ):
             return
         route = DEFAULT_ACTIVITY_CATALOG.resolve_activity("recurring.admit_implementation")
+        bounded_wait = workflow.patched(RUN_BOUNDED_IDLE_WAITS_PATCH)
+        deadline = workflow.now() + IDLE_WAIT_DEADLINE
+        rechecks = 0
         try:
             while not self._cancel_requested:
                 observed = await workflow.execute_activity(
@@ -23184,6 +23423,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     raise ValueError(
                         "Recurring implementation admission returned no authoritative outcome"
                     )
+                if bounded_wait and workflow.now() >= deadline:
+                    raise ValueError(
+                        "No independent issue implementation slot opened within "
+                        f"the {IDLE_WAIT_DEADLINE.days}-day admission wait limit."
+                    )
                 self._awaiting_external = True
                 self._waiting_reason = (
                     "Waiting for an independent issue implementation slot."
@@ -23191,11 +23435,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._set_state(STATE_AWAITING_EXTERNAL, summary=self._waiting_reason)
                 try:
                     await workflow.wait_condition(
-                        lambda: self._cancel_requested, timeout=timedelta(seconds=30)
+                        lambda: self._cancel_requested,
+                        timeout=(
+                            idle_wait_recheck_interval(rechecks, deadline)
+                            if bounded_wait
+                            else timedelta(seconds=30)
+                        ),
                     )
                 except asyncio.TimeoutError:
                     # Expected timeout: recheck the durable admission slot.
                     pass
+                rechecks += 1
         finally:
             self._awaiting_external = False
             self._waiting_reason = None
@@ -27921,6 +28171,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "declaredIds": list(self._declared_dependencies),
                 "waited": self._dependency_wait_occurred,
                 "waitDurationMs": int(self._dependency_wait_duration_ms or 0),
+                "waitStartedAt": (
+                    self._dependency_wait_started_at.isoformat().replace("+00:00", "Z")
+                    if self._dependency_wait_started_at is not None
+                    else None
+                ),
                 "resolution": self._dependency_resolution
                 or DEPENDENCY_RESOLUTION_NOT_APPLICABLE,
                 "failedDependencyId": self._failed_dependency_id,
@@ -27980,12 +28235,30 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 extra={"error": str(exc)},
             )
 
+    def _visibility_unchanged(self, sink: str, published: Any) -> bool:
+        """Whether ``sink`` last published exactly ``published`` (patched runs).
+
+        Each sink owns keys no other upsert writes, so its last accepted value
+        is what Temporal holds and an equal upsert would only add history.
+        """
+        return (
+            workflow.patched(RUN_SKIP_UNCHANGED_VISIBILITY_UPSERTS_PATCH)
+            and sink in self._published_visibility
+            and self._published_visibility[sink] == published
+        )
+
+    def _record_published_visibility(self, sink: str, published: Any) -> None:
+        if workflow.patched(RUN_SKIP_UNCHANGED_VISIBILITY_UPSERTS_PATCH):
+            self._published_visibility[sink] = published
+
     def _update_search_attributes(self) -> None:
         memo: dict[str, Any] = {
             "waiting_reason": self._waiting_reason,
             "attention_required": self._attention_required,
         }
-        if workflow.patched(RUN_STATUS_MEMO_UPSERT_PATCH):
+        if workflow.patched(RUN_STATUS_MEMO_UPSERT_PATCH) and not (
+            self._visibility_unchanged("status_memo", memo)
+        ):
             try:
                 workflow.upsert_memo(memo)
             except Exception as exc:
@@ -27993,6 +28266,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "Failed to upsert memo",
                     extra={"error": str(exc)},
                 )
+            else:
+                self._record_published_visibility("status_memo", dict(memo))
 
         pairs = [
             SearchAttributePair(
@@ -28088,6 +28363,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "Could not parse scheduled_for for search attribute: %s",
                     self._scheduled_for,
                 )
+        # mm_updated_at records the last visible change, so it alone does not
+        # make an idle tick worth a history event.
+        published = [
+            (pair.key.name, copy.deepcopy(pair.value))
+            for pair in pairs
+            if pair.key.name != "mm_updated_at"
+        ]
+        if self._visibility_unchanged("search_attributes", published):
+            return
         try:
             workflow.upsert_search_attributes(pairs)
         except Exception as exc:
@@ -28096,6 +28380,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "Failed to upsert search attributes",
                 extra={"error": str(exc)},
             )
+        else:
+            self._record_published_visibility("search_attributes", published)
 
     def _update_memo(self) -> None:
         memo_dict: dict[str, Any] = {
@@ -28229,6 +28515,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         memo_dict.update(self._dependency_metadata())
         memo_dict.update(self._jira_blocker_wait_metadata())
 
+        # Wait durations grow on every tick, so they alone do not force an
+        # upsert; the dependency block's waitStartedAt gives readers a live one.
+        published = copy.deepcopy(memo_dict)
+        for wait_key in ("dependencies", "jira_blocker_wait"):
+            if isinstance(published.get(wait_key), dict):
+                published[wait_key].pop("waitDurationMs", None)
+        if self._visibility_unchanged("memo", published):
+            return
         try:
             workflow.upsert_memo(memo_dict)
         except Exception as exc:
@@ -28236,6 +28530,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "Failed to upsert memo",
                 extra={"error": str(exc)},
             )
+        else:
+            self._record_published_visibility("memo", published)
 
     def _note_issue_claim_work_started(self, progress_state: str) -> None:
         """Remember that the current issue claim's AgentRun got past capacity."""

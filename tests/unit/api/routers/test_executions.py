@@ -14708,6 +14708,65 @@ def test_serialize_execution_surfaces_dependency_metadata() -> None:
     assert dumped["dependencyResolution"] == "success"
     assert dumped["failedDependencyId"] is None
 
+
+@pytest.mark.parametrize(
+    "state,resolution,expected_live",
+    [
+        (MoonMindWorkflowState.WAITING_ON_DEPENDENCIES, "not_applicable", True),
+        (MoonMindWorkflowState.WAITING_ON_DEPENDENCIES, "satisfied", False),
+        (MoonMindWorkflowState.EXECUTING, "not_applicable", False),
+    ],
+)
+def test_serialize_execution_derives_open_dependency_wait_duration(
+    state, resolution, expected_live
+) -> None:
+    """The workflow republishes waitDurationMs only when the gate changes."""
+    started = datetime.now(UTC) - timedelta(hours=3)
+    record = SimpleNamespace(
+        close_status=None,
+        search_attributes={"mm_entry": "run"},
+        memo={
+            "title": "Dependent task",
+            "summary": "Waiting on 1 prerequisite execution(s).",
+            "dependencies": {
+                "declaredIds": ["mm:dep-1"],
+                "waited": True,
+                "waitDurationMs": 0,
+                "waitStartedAt": started.isoformat().replace("+00:00", "Z"),
+                "resolution": resolution,
+                "failedDependencyId": None,
+                "outcomes": [],
+            },
+        },
+        owner_id="user-1",
+        entry="run",
+        workflow_type=SimpleNamespace(value="MoonMind.UserWorkflow"),
+        state=state,
+        workflow_id="mm:task-deps-live",
+        namespace="moonmind",
+        run_id="temporal-run-1",
+        artifact_refs=[],
+        created_at="2026-03-19T00:00:00Z",
+        started_at="2026-03-19T00:00:00Z",
+        updated_at="2026-03-19T00:00:00Z",
+        closed_at=None,
+        integration_state=None,
+        parameters={"workflow": {"dependsOn": ["mm:dep-1"]}},
+        paused=False,
+        waiting_reason=None,
+        attention_required=False,
+    )
+
+    duration = _serialize_execution(record).model_dump(by_alias=True)[
+        "dependencyWaitDurationMs"
+    ]
+
+    if expected_live:
+        assert 3 * 3600 * 1000 <= duration < 4 * 3600 * 1000
+    else:
+        assert duration == 0
+
+
 def test_serialize_execution_repository_ignores_mapping_values_and_uses_first_scalar() -> None:
     record = SimpleNamespace(
         close_status=None,

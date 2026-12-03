@@ -62,6 +62,13 @@ actions, and the final unblocked or terminal outcome. Unchanged "still blocked"
 samples should be coalesced into bounded current-state metadata instead of
 creating a full artifact and step-attempt record every polling cycle.
 
+Rechecks back off from 30 seconds to every 30 minutes. An agent step blocked on
+Jira is rechecked with the plan's `jira.check_blockers` tool, not by
+relaunching the agent; the agent runs again only once the tool reports no
+blockers, and a plan without that tool fails the step with
+`jira_blocker_recheck_unavailable`. A wait still blocked after 30 days fails
+the step with `jira_blocker_wait_deadline_exceeded`.
+
 ---
 
 ## 3. Non-Negotiable Security Rule
