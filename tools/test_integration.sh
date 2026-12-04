@@ -154,16 +154,6 @@ else
   exit 127
 fi
 
-if [[ ! -f "$REPO_ROOT/.env" ]]; then
-  if [[ -f "$REPO_ROOT/.env-template" ]]; then
-    cp "$REPO_ROOT/.env-template" "$REPO_ROOT/.env"
-    echo "Created $REPO_ROOT/.env from .env-template for docker compose tests."
-  else
-    echo "Error: missing $REPO_ROOT/.env and $REPO_ROOT/.env-template." >&2
-    exit 1
-  fi
-fi
-
 if [[ "$REPO_ROOT" == *:* ]]; then
   TEMP_COMPOSE_PROJECT_DIR="${MOONMIND_AGENT_RUNTIME_STORE:-/work/agent_jobs}/moonmind-integration-repo-$(hash_repo_path "$REPO_ROOT" | cut -c1-12)-$$"
   mkdir -p "$TEMP_COMPOSE_PROJECT_DIR"

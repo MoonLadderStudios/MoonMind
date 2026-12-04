@@ -157,6 +157,41 @@ async def test_configured_reviewer_unknown_or_malformed_wire_result(response):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["configured", "requested"])
+@pytest.mark.parametrize("spelling", ["gemini-3.1-pro", "models/gemini-3.1-pro"])
+async def test_configured_reviewer_google_url_accepts_resource_name(spelling, via):
+    """Google names models ``models/<id>``; both spellings reach one route."""
+    from types import SimpleNamespace
+
+    import httpx
+
+    from moonmind.config.settings import GoogleSettings
+    from moonmind.workflows.temporal.activities.reviewer import ConfiguredStepReviewer
+
+    urls: list[str] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
+
+    config = SimpleNamespace(
+        default_chat_provider="google",
+        google=GoogleSettings(
+            google_api_key="hermetic",
+            google_enabled=True,
+            google_chat_model=spelling if via == "configured" else "unused-model",
+        ),
+    )
+    reviewer = ConfiguredStepReviewer(config, transport=httpx.MockTransport(provider))
+    await reviewer.review(
+        prompt="review", model="default" if via == "configured" else spelling, timeout=30
+    )
+    assert urls == [
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_configured_reviewer_missing_credential_cannot_fallback():
     from moonmind.config.settings import AppSettings, OpenAISettings
     from moonmind.workflows.temporal.activities.reviewer import ConfiguredStepReviewer

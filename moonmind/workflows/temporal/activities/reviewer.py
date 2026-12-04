@@ -109,10 +109,12 @@ class ConfiguredStepReviewer:
             )
         headers = {"Content-Type": "application/json"}
         if provider == "google":
+            # Google lists models by resource name ("models/<id>"), and the
+            # route already names that collection, so accept either spelling.
             # Header authentication keeps credentials out of URLs and diagnostics.
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{quote(selected_model, safe='')}:generateContent"
+                f"{quote(selected_model.removeprefix('models/'), safe='')}:generateContent"
             )
             headers["x-goog-api-key"] = credential
             body = {

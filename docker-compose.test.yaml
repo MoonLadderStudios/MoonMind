@@ -50,7 +50,8 @@ services:
       args:
         INSTALL_TEST_DEPS: "true"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - PYTHONPATH=/app
       - TEST_TYPE=unit
