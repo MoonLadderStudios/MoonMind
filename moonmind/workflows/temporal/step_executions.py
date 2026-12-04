@@ -17,6 +17,10 @@ from moonmind.schemas.temporal_models import (
     StepExecutionManifestModel as BoundaryStepExecutionManifestModel,
     WorkspacePolicy,
 )
+from moonmind.security.secret_shapes import (
+    PRIVATE_KEY_HEADER_PATTERN,
+    PROVIDER_TOKEN_PREFIX_PATTERN,
+)
 from moonmind.workflows.temporal.step_checkpoints import (
     checkpoint_kinds_for_workspace_policy,
 )
@@ -63,13 +67,10 @@ _GATED_OPERATION_PREFIXES = (
     "provider_account.",
 )
 _SECRET_LIKE_PATTERNS = (
-    re.compile(r"ghp_[A-Za-z0-9_]+"),
-    re.compile(r"github_pat_[A-Za-z0-9_]+"),
-    re.compile(r"AIza[A-Za-z0-9_-]+"),
-    re.compile(r"AKIA[A-Z0-9]{16}"),
+    PROVIDER_TOKEN_PREFIX_PATTERN,
     re.compile(r"(?i)token\s*=\s*[^/\s&]+"),
     re.compile(r"(?i)password\s*=\s*[^/\s&]+"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    PRIVATE_KEY_HEADER_PATTERN,
 )
 
 

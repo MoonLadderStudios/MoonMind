@@ -66,6 +66,7 @@ from moonmind.omnigent.settings import (
     resolved_server_url,
 )
 from moonmind.provider_profiles.lease_client import DurableLeaseState
+from moonmind.security.secret_shapes import PROVIDER_TOKEN_PREFIX_PATTERN
 from moonmind.utils.logging import redact_sensitive_payload
 
 from .omnigent_bridge import _compatibility_diagnostics, get_bridge_config
@@ -956,7 +957,7 @@ async def get_omnigent_codex_catalog_readiness(
                 row.account_label or row.provider_label or row.profile_id
             )
         )
-        if label.lower().startswith(("ghp_", "github_pat_", "aiza", "akia")):
+        if PROVIDER_TOKEN_PREFIX_PATTERN.match(label):
             label = "[REDACTED]"
         # Busy is informational. The Provider Profile Manager queues every
         # request for a full profile, whatever its 429 ``rate_limit_policy``.

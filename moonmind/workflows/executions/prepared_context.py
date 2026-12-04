@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from moonmind.config.settings import settings
 from moonmind.memory.context_pack import build_memory_context_pack
 from moonmind.memory.procedural import fix_patterns_to_memory_proposals
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 
 TargetKind = Literal["objective", "step"]
 RetrievalStatus = Literal["captured", "skipped", "unavailable"]
@@ -77,11 +78,7 @@ _INLINE_ATTACHMENT_KEYS = {
     "markdown",
 }
 _DATA_URL_RE = re.compile(r"data:[^\s'\")]+", re.IGNORECASE)
-_SECRETISH_RE = re.compile(
-    r"(ghp_|github_pat_|AIza|ATATT|AKIA|"
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----)",
-    re.IGNORECASE,
-)
+_SECRETISH_RE = SECRET_MATERIAL_PATTERN
 _RAW_DIFF_RE = re.compile(r"(^diff --git |\n@@ [-+0-9, ]+@@)", re.MULTILINE)
 _LARGE_TEXT_LIMIT = 2_000
 _LARGE_LOG_KEYS = {

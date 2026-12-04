@@ -8,6 +8,11 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from moonmind.security.secret_shapes import (
+    PRIVATE_KEY_HEADER_PATTERN,
+    PROVIDER_TOKEN_PREFIX,
+)
+
 _SENSITIVE_KEY_TERMS = (
     "token",
     "password",
@@ -25,16 +30,11 @@ _SENSITIVE_KEY_TERMS = (
 )
 
 _SENSITIVE_VALUE_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    PRIVATE_KEY_HEADER_PATTERN,
     re.compile(r"(?i)(?:token|password|secret|api[_-]?key)\s*="),
-    re.compile(
-        r"^(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{8,}|"
-        r"github_pat_[A-Za-z0-9_]{8,})"
-    ),
-    re.compile(
-        r"^(?:AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|"
-        r"xox[baprs]-[A-Za-z0-9-]{10,})"
-    ),
+    # A whole value that starts with ``sk-`` is a key even when it is shorter
+    # than the free-text OpenAI shape.
+    re.compile(r"^(?:" + PROVIDER_TOKEN_PREFIX + r"|sk-[A-Za-z0-9_-]{8,})"),
 )
 
 _SAFE_KEY_EXCLUSIONS = frozenset(

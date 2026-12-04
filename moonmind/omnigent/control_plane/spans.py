@@ -32,6 +32,8 @@ import re
 from contextlib import contextmanager
 from typing import Any, Iterator, Mapping, Optional
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 logger = logging.getLogger("moonmind.omnigent.control_plane.spans")
 
 # --- Closed span-name vocabulary --------------------------------------------
@@ -117,8 +119,7 @@ MAX_ATTRIBUTE_VALUE_LEN = 96
 # dropped: it may be a credential, a presigned URL, a host path, or an
 # unbounded provider payload rather than a bounded classification code.
 _FORBIDDEN_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ghp_|github_pat_|AKIA|AIza|ATATT"),  # credential prefixes
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),  # private key block
+    SECRET_MATERIAL_PATTERN,  # provider token prefixes and private-key armor
     re.compile(r"[?&](?:x-amz-|sig=|signature=)", re.IGNORECASE),  # presigned URL query params
     # Credential assignments and auth headers, matched independently of URL-query
     # punctuation: ``token=secret``, ``password: secret``, ``api_key=...``, an

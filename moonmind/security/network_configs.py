@@ -37,6 +37,7 @@ from moonmind.schemas.repository_scanner_models import (
     NetworkExportKind,
     Text,
 )
+from moonmind.security.secret_shapes import PRIVATE_KEY_HEADER_PATTERN
 from moonmind.utils.logging import redact_sensitive_text
 
 SUMMARY_VERSION = "network-config/v1"
@@ -131,7 +132,6 @@ _VERSIONS: dict[str, re.Pattern] = {
 #: analyzers parse it: a bracketed marker turns some lines into parse gaps.
 REDACTION_TOKEN = "MOONMIND-REDACTED"
 _MARKER = re.compile(r"\[REDACTED[A-Z_]*\]")
-_PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.I)
 _PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----", re.I)
 
 GapCode = Literal[
@@ -192,7 +192,7 @@ def sanitize_export(
     for number, line in enumerate(text.split("\n"), start=1):
         body = line.removesuffix("\r")
         ending = line[len(body) :]
-        if in_key or _PRIVATE_KEY.search(body):
+        if in_key or PRIVATE_KEY_HEADER_PATTERN.search(body):
             closing = _PRIVATE_KEY_END.search(body) is not None
             in_key = not closing
             clean = REDACTION_TOKEN

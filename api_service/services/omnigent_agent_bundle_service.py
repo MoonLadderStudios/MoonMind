@@ -10,6 +10,8 @@ import zipfile
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 MAX_BUNDLE_BYTES = 50 * 1024 * 1024
 MAX_MEMBERS = 512
 MAX_EXPANDED_BYTES = 100 * 1024 * 1024
@@ -19,9 +21,8 @@ _FORBIDDEN_NAMES = {
     "docker-compose.yml", "docker-compose.yaml",
 }
 _SECRET_PATTERN = re.compile(
-    rb"(?:ghp_|github_pat_|AKIA|AIza|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"
-    rb"(?:token|password|client_secret)\s*[:=]\s*[\"']?[^\s\"']{8,})",
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern.encode()
+    + rb"|(?i:(?:token|password|client_secret)\s*[:=]\s*[\"']?[^\s\"']{8,})"
 )
 
 

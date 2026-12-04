@@ -28,11 +28,12 @@ links the durable recovery manifest, run summary, step manifests, and logs.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from moonmind.security.secret_shapes import contains_secret_material
 
 from .resilience_policy_models import ResiliencePolicyRef
 from .temporal_payload_policy import (
@@ -108,12 +109,6 @@ _FORBIDDEN_INLINE_TOKENS = (
     "password=",
     "-----begin",
 )
-_SECRET_LIKE_PATTERNS = (
-    re.compile(r"ghp_[A-Za-z0-9_]+"),
-    re.compile(r"github_pat_[A-Za-z0-9_]+"),
-    re.compile(r"AIza[A-Za-z0-9_-]+"),
-    re.compile(r"AKIA[A-Z0-9]{16}"),
-)
 
 
 def _reject_unsafe_summary(value: str | None) -> str | None:
@@ -122,7 +117,7 @@ def _reject_unsafe_summary(value: str | None) -> str | None:
     lowered = value.lower()
     if any(token in lowered for token in _FORBIDDEN_INLINE_TOKENS):
         raise ValueError("summary must be bounded, redacted, and ref-only")
-    if any(pattern.search(value) for pattern in _SECRET_LIKE_PATTERNS):
+    if contains_secret_material(value):
         raise ValueError("summary must not contain secret-like values")
     return value
 

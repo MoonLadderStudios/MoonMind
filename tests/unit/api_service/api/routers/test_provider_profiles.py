@@ -3889,6 +3889,7 @@ def test_claude_manual_auth_secret_slug_is_collision_resistant() -> None:
             "OpenAI API key ready",
         ),
     ],
+    ids=["anthropic", "openai"],
 )
 async def test_provider_api_key_setup_stores_secret_ref_mappings_only(
     client_app: AsyncClient,

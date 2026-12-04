@@ -20,12 +20,12 @@ Source issue traceability: MM-1140 -> MM-1154.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from moonmind.security.secret_shapes import redact_provider_tokens
 from moonmind.utils.logging import redact_sensitive_payload
 
 
@@ -95,9 +95,6 @@ _SENSITIVE_LABEL_FRAGMENTS: tuple[str, ...] = (
     "auth",
     "authorization",
 )
-_RAW_PROVIDER_TOKEN_PATTERN = re.compile(
-    r"\b(?:sk|sk-proj|sk-ant|sk-live|sk-test)-[A-Za-z0-9_-]{8,}\b"
-)
 
 
 def _credential_fragment_key(value: str) -> str:
@@ -106,7 +103,7 @@ def _credential_fragment_key(value: str) -> str:
 
 def _redact_raw_provider_tokens(value: Any) -> Any:
     if isinstance(value, str):
-        return _RAW_PROVIDER_TOKEN_PATTERN.sub("[REDACTED]", value)
+        return redact_provider_tokens(value)
     if isinstance(value, Mapping):
         return {
             str(nested_key): _redact_raw_provider_tokens(nested_value)

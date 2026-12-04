@@ -15,6 +15,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 EvidenceOutcome = Literal["succeeded", "failed", "unknown"]
 SignatureSourceKind = Literal["log", "structured_error", "artifact", "manual"]
 
@@ -37,11 +39,9 @@ _LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
 _LONG_NUMBER_RE = re.compile(r"\b\d{4,}\b")
 _SPACE_RE = re.compile(r"\s+")
 _SECRETISH_RE = re.compile(
-    r"(ghp_|github_pat_|AIza|ATATT|AKIA|"
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-    r"\b(?:token|password|api[_-]?key|access[_-]?token|auth[_-]?token)"
-    r"\s*[:=]\s*\S+)",
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern
+    + r"|(?i:\b(?:token|password|api[_-]?key|access[_-]?token|auth[_-]?token)"
+    + r"\s*[:=]\s*\S+)"
 )
 
 

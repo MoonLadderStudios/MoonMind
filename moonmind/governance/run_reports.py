@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 GOVERNANCE_REPORT_CONTRACT_VERSION = 1
 GOVERNANCE_REPORT_KIND = "run_governance_report"
 
@@ -67,8 +69,8 @@ _SECRET_KEY_PATTERN = re.compile(
     r"(?i)(token|password|secret|cookie|session|credential|grant|authorization|api[_-]?key|private[_-]?key)"
 )
 _SECRET_VALUE_PATTERN = re.compile(
-    r"(?i)(ghp_|github_pat_|AIza|ATATT|AKIA|sk-ant-|xox[bpas]-|token\s*[=:]|password\s*[=:]|"
-    r"authorization\s*:|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+    SECRET_MATERIAL_PATTERN.pattern
+    + r"|(?i:token\s*[=:]|password\s*[=:]|authorization\s*:)"
 )
 _RAW_URL_PATTERN = re.compile(r"(?i)^https?://[^\s]+$")
 _SENSITIVE_URL_HINT = re.compile(r"(?i)(token|secret|password|key|auth|session|code=|signature=)")

@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
+
 CapabilityKind = Literal["tool", "skill", "preset"]
 
 PARSER_VERSION = "capability-input-contracts:v1"
@@ -96,11 +98,7 @@ _SUPPORTED_WIDGETS = frozenset(
     }
 )
 _SECRET_LIKE_VALUE_PATTERN = re.compile(
-    (
-        r"(token=|password=|bearer\s+|ghp_|github_pat_|akia[0-9a-z]{16}|"
-        r"aiza|atatt|-----begin [a-z ]*private key)"
-    ),
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern + r"|(?i:token=|password=|bearer\s+)"
 )
 _SECRET_LIKE_KEY_PATTERN = re.compile(
     r"(token|password|secret|private[_-]?key|api[_-]?key)",

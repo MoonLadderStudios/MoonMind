@@ -18,14 +18,9 @@ from api_service.services.presets.catalog import (
     PresetValidationError,
 )
 
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"AIza[0-9A-Za-z_\-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----"),
-    re.compile(r"(token|password|secret)\s*=\s*[^\s]+", re.IGNORECASE),
-)
+from moonmind.security.secret_shapes import contains_credential_value
+
+_SECRET_ASSIGNMENT = re.compile(r"(token|password|secret)\s*=\s*[^\s]+", re.IGNORECASE)
 _ALLOWED_STEP_KEYS = frozenset(
     {"slug", "title", "type", "instructions", "tool", "skill", "annotations"}
 )
@@ -33,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def _contains_secret(value: str) -> bool:
-    return any(pattern.search(value) is not None for pattern in _SECRET_PATTERNS)
+    return contains_credential_value(value) or bool(_SECRET_ASSIGNMENT.search(value))
 
 
 def _slug_from_title(title: str) -> str:
