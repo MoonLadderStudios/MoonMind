@@ -1,8 +1,9 @@
-"""deployment.update_compose_stack is only a submit/observe adapter once a controller is installed.
+"""deployment.update_compose_stack is only a submit/observe adapter for the controller.
 
 A workflow that requests the typed update tool must not become a second
 updater beside the standalone controller: it submits the same controller
-operation under its durable execution identity and observes the result.
+operation under its durable execution identity and observes the result, and
+without an installed controller it refuses the way the Operations API does.
 Runs against the in-process ``deploy/controller`` endpoint.
 """
 
@@ -45,15 +46,6 @@ CONTEXT = {
 }
 
 
-class _NoLegacyRunner:
-    """Any legacy Compose use means the tool became a second updater."""
-
-    def __getattr__(self, name: str):
-        raise AssertionError(
-            f"legacy updater used ({name}) while a controller is installed"
-        )
-
-
 @pytest.fixture
 def controller_factory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -88,13 +80,7 @@ def controller_factory(
 
 
 def _handler():
-    executor = deployment_execution.DeploymentUpdateExecutor(
-        lock_manager=deployment_execution.DeploymentUpdateLockManager(),
-        desired_state_store=deployment_execution.InMemoryDesiredStateStore(),
-        evidence_writer=deployment_execution.InMemoryEvidenceWriter(),
-        runner=_NoLegacyRunner(),
-    )
-    return deployment_execution.build_deployment_update_handler(executor)
+    return deployment_execution.build_deployment_update_handler()
 
 
 def test_tool_submits_and_observes_the_controller_operation(
@@ -282,7 +268,7 @@ def test_tool_reports_a_failed_controller_operation_with_its_original_error(
     assert result.outputs["retryAllowed"] is True
 
 
-def test_tool_reports_an_unavailable_controller_without_running_the_legacy_updater(
+def test_tool_reports_an_unavailable_controller_as_retryable(
     controller_factory: Callable[..., InProcessController],
 ) -> None:
     controller = controller_factory()
@@ -294,6 +280,54 @@ def test_tool_reports_an_unavailable_controller_without_running_the_legacy_updat
     assert failure.value.error_code == "DEPLOYMENT_CONTROLLER_UNAVAILABLE"
     assert failure.value.retryable is True
     assert SECRET not in str(failure.value)
+
+
+def test_tool_without_an_installed_controller_reports_the_host_repair_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool refuses the way the API does; it never applies the update itself."""
+    state_dir = tmp_path / "controller-state"
+    state_dir.mkdir()
+    monkeypatch.setenv("MOONMIND_CONTROLLER_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("MOONMIND_CONTROLLER_URL", raising=False)
+    api_error = controller_client.controller_not_installed_error()
+
+    with pytest.raises(ToolFailure) as failure:
+        asyncio.run(_handler()(dict(INPUTS), dict(CONTEXT)))
+
+    assert failure.value.error_code == "DEPLOYMENT_CONTROLLER_NOT_INSTALLED"
+    assert failure.value.message == api_error.message
+    assert "./tools/update-moonmind.sh" in failure.value.message
+    assert failure.value.details["repairCommand"] == "./tools/update-moonmind.sh"
+    # Only the host command can install the controller, so retrying the
+    # Activity would wait out its whole budget for nothing.
+    assert failure.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_details"),
+    [
+        ({"updaterRunnerImage": "docker:29-cli"}, {"fields": ["updaterRunnerImage"]}),
+        ({"stack": "other-stack"}, {"stack": "other-stack"}),
+        ({"removeOrphans": "false"}, {"field": "removeOrphans", "value_type": "str"}),
+        ({"wait": "false"}, {"field": "wait", "value_type": "str"}),
+    ],
+)
+def test_tool_rejects_invalid_inputs_before_contacting_the_controller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides, expected_details
+) -> None:
+    monkeypatch.setenv("MOONMIND_CONTROLLER_STATE_DIR", str(tmp_path))
+    # Nothing listens here: input validation must refuse before any request.
+    monkeypatch.setenv("MOONMIND_CONTROLLER_URL", "http://127.0.0.1:9")
+
+    with pytest.raises(ToolFailure) as failure:
+        asyncio.run(_handler()({**INPUTS, **overrides}, dict(CONTEXT)))
+
+    assert failure.value.error_code == "INVALID_INPUT"
+    assert failure.value.retryable is False
+    assert failure.value.details["failureClass"] == "invalid_input"
+    for key, value in expected_details.items():
+        assert failure.value.details[key] == value
 
 
 def test_tool_without_a_durable_identity_is_refused(

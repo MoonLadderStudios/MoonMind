@@ -342,14 +342,12 @@ async def test_event_loop_lag_warning_is_numeric_and_diagnostic(monkeypatch):
 async def test_combined_process_retains_release_and_agent_backend_probes(
     process, monkeypatch
 ):
-    from moonmind.workflows.skills.deployment_release import readiness_matches
-
     process.topologies[1].fleet = "agent_runtime"
     process.topologies[1].task_queues = ("agent_runtime",)
     monkeypatch.setattr(runtime, "_initialize_process_transports", AsyncMock())
     await runtime.main_async()
     metadata = process.health.call_args.args[0].readiness_metadata
-    assert readiness_matches({**metadata, "ready": True}, "sha256:release")
+    assert metadata["buildId"] == "sha256:release"
     assert (
         metadata["containerBackend"]
         == metadata["fleetSpecs"]["agent_runtime"]["containerBackend"]

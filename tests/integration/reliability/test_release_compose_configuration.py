@@ -187,7 +187,6 @@ async def test_wildcard_operator_probe_preserves_real_compose_auth_startup(
 async def test_header_ingress_origin_survives_real_compose_render(
     tmp_path, monkeypatch, public_url
 ):
-    from moonmind.workflows.skills.deployment_release import prepare_operator_access
     from moonmind.workflows.skills.deployment_surface import operator_urls
 
     original = (
@@ -218,10 +217,7 @@ async def test_header_ingress_origin_survives_real_compose_render(
         assert operator_urls(configuration) == [public_url]
     else:
         with pytest.raises(ValueError, match="AUTH_PROVIDER=header.*--operator-url"):
-            await prepare_operator_access(
-                runner, "example/moonmind:test", tmp_path, "owner"
-            )
-        assert not (tmp_path / "operator-access-targets.json").exists()
+            operator_urls(configuration)
     assert operator_urls(
         configuration, declared_urls=["https://ingress.example.invalid"]
     ) == ["https://ingress.example.invalid"]

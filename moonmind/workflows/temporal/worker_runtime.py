@@ -81,12 +81,6 @@ from moonmind.workflows.executions.runtime_target_selection import (
     resolve_runtime_target_selection,
 )
 from moonmind.workflows.skills.deployment_execution import (
-    DeploymentUpdateExecutor,
-    DeploymentUpdateLockManager,
-    FileDeploymentUpdateLockManager,
-    FileDesiredStateStore,
-    HostDockerComposeRunner,
-    InMemoryDesiredStateStore,
     InMemoryEvidenceWriter,
     daemon_bind_source,
     register_deployment_update_tool_handler,
@@ -450,11 +444,11 @@ _DETECT_HOST_PROJECT_DIR_BACKOFF_SECONDS = 2.0
 def _detect_host_project_dir(local_mount: str) -> str | None:
     """Resolve ``local_mount`` to its host filesystem path via ``docker inspect``.
 
-    The deployment executor owns reading that evidence from the worker's own
-    container mount table; bootstrap only supplies the retry budget so a
-    transient ``docker-proxy`` startup race does not permanently disable
-    deployment updates. Returns ``None`` when detection still fails, so the
-    caller can fall back to explicit configuration.
+    ``daemon_bind_source`` reads that evidence from the worker's own container
+    mount table; bootstrap only supplies the retry budget so a transient
+    ``docker-proxy`` startup race does not permanently disable ops diagnosis.
+    Returns ``None`` when detection still fails, so the caller can fall back to
+    explicit configuration.
     """
 
     detected = daemon_bind_source(
@@ -471,7 +465,7 @@ def _detect_host_project_dir(local_mount: str) -> str | None:
     return detected
 
 
-def _build_deployment_update_executor() -> DeploymentUpdateExecutor | None:
+def _build_ops_diagnosis_executor() -> OpsStackDiagnosisExecutor | None:
     explicit_project_dir = str(
         os.environ.get("MOONMIND_DEPLOYMENT_PROJECT_DIR") or ""
     ).strip()
@@ -480,8 +474,8 @@ def _build_deployment_update_executor() -> DeploymentUpdateExecutor | None:
         or _DEFAULT_DEPLOYMENT_LOCAL_PROJECT_DIR
     )
     if not Path(local_project_dir).exists():
-        # The worker isn't running with the project bind-mounted, so the
-        # deployment-update tool can't read the compose file. Disable.
+        # The worker isn't running with the project bind-mounted, so ops
+        # diagnosis can't read the compose file. Disable.
         if not explicit_project_dir:
             return None
         # Tests / non-container callers may set MOONMIND_DEPLOYMENT_PROJECT_DIR
@@ -494,36 +488,6 @@ def _build_deployment_update_executor() -> DeploymentUpdateExecutor | None:
     project_dir = explicit_project_dir or _detect_host_project_dir(local_project_dir)
     if not project_dir:
         return None
-    compose_file = (
-        str(os.environ.get("MOONMIND_DEPLOYMENT_COMPOSE_FILE") or "").strip() or None
-    )
-    overrides = ()
-    if compose_file is None:
-        for name in ("docker-compose.override.yaml", "docker-compose.override.yml"):
-            candidate = Path(local_project_dir) / name
-            if candidate.exists():
-                overrides = (str(candidate),)
-                break
-    desired_state_env_file = (
-        str(os.environ.get("MOONMIND_DEPLOYMENT_DESIRED_STATE_ENV_FILE") or "").strip()
-        or None
-    )
-    desired_state_json_file = (
-        str(os.environ.get("MOONMIND_DEPLOYMENT_DESIRED_STATE_JSON_FILE") or "").strip()
-        or None
-    )
-    lock_dir = str(os.environ.get("MOONMIND_DEPLOYMENT_LOCK_DIR") or "").strip() or None
-    project_name = (
-        str(os.environ.get("MOONMIND_DEPLOYMENT_PROJECT_NAME") or "").strip()
-        or "moonmind"
-    )
-    excluded_services = tuple(
-        part.strip()
-        for part in str(
-            os.environ.get("MOONMIND_DEPLOYMENT_EXCLUDED_SERVICES") or ""
-        ).split(",")
-        if part.strip()
-    )
     timeout_raw = str(
         os.environ.get("MOONMIND_DEPLOYMENT_COMMAND_TIMEOUT_SECONDS") or ""
     ).strip()
@@ -531,75 +495,35 @@ def _build_deployment_update_executor() -> DeploymentUpdateExecutor | None:
         timeout_seconds = int(timeout_raw) if timeout_raw else 900
     except ValueError:
         timeout_seconds = 900
-    runner_local = local_project_dir if local_project_dir != project_dir else None
-    desired_state_store = (
-        FileDesiredStateStore(
-            env_file_path=desired_state_env_file,
-            json_file_path=desired_state_json_file,
-        )
-        if desired_state_env_file
-        else InMemoryDesiredStateStore()
-    )
-    lock_manager = (
-        FileDeploymentUpdateLockManager(lock_dir=lock_dir)
-        if lock_dir
-        else DeploymentUpdateLockManager()
-    )
-    # Stale-code recovery (MoonLadderStudios/MoonMind#4224): after recreation,
-    # bind-mounted workers that were not recreated may still run stale
-    # modules. The checker probes the configured worker /readyz endpoints;
-    # the restarter restarts idle stale workers immediately and drains busy
-    # ones, never restarting the excluded runner services mid-update. When no
-    # readiness endpoint is configured the executor keeps image-only behavior.
-    from moonmind.workflows.skills.deployment_execution import (
-        build_compose_stale_worker_restarter,
-        build_env_stale_worker_checker,
-    )
-
-    stale_worker_checker = build_env_stale_worker_checker()
-    stale_worker_restarter = build_compose_stale_worker_restarter(
-        project_dir=project_dir,
-        compose_file=compose_file,
-        project_name=project_name,
-        excluded_services=excluded_services,
-    )
-    return DeploymentUpdateExecutor(
-        lock_manager=lock_manager,
-        desired_state_store=desired_state_store,
-        evidence_writer=InMemoryEvidenceWriter(),
-        runner=HostDockerComposeRunner(
-            project_dir=project_dir,
-            compose_file=compose_file,
-            project_name=project_name,
-            command_timeout_seconds=timeout_seconds,
-            local_project_dir=runner_local,
-            env_file=desired_state_env_file,
-            override_files=overrides,
-            excluded_services=excluded_services,
-        ),
-        excluded_services=excluded_services,
-        stale_worker_checker=stale_worker_checker,
-        stale_worker_restarter=stale_worker_restarter,
-    )
-
-
-def _build_ops_diagnosis_executor() -> OpsStackDiagnosisExecutor | None:
-    update_executor = _build_deployment_update_executor()
-    if update_executor is None:
-        return None
-    runner = update_executor.runner
-    if not isinstance(runner, HostDockerComposeRunner):
-        return None
     return OpsStackDiagnosisExecutor(
         evidence_writer=InMemoryEvidenceWriter(),
         runner=HostDockerComposeOpsDiagnosisRunner(
-            project_dir=runner.project_dir,
-            compose_file=runner.compose_file,
-            project_name=runner.project_name,
-            command_timeout_seconds=runner.command_timeout_seconds,
-            local_project_dir=runner.local_project_dir,
-            env_file=runner.env_file,
-            excluded_services=runner.excluded_services,
+            project_dir=project_dir,
+            compose_file=(
+                str(os.environ.get("MOONMIND_DEPLOYMENT_COMPOSE_FILE") or "").strip()
+                or None
+            ),
+            project_name=(
+                str(os.environ.get("MOONMIND_DEPLOYMENT_PROJECT_NAME") or "").strip()
+                or "moonmind"
+            ),
+            command_timeout_seconds=timeout_seconds,
+            local_project_dir=(
+                local_project_dir if local_project_dir != project_dir else None
+            ),
+            env_file=(
+                str(
+                    os.environ.get("MOONMIND_DEPLOYMENT_DESIRED_STATE_ENV_FILE") or ""
+                ).strip()
+                or None
+            ),
+            excluded_services=tuple(
+                part.strip()
+                for part in str(
+                    os.environ.get("MOONMIND_DEPLOYMENT_EXCLUDED_SERVICES") or ""
+                ).split(",")
+                if part.strip()
+            ),
         ),
     )
 
@@ -3336,10 +3260,7 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
                 container_job_backend=container_job_backend,
             )
         if topology.fleet == DEPLOYMENT_FLEET:
-            register_deployment_update_tool_handler(
-                dispatcher,
-                executor=_build_deployment_update_executor(),
-            )
+            register_deployment_update_tool_handler(dispatcher)
             register_ops_diagnose_stack_tool_handler(
                 dispatcher,
                 executor=_build_ops_diagnosis_executor(),

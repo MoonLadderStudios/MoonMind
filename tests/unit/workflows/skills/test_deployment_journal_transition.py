@@ -185,24 +185,6 @@ async def test_controller_helper_holds_existing_deployment_lock(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_portable_storage_prepass_uses_rendered_storage_without_recreation():
-    calls = []
-
-    class Runner:
-        async def _run_compose_services(self):
-            return ("api", "postgres", "minio", "temporal-worker-agent-runtime")
-
-        async def _run_compose_command(self, args, **kwargs):
-            calls.append(args)
-            assert args[-2:] == ("postgres", "minio")
-            assert "--no-recreate" in args and "--no-deps" in args
-            return {"exitCode": 0}
-
-    await release.prepare_journal_storage(Runner())
-    assert len(calls) == 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "service,fleet,label,selected",
     [

@@ -77,11 +77,11 @@ The API reaches the controller over the private `deployment-controller-network` 
 
 Compose startup initializes and preserves the controller secret and installation identity before serving requests. Without a controller, Settings Operations returns `deployment_controller_not_installed` (HTTP 503) and the host repair route `./tools/update-moonmind.sh`. Submitters require `/v1/healthz` capabilities `active-journal-transition` and `request-identity`: without request identity, a new `latest` update could return an earlier success without pulling. The API returns `deployment_controller_refresh_required` and the same repair route for an incompatible controller. Only the host entrypoint and deployment-control worker refresh it; the worker does so before submission. API submission needs neither Temporal nor the worker.
 
-The workflow's deployment observer heartbeats while reading its registry and awaiting the durable result. A 60-second heartbeat timeout detects a replaced observer independently of the longer command and release deadlines, and its retry reattaches with the same operation identity, reading an existing terminal receipt without repeating deployment.
+The workflow's deployment observer heartbeats while reading its registry and observing the controller. A 60-second heartbeat timeout detects a replaced observer independently of the longer release budget, and its retry reattaches with the same operation identity, reading the recorded result without repeating deployment.
 
 ## 8. Executable tool contract
 
-`deployment.update_compose_stack` is the typed privileged operation; its executable definition and API schema own the field-level contract. Inputs resolve against deployment-owned policy and an allowlisted image target, and it accepts no arbitrary commands, paths, repositories, or privileged runtime settings. With an installed controller, the tool only submits and observes the controller operation under the workflow's durable identity (§7).
+`deployment.update_compose_stack` is the typed privileged operation; its executable definition and API schema own the field-level contract. Inputs resolve against deployment-owned policy and an allowlisted image target, and it accepts no arbitrary commands, paths, repositories, or privileged runtime settings. The tool only submits and observes the controller operation under the workflow's durable identity, and fails like the API without one (§7).
 
 ## 9. Desired state storage
 
@@ -239,7 +239,7 @@ Windows binds use Desktop's `/run/desktop/mnt/host/<drive>`, while WSL keeps `/m
 
 ### 11.1 Privileged deployment-control worker
 
-The deployment-control worker is a submission/observation adapter where available, not the only recovery path. Privileged Docker operations stay in trusted deployment infrastructure and cannot be supplied by agent-authored code. A workflow caller without an installed controller reports `runner_unavailable`; the independent host entrypoint installs the controller.
+The deployment-control worker only submits to and observes the controller and is not the recovery path: without a controller a workflow caller gets `deployment_controller_not_installed`, unretried, and the host entrypoint installs one. Privileged Docker operations stay in trusted deployment infrastructure and cannot be supplied by agent-authored code.
 
 ### 11.2 Standalone controller project
 

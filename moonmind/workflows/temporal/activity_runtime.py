@@ -2546,9 +2546,9 @@ class TemporalSkillActivities:
             else None
         )
         if heartbeat_timeout:
-            # Cover registry reads and slow pre-launch pulls as well as the
-            # detached-owner wait. Worker replacement must trigger reattachment
-            # without shortening the command or durable release budgets.
+            # Cover registry reads as well as a long tool wait, such as
+            # observing a controller operation. Worker replacement must
+            # trigger reattachment without shortening the durable budget.
             return await _await_with_activity_heartbeats(
                 pending,
                 heartbeat_payload={"phase": "executing_tool"},
