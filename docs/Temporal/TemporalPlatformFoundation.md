@@ -95,7 +95,8 @@ Because we are using **SQL-based visibility**, we must manage visibility schema 
 **MoonMind platform contract**
 
 * Visibility schema upgrades are mandatory steps in Temporal server upgrade playbooks.
-* Upgrades must be rehearsed in a pre-rollout validation environment before rollout.
+* The `temporal` service's `temporalio/auto-setup` image applies the visibility schema (`setup-schema`, then `update-schema`) each time it starts, so recreating it on a newer `TEMPORAL_VERSION` upgrades the schema.
+* Upgrades must be rehearsed in a pre-rollout validation environment before rollout; the stack has no in-place rehearsal service, because one would change the live `temporal_visibility` database.
 
 ---
 

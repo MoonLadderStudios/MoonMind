@@ -365,33 +365,6 @@ services:
       - control-plane-network
     restart: "no"
 
-  temporal-visibility-rehearsal:
-    logging: *container-logs
-    image: temporalio/admin-tools:${TEMPORAL_ADMINTOOLS_VERSION:-1.29.1-tctl-1.18.4-cli-1.5.0}
-    profiles: ["temporal-tools"]
-    environment:
-      - TEMPORAL_POSTGRES_HOST=postgres
-      - TEMPORAL_POSTGRES_PORT=5432
-      - TEMPORAL_POSTGRES_USER=${TEMPORAL_POSTGRES_USER:-temporal}
-      - TEMPORAL_POSTGRES_PASSWORD=${TEMPORAL_POSTGRES_PASSWORD:-temporal}
-      - TEMPORAL_VISIBILITY_DB=${TEMPORAL_VISIBILITY_DB:-temporal_visibility}
-      - TEMPORAL_VISIBILITY_SCHEMA_DIR=${TEMPORAL_VISIBILITY_SCHEMA_DIR:-/etc/temporal/schema/postgresql/v12/visibility/versioned}
-      - TEMPORAL_NUM_HISTORY_SHARDS=${TEMPORAL_NUM_HISTORY_SHARDS:-1}
-      - TEMPORAL_SHARD_DECISION_ACK=${TEMPORAL_SHARD_DECISION_ACK:-}
-    volumes:
-      - ./services/temporal/scripts/rehearse-visibility-schema-upgrade.sh:/etc/temporal/rehearse-visibility-schema-upgrade.sh:ro
-    entrypoint:
-      - /bin/sh
-      - /etc/temporal/rehearse-visibility-schema-upgrade.sh
-    depends_on:
-      temporal:
-        condition: service_started
-      temporal-namespace-init:
-        condition: service_completed_successfully
-    networks:
-      - control-plane-network
-    restart: "no"
-
   temporal-admin-tools:
     logging: *container-logs
     image: temporalio/admin-tools:${TEMPORAL_ADMINTOOLS_VERSION:-1.29.1-tctl-1.18.4-cli-1.5.0}

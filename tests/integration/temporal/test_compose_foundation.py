@@ -861,23 +861,6 @@ def test_oauth_hosts_have_no_platform_specific_compose_overlays():
     assert not (REPO_ROOT / "docker-compose.codex-host.yaml").exists()
 
 
-def test_visibility_schema_rehearsal_service_is_wired():
-    compose = _load_compose()
-    services = compose["services"]
-    rehearsal_service = services["temporal-visibility-rehearsal"]
-
-    assert rehearsal_service["profiles"] == ["temporal-tools"]
-    rehearsal_env = _env_map(rehearsal_service["environment"])
-    assert rehearsal_env["TEMPORAL_VISIBILITY_DB"] == (
-        "${TEMPORAL_VISIBILITY_DB:-temporal_visibility}"
-    )
-    assert rehearsal_env["TEMPORAL_NUM_HISTORY_SHARDS"] == (
-        "${TEMPORAL_NUM_HISTORY_SHARDS:-1}"
-    )
-    assert rehearsal_env["TEMPORAL_SHARD_DECISION_ACK"] == (
-        "${TEMPORAL_SHARD_DECISION_ACK:-}"
-    )
-
 def test_runtime_services_receive_temporal_namespace_and_address():
     compose = _load_compose()
     services = compose["services"]
