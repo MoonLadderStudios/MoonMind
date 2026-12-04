@@ -93,17 +93,57 @@ def command_stdout(result: Mapping[str, Any]) -> str:
     return str(result.get("stdout", result.get("output")) or "")
 
 
+# Global options whose value is a separate argument. A value is often a host
+# path, so it must be skipped, never read as the subcommand.
+_DOCKER_VALUE_OPTIONS = frozenset({
+    "-c", "--config", "--context", "-H", "--host", "-l", "--log-level",
+    "--tlscacert", "--tlscert", "--tlskey",
+})
+_COMPOSE_VALUE_OPTIONS = frozenset({
+    "--ansi", "--env-file", "-f", "--file", "--parallel", "--profile", "--progress",
+    "-p", "--project-directory", "--project-name", "--workdir",
+})
+
+
+def _first_word(argv: Sequence[str], start: int, value_options: frozenset[str]) -> int:
+    """Index of the first non-option argument at or after ``start``."""
+    index = start
+    while index < len(argv) and argv[index].startswith("-"):
+        index += 2 if argv[index] in value_options else 1
+    return index
+
+
 def assert_safe_command(args: Sequence[str]) -> None:
-    """Reject teardown/prune/force-recreate commands outright."""
-    tokens = {str(part) for part in args}
-    joined = " ".join(str(part) for part in args)
-    if "down" in tokens and "compose" in joined:
-        raise ValueError("Refusing `compose down`: explicit repair only, never automatic.")
-    if "--force-recreate" in tokens or "--force-recreate" in joined:
+    """Reject teardown/prune/force-recreate commands outright.
+
+    Verbs count only in subcommand position. Checkout paths, project and
+    service names are arguments, so a deployment under ``/home/armin`` or with
+    a ``perminit`` service stays updatable.
+    """
+    argv = [str(part) for part in args]
+    if any(part.partition("=")[0] == "--force-recreate" for part in argv):
         raise ValueError("Refusing `--force-recreate`: explicit repair only, never automatic.")
-    for verb in ("prune", "volume rm", "image rm", "rmi"):
-        if verb in tokens or verb in joined:
-            raise ValueError(f"Refusing destructive command fragment: {verb!r}.")
+    if not argv:
+        return
+    compose_at = 1 if os.path.basename(argv[0]) == "docker-compose" else None
+    if compose_at is None:
+        index = _first_word(argv, 1, _DOCKER_VALUE_OPTIONS)
+        command, subcommand = (argv[index:index + 2] + ["", ""])[:2]
+        if (
+            command == "rmi"
+            or "prune" in (command, subcommand)
+            or (command in ("image", "volume") and subcommand in ("rm", "remove"))
+        ):
+            raise ValueError(
+                f"Refusing `docker {' '.join(argv[index:index + 2])}`: "
+                "destructive cleanup is never automatic."
+            )
+        if command == "compose":
+            compose_at = index + 1
+    if compose_at is not None:
+        index = _first_word(argv, compose_at, _COMPOSE_VALUE_OPTIONS)
+        if argv[index:index + 1] == ["down"]:
+            raise ValueError("Refusing `compose down`: explicit repair only, never automatic.")
 
 
 def compose_base(

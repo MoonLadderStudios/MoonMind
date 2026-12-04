@@ -2674,6 +2674,41 @@ def test_default_target_is_derived_from_the_mounted_checkout(
     ]
 
 
+COMPOSE_WARNING = (
+    'time="2026-12-04T03:30:00Z" level=warning msg="/srv/MoonMind/'
+    "docker-compose.override.yaml: the attribute `version` is obsolete, it will "
+    'be ignored, please remove it to avoid potential confusion"'
+)
+
+
+@pytest.mark.parametrize(
+    "services",
+    [["api", "postgres"], [f"service-{index:04d}" for index in range(400)]],
+    ids=["warning", "long-list-with-warning"],
+)
+def test_default_target_lists_services_from_stdout_not_the_diagnostic_tail(
+    controller_path, tmp_path, monkeypatch, services
+):
+    """A Compose warning on stderr, or a long list, never changes the services."""
+    import subprocess
+
+    server_mod = load("server")
+    repo = tmp_path / "MoonMind"
+    repo.mkdir()
+    (repo / "docker-compose.yaml").write_text("services: {}\n")
+
+    def config_services(args, **kwargs):
+        return subprocess.CompletedProcess(
+            args, 0, stdout="\n".join(services) + "\n", stderr=COMPOSE_WARNING + "\n"
+        )
+
+    monkeypatch.setattr(server_mod.engine.subprocess, "run", config_services)
+    target = server_mod.default_target(
+        "moonmind", repo=str(repo), runner=server_mod.engine.subprocess_runner()
+    )
+    assert target["services"] == services
+
+
 def test_production_target_resolver_uses_the_recorded_target_project(
     controller_path, tmp_path, monkeypatch
 ):

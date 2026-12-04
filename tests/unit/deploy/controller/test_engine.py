@@ -309,18 +309,67 @@ def test_apply_failure_surfaces_exit_status_and_redacted_tail(controller_path):
     assert "s3cret" not in str(excinfo.value)
 
 
-def test_destructive_commands_are_never_generated(controller_path):
+COMPOSE_GLOBALS = (
+    "--project-name", "moonmind", "--project-directory", "/srv/moonmind",
+    "-f", "/srv/moonmind/docker-compose.yaml", "--env-file", "/srv/moonmind/.env",
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("docker", "compose", "down"),
+        ("docker", "compose", *COMPOSE_GLOBALS, "down", "--volumes"),
+        ("docker", "compose", "up", "-d", "--force-recreate"),
+        ("docker", "compose", *COMPOSE_GLOBALS, "up", "-d", "--force-recreate", "api"),
+        ("docker", "volume", "prune", "-f"),
+        ("docker", "volume", "rm", "moonmind_postgres"),
+        ("docker", "image", "prune", "-f"),
+        ("docker", "image", "rm", "ghcr.io/moonladderstudios/moonmind:latest"),
+        ("docker", "rmi", "ghcr.io/moonladderstudios/moonmind:latest"),
+        ("docker", "--host", "unix:///var/run/docker.sock", "rmi", "image"),
+        ("docker", "system", "prune", "--all", "--force"),
+    ],
+)
+def test_destructive_commands_are_never_generated(controller_path, command):
     engine = load("engine")
-    with pytest.raises(ValueError):
-        engine.assert_safe_command(("docker", "compose", "down"))
-    with pytest.raises(ValueError):
-        engine.assert_safe_command(
-            ("docker", "compose", "up", "-d", "--force-recreate")
-        )
-    with pytest.raises(ValueError):
-        engine.assert_safe_command(("docker", "volume", "prune", "-f"))
-    with pytest.raises(ValueError):
-        engine.assert_safe_command(("docker", "image", "prune", "-f"))
+    with pytest.raises(ValueError, match="Refusing"):
+        engine.assert_safe_command(command)
+
+
+@pytest.mark.parametrize(
+    "project,project_dir,service",
+    [
+        ("moonmind", "/home/armin/MoonMind", "api"),
+        ("moonmind", "/opt/prunedale/MoonMind", "api"),
+        ("moonmind", "/srv/terminal-apps/MoonMind", "api"),
+        ("farmington", "/srv/moonmind", "api"),
+        ("moonmind", "/srv/moonmind", "perminit"),
+    ],
+)
+def test_names_containing_destructive_verbs_are_not_commands(
+    controller_path, project, project_dir, service
+):
+    """Paths, project and service names are arguments, never subcommands."""
+    engine = load("engine")
+    runner = FakeRunner()
+    base = engine.compose_base(
+        project=project,
+        project_dir=project_dir,
+        compose_files=("docker-compose.yaml",),
+        env_files=(f"{project_dir}/.env",),
+    )
+    services = ("postgres", service)
+    engine.stage_images(runner, base, ("image",), services=services)
+    engine.apply_services(runner, base, services)
+    engine.run_command(runner, (*base, "config", "--services"), timeout_seconds=60)
+    engine.run_command(
+        runner,
+        (*base, "ps", "--all", "--format", engine.SERVICE_OBSERVATION_FORMAT, *services),
+        timeout_seconds=60,
+    )
+    subcommands = [command[len(base)] for command, _ in runner.commands]
+    assert subcommands == ["pull", "up", "config", "ps"]
 
 
 def test_pre_apply_treats_old_health_as_diagnostic_not_admission(controller_path):
