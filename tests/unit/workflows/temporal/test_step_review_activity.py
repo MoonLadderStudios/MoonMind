@@ -172,7 +172,9 @@ async def test_configured_reviewer_google_url_accepts_resource_name(spelling, vi
 
     def provider(request: httpx.Request) -> httpx.Response:
         urls.append(str(request.url))
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}
+        )
 
     config = SimpleNamespace(
         default_chat_provider="google",
@@ -184,7 +186,9 @@ async def test_configured_reviewer_google_url_accepts_resource_name(spelling, vi
     )
     reviewer = ConfiguredStepReviewer(config, transport=httpx.MockTransport(provider))
     await reviewer.review(
-        prompt="review", model="default" if via == "configured" else spelling, timeout=30
+        prompt="review",
+        model="default" if via == "configured" else spelling,
+        timeout=30,
     )
     assert urls == [
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent"
