@@ -152,8 +152,11 @@ SECRET_FLAG_PATTERN = re.compile(
 _REFERENCE_VALUE = re.compile(r"(?i)^(?:\$|\{\{|<|%\(|(?:env|secret|vault|ref)://)")
 # A call or subscript (``getpass()``, ``os.environ[``), possibly cut short
 # where the value pattern stops at a quote or comma, and a format field
-# (``{token}``). Brackets elsewhere are ordinary password characters.
-_EXPRESSION_HEAD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[(\[]")
+# (``{token}``). Brackets elsewhere are ordinary password characters. The
+# ``^`` here and in the placeholder pattern is redundant under ``match`` and
+# ``fullmatch``, but CodeQL reads an unanchored pattern as a search and reports
+# it as polynomial.
+_EXPRESSION_HEAD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*[(\[]")
 _ATTRIBUTE_ACCESS = re.compile(r"\.[A-Za-z_][A-Za-z0-9_]*")
 _FORMAT_FIELD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_.]*\}")
 _NON_SECRET_SCALAR = re.compile(r"(?i)^(?:true|false|null|none|nil|yes|no|on|off|~)$")
@@ -161,7 +164,7 @@ _NON_SECRET_SCALAR = re.compile(r"(?i)^(?:true|false|null|none|nil|yes|no|on|off
 # ``MOONMIND-REDACTED``) and masks (``****``). A password that merely
 # contains the word is still a password.
 _PLACEHOLDER_VALUE = re.compile(
-    r"(?i)\[REDACTED(?:_[A-Z0-9]+)*\]|(?:[A-Z0-9]+[-_])?REDACTED|[*x.\-]+"
+    r"(?i)^(?:\[REDACTED(?:_[A-Z0-9]+)*\]|(?:[A-Z0-9]+[-_])?REDACTED|[*x.\-]+)$"
 )
 _ENV_NAME_VALUE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 # Names code assigns or annotates: ``settings.api_key``, ``new_password``,
