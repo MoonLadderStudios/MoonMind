@@ -695,7 +695,7 @@ def default_target(
         )
     services = [
         name
-        for name in str(result.get("output", "")).split()
+        for name in engine.command_stdout(result).split()
         if name not in DEFAULT_EXCLUDED_SERVICES
     ]
     if not services:
