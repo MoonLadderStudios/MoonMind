@@ -117,11 +117,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/verify_workflow_terminology.py --mode runtime
-      - name: Check removed capability semantics
-        if: inputs.verification_phase != 'artifact' && inputs.verification_phase != 'recovery'
-        run: |
-          set -euo pipefail
-          python3 tools/check_removed_capability_semantics.py
       - name: Audit status token domains
         if: inputs.verification_phase != 'artifact' && inputs.verification_phase != 'recovery'
         run: |

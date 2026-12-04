@@ -677,7 +677,6 @@ def test_preflight_rejection_never_turns_selected_skipped_work_green(
 
 FAST_POLICY_STEPS = (
     "Verify workflow terminology guardrails",
-    "Check removed capability semantics",
     "Audit status token domains",
     "Reject task-specific GitHub workflow names",
 )
