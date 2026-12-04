@@ -28,7 +28,7 @@ from moonmind.workflows.temporal.worker_runtime import (
     OpenTelemetryLoggingFilter,
     _OPENTELEMETRY_LOG_FORMAT,
     _build_agent_runtime_deps,
-    _build_deployment_update_executor,
+    _build_ops_diagnosis_executor,
     _expand_preset_for_child_run,
     _publish_mode_agent_instructions,
     _persist_child_run_task_input_snapshot,
@@ -1330,7 +1330,7 @@ def test_runtime_planner_rejects_duplicate_authored_task_plan_node_ids():
         )
 
 
-def test_deployment_update_executor_is_enabled_only_with_project_mount(
+def test_ops_diagnosis_executor_is_enabled_only_with_project_mount(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.delenv("MOONMIND_DEPLOYMENT_PROJECT_DIR", raising=False)
@@ -1346,23 +1346,21 @@ def test_deployment_update_executor_is_enabled_only_with_project_mount(
         "MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR", str(tmp_path / "missing-mount")
     )
 
-    assert _build_deployment_update_executor() is None
+    assert _build_ops_diagnosis_executor() is None
 
     compose_file = tmp_path / "docker-compose.yaml"
     compose_file.write_text("services: {}\n", encoding="utf-8")
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_PROJECT_DIR", str(tmp_path))
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_COMPOSE_FILE", str(compose_file))
     env_file = tmp_path / "deploy" / "state" / ".env.deploy"
-    lock_dir = tmp_path / "deploy" / "state" / "locks"
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_DESIRED_STATE_ENV_FILE", str(env_file))
-    monkeypatch.setenv("MOONMIND_DEPLOYMENT_LOCK_DIR", str(lock_dir))
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_PROJECT_NAME", "moonmind-test")
     monkeypatch.setenv(
         "MOONMIND_DEPLOYMENT_EXCLUDED_SERVICES",
         "temporal-worker-deployment-control",
     )
 
-    executor = _build_deployment_update_executor()
+    executor = _build_ops_diagnosis_executor()
 
     assert executor is not None
     # Explicit project_dir + matching local path collapses to legacy behavior.
@@ -1372,11 +1370,9 @@ def test_deployment_update_executor_is_enabled_only_with_project_mount(
     assert executor.runner.project_name == "moonmind-test"
     assert executor.runner.env_file == str(env_file)
     assert executor.runner.excluded_services == ("temporal-worker-deployment-control",)
-    assert executor.excluded_services == ("temporal-worker-deployment-control",)
-    assert executor.lock_manager.lock_dir == str(lock_dir)
 
 
-def test_deployment_update_executor_auto_detects_host_path(
+def test_ops_diagnosis_executor_auto_detects_host_path(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     """When the local mount exists and the env var is unset, the worker
@@ -1405,7 +1401,7 @@ def test_deployment_update_executor_auto_detects_host_path(
         _fake_detect,
     )
 
-    executor = _build_deployment_update_executor()
+    executor = _build_ops_diagnosis_executor()
 
     assert executor is not None
     assert detected == [str(local_mount)]
@@ -1414,7 +1410,7 @@ def test_deployment_update_executor_auto_detects_host_path(
     assert executor.runner.compose_file is None
 
 
-def test_deployment_update_executor_returns_none_when_detection_fails(
+def test_ops_diagnosis_executor_returns_none_when_detection_fails(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     local_mount = tmp_path / "host_project"
@@ -1427,7 +1423,7 @@ def test_deployment_update_executor_returns_none_when_detection_fails(
         lambda _: None,
     )
 
-    assert _build_deployment_update_executor() is None
+    assert _build_ops_diagnosis_executor() is None
 
 
 def test_detect_host_project_dir_delegates_with_the_bootstrap_retry_budget(
