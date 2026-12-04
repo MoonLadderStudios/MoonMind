@@ -31,7 +31,9 @@ _OPENAI_LEGACY = r"sk-(?=[A-Za-z0-9]{20})"
 
 TOKEN_SHAPES: tuple[TokenShape, ...] = (
     TokenShape(
-        "github", _AFTER_SEPARATOR + r"(?i:gh[pousr]|github_pat)_", r"[A-Za-z0-9_]{20,}"
+        "github",
+        _AFTER_SEPARATOR + r"(?i:gh[pousr]|github_pat)_",
+        r"[A-Za-z0-9_-]{20,}",
     ),
     # Named ``sk-`` prefixes are distinctive enough for a short body.
     TokenShape("anthropic", _AFTER_SEPARATOR + r"sk-ant-", r"[A-Za-z0-9_-]{8,}"),

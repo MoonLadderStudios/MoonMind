@@ -23,6 +23,8 @@ PROVIDER_SAMPLES = {
     "jwt": "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + _BODY,
     "github": "gh" + "p_" + _BODY * 2,
     "github_fine_grained": "github" + "_pat_" + _BODY * 2,
+    # A hyphenated body must be masked whole, not cut at its first hyphen.
+    "github_hyphenated": "github" + "_pat_" + "secret-do-not-persist-" + _BODY,
     "google": "AI" + "za" + _BODY * 2,
     "aws": "AK" + "IA" + "ABCDEFGHIJ234567",
     "atlassian": "ATA" + "TT" + _BODY * 2,
