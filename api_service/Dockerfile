@@ -22,8 +22,9 @@ FROM ${NODE_BASE} AS node-runtime
 # CLIs in the shared API/worker image. Remove this stage only after those
 # consumers migrate to Omnigent and their existing work has drained.
 FROM node-runtime AS managed-tooling
-# A rebuilt layer installs the newest fully published releases
-# (tools/vendor_cli_releases.py); an exact version holds that CLI.
+# Workflow builds pass the exact releases they resolved, so a new vendor
+# release changes this layer; builds without arguments install the newest
+# fully published releases (tools/vendor_cli_releases.py).
 ARG CODEX_CLI_VERSION=latest
 ARG CLAUDE_CLI_VERSION=latest
 COPY tools/vendor_cli_releases.py /tmp/vendor_cli_releases.py

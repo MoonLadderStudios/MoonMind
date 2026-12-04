@@ -1013,6 +1013,17 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends skopeo
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Resolve vendor CLI releases
+        id: cli
+        env:
+          # The releases a release build would install, so this archive reuses
+          # the release cache's CLI layer only while it is current.
+          CODEX_REQUEST: ${{ vars.CODEX_CLI_VERSION_HOLD || 'latest' }}
+          CLAUDE_REQUEST: ${{ vars.CLAUDE_CLI_VERSION_HOLD || 'latest' }}
+        run: |
+          set -euo pipefail
+          python3 tools/vendor_cli_releases.py --platform linux-x64 --platform linux-arm64 \
+            "codex=$CODEX_REQUEST" "claude=$CLAUDE_REQUEST" | tee -a "$GITHUB_OUTPUT"
       - name: Build one disposable application archive
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -1024,6 +1035,8 @@ jobs:
           build-args: |
             MOONMIND_BUILD_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             MOONMIND_BUILD_ID=qualification-${{ github.run_id }}-${{ github.run_attempt }}
+            CODEX_CLI_VERSION=${{ steps.cli.outputs.codex_version }}
+            CLAUDE_CLI_VERSION=${{ steps.cli.outputs.claude_version }}
           # Release builds own the reusable platform cache. PR consumers share
           # this archive instead of exporting source-heavy layers per branch.
           cache-from: type=gha,scope=build-linux-amd64

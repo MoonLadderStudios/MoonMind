@@ -11,10 +11,13 @@ env:
 jobs:
   metadata:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       image_name: ${{ steps.meta.outputs.image_name }}
       version_tag: ${{ steps.meta.outputs.version_tag }}
+      codex_version: ${{ steps.cli.outputs.codex_version }}
+      claude_version: ${{ steps.cli.outputs.claude_version }}
     steps:
       - name: Generate image metadata
         id: meta
@@ -24,6 +27,20 @@ jobs:
           IMAGE_NAME="${{ env.REGISTRY_IMAGE }}"
           IMAGE_NAME="$(printf '%s' "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')"
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve vendor CLI releases
+        id: cli
+        env:
+          # Passing the exact releases changes the managed-tooling layer's
+          # inputs when a vendor publishes, so the layer cache cannot keep an
+          # older CLI. The host image's *_HOLD variables hold this image too.
+          CODEX_REQUEST: ${{ vars.CODEX_CLI_VERSION_HOLD || 'latest' }}
+          CLAUDE_REQUEST: ${{ vars.CLAUDE_CLI_VERSION_HOLD || 'latest' }}
+        run: |
+          set -euo pipefail
+          python3 tools/vendor_cli_releases.py --platform linux-x64 --platform linux-arm64 \
+            "codex=$CODEX_REQUEST" "claude=$CLAUDE_REQUEST" | tee -a "$GITHUB_OUTPUT"
 
   source-reuse:
     # Validated pull request or merge queue evidence for this exact tree
@@ -120,6 +137,8 @@ jobs:
           build-args: |
             MOONMIND_BUILD_ID=${{ needs.metadata.outputs.version_tag }}
             MOONMIND_BUILD_SHA=${{ github.sha }}
+            CODEX_CLI_VERSION=${{ needs.metadata.outputs.codex_version }}
+            CLAUDE_CLI_VERSION=${{ needs.metadata.outputs.claude_version }}
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ steps.meta.outputs.image_name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=build-${{ steps.meta.outputs.pair }}
