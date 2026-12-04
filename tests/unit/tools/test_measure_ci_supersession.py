@@ -403,7 +403,7 @@ def test_fast_checks_classify_actual_admission_separately_from_slow_gate():
     report = measure([run], {1: jobs})
     row = report["runs"][0]
     assert row["admissionDesign"] == "fast-policy"
-    assert row["fastChecksSeconds"] == 4
+    assert row["fastChecksSeconds"] == len(FAST_CHECK_STEPS)
     assert row["workflowSource"] == run["workflow_source"]
     assert report["revisionCohorts"]["abc/fast-policy"]["runs"] == 1
 

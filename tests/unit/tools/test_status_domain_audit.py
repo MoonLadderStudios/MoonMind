@@ -1,23 +1,79 @@
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 from pathlib import Path
-from typing import get_args
 
-from api_service.db.models import MoonMindWorkflowState
-from moonmind.schemas.temporal_models import StepLedgerRowModel
 from tools import status_domain_audit
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DOMAIN_FILE = "moonmind/workflows/temporal/example.py"
+UNKNOWN_TOKEN_LINE = 'workflow_status_payload = {"status": "surprise_new_status"}\n'
 
-def test_backend_workflow_states_match_active_visibility_doc() -> None:
-    assert {state.value for state in MoonMindWorkflowState} == (
-        status_domain_audit.canonical_workflow_states()
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def _write(root: Path, relative: str, text: str) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_status_domain_audit_reads_tracked_files_only(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, DOMAIN_FILE, UNKNOWN_TOKEN_LINE)
+    _git(tmp_path, "add", DOMAIN_FILE)
+    # None of these is tracked, so none of them may be read or reported.
+    _write(tmp_path, "moonmind/workflows/temporal/untracked.py", UNKNOWN_TOKEN_LINE)
+    _write(
+        tmp_path,
+        f".claude/worktrees/nested/{DOMAIN_FILE}",
+        "GLOBAL_STATUS_VALUES = {'running'}\n",
     )
+    (tmp_path / "moonmind/workflows/temporal/undecodable.py").write_bytes(b"\xff\xfe")
+
+    findings = status_domain_audit.audit_repository(tmp_path)
+
+    assert [(f.path.as_posix(), f.code, f.token) for f in findings] == [
+        (DOMAIN_FILE, "unknown-status-token", "surprise_new_status")
+    ]
 
 
-def test_backend_step_ledger_statuses_match_active_step_ledger_doc() -> None:
-    status_annotation = StepLedgerRowModel.model_fields["status"].annotation
+def test_status_domain_audit_learns_its_vocabulary_from_code_not_docs(
+    tmp_path: Path,
+) -> None:
+    # A tree with the audit and the status owners but no documentation at all.
+    (tmp_path / "moonmind").mkdir()
+    shutil.copy2(REPO_ROOT / "moonmind" / "__init__.py", tmp_path / "moonmind")
+    shutil.copytree(
+        REPO_ROOT / "moonmind" / "statuses",
+        tmp_path / "moonmind" / "statuses",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (tmp_path / "tools").mkdir()
+    shutil.copy2(REPO_ROOT / "tools" / "status_domain_audit.py", tmp_path / "tools")
+    _git(tmp_path, "init", "-q")
+    # A workflow state and a step-ledger status that only those owners define.
+    _write(
+        tmp_path,
+        DOMAIN_FILE,
+        'row = {"mm_state": "awaiting_slot", "step_status": "reviewing"}\n',
+    )
+    _git(tmp_path, "add", ".")
+    command = [sys.executable, "-I", "tools/status_domain_audit.py"]
 
-    assert set(get_args(status_annotation)) == status_domain_audit.canonical_step_statuses()
+    clean = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+
+    assert not (tmp_path / "docs").exists()
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    _write(tmp_path, "moonmind/workflows/temporal/new.py", UNKNOWN_TOKEN_LINE)
+    _git(tmp_path, "add", ".")
+    rejected = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert rejected.returncode == 1
+    assert "token='surprise_new_status'" in rejected.stderr
 
 
 def test_status_domain_audit_fail_on_unknown_mode_rejects_unallowlisted_token() -> None:
@@ -82,28 +138,6 @@ def test_status_domain_audit_allows_recursive_test_globs() -> None:
     assert findings == []
 
 
-def test_status_domain_audit_prunes_ignored_dirs_relative_to_repo_root(
-    tmp_path: Path,
-) -> None:
-    repo = tmp_path / "var" / "repo"
-    audited_dir = repo / "moonmind" / "workflows" / "temporal"
-    ignored_dir = repo / "var" / "moonmind" / "workflows" / "temporal"
-    audited_dir.mkdir(parents=True)
-    ignored_dir.mkdir(parents=True)
-    audited_file = audited_dir / "example.py"
-    ignored_file = ignored_dir / "ignored.py"
-    audited_file.write_text('payload = {"status": "running"}\n', encoding="utf-8")
-    ignored_file.write_text('payload = {"status": "running"}\n', encoding="utf-8")
-
-    candidates = {
-        path.relative_to(repo).as_posix()
-        for path in status_domain_audit._iter_candidate_files(repo)
-    }
-
-    assert "moonmind/workflows/temporal/example.py" in candidates
-    assert "var/moonmind/workflows/temporal/ignored.py" not in candidates
-
-
 def test_status_domain_audit_blocks_generic_global_status_vocabulary() -> None:
     findings = status_domain_audit.audit_text_for_status_tokens(
         "GLOBAL_STATUS_VOCABULARY = {'running'}\n",
@@ -114,34 +148,4 @@ def test_status_domain_audit_blocks_generic_global_status_vocabulary() -> None:
 
     assert [finding.code for finding in findings] == [
         "generic-global-status-vocabulary"
-    ]
-
-
-def test_status_domain_audit_blocks_archived_workflow_status_authority_refs(
-    tmp_path: Path,
-) -> None:
-    docs = tmp_path / "docs" / "Workflows"
-    docs.mkdir(parents=True)
-    (docs / "WorkflowStatus.md").write_text("archived pointer\n", encoding="utf-8")
-    active = tmp_path / "docs" / "Temporal"
-    active.mkdir()
-    (active / "example.md").write_text(
-        "Use docs/Workflows/WorkflowStatus.md as source\n",
-        encoding="utf-8",
-    )
-
-    findings = status_domain_audit.audit_archived_workflow_status_refs(tmp_path)
-
-    assert [finding.code for finding in findings] == [
-        "archived-workflow-status-authority"
-    ]
-
-
-def test_status_domain_audit_preserves_mm1084_and_mm1073_traceability() -> None:
-    traceability = status_domain_audit.STATUS_DOMAIN_AUDIT_TRACEABILITY
-
-    assert traceability["jiraIssue"] == "MM-1084"
-    assert traceability["sourceIssue"] == "MM-1073"
-    assert "docs/Workflows/WorkflowStatus.md#archived-pointer-004" in traceability[
-        "canonicalClaimIds"
     ]
