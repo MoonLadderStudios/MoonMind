@@ -80,6 +80,28 @@ PRIVATE_KEY_BEGIN_PATTERN = re.compile(
 PRIVATE_KEY_BLOCK_PATTERN = re.compile(
     r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
 )
+_PRIVATE_KEY_ARMOR_BEGIN = re.compile(r"(?i)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+_PRIVATE_KEY_ARMOR_END = re.compile(r"(?i)-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+
+
+def find_private_key_blocks(text: str) -> list[str]:
+    """Return each complete private-key block, BEGIN armor through the next END.
+
+    Pairing a header with the next footer reads the text once. A lazy
+    BEGIN...END pattern rescans to the end for every header without a footer,
+    which takes quadratic time on text that repeats the header.
+    """
+
+    blocks = []
+    position = 0
+    while (begin := _PRIVATE_KEY_ARMOR_BEGIN.search(text, position)) is not None:
+        end = _PRIVATE_KEY_ARMOR_END.search(text, begin.end())
+        if end is None:
+            break
+        blocks.append(text[begin.start() : end.end()])
+        position = end.end()
+    return blocks
+
 
 AUTHORIZATION_HEAD = (
     r"(?i)\b(?:(?:proxy-)?authorization\s*[:=]\s*(?:basic|token|bearer)\s+|bearer\s+)"

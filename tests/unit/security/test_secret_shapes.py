@@ -7,6 +7,7 @@ import pytest
 from moonmind.security.secret_shapes import (
     PROVIDER_TOKEN_PATTERN,
     contains_secret_material,
+    find_private_key_blocks,
     find_secret_assignments,
     redact_provider_tokens,
 )
@@ -74,6 +75,18 @@ def test_prefix_material_catches_truncated_tokens_for_strict_validators() -> Non
     assert contains_secret_material("sk-" + "ant-")
     assert contains_secret_material("-----BEGIN RSA PRIVATE KEY-----")
     assert not contains_secret_material("a plain status message")
+
+
+def test_private_key_blocks_pair_each_header_with_the_next_footer() -> None:
+    begin = "-----BEGIN RSA " + "PRIVATE KEY-----"
+    end = "-----END RSA " + "PRIVATE KEY-----"
+    text = f"a {begin}\nAAA\n{end} b {begin}\n{begin}\nBBB\n{end} {begin} tail"
+
+    assert find_private_key_blocks(text) == [
+        f"{begin}\nAAA\n{end}",
+        f"{begin}\n{begin}\nBBB\n{end}",
+    ]
+    assert find_private_key_blocks(begin + "\nunterminated") == []
 
 
 def _assignment(key: str, separator: str, value: str) -> str:

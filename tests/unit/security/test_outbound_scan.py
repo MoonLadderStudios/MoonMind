@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -412,3 +413,16 @@ def test_credential_findings_never_retain_the_assigned_value(separator: str) -> 
 
     assert result.decision == "block"
     assert plaintext not in str(result.model_dump())
+
+
+def test_unterminated_private_key_headers_scan_in_linear_time() -> None:
+    header = "-----BEGIN " + "PRIVATE KEY-----\n"
+    started = time.perf_counter()
+
+    result = scan_outbound_text(
+        header * 20_000, location="comment.body", high_security_mode=True
+    )
+
+    # A lazy BEGIN...END pattern rescans to the end for every header: ~45s.
+    assert time.perf_counter() - started < 5
+    assert result.decision == "allow"

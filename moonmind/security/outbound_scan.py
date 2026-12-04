@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Any, Literal
@@ -14,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from moonmind.config.settings import settings as app_settings
 from moonmind.security.secret_shapes import (
     AUTHORIZATION_PATTERN,
-    PRIVATE_KEY_BLOCK_PATTERN,
     PROVIDER_TOKEN_PATTERN,
+    find_private_key_blocks,
     find_secret_assignments,
 )
 from moonmind.utils.logging import redact_sensitive_text
@@ -323,19 +322,19 @@ def _scan_text_for_findings(text: str, *, location: str) -> list[OutboundFinding
         return []
 
     safe_location = _sanitize_scan_location(location, default="outbound.text")
-    matches: list[tuple[str, re.Match[str]]] = [
-        *(("private_key", m) for m in PRIVATE_KEY_BLOCK_PATTERN.finditer(text)),
-        *(("authorization", m) for m in AUTHORIZATION_PATTERN.finditer(text)),
-        *(("token", m) for m in PROVIDER_TOKEN_PATTERN.finditer(text)),
-        *(("credential", m) for m in find_secret_assignments(text)),
+    matches: list[tuple[str, str]] = [
+        *(("private_key", block) for block in find_private_key_blocks(text)),
+        *(("authorization", m.group(0)) for m in AUTHORIZATION_PATTERN.finditer(text)),
+        *(("token", m.group(0)) for m in PROVIDER_TOKEN_PATTERN.finditer(text)),
+        *(("credential", m.group(0)) for m in find_secret_assignments(text)),
     ]
     return [
         OutboundFinding(
             category=category,
             location=safe_location,
-            redacted_preview=redact_sensitive_text(match.group(0)),
+            redacted_preview=redact_sensitive_text(matched),
         )
-        for category, match in matches
+        for category, matched in matches
     ]
 
 
