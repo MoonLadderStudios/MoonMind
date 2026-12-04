@@ -372,7 +372,6 @@ def host_checks():
 
     with tempfile.TemporaryDirectory(prefix=project) as directory:
         directory = Path(directory)
-        (directory / ".env").touch()
         render = [
             "compose",
             "--env-file",

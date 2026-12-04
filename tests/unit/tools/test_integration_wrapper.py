@@ -141,7 +141,6 @@ def _make_wrapper(tmp_path: Path, repo: Path) -> Wrapper:
     )
     (tools / "ci/hermetic_shards.py").write_text("# Optional hints absent.\n")
     (repo / "docker-compose.test.yaml").write_text("services: {}\n")
-    (repo / ".env-template").write_text("TEMPLATE=1\n")
     binaries = tmp_path / "bin"
     binaries.mkdir()
     docker = binaries / "docker"
