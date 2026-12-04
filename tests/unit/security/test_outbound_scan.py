@@ -326,6 +326,7 @@ def _assert_blocked(text: str, location: str = "git.push.diff:.env") -> None:
         _env_line("DB_" + "PASSWORD", "s3cr3t-db-pass"),
         _env_line("GITLAB_" + "TOKEN", "plain-gitlab-value-123"),
     ],
+    ids=["exported-openai-key", "anthropic-key", "db-password", "gitlab-token"],
 )
 def test_env_file_assignments_with_prefixed_keys_block(text: str) -> None:
     _assert_blocked(text)
@@ -339,6 +340,12 @@ def test_env_file_assignments_with_prefixed_keys_block(text: str) -> None:
         '{"OPENAI_' + 'API_KEY":"opaque-value-42"}',
         json.dumps({"payload": '{"db_' + 'password": "nested-value-42"}'}),
     ],
+    ids=[
+        "provider-token-value",
+        "client-secret",
+        "env-style-key",
+        "nested-json-string",
+    ],
 )
 def test_json_quoted_secret_keys_block(text: str) -> None:
     _assert_blocked(text, location="repo.create_pr.body")
@@ -351,6 +358,7 @@ def test_json_quoted_secret_keys_block(text: str) -> None:
         "  gitlab_" + "token: " + _PROVIDER_TOKENS["gitlab"] + "\n",
         "anthropic_api_" + "key: '" + _PROVIDER_TOKENS["anthropic"] + "'\n",
     ],
+    ids=["client-secret", "gitlab-token", "quoted-anthropic-key"],
 )
 def test_yaml_secret_keys_block(text: str) -> None:
     _assert_blocked(text, location="git.push.diff:config.yaml")
@@ -396,6 +404,17 @@ def test_push_gate_bundle_blocks_committed_env_file() -> None:
         "env:\n  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
         "Anthropic keys start with sk-ant- and GitLab ones with glpat-.",
         "password=[REDACTED] and api_key: [REDACTED]",
+    ],
+    ids=[
+        "prose-mentioning-token",
+        "getter-method",
+        "setup-instructions",
+        "setting-names",
+        "annotation-and-environ-lookup",
+        "keyword-argument-name",
+        "actions-secret-expression",
+        "prefix-only-prose",
+        "redacted-markers",
     ],
 )
 def test_prose_and_code_without_a_secret_value_stay_allowed(text: str) -> None:

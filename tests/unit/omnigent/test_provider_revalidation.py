@@ -385,7 +385,11 @@ async def test_configured_api_key_enrolls_the_profile_on_a_cold_deployment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stored_key", [API_KEY, "previous-deployment-key"])
+@pytest.mark.parametrize(
+    "stored_key",
+    [API_KEY, "previous-deployment-key"],
+    ids=["stored-key-current", "stored-key-stale"],
+)
 async def test_deployment_key_change_rotates_connected_default(monkeypatch, stored_key):
     """A current catalog must not hide a stale deployment credential."""
     _install_stubs(monkeypatch)
