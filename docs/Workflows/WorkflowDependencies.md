@@ -22,7 +22,7 @@ The single-policy batch contract is defined in [Workflow Publishing](WorkflowPub
 
 Create requests may declare prerequisite workflow IDs in `payload.workflow.dependsOn`, normalized to `initialParameters.workflow.dependsOn`. Targets are existing MoonMind.UserWorkflow executions. WorkflowId is the durable target; runId is diagnostic/evidence identity, not a dependency target. Compatibility taskId equals workflowId for Temporal-backed work.
 
-A prerequisite is satisfied only when it reaches MoonMind terminal state completed. Failed, canceled, terminated, timed_out, or runtime-unresolvable outcomes keep the dependent in waiting_on_dependencies until that same workflowId later completes or an operator cancels/bypasses the wait. A prerequisite failure does not automatically fail the dependent.
+A prerequisite is satisfied only when it reaches MoonMind terminal state completed. Failed, canceled, terminated, timed_out, or runtime-unresolvable outcomes keep the dependent in waiting_on_dependencies until that same workflowId later completes, an operator cancels/bypasses the wait, or the 30-day wait limit fails it (§4.5). A prerequisite failure does not automatically fail the dependent.
 
 Dependencies are non-transitive at the contract level: C depending on B waits on B, not a separately expanded transitive graph.
 
@@ -88,7 +88,7 @@ Waiting state is local to the dependent's durable workflow history, deterministi
 
 Canceling or pausing a dependent does not cancel, terminate, or mutate its prerequisites. Pausing does not suppress notifications: outcomes continue to be recorded, but the dependent does not pass its gate or start active work until resumed.
 
-Non-success prerequisite results while paused retain waiting_for_successful_rerun. A scheduled execution begins dependency resolution only after leaving the scheduling gate. Ordinary workflow timeouts still apply to long waits.
+Non-success prerequisite results while paused retain waiting_for_successful_rerun. A scheduled execution begins dependency resolution only after leaving the scheduling gate. A gate still unresolved 30 days after it opened fails the run with `dependency_wait_deadline_exceeded`, which bounds its history.
 
 ### 4.6 Wait-through-rerun behavior
 
@@ -98,7 +98,7 @@ If that workflowId later completes, mark satisfied_after_rerun and remove it fro
 
 This requires completion under the declared workflowId. [Terminal RequestRerun](../Temporal/WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics) creates a new linked workflowId and leaves the source closed; dependency edges do not follow rerun lineage or retarget automatically. To require that destination, cancel and recreate the dependent with the returned ID under normal admission. Explicitly authorized bypass/skip remains a separate choice; a new destination's success cannot silently satisfy the old edge.
 
-The only supported exits without prerequisite success are dependent cancellation, BypassDependencies, or SkipDependencyWait under the appropriate operator authority. Standard workflow timeout remains applicable.
+The only supported exits without prerequisite success are dependent cancellation, BypassDependencies, or SkipDependencyWait under the appropriate operator authority, and the 30-day wait limit, which fails the run.
 
 Resolution ratchets: duplicate completed observations do nothing; duplicate failures with the same resolvedAt do not increment counts; a later stale failure cannot revert satisfied, satisfied_after_rerun, or bypassed state.
 
