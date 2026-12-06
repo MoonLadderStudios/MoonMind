@@ -2,8 +2,12 @@ import json
 import logging
 import os
 import time
+from collections.abc import AsyncIterator
+
+import anyio
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from cryptography.fernet import Fernet
 from cryptography.fernet import InvalidToken
 
@@ -23,12 +27,17 @@ async def _verify_and_decode_proxy_token(token: str) -> dict:
         fernet = Fernet(get_encryption_key().encode("utf-8"))
         payload_bytes = fernet.decrypt(token.encode("utf-8"))
         payload = json.loads(payload_bytes.decode("utf-8"))
-        
-        # Validate expiration
-        if "exp" in payload:
-            if time.time() > payload["exp"]:
-                raise ValueError("Token is expired")
-        
+        if not isinstance(payload, dict):
+            raise ValueError("Token payload is not an object")
+
+        # Every token must expire: one without a numeric exp would grant
+        # provider access forever.
+        exp = payload.get("exp")
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            raise ValueError("Token has no expiry")
+        if time.time() > exp:
+            raise ValueError("Token is expired")
+
         return payload
     except (InvalidToken, json.JSONDecodeError, ValueError) as e:
         logger.warning(f"Failed to decode proxy token: {e}")
@@ -58,6 +67,20 @@ async def _resolve_provider_key(provider: str, secret_refs: dict, session: Async
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+async def _relay_upstream_body(
+    upstream_response: httpx.Response, client: httpx.AsyncClient
+) -> AsyncIterator[bytes]:
+    """Yield the upstream body as it arrives, then release the connection."""
+    try:
+        async for chunk in upstream_response.aiter_bytes():
+            yield chunk
+    finally:
+        # Shielded so a caller disconnect still closes the upstream stream.
+        with anyio.CancelScope(shield=True):
+            await upstream_response.aclose()
+            await client.aclose()
+
+
 async def proxy_pass_through(
     provider_id: str,
     path: str,
@@ -68,6 +91,8 @@ async def proxy_pass_through(
     Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
     resolves the real secret via the database, and proxies to the upstream URL.
+    The upstream body is streamed back as it arrives so streamed completions
+    reach the runtime incrementally.
     """
     auth_header = request.headers.get("Authorization") or request.headers.get("x-api-key")
     
@@ -111,30 +136,38 @@ async def proxy_pass_through(
     headers[header_key] = header_val
 
     body = await request.body()
-    
-    async with httpx.AsyncClient(timeout=300.0) as client:
-        try:
-            upstream_response = await client.request(
+
+    client = httpx.AsyncClient(timeout=300.0)
+    try:
+        upstream_response = await client.send(
+            client.build_request(
                 method=request.method,
                 url=target_url,
                 headers=headers,
                 content=body,
-                params=request.query_params
-            )
-        except httpx.RequestError as exc:
-            logger.error(f"Proxy pass-through failed to {target_url}: {exc}")
-            raise HTTPException(status_code=502, detail="Error communicating with upstream provider")
+                params=request.query_params,
+            ),
+            stream=True,
+        )
+    except httpx.RequestError as exc:
+        await client.aclose()
+        logger.error(f"Proxy pass-through failed to {target_url}: {exc}")
+        raise HTTPException(status_code=502, detail="Error communicating with upstream provider")
+    except BaseException:
+        await client.aclose()
+        raise
 
-    # Pass the upstream response back to the client
+    # The body is relayed decoded and re-framed by this server, so the
+    # upstream encoding and framing headers no longer describe it.
     response_headers = dict(upstream_response.headers)
     for exclude_header in ["content-encoding", "content-length", "transfer-encoding"]:
         response_headers.pop(exclude_header, None)
-        
-    return Response(
-        content=upstream_response.content,
+
+    return StreamingResponse(
+        _relay_upstream_body(upstream_response, client),
         status_code=upstream_response.status_code,
         headers=response_headers,
-        media_type=upstream_response.headers.get("content-type")
+        media_type=upstream_response.headers.get("content-type"),
     )
 
 for _method in ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]:

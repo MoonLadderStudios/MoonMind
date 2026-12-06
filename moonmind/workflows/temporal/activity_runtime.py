@@ -1834,6 +1834,20 @@ def _provider_profile_prefers_proxy_first(profile: Mapping[str, Any]) -> bool:
         and materialization_mode in {"api_key_env", "env_bundle"}
     )
 
+def _proxy_token_lifetime_seconds(profile: Mapping[str, Any]) -> int:
+    """A proxy token lasts as long as the profile lease its run holds."""
+
+    raw = profile.get("max_lease_duration_seconds") or profile.get(
+        "maxLeaseDurationSeconds"
+    )
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError):
+        seconds = 0
+    # 7200 is the provider profile's default lease.
+    return seconds if seconds > 0 else 7200
+
+
 def _redacted_webhook_target(webhook_url: str) -> str:
     if not webhook_url:
         return ""
@@ -7976,17 +7990,19 @@ class TemporalAgentRuntimeActivities:
                     "provider": provider,
                     "workflow_id": workflow_id,
                     "secret_refs": profile.get("secret_refs", {}),
-                    "exp": time.time() + 3600,
+                    "exp": time.time() + _proxy_token_lifetime_seconds(profile),
                 }
             ).encode("utf-8")
             fernet = Fernet(get_encryption_key().encode("utf-8"))
             proxy_token = "mm-proxy-token:" + fernet.encrypt(payload_bytes).decode(
                 "utf-8"
             )
-            api_url = os.environ.get(
-                "MOONMIND_PROXY_URL",
-                "http://moonmind-api:8000/api/v1/proxy",
+            # The runtime reaches the proxy at the same API address as every
+            # other MoonMind call it makes.
+            moonmind_url = (
+                str(os.environ.get("MOONMIND_URL") or "").strip() or "http://api:8000"
             )
+            api_url = f"{moonmind_url.rstrip('/')}/api/v1/proxy"
             delta_env_overrides["MOONMIND_PROXY_TOKEN"] = proxy_token
             if provider in {"anthropic", "minimax"}:
                 delta_env_overrides["ANTHROPIC_BASE_URL"] = f"{api_url}/{provider}"
