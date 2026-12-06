@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -100,7 +100,12 @@ def mcp_app(monkeypatch: pytest.MonkeyPatch, provider_env_keys):
         AsyncMock(return_value=object()),
     )
     record = SimpleNamespace(state=MoonMindWorkflowState.EXECUTING)
-    session = SimpleNamespace(get=AsyncMock(return_value=record), record=record)
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=record),
+        in_transaction=Mock(return_value=False),
+        rollback=AsyncMock(),
+        record=record,
+    )
     app = FastAPI()
     app.include_router(mcp_tools.router, prefix="/api")
     # The production app holds the process Temporal adapter on app.state.

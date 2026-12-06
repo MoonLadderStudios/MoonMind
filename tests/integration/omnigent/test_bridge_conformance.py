@@ -853,6 +853,7 @@ async def test_real_store_api_page_and_sse_project_gap_cursor_terminal_and_redac
         _enabled=SimpleNamespace(),
         user=user,
         service=service,
+        session=harness.session_maker(),
         store=harness.store,
     )
     chunks = []

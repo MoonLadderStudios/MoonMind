@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -304,7 +305,8 @@ def test_presets_keep_account_free_local_admission_without_loading_user(
     app.dependency_overrides[_get_catalog_service] = lambda: catalog
 
     def session_provider() -> object:
-        return object()
+        # Admission may only end its own probe transaction; nothing loads a user.
+        return SimpleNamespace(in_transaction=lambda: False, rollback=AsyncMock())
 
     app.dependency_overrides[get_async_session] = session_provider
     from api_service.services import single_user_conversion
