@@ -156,8 +156,8 @@ class Session:
             mcp_tools, "get_temporal_artifact_service", artifact_service
         )
         # The route builds its own service; the deployment's backend
-        # settings and image authorizer are injected here, and the Temporal
-        # client is the app's process adapter set by ``submit``.
+        # settings and image authorizer are injected here. The Temporal client
+        # is the process adapter on ``app.state``, which callers install.
         self.service = {}
         monkeypatch.setattr(
             mcp_tools,
