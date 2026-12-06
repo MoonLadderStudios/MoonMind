@@ -103,8 +103,10 @@ from api_service.db.base import get_async_session_context
 from api_service.response_compression import add_response_compression
 from api_service.services.presets.catalog import PresetCatalogService
 from api_service.services.provider_profile_seeding import seed_provider_profiles
+from api_service.temporal_client import temporal_reachable
 from api_service.ui_assets import resolve_dashboard_dist_root
 from moonmind.config.settings import settings
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.utils.logging import SecretRedactor
 
 logger.info("Starting FastAPI...")
@@ -489,6 +491,7 @@ async def _sync_managed_bootstrap_recurring_schedules() -> bool:
         async with get_async_session_context() as session:
             outcome = await RecurringWorkflowsService(
                 session,
+                temporal_client_adapter=app.state.temporal_client_adapter,
             ).refresh_managed_bootstrap_schedules(limit=500)
         if outcome.refreshed:
             logger.info(
@@ -875,23 +878,39 @@ async def _initialize_operator_admission(app: FastAPI):
     app.state.operator_admission_ready = True
 
 
-async def _observe_manual_schedule_requests():
-    """API-owned read reconciliation survives unavailable workflow routing."""
+_SCHEDULE_OBSERVER_INTERVAL_SECONDS = 30
+
+
+async def _observe_manual_schedule_requests(temporal: TemporalClientAdapter):
+    """API-owned read reconciliation survives unavailable workflow routing.
+
+    Each cycle makes at most one bounded Temporal connect attempt; while
+    Temporal is unreachable the cycle's schedule work waits for the next one.
+    """
     from api_service.services.recurring_workflows_service import (
         RecurringWorkflowsService,
     )
 
     while True:
-        if not getattr(app.state, "omnigent_host_janitor_schedule_ready", False):
-            await ensure_omnigent_oauth_host_janitor_schedule_started()
-        if not getattr(app.state, "github_claim_recovery_schedule_ready", False):
-            await _ensure_github_claim_recovery_schedule()
-        try:
-            async with asyncio.timeout(25), get_async_session_context() as session:
-                await RecurringWorkflowsService(session).reconcile_manual_runs()
-        except Exception:
-            logger.warning("Manual schedule request observation deferred")
-        await asyncio.sleep(30)
+        if await temporal_reachable(
+            temporal,
+            deferred=(
+                "Deferred schedule registration and manual run observation retry in "
+                f"{_SCHEDULE_OBSERVER_INTERVAL_SECONDS} s."
+            ),
+        ):
+            if not getattr(app.state, "omnigent_host_janitor_schedule_ready", False):
+                await ensure_omnigent_oauth_host_janitor_schedule_started(temporal)
+            if not getattr(app.state, "github_claim_recovery_schedule_ready", False):
+                await _ensure_github_claim_recovery_schedule(temporal)
+            try:
+                async with asyncio.timeout(25), get_async_session_context() as session:
+                    await RecurringWorkflowsService(
+                        session, temporal_client_adapter=temporal
+                    ).reconcile_manual_runs()
+            except Exception:
+                logger.warning("Manual schedule request observation deferred")
+        await asyncio.sleep(_SCHEDULE_OBSERVER_INTERVAL_SECONDS)
 
 
 @asynccontextmanager
@@ -899,7 +918,8 @@ async def lifespan(app: FastAPI):
     # Startup logic
     await startup_event()
     app.state.manual_schedule_observer_task = asyncio.create_task(
-        _observe_manual_schedule_requests(), name="manual-schedule-observer"
+        _observe_manual_schedule_requests(app.state.temporal_client_adapter),
+        name="manual-schedule-observer",
     )
     from moonmind.omnigent.settings import build_omnigent_gate
 
@@ -1196,26 +1216,16 @@ app.add_middleware(
 )
 
 
-async def ensure_provider_profile_managers_started():
-    """Ensure ProviderProfileManager workflows are running for all distinct runtime families."""
-    from sqlalchemy import select
-    from temporalio.exceptions import WorkflowAlreadyStartedError
+async def reconcile_provider_profile_isolation_at_startup():
+    """#3821: bounded startup reconciliation of launch-safety isolation policy.
 
+    Normalizes order-equivalent derived values, preserves intentional legacy
+    custom behavior, and flags unsafe profiles for repair via readiness
+    diagnostics. It needs only the database, so it runs even when Temporal is
+    unreachable, and it never fails startup.
+    """
     from api_service.db.base import get_async_session_context
-    from api_service.db.models import ManagedAgentProviderProfile
-    from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-    from moonmind.workflows.temporal.workflows.provider_profile_manager import (
-        WORKFLOW_NAME,
-        ProviderProfileManagerInput,
-        workflow_id_for_runtime,
-    )
 
-    # #3821: bounded startup reconciliation of backend-owned launch-safety
-    # isolation policy. Normalizes order-equivalent derived values, preserves
-    # intentional legacy custom behavior, and flags unsafe profiles for repair
-    # via readiness diagnostics. Resilient by design: reconciliation must never
-    # fail startup.
     try:
         from api_service.services.provider_profile_service import (
             reconcile_provider_profile_isolation_policies,
@@ -1230,6 +1240,21 @@ async def ensure_provider_profile_managers_started():
             exc,
         )
 
+
+async def ensure_provider_profile_managers_started(temporal: TemporalClientAdapter):
+    """Ensure ProviderProfileManager workflows are running for all distinct runtime families."""
+    from sqlalchemy import select
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
+    from api_service.db.base import get_async_session_context
+    from api_service.db.models import ManagedAgentProviderProfile
+    from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
+    from moonmind.workflows.temporal.workflows.provider_profile_manager import (
+        WORKFLOW_NAME,
+        ProviderProfileManagerInput,
+        workflow_id_for_runtime,
+    )
+
     logger.info("Ensuring ProviderProfileManager workflows are started...")
     try:
         async with get_async_session_context() as session:
@@ -1243,8 +1268,7 @@ async def ensure_provider_profile_managers_started():
             )
             return
 
-        temporal_adapter = TemporalClientAdapter()
-        temporal_client = await temporal_adapter.get_client()
+        temporal_client = await temporal.get_client()
 
         for runtime_id in runtime_ids:
             workflow_id = workflow_id_for_runtime(runtime_id)
@@ -1273,7 +1297,9 @@ async def ensure_provider_profile_managers_started():
 
                 async with get_async_session_context() as session:
                     await sync_provider_profile_manager(
-                        session=session, runtime_id=runtime_id
+                        session=session,
+                        runtime_id=runtime_id,
+                        temporal_client_adapter=temporal,
                     )
                 logger.debug(f"Synced ProviderProfileManager for runtime: {runtime_id}")
             except Exception as e:
@@ -1287,15 +1313,14 @@ async def ensure_provider_profile_managers_started():
         )
 
 
-async def ensure_managed_session_reconcile_schedule_started() -> None:
+async def ensure_managed_session_reconcile_schedule_started(
+    temporal: TemporalClientAdapter,
+) -> None:
     """Best-effort startup install for the managed-session reconcile schedule."""
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     try:
-        schedule_id = (
-            await TemporalClientAdapter().ensure_managed_session_reconcile_schedule(
-                enabled=True
-            )
+        schedule_id = await temporal.ensure_managed_session_reconcile_schedule(
+            enabled=True
         )
     except Exception:
         logger.warning(
@@ -1309,15 +1334,16 @@ async def ensure_managed_session_reconcile_schedule_started() -> None:
     )
 
 
-async def ensure_managed_runtime_workspace_cleanup_schedule_started() -> None:
+async def ensure_managed_runtime_workspace_cleanup_schedule_started(
+    temporal: TemporalClientAdapter,
+) -> None:
     """Best-effort startup install for the retained-state janitor schedule."""
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
     from moonmind.workflows.temporal.runtime.cleanup import ManagedRuntimeCleanupConfig
 
     config = ManagedRuntimeCleanupConfig.from_env()
 
     try:
-        schedule_id = await TemporalClientAdapter().ensure_managed_runtime_workspace_cleanup_schedule(
+        schedule_id = await temporal.ensure_managed_runtime_workspace_cleanup_schedule(
             enabled=config.enabled
         )
     except Exception:
@@ -1349,16 +1375,14 @@ async def ensure_managed_runtime_workspace_cleanup_schedule_started() -> None:
     )
 
 
-async def ensure_omnigent_oauth_host_janitor_schedule_started() -> None:
+async def ensure_omnigent_oauth_host_janitor_schedule_started(
+    temporal: TemporalClientAdapter,
+) -> None:
     """Register host cleanup; the API observer retries deferred registration."""
-
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     try:
         async with asyncio.timeout(25):
-            await TemporalClientAdapter().ensure_omnigent_oauth_host_janitor_schedule(
-                enabled=True
-            )
+            await temporal.ensure_omnigent_oauth_host_janitor_schedule(enabled=True)
         app.state.omnigent_host_janitor_schedule_ready = True
     except Exception:
         # This boundary can surface credential-derived provider errors. Keep
@@ -1371,32 +1395,34 @@ async def ensure_omnigent_oauth_host_janitor_schedule_started() -> None:
     logger.info("Ensured Omnigent OAuth host janitor schedule")
 
 
-async def _ensure_github_claim_recovery_schedule() -> None:
+async def _ensure_github_claim_recovery_schedule(temporal: TemporalClientAdapter) -> None:
     """The existing API schedule observer retries transient startup failures."""
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     try:
         async with asyncio.timeout(25):
-            await TemporalClientAdapter().ensure_github_issue_reconcile_schedule(enabled=True)
+            await temporal.ensure_github_issue_reconcile_schedule(enabled=True)
         app.state.github_claim_recovery_schedule_ready = True
     except Exception:
         app.state.github_claim_recovery_schedule_ready = False
         logger.warning("Automatic GitHub claim recovery registration deferred; API observer will retry")
 
 
-async def ensure_recurring_workflow_schedules_reconciled() -> None:
+async def ensure_recurring_workflow_schedules_reconciled(
+    temporal: TemporalClientAdapter,
+) -> None:
     """Best-effort repair for persisted recurring workflow Temporal schedules."""
     from api_service.db.base import get_async_session_context
     from api_service.services.recurring_workflows_service import (
         RecurringWorkflowsService,
     )
 
-    await _ensure_github_claim_recovery_schedule()
+    await _ensure_github_claim_recovery_schedule(temporal)
 
     try:
         async with get_async_session_context() as session:
             reconciled = await RecurringWorkflowsService(
                 session,
+                temporal_client_adapter=temporal,
             ).reconcile_schedules(limit=500)
     except Exception:
         logger.warning(
@@ -1410,7 +1436,21 @@ async def ensure_recurring_workflow_schedules_reconciled() -> None:
     )
 
 
-def _register_settings_change_subscribers() -> None:
+def _install_account_usage_dispatcher(temporal: TemporalClientAdapter) -> None:
+    """Collect provider account usage over the process's Temporal client."""
+    from api_service.services.provider_account_usage import (
+        install_account_usage_dispatcher,
+    )
+    from api_service.services.provider_account_usage_collection import (
+        TemporalAccountUsageDispatcher,
+    )
+
+    install_account_usage_dispatcher(
+        TemporalAccountUsageDispatcher(client_factory=temporal.get_client)
+    )
+
+
+def _register_settings_change_subscribers(temporal: TemporalClientAdapter) -> None:
     """Wire the default SettingsChangePublisher subscribers once per process.
 
     Production wiring attaches concrete hooks so worker_reload / next_launch
@@ -1455,7 +1495,9 @@ def _register_settings_change_subscribers() -> None:
             worker_on_reload=make_worker_reload_broadcast_hook(
                 broadcaster=_structured_worker_reload_broadcaster,
             ),
-            provider_profile_on_refresh=make_provider_profile_refresh_hook(),
+            provider_profile_on_refresh=make_provider_profile_refresh_hook(
+                temporal_client_provider=temporal.get_client,
+            ),
             operational_on_refresh=make_operational_mode_hook(
                 handler=_structured_operational_mode_handler,
             ),
@@ -1520,7 +1562,13 @@ async def startup_event():
 
     _assert_omnigent_configuration_is_current()
     await _initialize_operator_admission(app)
-    _register_settings_change_subscribers()
+    # The process's one Temporal client. Building the adapter opens no
+    # connection; the bounded attempt below connects it, routes receive it
+    # through get_temporal_client_adapter, and background work receives it as
+    # an argument.
+    temporal = app.state.temporal_client_adapter = TemporalClientAdapter()
+    _install_account_usage_dispatcher(temporal)
+    _register_settings_change_subscribers(temporal)
     # Single-user (#4346): conversion eligibility runs before the
     # deployment preset seed sync. The sync creates instance presets with
     # created_by=None, and evaluating the guard first keeps those
@@ -1547,12 +1595,26 @@ async def startup_event():
     # embedded sessions drain through the janitor-owned terminal-cleanup
     # probes after startup instead of blocking it.
 
-    # Wait for the Temporal client to be available and initialize provider profile managers
-    await ensure_provider_profile_managers_started()
-    await ensure_managed_session_reconcile_schedule_started()
-    await ensure_managed_runtime_workspace_cleanup_schedule_started()
-    await ensure_omnigent_oauth_host_janitor_schedule_started()
-    await ensure_recurring_workflow_schedules_reconciled()
+    await reconcile_provider_profile_isolation_at_startup()
+    # One bounded connect attempt covers every Temporal step below, so an
+    # outage costs one timeout rather than one per step.
+    if await temporal_reachable(
+        temporal,
+        deferred=(
+            "Skipped startup Temporal setup (ProviderProfileManager workflows, "
+            "managed session reconcile, workspace cleanup and recurring schedule "
+            "repair); the schedule observer retries host janitor and GitHub claim "
+            f"recovery registration every {_SCHEDULE_OBSERVER_INTERVAL_SECONDS} s."
+        ),
+    ):
+        await ensure_provider_profile_managers_started(temporal)
+        await ensure_managed_session_reconcile_schedule_started(temporal)
+        await ensure_managed_runtime_workspace_cleanup_schedule_started(temporal)
+        await ensure_omnigent_oauth_host_janitor_schedule_started(temporal)
+        await ensure_recurring_workflow_schedules_reconciled(temporal)
+    else:
+        app.state.omnigent_host_janitor_schedule_ready = False
+        app.state.github_claim_recovery_schedule_ready = False
     logger.info("Application startup events completed.")
 
 

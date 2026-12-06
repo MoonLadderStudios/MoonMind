@@ -85,7 +85,7 @@ def temporal():
     return adapter
 
 
-def _install_real_service(monkeypatch, module, session_factory, temporal) -> None:
+def _install_real_service(monkeypatch, module, session_factory) -> None:
     """Route a transport at the real durable service over a real session."""
 
     async def session_dependency():
@@ -95,7 +95,7 @@ def _install_real_service(monkeypatch, module, session_factory, temporal) -> Non
     monkeypatch.setattr(
         module,
         "ContainerJobService",
-        lambda session, artifacts=None, capability=None, operator=None: ContainerJobService(
+        lambda session, temporal, artifacts=None, capability=None, operator=None: ContainerJobService(
             session,
             temporal=temporal,
             artifacts=None,
@@ -125,10 +125,9 @@ def enabled(monkeypatch):
 
 @pytest.fixture
 def http_app(monkeypatch, session_factory, temporal) -> FastAPI:
-    dependency = _install_real_service(
-        monkeypatch, http_router, session_factory, temporal
-    )
+    dependency = _install_real_service(monkeypatch, http_router, session_factory)
     app = FastAPI()
+    app.state.temporal_client_adapter = temporal
     app.include_router(http_router.router)
     app.dependency_overrides[get_instance_access] = lambda: OperatorAdmission(via="loopback")
     app.dependency_overrides[http_router.get_async_session] = dependency
@@ -137,10 +136,9 @@ def http_app(monkeypatch, session_factory, temporal) -> FastAPI:
 
 @pytest.fixture
 def mcp_app(monkeypatch, session_factory, temporal) -> FastAPI:
-    dependency = _install_real_service(
-        monkeypatch, mcp_tools_router, session_factory, temporal
-    )
+    dependency = _install_real_service(monkeypatch, mcp_tools_router, session_factory)
     app = FastAPI()
+    app.state.temporal_client_adapter = temporal
     app.include_router(mcp_tools_router.router, prefix="/api")
     app.dependency_overrides[mcp_tools_router.get_mcp_caller] = lambda: (
         OperatorAdmission(via="loopback")

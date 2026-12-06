@@ -885,6 +885,11 @@ class TemporalExecutionService:
         """The destination namespace owned by this execution service."""
         return self._namespace
 
+    @property
+    def client_adapter(self) -> TemporalClientAdapter:
+        """The Temporal client adapter this service was built with."""
+        return self._client_adapter
+
     def __init__(
         self,
         session: AsyncSession,

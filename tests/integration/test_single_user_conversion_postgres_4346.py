@@ -1427,9 +1427,15 @@ async def account_free_product(pg_maker, monkeypatch, tmp_path, request):
         TemporalArtifactRepository,
         TemporalArtifactService,
     )
+    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     monkeypatch.setenv("AUTH_PROVIDER", "disabled")
     monkeypatch.setenv("MOONMIND_PUBLIC_BASE_URL", "")
+    # The product is served with lifespan off, so install the process
+    # Temporal adapter that startup would otherwise create for its routes.
+    monkeypatch.setattr(
+        main.app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
     monkeypatch.setattr(settings.temporal_dashboard, "submit_enabled", True)
     monkeypatch.setattr(settings.feature_flags, "preset_catalog", True)
     monkeypatch.setattr(settings.workflow, "test_mode", False)

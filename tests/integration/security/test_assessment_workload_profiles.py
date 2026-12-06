@@ -245,10 +245,12 @@ async def journey(tmp_path, monkeypatch):
         mcp_tools,
         "ContainerJobService",
         lambda session, **kwargs: ContainerJobService(
-            session, temporal=temporal, backend_settings=settings, **kwargs
+            session, backend_settings=settings, **kwargs
         ),
     )
     app = FastAPI()
+    # The router hands container jobs the process Temporal adapter.
+    app.state.temporal_client_adapter = temporal
     app.include_router(mcp_tools.router)
 
     async def session_dependency():
@@ -581,6 +583,7 @@ async def test_unscoped_development_sessions_keep_generic_jobs(journey):
         request_id="development",
     )
     transport_app = FastAPI()
+    transport_app.state.temporal_client_adapter = journey.temporal
     transport_app.include_router(mcp_tools.router)
 
     async def session_dependency():

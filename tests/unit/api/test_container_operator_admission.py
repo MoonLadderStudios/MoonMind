@@ -77,6 +77,8 @@ async def admitted_jobs(tmp_path, monkeypatch, request):
         monkeypatch.delenv(key, raising=False)
     temporal = AsyncMock()
     app = FastAPI()
+    # Both routers hand container jobs the process Temporal adapter.
+    app.state.temporal_client_adapter = temporal
     app.include_router(container_jobs.router)
     app.include_router(mcp_tools.router, prefix="/api")
 
@@ -98,11 +100,6 @@ async def admitted_jobs(tmp_path, monkeypatch, request):
 
     for module in (container_jobs, mcp_tools):
         monkeypatch.setattr(module, "get_temporal_artifact_service", artifact_service)
-        monkeypatch.setattr(
-            module,
-            "ContainerJobService",
-            lambda session, **kw: ContainerJobService(session, temporal=temporal, **kw),
-        )
     yield SimpleNamespace(
         app=app,
         factory=factory,

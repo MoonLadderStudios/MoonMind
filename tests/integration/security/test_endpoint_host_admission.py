@@ -113,11 +113,8 @@ async def admitted_session(environment, monkeypatch, **scope_changes):
     session = Session(environment, monkeypatch, scope=admitted)
     await seed_legacy_assessment_admission(environment, admitted)
     temporal = AsyncMock()
-    session.service = {
-        "temporal": temporal,
-        "backend_settings": settings,
-        "authorizer": NO_GRANTS,
-    }
+    session.app.state.temporal_client_adapter = temporal
+    session.service = {"backend_settings": settings, "authorizer": NO_GRANTS}
     return session, temporal
 
 

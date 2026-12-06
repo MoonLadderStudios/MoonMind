@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from moonmind.workflows.executions.preset_expansion import (
     expand_preset_for_child_run,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.temporal.service import TemporalExecutionService
 
 #: Trigger ``execution_limits`` keys with a canonical launch control.
@@ -115,8 +116,11 @@ def enforce_event_publication_intent(
 class TemporalEventExecutionDispatcher:
     """Dispatch admitted deliveries as instance-owned Temporal workflows."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self, session: AsyncSession, *, temporal_client_adapter: TemporalClientAdapter
+    ) -> None:
         self._session = session
+        self._temporal_client_adapter = temporal_client_adapter
 
     async def dispatch(
         self,
@@ -152,7 +156,9 @@ class TemporalEventExecutionDispatcher:
         )
         expanded = apply_event_execution_limits(expanded, execution_limits)
         expanded = enforce_event_publication_intent(expanded, publication_intent)
-        service = TemporalExecutionService(self._session)
+        service = TemporalExecutionService(
+            self._session, client_adapter=self._temporal_client_adapter
+        )
         record = await service.create_execution(
             workflow_type="MoonMind.UserWorkflow",
             # Single-user instance: event-triggered launches are

@@ -147,11 +147,8 @@ async def test_signed_inventory_mcp_rejects_scope_expansion_and_arbitrary_execut
     session = Session(environment, monkeypatch, scope=scope)
     await seed_legacy_assessment_admission(environment, scope)
     temporal = AsyncMock()
-    session.service = {
-        "temporal": temporal,
-        "backend_settings": settings,
-        "authorizer": NO_GRANTS,
-    }
+    session.app.state.temporal_client_adapter = temporal
+    session.service = {"backend_settings": settings, "authorizer": NO_GRANTS}
     selected = copy.deepcopy(selected)
     spec = {
         "workloadProfile": selected,

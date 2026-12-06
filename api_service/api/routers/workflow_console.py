@@ -45,6 +45,7 @@ from api_service.auth_providers import get_instance_access
 from api_service.dashboard_static import DASHBOARD_HTML_CACHE_CONTROL
 from api_service.db.base import get_async_session
 from api_service.db.models import AgentSkillDefinition, TemporalArtifact
+from api_service.temporal_client import get_temporal_client_adapter
 from api_service.ui_assets import DashboardUIAssetsError, ui_assets
 from api_service.ui_boot import generate_boot_payload
 from moonmind.capabilities.input_contracts import (
@@ -71,6 +72,7 @@ from moonmind.workflows.skills.resolver import (
     validate_skill_name,
 )
 from moonmind.workflows.temporal import TemporalExecutionService
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 router = APIRouter(prefix="", tags=["workflow-console"])
 
@@ -880,9 +882,11 @@ async def _deployment_skill_options(
 
 async def _get_temporal_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         run_continue_as_new_step_threshold=(
             settings.temporal.run_continue_as_new_step_threshold

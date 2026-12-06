@@ -29,6 +29,7 @@ from moonmind.security.execution_fanout_capabilities import (
 from moonmind.security.mcp_tool_capabilities import mint_mcp_tool_capability
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.statuses.workflow import MoonMindWorkflowState
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 pytestmark = pytest.mark.asyncio
 
@@ -102,6 +103,8 @@ def mcp_app(monkeypatch: pytest.MonkeyPatch, provider_env_keys):
     session = SimpleNamespace(get=AsyncMock(return_value=record), record=record)
     app = FastAPI()
     app.include_router(mcp_tools.router, prefix="/api")
+    # The production app holds the process Temporal adapter on app.state.
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.dependency_overrides[mcp_tools.get_async_session] = lambda: session
     return SimpleNamespace(app=app, jira=jira, session=session)
 
@@ -314,7 +317,9 @@ async def test_presented_runtime_credential_cannot_use_operator_path(
 async def test_local_operator_dispatches_without_a_synthetic_user(mcp_app, monkeypatch):
     captured: dict[str, Any] = {}
 
-    async def _dispatch(payload, owner, session, *, capability=None, operator=None):
+    async def _dispatch(
+        payload, owner, session, *, temporal, capability=None, operator=None
+    ):
         captured["owner"] = owner
         captured["operator"] = operator
         assert capability is None

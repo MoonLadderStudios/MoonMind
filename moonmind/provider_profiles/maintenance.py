@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from moonmind.provider_profiles.lease_client import (
     CredentialLease,
@@ -13,6 +13,9 @@ from moonmind.provider_profiles.lease_client import (
     ProviderProfileLeaseClient,
     deterministic_lease_owner_id,
 )
+
+if TYPE_CHECKING:
+    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +73,9 @@ async def acquire_credential_maintenance_guard(
     purpose: CredentialLeasePurpose,
     operation_id: str,
     metadata: dict[str, Any] | None = None,
+    temporal_client_adapter: TemporalClientAdapter | None = None,
 ) -> CredentialMaintenanceGuard:
+    """Acquire the lease; API callers pass the process's Temporal client."""
     from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     owner_id = deterministic_lease_owner_id(
@@ -78,7 +83,9 @@ async def acquire_credential_maintenance_guard(
         purpose=purpose,
         idempotency_key=operation_id,
     )
-    client = ProviderProfileLeaseClient(TemporalClientAdapter())
+    client = ProviderProfileLeaseClient(
+        temporal_client_adapter or TemporalClientAdapter()
+    )
     lease = await client.acquire_maintenance_lease(
         runtime_id=runtime_id,
         profile_id=profile_id,
@@ -93,6 +100,7 @@ async def drain_profile_bound_hosts(
     *,
     profile_id: str,
     operation_id: str,
+    temporal_client_adapter: TemporalClientAdapter,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Run forced host cleanup on the Docker-capable activity fleet.
@@ -103,7 +111,6 @@ async def drain_profile_bound_hosts(
     """
 
     from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
     bound = (
         CREDENTIAL_DRAIN_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
@@ -121,7 +128,7 @@ async def drain_profile_bound_hosts(
     handle: Any = None
     try:
         client = await asyncio.wait_for(
-            TemporalClientAdapter().get_client(), timeout=_remaining()
+            temporal_client_adapter.get_client(), timeout=_remaining()
         )
         handle = await asyncio.wait_for(
             client.start_workflow(

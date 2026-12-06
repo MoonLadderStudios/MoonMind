@@ -30,6 +30,7 @@ from api_service.api.schemas_oauth_sessions import (
 )
 from api_service.auth_providers import get_instance_access
 from api_service.db.base import get_async_session, get_async_session_context
+from api_service.temporal_client import get_temporal_client_adapter
 from api_service.services.provider_profile_service import (
     apply_oauth_connected_state,
     apply_oauth_validation_failure,
@@ -52,6 +53,7 @@ from moonmind.provider_profiles.oauth_policy import (
     effective_oauth_capacity_for_finalization,
 )
 from moonmind.utils.logging import redact_sensitive_text
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.temporal.runtime.providers.registry import get_provider_default
 from moonmind.workflows.temporal.runtime.terminal_bridge import (
     TerminalBridgeConnection,
@@ -354,6 +356,7 @@ async def create_oauth_session(
     response: Response,
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
     volume_ref = request.volume_ref or _oauth_default(request.runtime_id, "volume_ref")
     volume_mount_path = request.volume_mount_path or _oauth_default(
@@ -411,7 +414,7 @@ async def create_oauth_session(
 
         try:
             workflow_status = await get_oauth_session_workflow_status(
-                existing_session.session_id
+                existing_session.session_id, temporal_client_adapter=temporal
             )
         except RuntimeError as exc:
             raise HTTPException(
@@ -475,7 +478,9 @@ async def create_oauth_session(
     from api_service.services.oauth_session_service import start_oauth_session_workflow
 
     try:
-        await start_oauth_session_workflow(new_session)
+        await start_oauth_session_workflow(
+            new_session, temporal_client_adapter=temporal
+        )
     except Exception as exc:
         new_session.status = OAuthSessionStatus.FAILED
         new_session.completed_at = datetime.now(timezone.utc)
@@ -515,6 +520,7 @@ async def cancel_oauth_session(
     session_id: str,
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
     result = await db.execute(
         select(ManagedAgentOAuthSession).where(
@@ -545,7 +551,7 @@ async def cancel_oauth_session(
 
     from api_service.services.oauth_session_service import cancel_oauth_session_workflow
 
-    await cancel_oauth_session_workflow(session_id)
+    await cancel_oauth_session_workflow(session_id, temporal_client_adapter=temporal)
 
     return {"status": "cancelled"}
 
@@ -767,6 +773,7 @@ async def finalize_oauth_session(
     session_id: str,
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
     result = await db.execute(
         select(ManagedAgentOAuthSession).where(
@@ -816,7 +823,9 @@ async def finalize_oauth_session(
                 profile_obj=profile,
             )
             await _stop_oauth_auth_runner(session_obj)
-            await _complete_oauth_session_workflow(session_obj.session_id)
+            await _complete_oauth_session_workflow(
+                session_obj.session_id, temporal_client_adapter=temporal
+            )
             return _oauth_session_response(session_obj, profile=profile)
         skip_verification = True
 
@@ -857,11 +866,14 @@ async def finalize_oauth_session(
                     session_obj,
                     reason=verification.get("reason"),
                     current_user=current_user,
+                    temporal_client_adapter=temporal,
                 )
                 await db.commit()
                 await _stop_oauth_auth_runner(session_obj)
                 await _fail_oauth_session_workflow(
-                    session_obj.session_id, session_obj.failure_reason
+                    session_obj.session_id,
+                    session_obj.failure_reason,
+                    temporal_client_adapter=temporal,
                 )
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -881,7 +893,9 @@ async def finalize_oauth_session(
             await db.commit()
             await _stop_oauth_auth_runner(session_obj)
             await _fail_oauth_session_workflow(
-                session_obj.session_id, session_obj.failure_reason
+                session_obj.session_id,
+                session_obj.failure_reason,
+                temporal_client_adapter=temporal,
             )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -967,7 +981,9 @@ async def finalize_oauth_session(
         session_obj.failure_reason = str(exc)
         await db.commit()
         await _stop_oauth_auth_runner(session_obj)
-        await _fail_oauth_session_workflow(session_obj.session_id, str(exc))
+        await _fail_oauth_session_workflow(
+            session_obj.session_id, str(exc), temporal_client_adapter=temporal
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
@@ -1027,10 +1043,16 @@ async def finalize_oauth_session(
         profile_obj=profile_obj,
     )
 
-    await sync_provider_profile_manager(session=db, runtime_id=session_obj.runtime_id)
+    await sync_provider_profile_manager(
+        session=db,
+        runtime_id=session_obj.runtime_id,
+        temporal_client_adapter=temporal,
+    )
 
     await _stop_oauth_auth_runner(session_obj)
-    await _complete_oauth_session_workflow(session_obj.session_id)
+    await _complete_oauth_session_workflow(
+        session_obj.session_id, temporal_client_adapter=temporal
+    )
 
     return _oauth_session_response(session_obj, profile=profile_obj)
 
@@ -1040,6 +1062,7 @@ async def _disable_profile_after_failed_verification(
     session_obj: ManagedAgentOAuthSession,
     *,
     reason: str | None,
+    temporal_client_adapter: TemporalClientAdapter,
     current_user: Any = None,
 ) -> None:
     """Leave the OAuth profile visibly disabled after failed verification.
@@ -1067,7 +1090,11 @@ async def _disable_profile_after_failed_verification(
         session=db,
         runtime_id=profile.runtime_id,
     )
-    await sync_provider_profile_manager(session=db, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=db,
+        runtime_id=profile.runtime_id,
+        temporal_client_adapter=temporal_client_adapter,
+    )
 
 
 async def _stop_oauth_auth_runner(session_obj: ManagedAgentOAuthSession) -> None:
@@ -1090,13 +1117,17 @@ async def _stop_oauth_auth_runner(session_obj: ManagedAgentOAuthSession) -> None
         )
 
 
-async def _complete_oauth_session_workflow(session_id: str) -> None:
+async def _complete_oauth_session_workflow(
+    session_id: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     from api_service.services.oauth_session_service import (
         complete_oauth_session_workflow,
     )
 
     try:
-        await complete_oauth_session_workflow(session_id)
+        await complete_oauth_session_workflow(
+            session_id, temporal_client_adapter=temporal_client_adapter
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1104,10 +1135,14 @@ async def _complete_oauth_session_workflow(session_id: str) -> None:
         ) from exc
 
 
-async def _fail_oauth_session_workflow(session_id: str, reason: str) -> None:
+async def _fail_oauth_session_workflow(
+    session_id: str, reason: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     from api_service.services.oauth_session_service import fail_oauth_session_workflow
 
-    await fail_oauth_session_workflow(session_id, reason)
+    await fail_oauth_session_workflow(
+        session_id, reason, temporal_client_adapter=temporal_client_adapter
+    )
 
 
 @router.post(
@@ -1119,6 +1154,7 @@ async def reconnect_oauth_session(
     session_id: str,
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
     """Create a new session from an expired, failed, or cancelled predecessor.
 
@@ -1175,7 +1211,9 @@ async def reconnect_oauth_session(
             start_oauth_session_workflow,
         )
 
-        await start_oauth_session_workflow(new_session)
+        await start_oauth_session_workflow(
+            new_session, temporal_client_adapter=temporal
+        )
     except Exception:
         logger.exception(
             "Failed to start workflow for reconnected session %s",

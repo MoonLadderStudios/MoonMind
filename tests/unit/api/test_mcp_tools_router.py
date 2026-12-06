@@ -19,6 +19,7 @@ from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.container_job_capabilities import (
     mint_container_job_session_capability,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -44,6 +45,8 @@ def router_app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(mcp_tools_router.router, prefix="/api")
+    # The production app holds the process Temporal adapter on app.state.
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.dependency_overrides[mcp_tools_router.get_mcp_caller] = lambda: OperatorAdmission(
         via="mcp-router-test-fixture"
     )
@@ -168,6 +171,7 @@ async def test_scoped_container_endpoint_dispatches_as_capability_owner(
         owner: OwnerIdentity,
         session: Any,
         *,
+        temporal: Any,
         capability: Any = None,
     ) -> dict[str, Any]:
         captured.update(payload=payload, owner=owner, session=session)
@@ -268,7 +272,14 @@ async def test_scoped_container_endpoint_accepts_omnigent_sandbox_authority(
 ) -> None:
     captured: dict[str, Any] = {}
 
-    async def _dispatch(payload: Any, owner: OwnerIdentity, session: Any, *, capability: Any = None) -> dict[str, Any]:
+    async def _dispatch(
+        payload: Any,
+        owner: OwnerIdentity,
+        session: Any,
+        *,
+        temporal: Any,
+        capability: Any = None,
+    ) -> dict[str, Any]:
         captured.update(payload=payload, owner=owner, session=session)
         return {"jobId": "container-job:" + "2" * 32, "state": "queued"}
 
@@ -662,8 +673,10 @@ async def test_streamable_http_tools_call_preserves_string_result_text(
     router_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def dispatch_tool(payload: Any, user: Any, session: Any = None) -> str:
-        del payload, user, session
+    async def dispatch_tool(
+        payload: Any, user: Any, session: Any = None, *, temporal: Any
+    ) -> str:
+        del payload, user, session, temporal
         return "success"
 
     monkeypatch.setattr(mcp_tools_router, "_dispatch_tool_call", dispatch_tool)

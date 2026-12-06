@@ -46,21 +46,20 @@ class _FakeClient:
         return self._handle
 
 
-def _install_adapter(monkeypatch: pytest.MonkeyPatch, handle) -> _FakeClient:
-    client = _FakeClient(handle)
+class _FakeAdapter:
+    def __init__(self, client: _FakeClient) -> None:
+        self.client = client
 
-    class _FakeAdapter:
-        async def get_client(self):
-            return client
+    async def get_client(self):
+        return self.client
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter", _FakeAdapter
-    )
+
+def _install_adapter(monkeypatch: pytest.MonkeyPatch, handle) -> _FakeAdapter:
     monkeypatch.setattr(
         "moonmind.workflows.temporal.activity_catalog.get_workflow_task_queue",
         lambda: "test-queue",
     )
-    return client
+    return _FakeAdapter(_FakeClient(handle))
 
 
 @pytest.mark.asyncio
@@ -141,27 +140,33 @@ async def test_guard_reports_release_failure_without_cancellation() -> None:
 
 @pytest.mark.asyncio
 async def test_drain_returns_janitor_result(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _install_adapter(
+    adapter = _install_adapter(
         monkeypatch, _ImmediateHandle({"cleaned": 2, "profile_id": "p"})
     )
 
     result = await maintenance.drain_profile_bound_hosts(
-        profile_id="p", operation_id="op-1", timeout_seconds=5.0
+        profile_id="p",
+        operation_id="op-1",
+        temporal_client_adapter=adapter,
+        timeout_seconds=5.0,
     )
 
     assert result == {"cleaned": 2, "profile_id": "p"}
-    assert len(client.started) == 1
+    assert len(adapter.client.started) == 1
 
 
 @pytest.mark.asyncio
 async def test_drain_times_out_when_janitor_result_hangs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_adapter(monkeypatch, _HangingHandle())
+    adapter = _install_adapter(monkeypatch, _HangingHandle())
 
     with pytest.raises(TimeoutError, match="timed out"):
         await maintenance.drain_profile_bound_hosts(
-            profile_id="p", operation_id="op-1", timeout_seconds=0.05
+            profile_id="p",
+            operation_id="op-1",
+            temporal_client_adapter=adapter,
+            timeout_seconds=0.05,
         )
 
 
@@ -170,11 +175,14 @@ async def test_drain_cancels_janitor_before_reporting_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     handle = _CancellableHangingHandle()
-    _install_adapter(monkeypatch, handle)
+    adapter = _install_adapter(monkeypatch, handle)
 
     with pytest.raises(TimeoutError, match="timed out"):
         await maintenance.drain_profile_bound_hosts(
-            profile_id="p", operation_id="op-cancel", timeout_seconds=0.05
+            profile_id="p",
+            operation_id="op-cancel",
+            temporal_client_adapter=adapter,
+            timeout_seconds=0.05,
         )
 
     assert handle.cancelled is True
@@ -204,9 +212,6 @@ async def test_drain_applies_one_deadline_to_the_complete_host_drain(
             return await _slow_get_client()
 
     monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter", _SlowAdapter
-    )
-    monkeypatch.setattr(
         "moonmind.workflows.temporal.activity_catalog.get_workflow_task_queue",
         lambda: "test-queue",
     )
@@ -216,7 +221,10 @@ async def test_drain_applies_one_deadline_to_the_complete_host_drain(
     )
 
     result = await maintenance.drain_profile_bound_hosts(
-        profile_id="p", operation_id="op-deadline", timeout_seconds=5.0
+        profile_id="p",
+        operation_id="op-deadline",
+        temporal_client_adapter=_SlowAdapter(),
+        timeout_seconds=5.0,
     )
 
     assert result == {"cleaned": 1}

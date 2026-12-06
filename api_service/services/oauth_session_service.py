@@ -1,28 +1,36 @@
-"""OAuth session service — bridges API layer to Temporal workflows."""
+"""OAuth session service — bridges API layer to Temporal workflows.
+
+Every function takes the API process's Temporal client adapter.
+"""
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = logging.getLogger(__name__)
 
 
 async def validate_oauth_profile_on_host(
-    *, profile_id: str, provider_lease_id: str
+    *,
+    profile_id: str,
+    provider_lease_id: str,
+    temporal_client_adapter: TemporalClientAdapter,
 ) -> dict[str, Any]:
     """Run the credential-only host probe under the caller's maintenance lease."""
 
     from temporalio.exceptions import WorkflowAlreadyStartedError
 
     from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
     from moonmind.workflows.temporal.workflows.oauth_session import (
         OAUTH_CREDENTIAL_VALIDATION_WORKFLOW_NAME,
     )
 
     workflow_id = f"oauth-credential-validation:{provider_lease_id}"
-    client = await TemporalClientAdapter().get_client()
+    client = await temporal_client_adapter.get_client()
     try:
         handle = await client.start_workflow(
             OAUTH_CREDENTIAL_VALIDATION_WORKFLOW_NAME,
@@ -42,19 +50,18 @@ async def validate_oauth_profile_on_host(
     return result
 
 
-async def get_oauth_session_workflow_status(session_id: str) -> str | None:
+async def get_oauth_session_workflow_status(
+    session_id: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> str | None:
     """Return the authoritative Temporal status for an OAuth session workflow.
 
     ``None`` means the deterministic workflow ID does not exist. Other
     inspection failures are surfaced so callers fail closed instead of
     treating a database projection as authoritative.
     """
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-
     workflow_id = f"oauth-session:{session_id}"
     try:
-        adapter = TemporalClientAdapter()
-        client = await adapter.get_client()
+        client = await temporal_client_adapter.get_client()
         description = await client.get_workflow_handle(workflow_id).describe()
     except Exception as exc:
         if getattr(getattr(exc, "status", None), "name", None) == "NOT_FOUND":
@@ -71,7 +78,9 @@ async def get_oauth_session_workflow_status(session_id: str) -> str | None:
     return status_name
 
 
-async def start_oauth_session_workflow(session_model: Any) -> None:
+async def start_oauth_session_workflow(
+    session_model: Any, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     """Start the Temporal workflow for a new OAuth session.
 
     Starts an ``MoonMind.OAuthSession`` workflow whose ID is
@@ -79,7 +88,6 @@ async def start_oauth_session_workflow(session_model: Any) -> None:
     provisioning, status transitions, and session expiry.
     """
     from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
     from moonmind.workflows.temporal.workflows.oauth_session import (
         WORKFLOW_NAME,
     )
@@ -96,8 +104,7 @@ async def start_oauth_session_workflow(session_model: Any) -> None:
         maintenance_purpose = "oauth_connect"
 
     try:
-        adapter = TemporalClientAdapter()
-        client = await adapter.get_client()
+        client = await temporal_client_adapter.get_client()
 
         await client.start_workflow(
             WORKFLOW_NAME,
@@ -123,19 +130,18 @@ async def start_oauth_session_workflow(session_model: Any) -> None:
         ) from exc
 
 
-async def cancel_oauth_session_workflow(session_id: str) -> None:
+async def cancel_oauth_session_workflow(
+    session_id: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     """Cancel an existing OAuth session Temporal workflow.
 
     Sends a ``cancel`` signal to the workflow, allowing it to
     transition gracefully to ``cancelled`` status.
     """
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-
     workflow_id = f"oauth-session:{session_id}"
 
     try:
-        adapter = TemporalClientAdapter()
-        client = await adapter.get_client()
+        client = await temporal_client_adapter.get_client()
         handle = client.get_workflow_handle(workflow_id)
         await handle.signal("cancel")
         logger.info("Sent cancel signal to OAuth session workflow %s", workflow_id)
@@ -143,15 +149,14 @@ async def cancel_oauth_session_workflow(session_id: str) -> None:
         logger.exception("Failed to cancel OAuth session workflow %s", session_id)
 
 
-async def complete_oauth_session_workflow(session_id: str) -> None:
+async def complete_oauth_session_workflow(
+    session_id: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     """Signal that the API has already verified and finalized a session."""
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-
     workflow_id = f"oauth-session:{session_id}"
 
     try:
-        adapter = TemporalClientAdapter()
-        client = await adapter.get_client()
+        client = await temporal_client_adapter.get_client()
         handle = client.get_workflow_handle(workflow_id)
         await handle.signal("api_finalize_succeeded")
         logger.info(
@@ -165,15 +170,14 @@ async def complete_oauth_session_workflow(session_id: str) -> None:
         raise
 
 
-async def fail_oauth_session_workflow(session_id: str, reason: str) -> None:
+async def fail_oauth_session_workflow(
+    session_id: str, reason: str, *, temporal_client_adapter: TemporalClientAdapter
+) -> None:
     """Signal an OAuth session workflow that the terminal failed externally."""
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-
     workflow_id = f"oauth-session:{session_id}"
 
     try:
-        adapter = TemporalClientAdapter()
-        client = await adapter.get_client()
+        client = await temporal_client_adapter.get_client()
         handle = client.get_workflow_handle(workflow_id)
         await handle.signal("fail", reason)
         logger.info("Sent fail signal to OAuth session workflow %s", workflow_id)

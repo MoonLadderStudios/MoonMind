@@ -156,7 +156,8 @@ class Session:
             mcp_tools, "get_temporal_artifact_service", artifact_service
         )
         # The route builds its own service; the deployment's backend
-        # settings, image authorizer and Temporal client are injected here.
+        # settings and image authorizer are injected here. The Temporal client
+        # is the process adapter on ``app.state``, which callers install.
         self.service = {}
         monkeypatch.setattr(
             mcp_tools,
@@ -177,7 +178,8 @@ class Session:
         """Run the CLI command, then send its exact request to the API route."""
         if self.scope is None or self.scope.engagement is None:
             await seed_legacy_assessment_admission(self.environment, self.scope)
-        self.service = {"temporal": temporal, **service}
+        self.app.state.temporal_client_adapter = temporal
+        self.service = service
         sent = []
 
         def call(client, tool, arguments):
