@@ -1,4 +1,4 @@
-import { workflowListContextParams } from './workflowListContext';
+import { withLocalDayInstants, workflowListContextParams } from './workflowListContext';
 
 export const DEFAULT_WORKFLOW_LIST_PAGE_SIZE = '25';
 
@@ -71,7 +71,7 @@ function orderedEntries(params: URLSearchParams): Array<[string, string]> {
 }
 
 export function buildWorkflowListQueryParams(source: URLSearchParams): URLSearchParams {
-  const safe = workflowListContextParams(source);
+  const safe = withLocalDayInstants(workflowListContextParams(source));
   const pageSize =
     safe.get('pageSize') || safe.get('limit') || DEFAULT_WORKFLOW_LIST_PAGE_SIZE;
   safe.delete('limit');

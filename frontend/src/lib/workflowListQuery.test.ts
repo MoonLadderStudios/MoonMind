@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildWorkflowListQueryKey,
@@ -73,5 +73,46 @@ describe('workflowListQuery', () => {
       new URLSearchParams('source=temporal&targetRuntimeIn=acct-1'),
     );
     expect(buildWorkflowListQueryKey(profileOnly)).not.toEqual(buildWorkflowListQueryKey(runtimeOnly));
+  });
+
+  describe('date filter bounds', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('sends every picked date as the instants bounding that local day', () => {
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      const params = buildWorkflowListQueryParams(
+        new URLSearchParams(
+          'scheduledFrom=2026-12-01&scheduledTo=2026-12-01&updatedFrom=2026-12-01&updatedTo=2026-12-01' +
+            '&createdFrom=2026-12-01&createdTo=2026-12-01&finishedFrom=2026-12-01&finishedTo=2026-12-01',
+        ),
+      );
+
+      for (const field of ['scheduled', 'updated', 'created', 'finished']) {
+        expect(params.get(`${field}From`)).toBe('2026-12-01T08:00:00.000Z');
+        expect(params.get(`${field}To`)).toBe('2026-12-02T07:59:59.999999Z');
+      }
+    });
+
+    it('follows the local offset across a daylight-saving change', () => {
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      const params = buildWorkflowListQueryParams(
+        new URLSearchParams('updatedFrom=2026-03-08&updatedTo=2026-03-08'),
+      );
+
+      expect(params.get('updatedFrom')).toBe('2026-03-08T08:00:00.000Z');
+      expect(params.get('updatedTo')).toBe('2026-03-09T06:59:59.999999Z');
+    });
+
+    it('leaves full timestamps and impossible dates for the server to interpret', () => {
+      vi.stubEnv('TZ', 'Asia/Kolkata');
+      const params = buildWorkflowListQueryParams(
+        new URLSearchParams('createdFrom=2026-12-01T00%3A00%3A00Z&createdTo=2026-02-31'),
+      );
+
+      expect(params.get('createdFrom')).toBe('2026-12-01T00:00:00Z');
+      expect(params.get('createdTo')).toBe('2026-02-31');
+    });
   });
 });

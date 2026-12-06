@@ -84,9 +84,49 @@ export function workflowListContextParams(source: URLSearchParams): URLSearchPar
   return params;
 }
 
+const DATE_BOUND_PARAMS: ReadonlyArray<readonly [string, 'start' | 'end']> = [
+  ['scheduledFrom', 'start'],
+  ['scheduledTo', 'end'],
+  ['updatedFrom', 'start'],
+  ['updatedTo', 'end'],
+  ['createdFrom', 'start'],
+  ['createdTo', 'end'],
+  ['finishedFrom', 'start'],
+  ['finishedTo', 'end'],
+];
+
+function localDayInstant(value: string, bound: 'start' | 'end'): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return value;
+  const [year, month, day] = [Number(match[1]), Number(match[2]) - 1, Number(match[3])];
+  const instant =
+    bound === 'start'
+      ? new Date(year, month, day, 0, 0, 0, 0)
+      : new Date(year, month, day, 23, 59, 59, 999);
+  // Leave impossible dates such as 2026-02-31 for the server to reject.
+  if (instant.getFullYear() !== year || instant.getMonth() !== month || instant.getDate() !== day) {
+    return value;
+  }
+  // The server ends a bare-date day at .999999; keep the same precision.
+  return bound === 'start' ? instant.toISOString() : instant.toISOString().replace(/Z$/, '999Z');
+}
+
+// The date filters pick a day in the operator's timezone, matching the
+// timestamps rows show, but the server reads a bare date as a UTC day. API
+// requests therefore carry that local day's first and last instants, while the
+// page URL and date inputs keep YYYY-MM-DD.
+export function withLocalDayInstants(source: URLSearchParams): URLSearchParams {
+  const params = new URLSearchParams(source);
+  for (const [key, bound] of DATE_BOUND_PARAMS) {
+    const value = params.get(key);
+    if (value) params.set(key, localDayInstant(value.trim(), bound));
+  }
+  return params;
+}
+
 export function workflowListApiQueryFromContext(source: URLSearchParams): string {
   const pageSize = source.get('limit') || source.get('pageSize') || '25';
-  const safe = workflowListContextParams(source);
+  const safe = withLocalDayInstants(workflowListContextParams(source));
   const params = new URLSearchParams();
   params.set('source', safe.get('source') || 'temporal');
   params.set('pageSize', pageSize);

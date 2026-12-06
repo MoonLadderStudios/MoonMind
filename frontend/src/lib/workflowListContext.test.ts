@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   workflowDetailHref,
@@ -81,5 +81,22 @@ describe("workflowListContextParams", () => {
     expect(workflowListApiQueryFromContext(new URLSearchParams("providerProfileBlank=true"))).toBe(
       "source=temporal&pageSize=25&providerProfileBlank=true",
     );
+  });
+
+  it("keeps picked dates in links but sends the local day's instants to the API", () => {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    try {
+      const listQuery = "finishedFrom=2026-12-01&finishedTo=2026-12-01&limit=25";
+      const detailHref = workflowDetailHref("wf-1", new URLSearchParams(listQuery));
+      const context = new URLSearchParams(detailHref.split("?")[1]);
+
+      expect(context.get("finishedFrom")).toBe("2026-12-01");
+      expect(workflowListHrefFromContext(context)).toBe(`/workflows?${listQuery}`);
+      const api = new URLSearchParams(workflowListApiQueryFromContext(context));
+      expect(api.get("finishedFrom")).toBe("2026-12-01T08:00:00.000Z");
+      expect(api.get("finishedTo")).toBe("2026-12-02T07:59:59.999999Z");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
