@@ -35,6 +35,7 @@ import { useInRouterContext, useLocation } from "react-router-dom";
 
 import type { BootPayload } from "../boot/parseBootPayload";
 import { configQueryDefaults } from "../boot/queryClient";
+import { fetchApiResponse } from "../lib/api/client";
 import { LoadingPlaceholder } from "../components/dashboard/LoadingPlaceholder";
 import { AttachmentImagePreview } from "../components/AttachmentImagePreview";
 import { SkillCombobox } from "../components/SkillCombobox";
@@ -5897,20 +5898,11 @@ function WorkflowStartPageContent({
     queryFn: async (): Promise<ProviderProfile[]> => {
       const separator = providerProfilesEndpoint.includes("?") ? "&" : "?";
       const providerUrl = `${providerProfilesEndpoint}${separator}include_execution=true`;
-      const response = await fetch(
+      const response = await fetchApiResponse(
         providerUrl,
-        {
-          headers: { Accept: "application/json" },
-        },
+        { headers: { Accept: "application/json" } },
+        (failure) => failure.reason ?? "Failed to load provider profiles.",
       );
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to load provider profiles.",
-          ),
-        );
-      }
       return (await response.json()) as ProviderProfile[];
     },
     // Inventory is shared across runtimes and independent of discovery health.

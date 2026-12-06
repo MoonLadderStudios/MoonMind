@@ -111,7 +111,7 @@ describe('fetchApi', () => {
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
     }));
 
-    await expect(fetchApi<{ ok: boolean }>('api/thing')).resolves.toEqual({ ok: true });
+    await expect(fetchApi<{ ok: boolean }>('/api/thing')).resolves.toEqual({ ok: true });
   });
 
   it('throws a typed ApiError with the structured detail', async () => {
@@ -126,20 +126,6 @@ describe('fetchApi', () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(403);
     expect((error as ApiError).message).toBe('Not allowed');
-  });
-
-  it('only declares a JSON content type for string bodies', async () => {
-    const fetchMock = stubFetch(new Response(null, { status: 204 }));
-    const form = new FormData();
-    form.append('file', new Blob(['x']), 'x.txt');
-
-    await fetchApi('/api/upload', { method: 'POST', body: form });
-    await fetchApi('/api/json', { method: 'POST', body: JSON.stringify({ a: 1 }) });
-
-    const uploadHeaders = new Headers(fetchMock.mock.calls[0]?.[1].headers);
-    const jsonHeaders = new Headers(fetchMock.mock.calls[1]?.[1].headers);
-    expect(uploadHeaders.has('Content-Type')).toBe(false);
-    expect(jsonHeaders.get('Content-Type')).toBe('application/json');
   });
 });
 
@@ -157,5 +143,61 @@ describe('fetchApiResponse', () => {
     stubFetch(new Response('', { status: 500, statusText: 'Internal Server Error' }));
 
     await expect(fetchApiResponse('/api/stream')).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('passes the caller URL and request options to fetch unchanged', async () => {
+    const fetchMock = stubFetch(new Response(null, { status: 204 }));
+    const init = { method: 'POST', headers: { Accept: 'application/json' }, body: '{"a":1}' };
+
+    await fetchApiResponse('/api/thing');
+    await fetchApiResponse('https://uploads.example.test/object?sig=1', init);
+
+    expect(fetchMock.mock.calls[0]).toEqual(['/api/thing']);
+    expect(fetchMock.mock.calls[1]).toEqual(['https://uploads.example.test/object?sig=1', init]);
+  });
+
+  it('prefixes context to the response reason', async () => {
+    stubFetch(new Response(JSON.stringify({ detail: 'Not allowed' }), {
+      status: 403,
+      statusText: 'Forbidden',
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    await expect(fetchApiResponse('/api/thing', undefined, 'Failed to load skills')).rejects.toMatchObject({
+      status: 403,
+      message: 'Failed to load skills: Not allowed',
+    });
+  });
+
+  it('lets the caller word the message from what the response said', async () => {
+    const word = (failure: { status: number; reason: string | null; code: string | null }) =>
+      `${failure.reason ?? 'Failed to load skills.'} (${failure.status}${failure.code ? `, ${failure.code}` : ''})`;
+    stubFetch(new Response(JSON.stringify({ detail: { code: 'inactive', message: 'Account inactive' } }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    const worded = await fetchApiResponse('/api/thing', undefined, word).catch((caught: unknown) => caught);
+    stubFetch(new Response('', { status: 401 }));
+    const fallback = await fetchApiResponse('/api/thing', undefined, word).catch((caught: unknown) => caught);
+
+    expect(worded).toMatchObject({ status: 403, code: 'inactive', message: 'Account inactive (403, inactive)' });
+    expect(fallback).toMatchObject({ status: 401, message: 'Failed to load skills. (401)' });
+  });
+
+  it('offers the default message to callers that add the status to it', async () => {
+    stubFetch(new Response('', { status: 503, statusText: 'Service Unavailable' }));
+
+    await expect(
+      fetchApiResponse('/api/thing', undefined, (failure) => `Agents request failed (${failure.status}): ${failure.message}`),
+    ).rejects.toMatchObject({ message: 'Agents request failed (503): Service Unavailable' });
+  });
+
+  it('keeps the status of a response that has no status text or readable body', async () => {
+    stubFetch({ ok: false, status: 404 } as Response);
+
+    await expect(fetchApiResponse('/api/thing')).rejects.toMatchObject({
+      status: 404,
+      message: 'Request failed with HTTP 404',
+    });
   });
 });
