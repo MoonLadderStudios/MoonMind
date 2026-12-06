@@ -393,7 +393,7 @@ A terminal run reports `liveStreamStatus: ended` and `supportsLiveStreaming: fal
 
 ## 12.2 Structured observability events
 
-`GET /api/agent-runs/{id}/observability/events` is the preferred initial-load surface for the timeline. It accepts `since`, `limit` (default 500, maximum 5000), and repeatable `stream`, `kind`, `sessionEpoch`, and `threadId` filters, and returns `events`, `truncated`, and `sessionSnapshot`.
+`GET /api/agent-runs/{id}/observability/events` is the preferred initial-load surface for the timeline. It accepts `since` and `before` (exclusive sequence bounds), `limit` (default 500, maximum 5000), `tail`, and repeatable `stream`, `kind`, `sessionEpoch`, and `threadId` filters, and returns `events`, `truncated`, and `sessionSnapshot`. A page holds the oldest matching events, or the newest with `tail=true`; `truncated` means matching events exist outside the page. The artifact fallback numbers every chunk `0` and keeps only the newest `limit` 64 KiB chunks of each stream, so sequence bounds cannot page it, and it sets `truncated` when it dropped the start of a stream.
 
 Historical reads come from durable storage or artifacts, not only from the transient live stream. Runs that predate structured event persistence fall back to the merged-tail path.
 
@@ -437,7 +437,7 @@ The Live Logs panel defaults to collapsed with no active stream. **No live-strea
 
 When the panel opens:
 1. fetch the observability summary
-2. fetch structured observability events
+2. fetch the newest page of structured observability events, because the end of a finished run's log is where its failure usually is; when older events exist, say so above the log, offer **Load earlier output** (`tail=true&before=<oldest loaded sequence>`) when the events can be paged by sequence, and link the full download
 3. fetch the merged tail only when structured history is unavailable or empty
 4. render initial visible content immediately, aiming for under 2 seconds
 5. if streaming is supported and the run is active, connect to the live stream from the last loaded `sequence`

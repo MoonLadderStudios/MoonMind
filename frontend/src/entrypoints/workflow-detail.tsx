@@ -2666,20 +2666,31 @@ async function fetchObservabilitySummary(
   return ObservabilitySummarySchema.parse(body.summary);
 }
 
+/**
+ * Fetch one page of agent-run events. A page holds the oldest events unless
+ * `tail` asks for the newest; `before` limits it to lower sequences, so
+ * `{ tail: true, before }` is the page that precedes events already shown.
+ */
 async function fetchObservabilityEvents(
   apiBase: string,
   agentRunId: string,
   routeTemplate?: string | null,
+  page: { tail?: boolean; before?: number } = {},
 ): Promise<z.infer<typeof ObservabilityEventsResponseSchema> | null> {
+  const route = agentRunRoute(
+    apiBase,
+    routeTemplate,
+    `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
+    agentRunRouteParams(agentRunId),
+  );
+  const query = new URLSearchParams();
+  if (page.tail) query.set('tail', 'true');
+  if (page.before != null) query.set('before', String(page.before));
+  const queryString = query.toString();
   let resp: Response;
   try {
     resp = await fetchApiResponse(
-      agentRunRoute(
-        apiBase,
-        routeTemplate,
-        `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
-        agentRunRouteParams(agentRunId),
-      ),
+      queryString ? `${route}${route.includes('?') ? '&' : '?'}${queryString}` : route,
       { credentials: 'include' },
       observabilityRequestMessage,
     );
@@ -3278,6 +3289,16 @@ export function mapEventsToTimelineRows(
 ): TimelineRow[] {
   if (!payload) return [];
   return payload.events.flatMap((event) => eventToTimelineRows(event));
+}
+
+/**
+ * The `before` cursor for the events page preceding these events, or null when
+ * one has no positive sequence: the API cannot exclude those by sequence (the
+ * artifact fallback numbers every chunk 0), so they would repeat on every page.
+ */
+function earlierEventsCursor(events: readonly ObservabilityEvent[]): number | null {
+  if (events.length === 0 || events.some((event) => !(event.sequence > 0))) return null;
+  return Math.min(...events.map((event) => event.sequence));
 }
 
 // The event index and every live reconnect fold into the visible timeline
@@ -5945,19 +5966,41 @@ function LiveLogsPanel({
   const lastSeqRef = useRef<number | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const isTerminalRef = useRef(isTerminal);
+  const agentRunIdRef = useRef(agentRunId);
   const [sessionSnapshot, setSessionSnapshot] = useState<SessionSnapshot | null>(null);
+  // History loads the newest page. `omitted` says older events exist that are not
+  // shown; `before` is the cursor that loads them, or null when they can only be
+  // read through Download.
+  const [earlierOutput, setEarlierOutput] = useState<{ omitted: boolean; before: number | null }>({
+    omitted: false,
+    before: null,
+  });
 
   // Keep isTerminalRef current so the onerror handler always sees the latest value.
   useEffect(() => {
     isTerminalRef.current = isTerminal;
   }, [isTerminal]);
 
+  const loadEarlierMutation = useMutation({
+    mutationFn: ({ runId, before }: { runId: string; before: number }) =>
+      fetchObservabilityEvents(apiBase, runId, routes.observabilityEvents, { tail: true, before }),
+    onSuccess: (page, { runId }) => {
+      if (!page || runId !== agentRunIdRef.current) return;
+      setLogContent((prev) => mergeObservabilityTimelineRows(prev, mapEventsToTimelineRows(page)));
+      setEarlierOutput({ omitted: page.truncated, before: earlierEventsCursor(page.events) });
+    },
+  });
+  const { reset: resetLoadEarlier } = loadEarlierMutation;
+
   // Reset log state whenever we switch to a different agent run.
   useEffect(() => {
+    agentRunIdRef.current = agentRunId;
     setLogContent([]);
     lastSeqRef.current = null;
     setViewerState('starting');
-  }, [agentRunId]);
+    setEarlierOutput({ omitted: false, before: null });
+    resetLoadEarlier();
+  }, [agentRunId, resetLoadEarlier]);
 
   useEffect(() => {
     if (autoExpand) {
@@ -5975,9 +6018,11 @@ function LiveLogsPanel({
     refetchOnMount: 'always',
   });
 
+  // The newest page, because the end of a finished run's log is where its
+  // failure usually is. The Details tab reads the oldest page under its own key.
   const historyQuery = useQuery({
-    queryKey: ['agent-run-observability-events', agentRunId],
-    queryFn: () => fetchObservabilityEvents(apiBase, agentRunId, routes.observabilityEvents),
+    queryKey: ['agent-run-observability-events', agentRunId, 'tail'],
+    queryFn: () => fetchObservabilityEvents(apiBase, agentRunId, routes.observabilityEvents, { tail: true }),
     enabled: !!agentRunId && expanded && summaryQuery.isSuccess,
     staleTime: Infinity,
     retry: false,
@@ -6052,6 +6097,10 @@ function LiveLogsPanel({
         .filter((sequence) => Number.isFinite(sequence));
       if (lastSeqRef.current === null && historyRows.length > 0) {
         setLogContent(historyRows);
+        setEarlierOutput({
+          omitted: Boolean(historyQuery.data?.truncated),
+          before: earlierEventsCursor(historyQuery.data?.events ?? []),
+        });
       }
       lastSeqRef.current = sequences && sequences.length > 0 ? Math.max(...sequences) : null;
       if (historyQuery.data?.sessionSnapshot) {
@@ -6226,6 +6275,29 @@ function LiveLogsPanel({
               <strong>{label}:</strong> <code className="text-xs break-all">{value}</code>
             </span>
           ))}
+        </div>
+      ) : null}
+      {earlierOutput.omitted && logContent.length > 0 ? (
+        <div className="notice warning live-logs-omitted-notice" role="status" aria-label="Earlier output omitted">
+          <span>Earlier output omitted; showing the end of the log.</span>
+          {earlierOutput.before != null ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loadEarlierMutation.isPending}
+              onClick={() => {
+                if (earlierOutput.before != null) {
+                  loadEarlierMutation.mutate({ runId: agentRunId, before: earlierOutput.before });
+                }
+              }}
+            >
+              {loadEarlierMutation.isPending ? 'Loading earlier output…' : 'Load earlier output'}
+            </Button>
+          ) : null}
+          <a href={downloadUrl} target="_blank" rel="noreferrer">Download full log</a>
+          {loadEarlierMutation.isError ? (
+            <span className="small">{(loadEarlierMutation.error as Error).message}</span>
+          ) : null}
         </div>
       ) : null}
       <div className={`live-logs-viewer-shell ${wrapLines ? 'is-wrapped' : 'is-unwrapped'}`}>
