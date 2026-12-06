@@ -209,7 +209,10 @@ execution to a different owner/namespace/type or rewrite immutable creation
 keys — those raise and must go through the existing API owner/coordination
 path. Snapshot and binding owners patch only their memo keys and artifact
 refs; snapshot identity is immutable and binding revisions cannot move
-backwards. Repair-status bookkeeping (`sync_state`/`sync_error`/`source_mode`
+backwards. A rejected mutation fails the calling route, which never writes the
+same fields directly instead, so a response cannot report lineage that was not
+persisted. The one direct snapshot write is an edit or rerun of the same
+workflow, which replaces or relabels that workflow's own snapshot. Repair-status bookkeeping (`sync_state`/`sync_error`/`source_mode`
 only) and artifact-linkage rows are narrow bookkeeping writes that never touch
 lifecycle, identity, parameters, or memo.
 

@@ -592,20 +592,22 @@ class _SnapshotReuseSession:
         self,
         *,
         canonical: TemporalExecutionCanonicalRecord | None = None,
+        projection: TemporalExecutionRecord | None = None,
         existing_link: object | None = None,
     ) -> None:
         self._canonical = canonical
+        self._projection = projection
         self._existing_link = existing_link
         self.added: list[object] = []
-        # The double answers canonical-row reads with the canned record and
-        # reports the execution projection as genuinely absent so the shared
-        # mutator exercises its missing-row repair instead of tripping the
-        # miswired-row guard.
+
+        # Like an identity map, reads return the stored row instances, so the
+        # shared mutator updates the same records the caller holds. A missing
+        # projection is genuinely absent and the mutator repairs it.
         async def _model_aware_get(model: object, pk: object, **kwargs: object) -> object:
             if model is TemporalExecutionCanonicalRecord:
                 return self._canonical
-            # Projection row is absent so the shared mutator exercises the
-            # missing-projection repair path (one record add).
+            if model is TemporalExecutionRecord:
+                return self._projection
             return None
 
         self.get = AsyncMock(side_effect=_model_aware_get)
@@ -624,6 +626,10 @@ class _SnapshotReuseSession:
 
     def add(self, value: object) -> None:
         self.added.append(value)
+
+    def __contains__(self, value: object) -> bool:
+        return value in (self._canonical, self._projection, *self.added)
+
 
 def _completed_attachment_artifact(
     artifact_id: str,
@@ -20161,7 +20167,7 @@ async def test_exact_rerun_reuses_source_task_input_snapshot_lineage() -> None:
         memo={},
         artifact_refs=[],
     )
-    session = _SnapshotReuseSession(canonical=canonical)
+    session = _SnapshotReuseSession(canonical=canonical, projection=target)
 
     snapshot_ref = await _reuse_original_task_input_snapshot_from_source(
         session=session,
@@ -20182,12 +20188,9 @@ async def test_exact_rerun_reuses_source_task_input_snapshot_lineage() -> None:
         TemporalExecutionCanonicalRecord,
         "mm:rerun",
     )
-    # Shared mutator repairs the missing projection in-memory for session
-    # doubles (one record add) before the caller records the artifact link.
-    assert len(session.added) == 2
-    link = next(
-        added for added in session.added if isinstance(added, TemporalArtifactLink)
-    )
+    # Both rows exist, so the only new row is the artifact link they share.
+    assert len(session.added) == 1
+    link = session.added[0]
     assert isinstance(link, TemporalArtifactLink)
     assert link.artifact_id == "artifact://snapshot/source"
     assert link.namespace == "moonmind"
@@ -20213,7 +20216,7 @@ async def test_exact_rerun_reuses_snapshot_defaults_invalid_version() -> None:
         memo={},
         artifact_refs=[],
     )
-    session = _SnapshotReuseSession()
+    session = _SnapshotReuseSession(canonical=target)
 
     snapshot_ref = await _reuse_original_task_input_snapshot_from_source(
         session=session,
@@ -20223,7 +20226,12 @@ async def test_exact_rerun_reuses_snapshot_defaults_invalid_version() -> None:
 
     assert snapshot_ref == "artifact://snapshot/source"
     assert target.memo["task_input_snapshot_version"] == 1
-    assert len(session.added) == 1
+    # The mutator repairs the missing projection from the canonical row.
+    repaired, link = session.added
+    assert isinstance(repaired, TemporalExecutionRecord)
+    assert repaired.memo["task_input_snapshot_version"] == 1
+    assert isinstance(link, TemporalArtifactLink)
+    assert link.artifact_id == "artifact://snapshot/source"
 
 
 def test_terminal_task_editing_actions_reject_parameter_fallback_without_snapshot(
