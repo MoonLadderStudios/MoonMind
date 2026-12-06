@@ -27,7 +27,7 @@ import { CollectionWorkspace } from '../components/CollectionWorkspace';
 import { RouterSearchListener } from '../components/RouterSearchListener';
 import { WorkflowColumnFilterButton, WorkflowColumnHeader } from '../components/WorkflowColumnHeader';
 import { WorkflowLifecycleStatusPill } from '../components/ExecutionStatusPill';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse, type ApiErrorMessage } from '../lib/api/client';
 
 import { z } from 'zod';
 import { BootPayload } from '../boot/parseBootPayload';
@@ -417,24 +417,6 @@ function findRecurringScheduleFocusElement(attribute: string, definitionId: stri
     }
   }
   return null;
-}
-
-class ScheduleRequestError extends Error {
-  status: number;
-
-  constructor(status: number, statusText: string) {
-    super(scheduleDetailErrorMessage(status, statusText));
-    this.status = status;
-  }
-}
-
-class ScheduleListRequestError extends Error {
-  status: number;
-
-  constructor(status: number, statusText: string) {
-    super(scheduleListErrorMessage(status, statusText));
-    this.status = status;
-  }
 }
 
 function scheduleDetailErrorMessage(status: number, statusText: string): string {
@@ -873,23 +855,20 @@ function buildSchedulePatchPayload(schedule: Schedule, form: ScheduleEditForm): 
   return payload;
 }
 
-async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const body = await response.json();
-    const detail = body?.detail;
+function detailErrorMessage(fallback: string): ApiErrorMessage {
+  return ({ detail, statusText }) => {
     if (typeof detail === 'string' && detail.trim()) {
       return detail;
     }
     if (detail && typeof detail === 'object') {
-      const message = detail.message || detail.error;
+      const record = detail as { message?: unknown; error?: unknown };
+      const message = record.message || record.error;
       if (typeof message === 'string' && message.trim()) {
         return message;
       }
     }
-  } catch {
-    // Ignore malformed error bodies and use the status text below.
-  }
-  return `${fallback}: ${response.statusText}`;
+    return `${fallback}: ${statusText}`;
+  };
 }
 
 function RecurringScheduleStateIcon({ schedule }: { schedule: Schedule }) {
@@ -1066,10 +1045,11 @@ function ScheduleDetailPage({
   const detailQuery = useQuery({
     queryKey: ['schedule-detail', definitionId, detailEndpoint],
     queryFn: async () => {
-      const response = await fetch(detailEndpoint, { credentials: 'include' });
-      if (!response.ok) {
-        throw new ScheduleRequestError(response.status, response.statusText);
-      }
+      const response = await fetchApiResponse(
+        detailEndpoint,
+        { credentials: 'include' },
+        ({ status, statusText }) => scheduleDetailErrorMessage(status, statusText),
+      );
       return ScheduleSchema.parse(await response.json());
     },
   });
@@ -1078,10 +1058,7 @@ function ScheduleDetailPage({
     queryKey: ['schedule-runs', definitionId, runsEndpoint],
     refetchInterval: (query) => query.state.data?.items.some((run) => run.outcome === 'pending_dispatch') ? 5000 : false,
     queryFn: async () => {
-      const response = await fetch(runsEndpoint, { credentials: 'include' });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch schedule runs');
-      }
+      const response = await fetchApiResponse(runsEndpoint, { credentials: 'include' }, 'Failed to fetch schedule runs');
       return ScheduleRunsResponseSchema.parse(await response.json());
     },
   });
@@ -1102,15 +1079,12 @@ function ScheduleDetailPage({
 
   const updateMutation = useMutation({
     mutationFn: async ({ patchPayload }: { patchPayload: Record<string, unknown> }) => {
-      const response = await fetch(updateEndpoint, {
+      const response = await fetchApiResponse(updateEndpoint, {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(patchPayload),
-      });
-      if (!response.ok) {
-        throw new Error(await responseErrorMessage(response, 'Failed to update schedule'));
-      }
+      }, detailErrorMessage('Failed to update schedule'));
       return ScheduleSchema.parse(await response.json());
     },
     onSuccess: async (updated) => {
@@ -1127,14 +1101,11 @@ function ScheduleDetailPage({
   const runNowMutation = useMutation({
     mutationFn: async () => {
       runNowRequestId.current ??= newRequestId();
-      const response = await fetch(runNowEndpoint, {
+      const response = await fetchApiResponse(runNowEndpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Idempotency-Key': runNowRequestId.current },
-      });
-      if (!response.ok) {
-        throw new Error(await responseErrorMessage(response, 'Failed to run schedule'));
-      }
+      }, detailErrorMessage('Failed to run schedule'));
       const run = ScheduleRunSchema.parse(await response.json());
       runNowRequestId.current = null;
       return run;
@@ -1146,15 +1117,10 @@ function ScheduleDetailPage({
 
   const deleteMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(deleteEndpoint, {
+      await fetchApiResponse(deleteEndpoint, {
         method: 'DELETE',
         credentials: 'include',
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(response, 'Failed to delete schedule'),
-        );
-      }
+      }, detailErrorMessage('Failed to delete schedule'));
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['schedules', listEndpoint] });
@@ -1164,15 +1130,12 @@ function ScheduleDetailPage({
 
   const pauseResumeMutation = useMutation({
     mutationFn: async ({ enabled, version }: { enabled: boolean; version: number }) => {
-      const response = await fetch(updateEndpoint, {
+      const response = await fetchApiResponse(updateEndpoint, {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ enabled, version }),
-      });
-      if (!response.ok) {
-        throw await responseError(response, `Failed to ${enabled ? 'resume' : 'pause'} schedule`);
-      }
+      }, `Failed to ${enabled ? 'resume' : 'pause'} schedule`);
       return ScheduleSchema.parse(await response.json());
     },
     onSuccess: async (updated) => {
@@ -1895,13 +1858,10 @@ function ScheduleRowActions({
   const runNowMutation = useMutation({
     mutationFn: async () => {
       runNowRequestId.current ??= newRequestId();
-      const response = await fetch(runNowEndpoint, {
+      const response = await fetchApiResponse(runNowEndpoint, {
         method: 'POST', credentials: 'include',
         headers: { 'Idempotency-Key': runNowRequestId.current },
-      });
-      if (!response.ok) {
-        throw new Error(await responseErrorMessage(response, 'Failed to run schedule'));
-      }
+      }, detailErrorMessage('Failed to run schedule'));
       const run = ScheduleRunSchema.parse(await response.json());
       runNowRequestId.current = null;
       return run;
@@ -1923,8 +1883,7 @@ function ScheduleRowActions({
       return !run || run.outcome === 'pending_dispatch' ? 5000 : false;
     },
     queryFn: async () => {
-      const response = await fetch(runsEndpoint, { credentials: 'include' });
-      if (!response.ok) throw await responseError(response, 'Failed to fetch schedule runs');
+      const response = await fetchApiResponse(runsEndpoint, { credentials: 'include' }, 'Failed to fetch schedule runs');
       return ScheduleRunsResponseSchema.parse(await response.json());
     },
   });
@@ -1933,17 +1892,12 @@ function ScheduleRowActions({
 
   const pauseResumeMutation = useMutation({
     mutationFn: async (enabled: boolean) => {
-      const response = await fetch(updateEndpoint, {
+      const response = await fetchApiResponse(updateEndpoint, {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ enabled, version: schedule.version }),
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(response, `Failed to ${enabled ? 'resume' : 'pause'} schedule`),
-        );
-      }
+      }, detailErrorMessage(`Failed to ${enabled ? 'resume' : 'pause'} schedule`));
       return ScheduleSchema.parse(await response.json());
     },
     onSuccess: () => invalidateList(),
@@ -2091,10 +2045,11 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
     queryKey: ['schedules', listEndpoint],
     enabled: !routeDefinitionId || listDisplayMode === 'sidebar',
     queryFn: async () => {
-      const response = await fetch(listEndpoint, { credentials: 'include' });
-      if (!response.ok) {
-        throw new ScheduleListRequestError(response.status, response.statusText);
-      }
+      const response = await fetchApiResponse(
+        listEndpoint,
+        { credentials: 'include' },
+        ({ status, statusText }) => scheduleListErrorMessage(status, statusText),
+      );
       return SchedulesResponseSchema.parse(await response.json());
     },
   });

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
-import { responseError } from '../../lib/api/client';
+import { ApiError, fetchApiResponse, type ApiFailure } from '../../lib/api/client';
 import { newRequestId } from '../../lib/requestId';
 import { formatStatusLabel } from '../../utils/formatters';
 
@@ -389,17 +389,16 @@ function deploymentResultNotice(result: DeploymentUpdateResult, verb: string): s
   return `Deployment ${verb} accepted by the controller: operation ${result.operationId} (${formatStatusLabel(result.status, 'UNKNOWN')})`;
 }
 
-async function deploymentErrorMessage(response: Response): Promise<string> {
-  const errorPayload = await response.json().catch(() => ({}));
-  const detail = errorPayload?.detail;
+function deploymentErrorMessage({ detail, status }: ApiFailure): string {
+  const record = detail && typeof detail === 'object' ? (detail as Record<string, unknown>) : null;
   const message =
-    typeof detail?.message === 'string'
-      ? detail.message
+    typeof record?.message === 'string'
+      ? record.message
       : typeof detail === 'string'
         ? detail
-        : `Server error: ${response.status}`;
-  return typeof detail?.activeOperationId === 'string'
-    ? `${message} (active operation ${detail.activeOperationId})`
+        : `Server error: ${status}`;
+  return typeof record?.activeOperationId === 'string'
+    ? `${message} (active operation ${record.activeOperationId})`
     : message;
 }
 
@@ -467,12 +466,11 @@ export function OperationsSettingsSection({
       if (!workerPauseConfig || !workerPauseConfig.get) {
         throw new Error('Worker pause controls are not configured for this deployment.');
       }
-      const response = await fetch(workerPauseConfig.get, {
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch worker status');
-      }
+      const response = await fetchApiResponse(
+        workerPauseConfig.get,
+        { headers: { Accept: 'application/json' } },
+        'Failed to fetch worker status',
+      );
       return WorkerSnapshotSchema.parse(await response.json());
     },
     enabled: workerPauseConfig !== null,
@@ -503,22 +501,18 @@ export function OperationsSettingsSection({
       if (!workerPauseConfig || !workerPauseConfig.post) {
         throw new Error('Worker pause controls are not configured for this deployment.');
       }
-      const response = await fetch(workerPauseConfig.post, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        workerPauseConfig.post,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : `Server error: ${response.status}`;
-        throw new Error(detail);
-      }
+        ({ detail, status }) => (typeof detail === 'string' ? detail : `Server error: ${status}`),
+      );
       return WorkerSnapshotSchema.parse(await response.json());
     },
     onSuccess: (data, variables) => {
@@ -559,13 +553,11 @@ export function OperationsSettingsSection({
   } = useQuery<DeploymentStackState>({
     queryKey: ['deployment-stack', DEPLOYMENT_STACK],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `/api/v1/operations/deployment/stacks/${DEPLOYMENT_STACK}`,
         { headers: { Accept: 'application/json' } },
+        'Failed to fetch deployment state',
       );
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch deployment state');
-      }
       return DeploymentStackStateSchema.parse(await response.json());
     },
     refetchInterval: (query) =>
@@ -586,15 +578,13 @@ export function OperationsSettingsSection({
   } = useQuery<ImageTargets>({
     queryKey: ['deployment-image-targets', DEPLOYMENT_STACK],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `/api/v1/operations/deployment/image-targets?stack=${encodeURIComponent(
           DEPLOYMENT_STACK,
         )}`,
         { headers: { Accept: 'application/json' } },
+        'Failed to fetch deployment image targets',
       );
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch deployment image targets');
-      }
       return ImageTargetsSchema.parse(await response.json());
     },
   });
@@ -672,29 +662,35 @@ export function OperationsSettingsSection({
           ? pendingUpdateIntent.current
           : { targetImage, requestId: newRequestId() };
       pendingUpdateIntent.current = intent;
-      const response = await fetch('/api/v1/operations/deployment/update', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          stack: deploymentState?.stack || DEPLOYMENT_STACK,
-          image: {
-            repository,
-            reference,
+      let response: Response;
+      try {
+        response = await fetchApiResponse(
+          '/api/v1/operations/deployment/update',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({
+              stack: deploymentState?.stack || DEPLOYMENT_STACK,
+              image: {
+                repository,
+                reference,
+              },
+              ...DEFAULT_UPDATE_OPTIONS,
+              mode: updateMode,
+              requestId: intent.requestId,
+            }),
           },
-          ...DEFAULT_UPDATE_OPTIONS,
-          mode: updateMode,
-          requestId: intent.requestId,
-        }),
-      });
-      if (!response.ok) {
-        if (response.status < 500) {
+          deploymentErrorMessage,
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.status < 500) {
           // A definitive refusal; the next submission is a new intent.
           pendingUpdateIntent.current = null;
         }
-        throw new Error(await deploymentErrorMessage(response));
+        throw error;
       }
       pendingUpdateIntent.current = null;
       return DeploymentUpdateResultSchema.parse(await response.json());
@@ -728,13 +724,11 @@ export function OperationsSettingsSection({
       if (!window.confirm(confirmation)) {
         return null;
       }
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `/api/v1/operations/deployment/operations/${encodeURIComponent(operationId)}/retry`,
         { method: 'POST', headers: { Accept: 'application/json' } },
+        deploymentErrorMessage,
       );
-      if (!response.ok) {
-        throw new Error(await deploymentErrorMessage(response));
-      }
       return DeploymentUpdateResultSchema.parse(await response.json());
     },
     onSuccess: (result) => {

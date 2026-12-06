@@ -26,6 +26,7 @@
  * `default_read_ref` (or the artifact metadata document) is exposed.
  */
 
+import { ApiError, fetchApiResponse } from '../lib/api/client';
 import { newRequestId } from '../lib/requestId';
 
 export interface SavedResultLinkLike {
@@ -492,28 +493,30 @@ export async function publishSavedWork(
 ): Promise<SavedWorkPublicationResult> {
   // A transport failure propagates as-is: the request may have been accepted,
   // and resubmitting the same request reuses the same server operation.
-  const response = await fetch(
-    joinApiBasePath(
-      apiBase,
-      `/executions/${encodeURIComponent(workflowId)}/retry-publication`,
-    ),
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(request),
-    },
-  );
-  const payload = (await response.json().catch(() => null)) as unknown;
-  if (!response.ok) {
-    const detail = record(record(payload).detail);
+  let response: Response;
+  try {
+    response = await fetchApiResponse(
+      joinApiBasePath(
+        apiBase,
+        `/executions/${encodeURIComponent(workflowId)}/retry-publication`,
+      ),
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(request),
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
     throw new SavedWorkPublicationError(
-      savedResultErrorMessage(payload) ||
-        `Publish saved work failed (${response.status})`,
-      response.status,
-      text(detail.code) || null,
+      savedResultErrorMessage(error.detail) ||
+        `Publish saved work failed (${error.status})`,
+      error.status,
+      text(record(error.detail).code) || null,
     );
   }
+  const payload = (await response.json().catch(() => null)) as unknown;
   if (!text(record(payload).workflowId)) {
     // Accepted but unreadable: report it as possibly started, not as failed.
     throw new Error('The publication response could not be read.');
@@ -582,19 +585,21 @@ export async function fetchSavedWorkPublicationOperation(
   // The returned publication operation is an ordinary execution, so it is
   // followed through the existing execution detail read. Nothing here starts,
   // retries, or cancels work.
-  const response = await fetch(
-    joinApiBasePath(apiBase, `/executions/${encodeURIComponent(workflowId)}?source=temporal`),
-    { credentials: 'include', headers: { Accept: 'application/json' } },
-  );
-  const payload = (await response.json().catch(() => null)) as unknown;
-  if (!response.ok) {
-    const detail = record(record(payload).detail);
+  let response: Response;
+  try {
+    response = await fetchApiResponse(
+      joinApiBasePath(apiBase, `/executions/${encodeURIComponent(workflowId)}?source=temporal`),
+      { credentials: 'include', headers: { Accept: 'application/json' } },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
     throw new SavedWorkPublicationError(
-      savedResultErrorMessage(payload) || `Publication status read failed (${response.status})`,
-      response.status,
-      text(detail.code) || null,
+      savedResultErrorMessage(error.detail) || `Publication status read failed (${error.status})`,
+      error.status,
+      text(record(error.detail).code) || null,
     );
   }
+  const payload = (await response.json().catch(() => null)) as unknown;
   const execution = record(payload) as SavedResultExecutionLike;
   // The server's close status already maps timed-out and terminated runs.
   const closed = text(execution.temporalStatus ?? execution.temporal_status).toLowerCase();

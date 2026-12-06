@@ -17,7 +17,7 @@ import { Button } from './Button';
 
 import { useEffect, useMemo, useState } from 'react';
 
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 
 export type IssueLifecycleEvidence = {
   repository?: string | undefined;
@@ -191,15 +191,16 @@ export function IssueLifecyclePanel({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetch(`${apiBase}/v1/executions/issue-lifecycle/context`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: requestBody,
-    })
-      .then(async (response) => {
-        if (!response.ok) throw await responseError(response, 'Lifecycle projection request failed');
-        return (await response.json()) as LifecycleResponse;
-      })
+    fetchApiResponse(
+      `${apiBase}/v1/executions/issue-lifecycle/context`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: requestBody,
+      },
+      'Lifecycle projection request failed',
+    )
+      .then(async (response) => (await response.json()) as LifecycleResponse)
       .then((payload) => {
         if (cancelled) return;
         setData(payload);
@@ -230,7 +231,8 @@ export function IssueLifecyclePanel({
     setSubmitting(action);
     setActionResult(null);
     try {
-      const response = await fetch(`${apiBase}/v1/executions/issue-lifecycle/actions/submit`, {
+      // A failed request is an error, not a verdict: only a 2xx body carries `allowed`.
+      const response = await fetchApiResponse(`${apiBase}/v1/executions/issue-lifecycle/actions/submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -257,10 +259,6 @@ export function IssueLifecyclePanel({
           continue_variant: action === 'continue_work' ? continueVariant || undefined : undefined,
         }),
       });
-      // A failed request is an error, not a verdict: only a 2xx body carries `allowed`.
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       const payload = (await response.json()) as {
         allowed: boolean;
         verdict?: { message?: string };

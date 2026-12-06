@@ -205,28 +205,3 @@ export async function fetchApiResponse(
   }
   return response;
 }
-
-/**
- * Fetch through {@link fetchApiResponse} and decode the body: JSON when the
- * response says so, text otherwise, and `undefined` when the body is empty
- * (204, or an empty 200).
- */
-export async function fetchApi<T>(
-  input: string,
-  init?: RequestInit,
-  message?: ApiErrorMessage,
-): Promise<T> {
-  const response = await fetchApiResponse(input, init, message);
-  if (response.status === 204 || response.status === 205) {
-    return undefined as T;
-  }
-  const text = await response.text();
-  if (!text.trim()) {
-    return undefined as T;
-  }
-  const contentType = response.headers.get('Content-Type') || '';
-  if (/[/+]json\b/i.test(contentType)) {
-    return JSON.parse(text) as T;
-  }
-  return text as T;
-}

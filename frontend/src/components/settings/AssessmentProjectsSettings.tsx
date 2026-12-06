@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FrameworkPicker } from './FrameworkPicker';
 import { Button } from '../Button';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import { ASSESSMENT_PROJECTS_KEY, createAssessmentEnvironment, createAssessmentProject, readAssessmentProjects, type AssessmentEnvironment, type AssessmentProject, type AssessmentProjects } from '../../lib/assessmentProjects';
 import { fetchCatalog, fetchSettingAudit, SettingAuditHistory } from './GeneratedSettingsSection';
 import { useSettingsDraftRegistration } from './SettingsDraftGuard';
@@ -96,8 +96,7 @@ export function AssessmentProjectsSettings() {
     if (new TextEncoder().encode(JSON.stringify(draft.value)).length > 16384) { setError('Assessment context exceeds the 16 KiB setting limit. Reduce the saved context.'); return; }
     setSaving(true); setError('');
     try {
-      const response = await fetch('/api/v1/settings', { method: 'PATCH', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { [ASSESSMENT_PROJECTS_KEY]: draft.value }, expected_versions: { [ASSESSMENT_PROJECTS_KEY]: draft.version }, reason: 'Updated reusable assessment context from Settings.' }) });
-      if (!response.ok) throw await responseError(response, `Assessment context save failed (${response.status}).`);
+      await fetchApiResponse('/api/v1/settings', { method: 'PATCH', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { [ASSESSMENT_PROJECTS_KEY]: draft.value }, expected_versions: { [ASSESSMENT_PROJECTS_KEY]: draft.version }, reason: 'Updated reusable assessment context from Settings.' }) }, (failure) => `Assessment context save failed (${failure.status}).: ${failure.message}`);
       await Promise.all([client.invalidateQueries({ queryKey: ['settings-catalog'] }), client.invalidateQueries({ queryKey: ['framework-packs'] })]);
       await client.invalidateQueries({ queryKey: ['settings-audit', ASSESSMENT_PROJECTS_KEY] });
       setDraft(null); setNotice('Assessment context saved.');

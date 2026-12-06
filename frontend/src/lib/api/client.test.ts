@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
   apiErrorKind,
-  fetchApi,
   fetchApiResponse,
   responseError,
 } from './client';
@@ -92,26 +91,14 @@ describe('apiErrorKind', () => {
   });
 });
 
-describe('fetchApi', () => {
-  it('returns undefined for an empty successful body', async () => {
-    stubFetch(new Response('', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+describe('fetchApiResponse', () => {
+  it('returns the unread response so streaming callers can consume the body', async () => {
+    stubFetch(new Response('chunk-1chunk-2', { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
 
-    await expect(fetchApi('/api/thing', { method: 'DELETE' })).resolves.toBeUndefined();
-  });
+    const response = await fetchApiResponse('/api/stream');
 
-  it('returns text for a non-JSON successful body', async () => {
-    stubFetch(new Response('plain words', { status: 200, headers: { 'Content-Type': 'text/plain' } }));
-
-    await expect(fetchApi<string>('/api/thing')).resolves.toBe('plain words');
-  });
-
-  it('parses JSON bodies', async () => {
-    stubFetch(new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    }));
-
-    await expect(fetchApi<{ ok: boolean }>('/api/thing')).resolves.toEqual({ ok: true });
+    expect(response.bodyUsed).toBe(false);
+    await expect(response.text()).resolves.toBe('chunk-1chunk-2');
   });
 
   it('throws a typed ApiError with the structured detail', async () => {
@@ -121,22 +108,11 @@ describe('fetchApi', () => {
       headers: { 'Content-Type': 'application/json' },
     }));
 
-    const error = await fetchApi('/api/thing').catch((caught: unknown) => caught);
+    const error = await fetchApiResponse('/api/thing').catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(403);
     expect((error as ApiError).message).toBe('Not allowed');
-  });
-});
-
-describe('fetchApiResponse', () => {
-  it('returns the unread response so streaming callers can consume the body', async () => {
-    stubFetch(new Response('chunk-1chunk-2', { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
-
-    const response = await fetchApiResponse('/api/stream');
-
-    expect(response.bodyUsed).toBe(false);
-    await expect(response.text()).resolves.toBe('chunk-1chunk-2');
   });
 
   it('rejects non-2xx responses with a typed error', async () => {

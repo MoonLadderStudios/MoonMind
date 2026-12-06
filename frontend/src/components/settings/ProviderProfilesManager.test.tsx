@@ -26,10 +26,10 @@ import {
   AmbiguousSaveAcknowledgmentError,
   resolveAdvancedRecommendedText,
   PENDING_DEFAULT_INTENT_STORAGE_KEY,
-  ProviderProfileRequestError,
   PROVIDER_PROFILE_CREATION_CHOICES_QUERY_KEY,
   suggestProfileId,
 } from './ProviderProfilesManager';
+import { ApiError } from '../../lib/api/client';
 import { MemoryRouter } from 'react-router-dom';
 import { DashboardToastProvider } from '../dashboard/DashboardToast';
 import { runtimeDefaultTierDraft } from '../../utils/providerProfileTiers';
@@ -53,9 +53,22 @@ function deferred<T>() {
 function deferredResponse(ok = true) {
   const body = deferred<unknown>();
   return {
-    response: { ok, json: () => body.promise } as Response,
+    // Error bodies are read as text, so a failure also arrives on release.
+    response: {
+      ok,
+      json: () => body.promise,
+      text: async () => JSON.stringify(await body.promise),
+    } as Response,
     release: (payload: unknown) => body.resolve(payload),
   };
+}
+
+/** A failed JSON API response; the request helper reads error bodies as text. */
+function jsonErrorResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 /** Backend creation choices (#4001) as the creation-choices endpoint projects them. */
@@ -662,15 +675,12 @@ describe('backend creation presets', () => {
           } as Response;
         }
         if (url === '/api/v1/provider-profiles' && init?.method === 'POST') {
-          return {
-            ok: false,
-            json: async () => ({
-              detail: {
-                code: 'provider_profile_creation_preset_version_mismatch',
-                message: 'The preset changed.',
-              },
-            }),
-          } as Response;
+          return jsonErrorResponse(409, {
+            detail: {
+              code: 'provider_profile_creation_preset_version_mismatch',
+              message: 'The preset changed.',
+            },
+          });
         }
         throw new Error(`Unexpected fetch: ${url}`);
       },
@@ -1745,6 +1755,54 @@ describe('ProviderProfilesManager form controls', () => {
     });
   });
 
+  it('keeps applying OAuth status polls when one session poll is refused', async () => {
+    vi.useFakeTimers();
+    const session = (profileId: string, status: string) => ({
+      session_id: `oas_${profileId}`,
+      runtime_id: 'codex_cli',
+      profile_id: profileId,
+      status,
+      session_transport: 'moonmind_pty_ws',
+    });
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/oauth-sessions' && init?.method === 'POST') {
+        const { profile_id: profileId } = JSON.parse(String(init.body)) as { profile_id: string };
+        return { ok: true, json: async () => session(profileId, 'awaiting_user') } as Response;
+      }
+      if (url === '/api/v1/oauth-sessions/oas_codex-oauth-a') {
+        return jsonErrorResponse(404, { detail: 'OAuth session not found.' });
+      }
+      if (url === '/api/v1/oauth-sessions/oas_codex-oauth-b') {
+        return { ok: true, json: async () => session('codex-oauth-b', 'failed') } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    renderProviderProfilesManager([
+      { ...codexOauthProfile, profile_id: 'codex-oauth-a' },
+      { ...codexOauthProfile, profile_id: 'codex-oauth-b' },
+    ]);
+
+    fireEvent.click(profileAction('OAuth', 'codex-oauth-a'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    fireEvent.click(profileAction('OAuth', 'codex-oauth-b'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getAllByText('OAuth: Awaiting User')).toHaveLength(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    // The refused poll leaves its own session as it was without discarding
+    // the other session's answer from the same poll.
+    expect(screen.getByText('OAuth: Failed')).toBeTruthy();
+    expect(screen.getAllByText('OAuth: Awaiting User')).toHaveLength(1);
+  });
+
   it('shows distinct Claude credential method actions for supported claude_anthropic rows', () => {
     renderProviderProfilesManager([claudeCredentialProfile]);
 
@@ -2114,14 +2172,13 @@ describe('ProviderProfilesManager form controls', () => {
 
   it('redacts validation failure text before rendering it', async () => {
     const submittedToken = 'sk-ant-submitted-secret';
-    vi.spyOn(window, 'fetch').mockResolvedValue({
-      ok: false,
-      json: async () => ({
+    vi.spyOn(window, 'fetch').mockImplementation(async () =>
+      jsonErrorResponse(422, {
         detail: {
           message: `Validation failed for ${submittedToken} and sk-ant-provider-secret`,
         },
       }),
-    } as Response);
+    );
 
     renderProviderProfilesManager([claudeCredentialProfile]);
 
@@ -2571,14 +2628,17 @@ describe('MoonLadderStudios/MoonMind#3820 guided provider-profile creation', () 
         url.includes('authentication_method=oauth')
       ) {
         oauthPresetSignal = init?.signal;
+        const decode = async () => {
+          await oauthPresetPending;
+          return responseOrder === 'late OAuth error'
+            ? { detail: 'Superseded OAuth preset failed.' }
+            : creationResponse!.json();
+        };
+        // Error bodies are read as text, so the failure also arrives late.
         return {
           ok: responseOrder !== 'late OAuth error',
-          json: async () => {
-            await oauthPresetPending;
-            return responseOrder === 'late OAuth error'
-              ? { detail: 'Superseded OAuth preset failed.' }
-              : creationResponse!.json();
-          },
+          json: decode,
+          text: async () => JSON.stringify(await decode()),
         } as Response;
       }
       if (creationResponse) return creationResponse;
@@ -3511,7 +3571,9 @@ describe('MoonLadderStudios/MoonMind#3348 tier editor', () => {
       model_tiers: [{ label: 'Plan', model: 'claude-opus-5-5', effort: null, parameters: {}, annotations: {} }],
       default_model_tier: 1,
     };
-    vi.spyOn(window, 'fetch').mockResolvedValue({ ok: false, status: 503, json: async () => ({ detail: 'Model discovery unavailable.' }) } as Response);
+    vi.spyOn(window, 'fetch').mockImplementation(async () =>
+      jsonErrorResponse(503, { detail: 'Model discovery unavailable.' }),
+    );
     renderProviderProfilesManager([claudeProfile]);
     fireEvent.click(profileAction('Edit'));
     await screen.findByText('Model discovery unavailable.');
@@ -4063,7 +4125,10 @@ describe('MoonLadderStudios/MoonMind#4002 immutable submitted operation', () => 
     ).toBe(true);
     expect(
       isLostSaveAcknowledgment(
-        new ProviderProfileRequestError('Profile ID is required.', 'validation', null),
+        new ApiError(422, 'Unprocessable Entity', '', {
+          message: 'Profile ID is required.',
+          code: 'validation',
+        }),
       ),
     ).toBe(false);
     expect(isLostSaveAcknowledgment(new Error('Choose a supported authentication method.'))).toBe(
@@ -5225,15 +5290,12 @@ describe('MoonLadderStudios/MoonMind#4002 remediation gaps (R2-R6,R8)', () => {
         return { ok: true, json: async () => makePreset('provider-profile-create-v1-current', 600) } as Response;
       }
       if (url === '/api/v1/provider-profiles' && (init as RequestInit | undefined)?.method === 'POST') {
-        return {
-          ok: false,
-          json: async () => ({
-            detail: {
-              code: 'provider_profile_creation_preset_version_mismatch',
-              message: 'The preset changed.',
-            },
-          }),
-        } as Response;
+        return jsonErrorResponse(409, {
+          detail: {
+            code: 'provider_profile_creation_preset_version_mismatch',
+            message: 'The preset changed.',
+          },
+        });
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
@@ -5696,16 +5758,13 @@ describe('MoonLadderStudios/MoonMind#4001 backend Harness/Provider choices and P
     vi.spyOn(window, 'fetch').mockImplementation(async (input, init) =>
       identityFetch(String(input), init, () => {
         createRequests += 1;
-        return {
-          ok: false,
-          json: async () => ({
-            detail: {
-              code: 'provider_profile_id_conflict',
-              field: 'profile_id',
-              message: 'Profile already exists',
-            },
-          }),
-        } as Response;
+        return jsonErrorResponse(409, {
+          detail: {
+            code: 'provider_profile_id_conflict',
+            field: 'profile_id',
+            message: 'Profile already exists',
+          },
+        });
       }),
     );
     renderProviderProfilesManager();
@@ -5731,7 +5790,7 @@ describe('MoonLadderStudios/MoonMind#4001 backend Harness/Provider choices and P
       if (url === '/api/v1/provider-profiles/creation-choices') {
         choiceRequests += 1;
         if (choiceRequests === 1) {
-          return { ok: false, json: async () => ({ detail: 'Choices backend unavailable.' }) } as Response;
+          return jsonErrorResponse(503, { detail: 'Choices backend unavailable.' });
         }
       }
       return identityFetch(url, init);

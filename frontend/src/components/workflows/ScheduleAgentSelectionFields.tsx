@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useRef } from 'react';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
+import type { components } from '../../generated/openapi';
 import type { ModelSelectionProfile } from '../../lib/modelSelection';
 import {
   fetchProviderProfileTierCapabilities,
@@ -10,19 +11,14 @@ import type { ScheduleAgentDraft } from '../../lib/scheduleAgentSelection';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
 import { ModelSelectionFields } from './ModelSelectionFields';
 
-type ScheduleProviderProfile = ModelSelectionProfile & {
-  profile_id: string;
-  runtime_id?: string | null;
-  account_label?: string | null;
-  provider_label?: string | null;
-  is_default?: boolean;
-  enabled?: boolean;
-  launch_ready?: boolean;
-};
+type ProviderProfileResponse = components['schemas']['ProviderProfileResponse'];
 
-async function previewErrorMessage(response: Response, fallback: string): Promise<string> {
-  return (await responseError(response, fallback)).message;
-}
+type ScheduleProviderProfile = ModelSelectionProfile &
+  Pick<ProviderProfileResponse, 'profile_id'> &
+  Partial<Pick<
+    ProviderProfileResponse,
+    'runtime_id' | 'account_label' | 'provider_label' | 'is_default' | 'enabled' | 'launch_ready'
+  >>;
 
 /**
  * Harness, Provider Profile and model selection for a schedule's future runs,
@@ -41,8 +37,11 @@ export function ScheduleAgentSelectionFields({ providerProfilesEndpoint, value, 
   const profilesQuery = useQuery({
     queryKey: ['schedule-agent', 'provider-profiles', providerProfilesEndpoint],
     queryFn: async (): Promise<ScheduleProviderProfile[]> => {
-      const response = await fetch(providerProfilesEndpoint, { headers: { Accept: 'application/json' }, credentials: 'include' });
-      if (!response.ok) throw await responseError(response, 'Failed to load provider profiles');
+      const response = await fetchApiResponse(
+        providerProfilesEndpoint,
+        { headers: { Accept: 'application/json' }, credentials: 'include' },
+        'Failed to load provider profiles',
+      );
       return await response.json() as ScheduleProviderProfile[];
     },
   });
@@ -65,7 +64,6 @@ export function ScheduleAgentSelectionFields({ providerProfilesEndpoint, value, 
     queryFn: () => fetchProviderProfileTierPreviews(
       providerProfilesEndpoint,
       [{ id: 'schedule', profileId: value.profileId, runtime: value.selection }],
-      previewErrorMessage,
     ),
   });
   const capabilitiesQuery = useQuery({

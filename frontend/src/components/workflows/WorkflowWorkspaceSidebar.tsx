@@ -18,7 +18,7 @@ import {
 } from 'lucide-animated';
 import { z } from 'zod';
 import type { BootPayload } from '../../boot/parseBootPayload';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import { workflowDetailHref } from '../../lib/workflowListContext';
 import { requestWorkflowStartRouteChange } from '../../lib/workflowStartRouteGuard';
 import { updateDashboardPreferences } from '../../utils/dashboardPreferences';
@@ -294,10 +294,11 @@ export function WorkflowWorkspaceSidebarPanel({
   const workflowsQuery = useQuery({
     queryKey: listQueryKey,
     queryFn: async ({ signal }) => {
-      const response = await fetch(`${payload.apiBase}/executions?${listQuery}`, { signal });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch workflows');
-      }
+      const response = await fetchApiResponse(
+        `${payload.apiBase}/executions?${listQuery}`,
+        { signal },
+        'Failed to fetch workflows',
+      );
       return WorkflowWorkspaceListResponseSchema.parse(await response.json());
     },
     refetchInterval: listPoll,

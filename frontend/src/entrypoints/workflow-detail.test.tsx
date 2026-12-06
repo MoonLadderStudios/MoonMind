@@ -8314,17 +8314,17 @@ describe('Workflow Detail Entrypoint', () => {
       const url = String(input);
       if (url.endsWith('/executions/test-123/continue')) {
         continueBody = JSON.parse(String(init?.body));
-        return Promise.resolve({
-          ok: false,
-          status: 403,
-          statusText: 'Forbidden',
-          json: async () => ({
-            detail: {
-              code: 'continuation_evidence_unauthorized',
-              message: 'Selected evidence is not authorized.',
-            },
-          }),
-        } as Response);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              detail: {
+                code: 'continuation_evidence_unauthorized',
+                message: 'Selected evidence is not authorized.',
+              },
+            }),
+            { status: 403, statusText: 'Forbidden', headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
       }
       if (url.endsWith('/executions/test-123/retry-publication')) {
         publishBody = JSON.parse(String(init?.body));

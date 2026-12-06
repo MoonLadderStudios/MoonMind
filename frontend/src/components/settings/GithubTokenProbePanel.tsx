@@ -2,6 +2,7 @@ import { Button } from '../Button';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import type { components } from '../../generated/openapi';
+import { fetchApiResponse } from '../../lib/api/client';
 
 type ProbeMode = 'publish' | 'readiness' | 'full_pr_automation';
 type ReadObservation = 'verified' | 'denied' | 'not_found' | 'unavailable' | 'not_checked';
@@ -183,21 +184,19 @@ export function GithubTokenProbePanel({
         connectionId: connection.id,
       };
       if (baseBranch.trim()) payload.baseBranch = baseBranch.trim();
-      const response = await fetch('/api/v1/settings/github/token-probe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const body = (await response.json().catch(() => ({}))) as ProbeResponse & { detail?: string };
+      const response = await fetchApiResponse(
+        '/api/v1/settings/github/token-probe',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        (failure) =>
+          (typeof failure.detail === 'string' && failure.detail) ||
+          `Connection test failed with HTTP ${failure.status}`,
+      );
+      const body = (await response.json().catch(() => ({}))) as ProbeResponse;
       if (!isCurrent()) return;
-      if (!response.ok) {
-        const detail =
-          (typeof body.detail === 'string' && body.detail) ||
-          `Connection test failed with HTTP ${response.status}`;
-        setErrorMessage(detail);
-        onNotice?.({ level: 'error', text: detail });
-        return;
-      }
       setResult(body);
       setResultTarget(target);
       onNotice?.({ level: 'ok', text: `Tested ${connection.displayName}.` });

@@ -690,6 +690,50 @@ describe('OAuthTerminalPage clipboard behavior', () => {
     }
   });
 
+  it('keeps reattaching while the server still holds the dropped connection', async () => {
+    const respond = vi.mocked(fetch).getMockImplementation()!;
+    let attachCount = 0;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/terminal/attach') && ++attachCount === 2) {
+        return new Response(JSON.stringify({ detail: 'Terminal already attached.' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return respond(url, init);
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      const socket = await waitForSocket();
+      act(() => socket.onclose?.(new CloseEvent('close', { code: 1006 })));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(attachCount).toBe(3);
+      expect(webSocketInstances).toHaveLength(2);
+      expect(screen.getByText('Reconnecting terminal')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows why the first terminal attach was refused', async () => {
+    const respond = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/terminal/attach')) {
+        return new Response(JSON.stringify({ detail: 'Terminal already attached.' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return respond(url, init);
+    });
+    renderPage();
+    expect(await screen.findByText('Terminal already attached.')).toBeTruthy();
+    expect(webSocketInstances).toHaveLength(0);
+  });
+
   it('keeps the manually pasted authentication code when the terminal socket is not open', async () => {
     renderPage();
     const socket = await waitForSocket();

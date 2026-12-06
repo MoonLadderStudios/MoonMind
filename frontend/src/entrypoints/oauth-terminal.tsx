@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BootPayload } from '../boot/parseBootPayload';
 import { useDocumentTitle } from '../components/dashboard/PageHeader';
+import { fetchApiResponse, getErrorStatus, type ApiErrorMessage, type ApiFailure } from '../lib/api/client';
 import { formatStatusLabel } from '../utils/formatters';
 
 type AttachResponse = {
@@ -193,9 +194,9 @@ function contextMenuPositionForEvent(
   };
 }
 
-async function readErrorDetail(response: Response, fallback: string): Promise<string> {
-  const payload = (await response.json().catch(() => null)) as { detail?: unknown } | null;
-  return safeDisplayText(typeof payload?.detail === 'string' ? payload.detail : fallback);
+/** Word a failed request as the API's string `detail`, else the fallback, redacted for display. */
+function detailOr(fallback: (failure: ApiFailure) => string): ApiErrorMessage {
+  return (failure) => safeDisplayText(typeof failure.detail === 'string' ? failure.detail : fallback(failure));
 }
 
 function safeDisplayText(text: string | null | undefined): string {
@@ -346,13 +347,11 @@ export function OAuthTerminalPage(_props: { payload: BootPayload }) {
     setActionError(null);
     setActionPending(action);
     try {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}/${action}`,
         { method: 'POST' },
+        detailOr(() => fallback),
       );
-      if (!response.ok) {
-        throw new Error(await readErrorDetail(response, fallback));
-      }
       const payload = (await response.json().catch(() => null)) as OAuthSessionResponse | null;
       if (payload?.session_id) {
         if (action === 'reconnect' && payload.session_id !== sessionId) {
@@ -392,15 +391,11 @@ export function OAuthTerminalPage(_props: { payload: BootPayload }) {
           return;
         }
         try {
-          const response = await fetch(
+          const response = await fetchApiResponse(
             `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}`,
             { headers: { Accept: 'application/json' } },
+            detailOr((failure) => `Session lookup failed: ${failure.status}`),
           );
-          if (!response.ok) {
-            throw new Error(
-              await readErrorDetail(response, `Session lookup failed: ${response.status}`),
-            );
-          }
           const nextSession = (await response.json()) as OAuthSessionResponse;
           if (cancelled) {
             return;
@@ -631,16 +626,11 @@ export function OAuthTerminalPage(_props: { payload: BootPayload }) {
         const sessionEndpoint = `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}`;
         const waitForTerminalReadiness = async (): Promise<boolean> => {
           while (!closed) {
-            const sessionResponse = await fetch(sessionEndpoint, {
-              headers: { Accept: 'application/json' },
-            });
-            if (!sessionResponse.ok) {
-              const detail = await readErrorDetail(
-                sessionResponse,
-                `Session lookup failed: ${sessionResponse.status}`,
-              );
-              throw new Error(detail);
-            }
+            const sessionResponse = await fetchApiResponse(
+              sessionEndpoint,
+              { headers: { Accept: 'application/json' } },
+              detailOr((failure) => `Session lookup failed: ${failure.status}`),
+            );
             const session = (await sessionResponse.json()) as OAuthSessionResponse;
             setSession(session);
             if (isTerminalAttachable(session)) {
@@ -666,15 +656,20 @@ export function OAuthTerminalPage(_props: { payload: BootPayload }) {
           return;
         }
         setStatus(reconnecting ? 'Reconnecting terminal' : 'Connecting terminal');
-        const response = await fetch(`${sessionEndpoint}/terminal/attach`, { method: 'POST' });
-        if (!response.ok) {
+        let response: Response;
+        try {
+          response = await fetchApiResponse(
+            `${sessionEndpoint}/terminal/attach`,
+            { method: 'POST' },
+            detailOr((failure) => `Attach failed: ${failure.status}`),
+          );
+        } catch (error) {
           // A dropped connection stays registered until the server notices it.
-          if (reconnecting && response.status === 409) {
+          if (reconnecting && getErrorStatus(error) === 409) {
             scheduleReconnect();
             return;
           }
-          const detail = await readErrorDetail(response, `Attach failed: ${response.status}`);
-          throw new Error(detail);
+          throw error;
         }
         const attachPayload = (await response.json()) as AttachResponse;
         if (closed) {

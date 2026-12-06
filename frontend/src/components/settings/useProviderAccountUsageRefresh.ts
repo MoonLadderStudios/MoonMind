@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import type { components } from '../../generated/openapi';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import {
   parseInstant,
   type AccountUsageRefreshView,
@@ -240,13 +240,16 @@ class AccountUsageRefreshCoordinator {
     this.controllers.add(controller);
     try {
       const body: RefreshRequest = { profile_ids: profileIds, trigger };
-      const response = await fetch(ACCOUNT_USAGE_REFRESH_PATH, {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw await responseError(response, 'Failed to request account usage refresh');
+      const response = await fetchApiResponse(
+        ACCOUNT_USAGE_REFRESH_PATH,
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+        'Failed to request account usage refresh',
+      );
       return ((await response.json()) as RefreshResponse).results;
     } finally {
       this.controllers.delete(controller);

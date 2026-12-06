@@ -352,9 +352,11 @@ describe('SecretManager', () => {
 
     it.each(['edit', 'rotate', 'delete'])('refreshes cached profile readiness after %s succeeds, not after failure', async (operation) => {
       let failed = true;
-      const fetchMock = vi.fn().mockImplementation(async () => ({
-        ok: !failed, json: async () => failed ? { detail: 'Secret change failed.' } : {},
-      }));
+      const fetchMock = vi.fn().mockImplementation(async () => failed
+        ? new Response(JSON.stringify({ detail: 'Secret change failed.' }), {
+          status: 400, headers: { 'Content-Type': 'application/json' },
+        })
+        : { ok: true, json: async () => ({}) });
       const { queryClient, onNotice } = renderGuardedSecretManager(fetchMock);
       queryClient.setQueryData(['provider-profiles'], [{ profile_id: 'bound-profile' }]);
       queryClient.setQueryData(['provider-profiles', 'creation-choices'], {});
@@ -418,7 +420,10 @@ describe('SecretManager', () => {
     });
 
     it('keeps the dialog and draft open on validation and server failures', async () => {
-      const fetchMock = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ detail: 'Secret already exists.' }) });
+      const fetchMock = vi.fn().mockImplementation(async () => new Response(
+        JSON.stringify({ detail: 'Secret already exists.' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      ));
       renderGuardedSecretManager(fetchMock);
       fireEvent.click(screen.getByRole('button', { name: 'Add secret' }));
 
@@ -498,7 +503,10 @@ describe('broken secret automatic Usage', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/secrets/api-key/usage');
   });
   it('keeps a Usage error visible and does not retry on rerender', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ detail: 'Usage unavailable' }) });
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(
+      JSON.stringify({ detail: 'Usage unavailable' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } },
+    ));
     vi.stubGlobal('fetch', fetchMock);
     show();
     await screen.findByText('Usage unavailable');

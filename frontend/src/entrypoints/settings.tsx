@@ -31,7 +31,7 @@ import {
   SettingsDraftGuardProvider,
   useSettingsDraftGuard,
 } from '../components/settings/SettingsDraftGuard';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { filterSettingsQueryForTarget } from '../lib/dashboardRoutes';
 import { resetDashboardPreferences } from '../utils/dashboardPreferences';
 
@@ -132,10 +132,11 @@ function ProvidersSecretsSettingsContent({ payload }: { payload: BootPayload }) 
   const secretsQuery = useQuery<SecretsListResponse>({
     queryKey: ['secrets'],
     queryFn: async () => {
-      const response = await fetch('/api/v1/secrets', {
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) throw await responseError(response, 'Failed to fetch secrets');
+      const response = await fetchApiResponse(
+        '/api/v1/secrets',
+        { headers: { Accept: 'application/json' } },
+        'Failed to fetch secrets',
+      );
       return response.json();
     },
   });

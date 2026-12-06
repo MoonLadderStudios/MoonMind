@@ -579,12 +579,10 @@ describe("SchedulesPage", () => {
       const url = String(input);
       const method = String(init?.method || "GET").toUpperCase();
       if (url === "/api/recurring-workflows/schedule-1/run" && method === "POST") {
-        return {
-          ok: false,
-          status: 403,
-          statusText: "Forbidden",
-          json: async () => ({ detail: "You lost permission to run this schedule." }),
-        } as Response;
+        return new Response(
+          JSON.stringify({ detail: "You lost permission to run this schedule." }),
+          { status: 403, statusText: "Forbidden", headers: { "Content-Type": "application/json" } },
+        );
       }
       return { ok: true, json: async () => listResponse } as Response;
     });
@@ -631,12 +629,10 @@ describe("SchedulesPage", () => {
       const url = String(input);
       const method = String(init?.method || "GET").toUpperCase();
       if (url === "/api/recurring-workflows/schedule-1" && method === "PATCH") {
-        return {
-          ok: false,
-          status: 500,
-          statusText: "Internal Server Error",
-          json: async () => ({ detail: "Adapter rejected the pause request." }),
-        } as Response;
+        return new Response(
+          JSON.stringify({ detail: "Adapter rejected the pause request." }),
+          { status: 500, statusText: "Internal Server Error", headers: { "Content-Type": "application/json" } },
+        );
       }
       return { ok: true, json: async () => listResponse } as Response;
     });

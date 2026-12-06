@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import type { BootPayload } from '../boot/parseBootPayload';
 import { useDocumentTitle } from '../components/dashboard/PageHeader';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { formatBytes } from '../utils/formatters';
 import { useUrlSearchText } from '../lib/urlSearchText';
 
@@ -53,8 +53,11 @@ function EvidenceSection({ category, apiBase }: { category: Category; apiBase: s
     queryFn: async (): Promise<CollectionResponse> => {
       const search = new URLSearchParams({ category, offset: String(offset), limit: String(limit) });
       if (query) search.set('q', query);
-      const response = await fetch(`${apiBase}/artifacts/collection?${search}`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Collection request failed (${response.status})`);
+      const response = await fetchApiResponse(
+        `${apiBase}/artifacts/collection?${search}`,
+        { credentials: 'same-origin' },
+        (failure) => `Collection request failed (${failure.status}): ${failure.message}`,
+      );
       return response.json() as Promise<CollectionResponse>;
     },
   });
