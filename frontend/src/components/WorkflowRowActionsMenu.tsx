@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { DashboardActionDialog } from './DashboardActionDialog';
 import { useDashboardToast } from './dashboard/DashboardToast';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { navigateTo } from '../lib/navigation';
 import { workflowDetailHref } from '../lib/workflowListContext';
 import {
@@ -147,12 +147,11 @@ export function WorkflowRowActionsMenu({
     enabled: actionsEnabled && hasIntent && Boolean(workflowId),
     staleTime: 5000,
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${apiBase}/executions/${encodeURIComponent(workflowId)}?source=temporal`,
+        undefined,
+        'Workflow actions',
       );
-      if (!response.ok) {
-        throw await responseError(response, 'Workflow actions');
-      }
       return RowActionsExecutionSchema.parse(await response.json());
     },
   });
@@ -196,14 +195,11 @@ export function WorkflowRowActionsMenu({
 
   const updateMutation = useMutation({
     mutationFn: async (body: Record<string, unknown>) => {
-      const response = await fetch(`${apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
+      const response = await fetchApiResponse(`${apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -218,14 +214,11 @@ export function WorkflowRowActionsMenu({
       signalName: string;
       payload?: Record<string, unknown>;
     }) => {
-      const response = await fetch(`${apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
+      const response = await fetchApiResponse(`${apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ signalName, payload: signalPayload ?? {} }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -240,14 +233,11 @@ export function WorkflowRowActionsMenu({
       action?: 'cancel' | 'reject';
       graceful?: boolean;
     }) => {
-      const response = await fetch(`${apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
+      const response = await fetchApiResponse(`${apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ action, graceful }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -267,7 +257,7 @@ export function WorkflowRowActionsMenu({
 
   const retryPublicationMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${apiBase}/executions/${encodeURIComponent(workflowId)}/retry-publication`,
         {
           method: 'POST',
@@ -275,9 +265,6 @@ export function WorkflowRowActionsMenu({
           headers: { Accept: 'application/json' },
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,

@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { BootPayload } from '../boot/parseBootPayload';
 import { navigateTo } from '../lib/navigation';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { usePublishVisibleCollectionItems } from '../lib/visibleCollectionItems';
 import { RouterSearchListener } from '../components/RouterSearchListener';
 import { formatRuntimeLabel, formatStatusLabel } from '../utils/formatters';
@@ -1186,10 +1186,11 @@ function FacetMoreValues({ apiBase, facet, label, filterParams, selected, disabl
       params.set('pageSize', '50');
       if (search) params.set('search', search);
       if (pageParam) params.set('nextPageToken', pageParam);
-      const response = await fetch(`${apiBase}/executions/facets?${params}`, { signal });
-      if (!response.ok) {
-        throw await responseError(response, `Failed to fetch ${label} values`);
-      }
+      const response = await fetchApiResponse(
+        `${apiBase}/executions/facets?${params}`,
+        { signal },
+        `Failed to fetch ${label} values`,
+      );
       return ExecutionFacetResponseSchema.parse(await response.json());
     },
     getNextPageParam: (lastPage) => lastPage.nextPageToken || undefined,
@@ -1617,10 +1618,11 @@ export function WorkflowListPage({ payload }: { payload: BootPayload }) {
     queryKey: listQueryKey,
     enabled: filterValidationErrors.length === 0,
     queryFn: async () => {
-      const response = await fetch(`${payload.apiBase}/executions?${listQuery}`);
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch workflows');
-      }
+      const response = await fetchApiResponse(
+        `${payload.apiBase}/executions?${listQuery}`,
+        undefined,
+        'Failed to fetch workflows',
+      );
       return ExecutionListResponseSchema.parse(await response.json());
     },
     refetchInterval:
@@ -1660,10 +1662,11 @@ export function WorkflowListPage({ payload }: { payload: BootPayload }) {
         params.set('pageSize', '50');
         if (typeof pageParam === 'string' && pageParam) params.set('nextPageToken', pageParam);
         appendFilterParams(params, facetFilters);
-        const response = await fetch(`${payload.apiBase}/executions/facets?${params}`, { signal });
-        if (!response.ok) {
-          throw await responseError(response, 'Failed to fetch facets');
-        }
+        const response = await fetchApiResponse(
+          `${payload.apiBase}/executions/facets?${params}`,
+          { signal },
+          'Failed to fetch facets',
+        );
         return ExecutionFacetResponseSchema.parse(await response.json());
       },
       staleTime: listPollMs,

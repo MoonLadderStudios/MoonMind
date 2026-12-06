@@ -1,4 +1,4 @@
-import { responseError } from './api/client';
+import { fetchApiResponse } from './api/client';
 import { newRequestId } from './requestId';
 
 export const ASSESSMENT_AUTHORIZATIONS_KEY = 'security.assessment_authorizations';
@@ -55,15 +55,15 @@ export function createAssessmentAuthorization(): AssessmentAuthorization {
     scope: { assessmentRef: '', profileRefs: [], actionClasses: [], targets: [], exclusions: [], configurationExceptions: [], networkRefs: [], maxJobs: 1, maxJobSeconds: 60, maxCpuMillis: 1000, maxMemoryMiB: 1024, maxRequestsPerSecond: 10, evidenceIntent: '', grants: [] },
   };
 }
+const REVIEW_FAILED = 'Could not prepare rules of engagement';
 export async function reviewAssessmentProposal(payload: Record<string, unknown>, authorizationRef: string, signal?: AbortSignal, executionId?: string): Promise<AssessmentEngagementReview> {
-  const response = await fetch('/api/executions/assessment-proposal', {
+  const response = await fetchApiResponse('/api/executions/assessment-proposal', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ payload, authorizationRef, ...(executionId ? { executionId } : {}) }), ...(signal ? { signal } : {}),
-  });
+  }, REVIEW_FAILED);
   return readAssessmentReview(response, authorizationRef);
 }
 async function readAssessmentReview(response: Response, authorizationRef: string): Promise<AssessmentEngagementReview> {
-  if (!response.ok) throw await responseError(response, 'Could not prepare rules of engagement');
   const review = copyAssessmentReview(await response.json());
   if (!review || review.authorizationRef !== authorizationRef) throw new Error('The rules of engagement response did not match the selected authorization. Review again.');
   return review;
@@ -73,9 +73,9 @@ async function readAssessmentReview(response: Response, authorizationRef: string
  * selection to the target when it saves, so only it can compile the proposal.
  */
 export async function reviewScheduleAssessmentProposal(endpoint: string, edit: { target: Record<string, unknown>; runtime: Record<string, unknown> }, authorizationRef: string): Promise<AssessmentEngagementReview> {
-  const response = await fetch(endpoint, {
+  const response = await fetchApiResponse(endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ authorizationRef, ...edit }),
-  });
+  }, REVIEW_FAILED);
   return readAssessmentReview(response, authorizationRef);
 }

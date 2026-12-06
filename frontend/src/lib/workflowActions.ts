@@ -1,4 +1,4 @@
-import { responseError } from './api/client';
+import { fetchApiResponse } from './api/client';
 import { readModelSelection } from "./modelSelection";
 import { z } from 'zod';
 
@@ -485,7 +485,7 @@ export async function requestRetryFromStep({
   sourceRunId,
   stepId,
 }: RetryFromStepRequest): Promise<RetryFromStepResult> {
-  const response = await fetch(
+  const response = await fetchApiResponse(
     `${apiBase}/executions/${encodeURIComponent(workflowId)}/retry-from-step`,
     {
       method: 'POST',
@@ -498,9 +498,6 @@ export async function requestRetryFromStep({
       }),
     },
   );
-  if (!response.ok) {
-    throw await responseError(response);
-  }
   return response.json();
 }
 

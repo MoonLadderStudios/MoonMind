@@ -1,4 +1,4 @@
-import { responseError } from './api/client';
+import { fetchApiResponse } from './api/client';
 import { newRequestId } from './requestId';
 
 export const ASSESSMENT_PROJECTS_KEY = 'security.assessment_projects';
@@ -41,8 +41,11 @@ export function frameworkLabel(pack: CatalogFramework): string {
   return choice ? `${choice}: ${pack.title}` : pack.title;
 }
 export async function fetchFrameworkPacks(): Promise<CatalogFramework[]> {
-  const response = await fetch('/api/v1/settings/framework-packs', { headers: { Accept: 'application/json' } });
-  if (!response.ok) throw await responseError(response, 'Could not load assessment standards');
+  const response = await fetchApiResponse(
+    '/api/v1/settings/framework-packs',
+    { headers: { Accept: 'application/json' } },
+    'Could not load assessment standards',
+  );
   return (await response.json()).items;
 }
 
@@ -121,11 +124,10 @@ export async function resolveAssessmentProject(input: {
   projectId: string; environmentId: string; expectedVersion: number;
   overrides?: Partial<AssessmentEnvironment>;
 }): Promise<AssessmentResolution> {
-  const response = await fetch('/api/v1/settings/assessment-projects/resolve', {
+  const response = await fetchApiResponse('/api/v1/settings/assessment-projects/resolve', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(input),
-  });
-  if (!response.ok) throw await responseError(response, 'Could not load assessment context');
+  }, 'Could not load assessment context');
   return response.json();
 }
 function asRecord(value: unknown): Record<string, unknown> {

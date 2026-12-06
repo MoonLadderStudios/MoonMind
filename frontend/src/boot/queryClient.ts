@@ -9,9 +9,9 @@ import { getErrorStatus } from '../lib/api/client';
  * Goals:
  * - Retry only transient failures (network errors, 5xx, 408 and 429 responses).
  * - Never retry missing (404), permission (401/403) or validation (400/422 and
- *   other 4xx) errors. Fetchers must throw `responseError(response)` (or another
- *   error carrying `status`) for this to apply; a bare `Error(statusText)` reads
- *   as a network failure and is retried.
+ *   other 4xx) errors. This relies on fetchers requesting through
+ *   `fetchApiResponse`, whose errors carry `status`; a bare `Error(statusText)`
+ *   reads as a network failure and is retried.
  *
  * The retry policy is the only client-wide default: it is safe for every query.
  * Stale-time / focus-refetch tuning is opt-in per query via {@link configQueryDefaults}

@@ -1216,4 +1216,48 @@ describe("Workflow Create form trust", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("shows a rejected prerequisite with Dependencies instead of starting", async () => {
+    const original = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/executions" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ detail: { code: "dependency_not_found", message: "Prerequisite mm:missing was not found." } }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return original(input, init);
+    });
+    renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Run after the prerequisite." } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    const message = await screen.findByText("Prerequisite mm:missing was not found.");
+    expect(message.closest('details[data-create-disclosure="dependencies"]')).not.toBeNull();
+    expect(navigateTo).not.toHaveBeenCalled();
+  });
+
+  it("retries upload completion while the artifact reports its upload is not complete", async () => {
+    const original = fetchSpy.getMockImplementation()!;
+    let completes = 0;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/artifacts" && init?.method === "POST") {
+        return { ok: true, json: async () => ({ artifact_ref: { artifact_id: "attachment-1" } }) } as Response;
+      }
+      if (url === "/api/artifacts/attachment-1/complete" && ++completes === 1) {
+        return new Response(
+          JSON.stringify({ detail: { code: "artifact_state_error", message: "artifact upload is not complete" } }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return original(input, init);
+    });
+    renderWithClient(<WorkflowStartPage payload={payloadWith({ attachments: true })} />);
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Use the attached design." } });
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(["image"], "design.png", { type: "image/png" })] } });
+    await screen.findByText("design.png");
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    await waitFor(() => expect(navigateTo).toHaveBeenCalled());
+    expect(completes).toBe(2);
+  });
+
 });

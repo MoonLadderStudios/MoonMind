@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '../Button';
 import { SchemaCapabilityFields, schemaProperties } from '../SchemaCapabilityFields';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import { ASSESSMENT_AUTHORIZATIONS_KEY, createAssessmentAuthorization, readAssessmentAuthorizations, type AssessmentAuthorization } from '../../lib/assessmentEngagement';
 import { fetchCatalog, fetchSettingAudit, SettingAuditHistory } from './GeneratedSettingsSection';
 import { useSettingsDraftRegistration } from './SettingsDraftGuard';
@@ -95,8 +95,7 @@ export function AssessmentAuthorizationsSettings({ authorizationRef }: { authori
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Invalid authorization.'); return; }
     setSaving(true);
     try {
-      const response = await fetch('/api/v1/settings', { method: 'PATCH', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { [ASSESSMENT_AUTHORIZATIONS_KEY]: { authorizations } }, expected_versions: { [ASSESSMENT_AUTHORIZATIONS_KEY]: draft.version }, reason: 'Updated assessment authorizations from Settings.' }) });
-      if (!response.ok) throw await responseError(response, 'Assessment authorization save failed.');
+      await fetchApiResponse('/api/v1/settings', { method: 'PATCH', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { [ASSESSMENT_AUTHORIZATIONS_KEY]: { authorizations } }, expected_versions: { [ASSESSMENT_AUTHORIZATIONS_KEY]: draft.version }, reason: 'Updated assessment authorizations from Settings.' }) }, 'Assessment authorization save failed.');
       await client.invalidateQueries({ queryKey: ['settings-catalog'] });
       await client.invalidateQueries({ queryKey: ['settings-audit', ASSESSMENT_AUTHORIZATIONS_KEY] });
       setDraft(null); setNotice('Assessment authorizations saved.');

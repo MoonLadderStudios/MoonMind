@@ -25,6 +25,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactAuthorizationError,
     TemporalArtifactRepository,
     TemporalArtifactService,
+    TemporalArtifactUnavailableError,
 )
 from tests.artifact_access import access_for_test
 from tests.support.isolated_postgres import isolated_postgres
@@ -320,11 +321,21 @@ async def test_caller_bound_read_releases_only_its_completed_observation(
             assert len(claims) == 1
             async with sessions() as sweeper:
                 await sweeper.execute(text("SET LOCAL lock_timeout = '100ms'"))
-                with pytest.raises(DBAPIError) as blocked:
+                with pytest.raises(
+                    (DBAPIError, TemporalArtifactUnavailableError)
+                ) as blocked:
                     await TemporalArtifactRepository(sweeper).get_artifact_for_update(
                         artifact.artifact_id
                     )
-                assert blocked.value.orig.sqlstate == "55P03"
+                # SQLAlchemy 2.1.10 translates a lock timeout to
+                # OperationalError, which the repository's authority boundary
+                # reports as retryable unavailability; earlier releases raise
+                # the generic DBAPIError. Either way the row lock refused it.
+                lock_error = blocked.value
+                if isinstance(lock_error, TemporalArtifactUnavailableError):
+                    lock_error = lock_error.__cause__
+                assert isinstance(lock_error, DBAPIError)
+                assert lock_error.orig.sqlstate == "55P03"
             observed.append(True)
 
         class PathBoundaryStore(_ReadBoundaryStore):

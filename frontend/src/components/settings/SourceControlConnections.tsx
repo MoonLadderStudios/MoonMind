@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 
 import type { components } from '../../generated/openapi';
 import { Button } from '../Button';
-import { responseError } from '../../lib/api/client';
+import { ApiError, fetchApiResponse } from '../../lib/api/client';
 import { GithubTokenProbePanel } from './GithubTokenProbePanel';
 import { useSettingsDraftGuard, useSettingsDraftRegistration } from './SettingsDraftGuard';
 
@@ -53,15 +53,6 @@ export interface SourceControlConnectionsProps {
 /** A save whose outcome is unknown: the request may have committed. */
 class UncertainSaveError extends Error {}
 
-class RequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
 function newRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -82,40 +73,46 @@ export function connectionIdFor(name: string): string {
 async function sendJson<T>(url: string, method: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  } catch {
-    throw new UncertainSaveError('The save could not be confirmed.');
-  }
-  const payload = (await response.json().catch(() => ({}))) as { detail?: unknown };
-  if (!response.ok) {
-    if (response.status >= 500 && response.status !== 503) {
+    response = await fetchApiResponse(
+      url,
+      {
+        method,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      ({ detail, status }) => (typeof detail === 'string' ? detail : `HTTP ${status}`),
+    );
+  } catch (error) {
+    // A network failure or a 5xx other than 503 may have committed the save.
+    if (!(error instanceof ApiError) || (error.status >= 500 && error.status !== 503)) {
       throw new UncertainSaveError('The save could not be confirmed.');
     }
-    const detail = typeof payload.detail === 'string' ? payload.detail : `HTTP ${response.status}`;
-    throw new RequestError(detail, response.status);
+    throw error;
   }
-  return payload as T;
+  return (await response.json().catch(() => ({}))) as T;
 }
 
 async function fetchConnection(id: string): Promise<Connection | null> {
-  const response = await fetch(`${API}/${encodeURIComponent(id)}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Could not reload the connection (HTTP ${response.status}).`);
+  let response: Response;
+  try {
+    response = await fetchApiResponse(
+      `${API}/${encodeURIComponent(id)}`,
+      { headers: { Accept: 'application/json' } },
+      ({ status }) => `Could not reload the connection (HTTP ${status}).`,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
   return (await response.json()) as Connection;
 }
 
 async function updateCommitted(id: string, requestId: string): Promise<boolean> {
-  const response = await fetch(
+  const response = await fetchApiResponse(
     `${API}/${encodeURIComponent(id)}/requests/${encodeURIComponent(requestId)}`,
     { headers: { Accept: 'application/json' } },
+    () => 'The change could not be confirmed.',
   );
-  if (!response.ok) throw new Error('The change could not be confirmed.');
   const status = (await response.json()) as components['schemas']['ConnectionRequestStatus'];
   return status.committed === true;
 }
@@ -191,8 +188,11 @@ export function SourceControlConnections({
   const connectionsQuery = useQuery<ConnectionList>({
     queryKey: SOURCE_CONTROL_QUERY_KEY,
     queryFn: async () => {
-      const response = await fetch(API, { headers: { Accept: 'application/json' } });
-      if (!response.ok) throw await responseError(response, 'Failed to load connections');
+      const response = await fetchApiResponse(
+        API,
+        { headers: { Accept: 'application/json' } },
+        'Failed to load connections',
+      );
       return response.json();
     },
   });
@@ -499,7 +499,7 @@ function PatCreateForm({
           return;
         }
         setError('The connection was not saved. Enter the token again to retry the same request.');
-      } else if (err instanceof RequestError) {
+      } else if (err instanceof ApiError) {
         settle(operation);
         setError(
           err.status === 409
@@ -824,7 +824,7 @@ function ConnectionDetail({
               : 'The change could not be confirmed. Save again to retry; changed input starts a new request.',
           );
         }
-      } else if (err instanceof RequestError) {
+      } else if (err instanceof ApiError) {
         pendingUpdate.current = null;
         if (isStillSelected(connection.id)) {
           setSaveError(
@@ -862,7 +862,7 @@ function ConnectionDetail({
         });
       }
     } catch (err) {
-      if (err instanceof RequestError) settle(operation);
+      if (err instanceof ApiError) settle(operation);
       if (isStillSelected(connection.id)) {
         setSaveError(err instanceof Error ? err.message : `Could not ${action} the connection.`);
       }
@@ -890,7 +890,7 @@ function ConnectionDetail({
         setRepository('');
       }
     } catch (err) {
-      if (err instanceof RequestError) settle(operation);
+      if (err instanceof ApiError) settle(operation);
       if (isStillSelected(connection.id)) {
         setAssignError(
           err instanceof UncertainSaveError
@@ -917,7 +917,7 @@ function ConnectionDetail({
       settle(operation);
       onCommitted(saved);
     } catch (err) {
-      if (err instanceof RequestError) settle(operation);
+      if (err instanceof ApiError) settle(operation);
       if (isStillSelected(connection.id)) {
         setAssignError(err instanceof Error ? err.message : 'Could not remove the assignment.');
       }

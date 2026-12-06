@@ -5,7 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 
 import type { components } from '../../generated/openapi';
-import { responseError } from '../../lib/api/client';
+import { ApiError, fetchApiResponse, type ApiErrorMessage } from '../../lib/api/client';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
 import { trapTabWithin } from '../../lib/focusTrap';
 import { formatStatusLabel } from '../../utils/formatters';
@@ -36,51 +36,38 @@ import {
   ProviderAccountEmail,
   ProviderProfileAccountUsage,
   type AccountUsageReconnectAction,
-  type ProviderAccountUsage,
 } from './ProviderProfileAccountUsage';
 import { useProviderAccountUsageRefresh } from './useProviderAccountUsageRefresh';
 
 type ProviderProfileCreationPreset =
   components['schemas']['ProviderProfileCreationPresetResponse'];
 
-export interface ProviderProfile {
-  execution_configuration?: { profileId: string; version: number; digest: string } | null;
-  profile_id: string;
-  runtime_id: string;
-  provider_id: string;
-  provider_label?: string | null;
-  default_model?: string | null;
-  default_effort?: string | null;
-  model_overrides?: Record<string, string> | null;
+type ProviderProfileResponse = components['schemas']['ProviderProfileResponse'];
+
+// Fields come from the generated response. The local ones are narrower than
+// the schema (string unions, typed dictionaries) or required by the editor.
+export type ProviderProfile = Pick<
+  ProviderProfileResponse,
+  | 'profile_id' | 'runtime_id' | 'provider_id' | 'credential_source'
+  | 'runtime_materialization_mode' | 'max_parallel_runs' | 'cooldown_after_429_seconds'
+  | 'rate_limit_policy' | 'enabled'
+> & Partial<Pick<
+  ProviderProfileResponse,
+  | 'execution_configuration' | 'provider_label' | 'default_model' | 'default_effort'
+  | 'model_overrides' | 'default_model_tier' | 'volume_ref' | 'volume_mount_path'
+  | 'is_default' | 'auth_state' | 'disabled_reason' | 'first_authenticated_at'
+  | 'last_validated_at' | 'last_auth_method' | 'command_behavior' | 'tags' | 'priority'
+  | 'clear_env_keys' | 'account_label'
+  /** Cached provider-reported account and allowance; never editable profile state. */
+  | 'account_usage'
+>> & {
   model_tiers?: ProviderModelEffortTier[] | null;
-  default_model_tier?: number | null;
-  credential_source: string;
-  runtime_materialization_mode: string;
-  volume_ref?: string | null;
-  volume_mount_path?: string | null;
   secret_refs: Record<string, string>;
-  max_parallel_runs: number;
-  cooldown_after_429_seconds: number;
-  rate_limit_policy: string;
-  enabled: boolean;
-  is_default?: boolean;
-  auth_state?: string | null;
-  disabled_reason?: string | null;
-  first_authenticated_at?: string | null;
-  last_validated_at?: string | null;
-  last_auth_method?: string | null;
-  command_behavior?: Record<string, unknown> | null;
-  tags?: string[] | null;
-  priority?: number | null;
-  clear_env_keys?: string[] | null;
-  account_label?: string | null;
   readiness?: ProviderProfileReadiness | null;
   authentication_method?: AuthenticationMethod | null;
   creation_capabilities?: ProviderProfileCreationCapabilities | null;
   launch_isolation?: ProviderProfileLaunchIsolation | null;
-  /** Cached provider-reported account and allowance; never editable profile state. */
-  account_usage?: ProviderAccountUsage | null;
-}
+};
 
 export interface ProviderProfileLaunchIsolation {
   effective_keys: string[];
@@ -301,10 +288,11 @@ export const PROVIDER_PROFILE_QUERY_KEY = ['provider-profiles'] as const;
 
 /** The saved Provider Profiles, cached under {@link PROVIDER_PROFILE_QUERY_KEY}. */
 export async function fetchProviderProfiles(): Promise<ProviderProfile[]> {
-  const response = await fetch('/api/v1/provider-profiles', {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) throw await responseError(response, 'Failed to fetch provider profiles');
+  const response = await fetchApiResponse(
+    '/api/v1/provider-profiles',
+    { headers: { Accept: 'application/json' } },
+    'Failed to fetch provider profiles',
+  );
   return response.json();
 }
 
@@ -716,7 +704,7 @@ export class AmbiguousSaveAcknowledgmentError extends Error {}
 
 export function isLostSaveAcknowledgment(error: Error): boolean {
   if (error instanceof AmbiguousSaveAcknowledgmentError) return true;
-  if (error instanceof ProviderProfileRequestError) return false;
+  if (error instanceof ApiError) return false;
   if (error instanceof TypeError) return true;
   return /failed to fetch|network ?error|load failed|timeout|timed out|abort/i.test(
     error.message ?? '',
@@ -1285,47 +1273,15 @@ function redactClaudeSecretText(value: string | null | undefined, submittedToken
   return redacted;
 }
 
-function extractErrorMessage(
-  payload: unknown,
-  fallback = 'Provider credential request failed.',
-): string {
-  if (typeof payload === 'string') return payload;
-  if (!payload || typeof payload !== 'object') return fallback;
-  const record = payload as Record<string, unknown>;
-  if (typeof record.message === 'string') return record.message;
-  if (typeof record.detail === 'string') return record.detail;
-  if (record.detail && typeof record.detail === 'object') {
-    const detail = record.detail as Record<string, unknown>;
-    if (typeof detail.message === 'string') return detail.message;
-    if (typeof detail.error === 'string') return detail.error;
-  }
-  if (typeof record.error === 'string') return record.error;
-  return fallback;
-}
+/** Wording for a failed credential request whose response carried no readable reason. */
+const CREDENTIAL_REQUEST_FAILED = 'Provider credential request failed.';
 
-function extractErrorCode(payload: unknown): string | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const record = payload as Record<string, unknown>;
-  if (typeof record.code === 'string') return record.code;
-  if (record.detail && typeof record.detail === 'object') {
-    const detail = record.detail as Record<string, unknown>;
-    return typeof detail.code === 'string' ? detail.code : null;
-  }
-  return null;
-}
-
-function extractRetryIdempotencyKey(payload: unknown): string | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const record = payload as Record<string, unknown>;
-  const detail = record.detail;
-  const source: Record<string, unknown> =
-    detail && typeof detail === 'object' ? (detail as Record<string, unknown>) : record;
-  const candidate = source['retry_idempotency_key'] ?? source['retryIdempotencyKey'];
+/** The retry key a refused credential operation returns in its error `detail`. */
+function extractRetryIdempotencyKey(detail: unknown): string | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const record = detail as Record<string, unknown>;
+  const candidate = record['retry_idempotency_key'] ?? record['retryIdempotencyKey'];
   return typeof candidate === 'string' && candidate.trim() !== '' ? candidate : null;
-}
-
-interface EnrollmentRequestError extends Error {
-  retryIdempotencyKey?: string | null;
 }
 
 /**
@@ -1385,13 +1341,14 @@ function isAbortError(error: unknown): boolean {
 
 /**
  * POST one enrollment request with a caller-abort signal and a hard timeout.
- * User cancellation rejects with {@link EnrollmentRequestCancelledError};
+ * A refused request rejects with an {@link ApiError} worded by `message`;
+ * user cancellation rejects with {@link EnrollmentRequestCancelledError};
  * an expired timeout rejects with {@link EnrollmentRequestTimeoutError}.
  */
 async function postEnrollmentRequest(
   url: string,
   init: RequestInit,
-  options: { timeoutMs?: number; signal?: AbortSignal | null },
+  options: { timeoutMs?: number; signal?: AbortSignal | null; message: ApiErrorMessage },
 ): Promise<Response> {
   const timeoutMs = options.timeoutMs ?? ENROLLMENT_REQUEST_TIMEOUT_MS;
   const externalSignal = options.signal ?? null;
@@ -1407,8 +1364,11 @@ async function postEnrollmentRequest(
     controller.abort();
   }, timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchApiResponse(url, { ...init, signal: controller.signal }, options.message);
   } catch (error) {
+    // The server already answered: an abort while its error body was being
+    // read must not turn that answer into a timeout or a cancellation.
+    if (error instanceof ApiError) throw error;
     if (timedOut) {
       throw new EnrollmentRequestTimeoutError(timeoutMs);
     }
@@ -1462,34 +1422,17 @@ function extractValidationDetailField(detail: readonly unknown[]): string | null
   return null;
 }
 
-/** Canonical Provider Profile field a server validation failure targets. */
-function extractErrorField(payload: unknown): string | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const record = payload as Record<string, unknown>;
+/** Canonical Provider Profile field a server validation failure's `detail` targets. */
+function extractErrorField(detail: unknown): string | null {
+  if (Array.isArray(detail)) return extractValidationDetailField(detail);
+  if (!detail || typeof detail !== 'object') return null;
+  const record = detail as Record<string, unknown>;
   if (typeof record.field === 'string') return record.field;
-  if (Array.isArray(record.detail)) {
-    return extractValidationDetailField(record.detail);
-  }
-  if (record.detail && typeof record.detail === 'object') {
-    const detail = record.detail as Record<string, unknown>;
-    if (typeof detail.field === 'string') return detail.field;
-    const requiredFields = detail.required_fields;
-    if (Array.isArray(requiredFields) && typeof requiredFields[0] === 'string') {
-      return requiredFields[0];
-    }
+  const requiredFields = record.required_fields;
+  if (Array.isArray(requiredFields) && typeof requiredFields[0] === 'string') {
+    return requiredFields[0];
   }
   return null;
-}
-
-export class ProviderProfileRequestError extends Error {
-  constructor(
-    message: string,
-    readonly code: string | null,
-    readonly field: string | null = null,
-  ) {
-    super(message);
-    this.name = 'ProviderProfileRequestError';
-  }
 }
 
 /**
@@ -2000,15 +1943,12 @@ export function ProviderProfilesManager({
     enabled: canWriteProviderProfiles,
     staleTime: Infinity,
     queryFn: async (): Promise<ProviderProfileCreationChoices> => {
-      const response = await fetch('/api/v1/provider-profiles/creation-choices', {
-        headers: { Accept: 'application/json' },
-      });
+      const response = await fetchApiResponse(
+        '/api/v1/provider-profiles/creation-choices',
+        { headers: { Accept: 'application/json' } },
+        (failure) => failure.reason ?? 'Harness and Provider choices could not be loaded.',
+      );
       const payload: unknown = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(
-          extractErrorMessage(payload, 'Harness and Provider choices could not be loaded.'),
-        );
-      }
       return payload as ProviderProfileCreationChoices;
     },
   });
@@ -2068,8 +2008,11 @@ export function ProviderProfilesManager({
     queryKey: ['settings', 'profile-execution-configurations'],
     enabled: showAdvanced,
     queryFn: async (): Promise<Array<{profileId: string; displayName: string; activeVersion: number; versions: Array<{version: number; digest: string}>}>> => {
-      const response = await fetch('/api/omnigent/agent-profiles', { credentials: 'same-origin' });
-      if (!response.ok) throw new Error('Execution configurations could not be loaded.');
+      const response = await fetchApiResponse(
+        '/api/omnigent/agent-profiles',
+        { credentials: 'same-origin' },
+        () => 'Execution configurations could not be loaded.',
+      );
       const value = await response.json();
       return Array.isArray(value) ? value : [];
     },
@@ -2178,23 +2121,17 @@ export function ProviderProfilesManager({
       return true;
     }
     try {
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/provider-profiles/${encodeURIComponent(profileId)}`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ is_default: true }),
         },
+        (failure) =>
+          failure.reason ??
+          `Failed to set "${profileId}" as preferred for ${formatHarnessLabel(target?.runtime_id ?? '')}.`,
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(
-          extractErrorMessage(
-            errorPayload,
-            `Failed to set "${profileId}" as preferred for ${formatHarnessLabel(target?.runtime_id ?? '')}.`,
-          ),
-        );
-      }
       // Only cleared once the PATCH is confirmed; failure keeps the intent.
       clearDefaultIntent(profileId);
       queryClient.invalidateQueries({ queryKey: PROVIDER_PROFILE_QUERY_KEY });
@@ -2390,17 +2327,12 @@ export function ProviderProfilesManager({
       current?.runtime_id === runtimeId && current.provider_id === providerId ? current : null,
     );
     const controller = new AbortController();
-    void fetch(
+    void fetchApiResponse(
       `/api/v1/provider-profiles/creation-capabilities?runtime_id=${encodeURIComponent(runtimeId)}&provider_id=${encodeURIComponent(providerId)}`,
       { headers: { Accept: 'application/json' }, signal: controller.signal },
+      (failure) => failure.reason ?? CREDENTIAL_REQUEST_FAILED,
     )
-      .then(async (response) => {
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(extractErrorMessage(payload));
-        }
-        return response.json() as Promise<ProviderProfileCreationCapabilities>;
-      })
+      .then((response) => response.json() as Promise<ProviderProfileCreationCapabilities>)
       .then((capabilities) => {
         // A superseded request may finish decoding after cancellation. Only
         // the active request owns capabilities and the authentication choice.
@@ -2444,17 +2376,12 @@ export function ProviderProfilesManager({
       setTierCapabilitiesLoading(true);
       setTierCapabilitiesError(null);
       const controller = new AbortController();
-      void fetch(`/api/v1/provider-profiles/${encodeURIComponent(editingProfileId)}/capabilities`, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      })
-        .then(async (response) => {
-          if (!response.ok) {
-            const payload = await response.json().catch(() => ({}));
-            throw new Error(extractErrorMessage(payload));
-          }
-          return response.json() as Promise<ProviderProfileTierCapabilities>;
-        })
+      void fetchApiResponse(
+        `/api/v1/provider-profiles/${encodeURIComponent(editingProfileId)}/capabilities`,
+        { headers: { Accept: 'application/json' }, signal: controller.signal },
+        (failure) => failure.reason ?? CREDENTIAL_REQUEST_FAILED,
+      )
+        .then((response) => response.json() as Promise<ProviderProfileTierCapabilities>)
         .then((caps) => {
           if (controller.signal.aborted) return;
           setTierCapabilities(caps);
@@ -2489,17 +2416,12 @@ export function ProviderProfilesManager({
     setTierCapabilitiesLoading(true);
     setTierCapabilitiesError(null);
     const controller = new AbortController();
-    void fetch(
+    void fetchApiResponse(
       `/api/v1/provider-profiles/capabilities?runtime_id=${encodeURIComponent(runtimeId)}&provider_id=${encodeURIComponent(providerId)}`,
       { headers: { Accept: 'application/json' }, signal: controller.signal },
+      (failure) => failure.reason ?? CREDENTIAL_REQUEST_FAILED,
     )
-      .then(async (response) => {
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({}));
-          throw new Error(extractErrorMessage(payload));
-        }
-        return response.json() as Promise<ProviderProfileTierCapabilities>;
-      })
+      .then((response) => response.json() as Promise<ProviderProfileTierCapabilities>)
       .then((caps) => {
         if (controller.signal.aborted) return;
         setTierCapabilities(caps);
@@ -2565,20 +2487,13 @@ export function ProviderProfilesManager({
     setCreationPresetLoading(true);
     setCreationPresetError(null);
 
-    void fetch(`/api/v1/provider-profiles/creation-preset?${params.toString()}`, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
+    void fetchApiResponse(
+      `/api/v1/provider-profiles/creation-preset?${params.toString()}`,
+      { headers: { Accept: 'application/json' }, signal: controller.signal },
+      (failure) => failure.reason ?? 'Failed to load the Provider Profile creation preset.',
+    )
       .then(async (response) => {
         const payload: unknown = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(
-            extractErrorMessage(
-              payload,
-              'Failed to load the Provider Profile creation preset.',
-            ),
-          );
-        }
         return payload as ProviderProfileCreationPreset;
       })
       .then((preset) => {
@@ -3196,14 +3111,13 @@ export function ProviderProfilesManager({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: submittedToken }),
         },
-        { signal },
+        {
+          signal,
+          message: (failure) =>
+            redactClaudeSecretText(failure.reason, submittedToken) ?? CREDENTIAL_REQUEST_FAILED,
+        },
       );
       const payload: unknown = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(redactClaudeSecretText(extractErrorMessage(payload), submittedToken) ?? 'Anthropic API key validation failed.');
-      }
-
       return payload as ClaudeManualAuthResult;
     },
     onMutate: ({ profileId }) => {
@@ -3384,7 +3298,6 @@ export function ProviderProfilesManager({
     mutationFn: async ({
       profileId,
       submittedToken,
-      profile,
       idempotencyKey,
       signal,
     }: {
@@ -3394,7 +3307,6 @@ export function ProviderProfilesManager({
       idempotencyKey: string;
       signal: AbortSignal | null;
     }) => {
-      const copy = apiKeyEnrollmentCopy(profile);
       const response = await postEnrollmentRequest(
         `/api/v1/provider-profiles/${encodeURIComponent(profileId)}/credentials/api-key`,
         {
@@ -3405,22 +3317,13 @@ export function ProviderProfilesManager({
           },
           body: JSON.stringify({ api_key: submittedToken }),
         },
-        { signal },
+        {
+          signal,
+          message: (failure) =>
+            redactClaudeSecretText(failure.reason, submittedToken) ?? CREDENTIAL_REQUEST_FAILED,
+        },
       );
       const payload: unknown = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const error: EnrollmentRequestError = new Error(
-          redactClaudeSecretText(extractErrorMessage(payload), submittedToken) ??
-            `${copy.credentialLabel} validation failed.`,
-        );
-        const retryIdempotencyKey = extractRetryIdempotencyKey(payload);
-        if (retryIdempotencyKey) {
-          error.retryIdempotencyKey = retryIdempotencyKey;
-        }
-        throw error;
-      }
-
       return payload as ClaudeManualAuthResult;
     },
     onMutate: ({ profileId, idempotencyKey }) => {
@@ -3487,7 +3390,9 @@ export function ProviderProfilesManager({
           : `${copy.credentialLabel} validation failed.`;
       const retryIdempotencyKey =
         error instanceof Error
-          ? (error as EnrollmentRequestError).retryIdempotencyKey ?? idempotencyKey ?? null
+          ? (error instanceof ApiError ? extractRetryIdempotencyKey(error.detail) : null) ??
+            idempotencyKey ??
+            null
           : null;
       updateOpencodeEnrollmentForProfile(profileId, (current) => ({
         ...current,
@@ -3575,11 +3480,11 @@ export function ProviderProfilesManager({
       });
       if (!idempotencyKey) return;
       try {
-        const response = await fetch(
+        const response = await fetchApiResponse(
           `/api/v1/provider-profiles/${encodeURIComponent(profileId)}/credential-maintenance-status?idempotency_key=${encodeURIComponent(idempotencyKey)}`,
           { headers: { Accept: 'application/json' } },
         );
-        if (!response.ok || stopped) return;
+        if (stopped) return;
         const payload: unknown = await response.json().catch(() => null);
         const status = normalizeEnrollmentQueueStatus(payload);
         if (!status || stopped) return;
@@ -3650,19 +3555,20 @@ export function ProviderProfilesManager({
       if (!request.volumeRef) {
         throw new Error('Existing credential volume is required.');
       }
-      const response = await fetch('/api/v1/provider-profiles/credential-volume/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          runtime_id: request.runtimeId,
-          provider_id: request.providerId,
-          volume_ref: request.volumeRef,
-        }),
-      });
+      const response = await fetchApiResponse(
+        '/api/v1/provider-profiles/credential-volume/validate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            runtime_id: request.runtimeId,
+            provider_id: request.providerId,
+            volume_ref: request.volumeRef,
+          }),
+        },
+        (failure) => failure.reason ?? CREDENTIAL_REQUEST_FAILED,
+      );
       const payload: unknown = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(extractErrorMessage(payload));
-      }
       return payload as {
         volume_ref: string;
         volume_mount_path: string;
@@ -3771,26 +3677,20 @@ export function ProviderProfilesManager({
         submission.kind === 'update'
           ? `/api/v1/provider-profiles/${encodeURIComponent(payload.profile_id)}`
           : '/api/v1/provider-profiles';
-      const response = await fetch(endpoint, {
-        method: submission.kind === 'update' ? 'PATCH' : 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        endpoint,
+        {
+          method: submission.kind === 'update' ? 'PATCH' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail = extractErrorMessage(
-          errorPayload,
+        (failure) =>
+          failure.reason ??
           `Failed to ${submission.kind === 'update' ? 'update' : 'create'} provider profile.`,
-        );
-        throw new ProviderProfileRequestError(
-          detail,
-          extractErrorCode(errorPayload),
-          extractErrorField(errorPayload),
-        );
-      }
+      );
       try {
         return (await response.json()) as ProviderProfile;
       } catch {
@@ -3937,8 +3837,7 @@ export function ProviderProfilesManager({
         });
         return;
       }
-      const targetField =
-        error instanceof ProviderProfileRequestError ? error.field : null;
+      const targetField = error instanceof ApiError ? extractErrorField(error.detail) : null;
       const identityControl =
         targetField === 'profile_id'
           ? profileIdInputRef.current
@@ -3964,7 +3863,7 @@ export function ProviderProfilesManager({
       }
       if (
         submission?.kind === 'create' &&
-        error instanceof ProviderProfileRequestError &&
+        error instanceof ApiError &&
         error.code === 'provider_profile_creation_preset_version_mismatch'
       ) {
         setCreationPresetRefreshKey((current) => current + 1);
@@ -4014,18 +3913,11 @@ export function ProviderProfilesManager({
 
   const deleteMutation = useMutation({
     mutationFn: async (profileId: string) => {
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/provider-profiles/${encodeURIComponent(profileId)}`,
         { method: 'DELETE' },
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to delete provider profile.'),
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to delete provider profile.';
-        throw new Error(detail);
-      }
     },
     onSuccess: (_data, profileId) => {
       onNotice({ level: 'ok', text: `Profile "${profileId}" deleted.` });
@@ -4056,7 +3948,7 @@ export function ProviderProfilesManager({
       profileId: string;
       enabled: boolean;
     }) => {
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/provider-profiles/${encodeURIComponent(profileId)}`,
         {
           method: 'PATCH',
@@ -4066,15 +3958,8 @@ export function ProviderProfilesManager({
           },
           body: JSON.stringify({ enabled }),
         },
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to update provider profile state.'),
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to update provider profile state.';
-        throw new Error(detail);
-      }
     },
     onSuccess: (_data, variables) => {
       onNotice({
@@ -4092,33 +3977,29 @@ export function ProviderProfilesManager({
 
   const startOAuthMutation = useMutation({
     mutationFn: async (profile: ProviderProfile) => {
-      const response = await fetch('/api/v1/oauth-sessions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        '/api/v1/oauth-sessions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            runtime_id: profile.runtime_id,
+            profile_id: profile.profile_id,
+            volume_ref: profile.volume_ref ?? undefined,
+            volume_mount_path: profile.volume_mount_path ?? undefined,
+            provider_id: profile.provider_id,
+            provider_label: profile.provider_label ?? undefined,
+            account_label: profile.account_label ?? profile.profile_id,
+            max_parallel_runs: profile.max_parallel_runs,
+            cooldown_after_429_seconds: profile.cooldown_after_429_seconds,
+            rate_limit_policy: profile.rate_limit_policy,
+          }),
         },
-        body: JSON.stringify({
-          runtime_id: profile.runtime_id,
-          profile_id: profile.profile_id,
-          volume_ref: profile.volume_ref ?? undefined,
-          volume_mount_path: profile.volume_mount_path ?? undefined,
-          provider_id: profile.provider_id,
-          provider_label: profile.provider_label ?? undefined,
-          account_label: profile.account_label ?? profile.profile_id,
-          max_parallel_runs: profile.max_parallel_runs,
-          cooldown_after_429_seconds: profile.cooldown_after_429_seconds,
-          rate_limit_policy: profile.rate_limit_policy,
-        }),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to start OAuth session.';
-        throw new Error(detail);
-      }
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to start OAuth session.'),
+      );
       return response.json() as Promise<OAuthSessionResponse>;
     },
     onSuccess: (session) => {
@@ -4136,18 +4017,11 @@ export function ProviderProfilesManager({
 
   const cancelOAuthMutation = useMutation({
     mutationFn: async ({ profileId, sessionId }: { profileId: string; sessionId: string }) => {
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}/cancel`,
         { method: 'POST' },
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to cancel OAuth session.'),
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to cancel OAuth session.';
-        throw new Error(detail);
-      }
       return { profileId, sessionId };
     },
     onSuccess: ({ profileId }) => {
@@ -4169,18 +4043,11 @@ export function ProviderProfilesManager({
 
   const finalizeOAuthMutation = useMutation({
     mutationFn: async ({ profileId, sessionId }: { profileId: string; sessionId: string }) => {
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}/finalize`,
         { method: 'POST' },
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to finalize OAuth session.'),
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to finalize OAuth session.';
-        throw new Error(detail);
-      }
       return { profileId, sessionId };
     },
     onSuccess: async ({ profileId, sessionId }) => {
@@ -4205,18 +4072,11 @@ export function ProviderProfilesManager({
 
   const retryOAuthMutation = useMutation({
     mutationFn: async ({ profileId, sessionId }: { profileId: string; sessionId: string }) => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `/api/v1/oauth-sessions/${encodeURIComponent(sessionId)}/reconnect`,
         { method: 'POST' },
+        (failure) => (typeof failure.detail === 'string' ? failure.detail : 'Failed to retry OAuth session.'),
       );
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        const detail =
-          typeof errorPayload.detail === 'string'
-            ? errorPayload.detail
-            : 'Failed to retry OAuth session.';
-        throw new Error(detail);
-      }
       const session = (await response.json()) as OAuthSessionResponse;
       return { profileId, session };
     },
@@ -4238,14 +4098,11 @@ export function ProviderProfilesManager({
       actionId: 'validate_oauth' | 'disconnect_oauth';
     }) => {
       const endpointAction = actionId === 'validate_oauth' ? 'validate' : 'disconnect';
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/v1/provider-profiles/${encodeURIComponent(profileId)}/oauth/${endpointAction}`,
         { method: 'POST' },
+        (failure) => redactClaudeSecretText(failure.reason) ?? CREDENTIAL_REQUEST_FAILED,
       );
-      const payload: unknown = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(redactClaudeSecretText(extractErrorMessage(payload)) ?? 'Claude OAuth action failed.');
-      }
       return { profileId, actionId };
     },
     onSuccess: ({ profileId, actionId }) => {
@@ -4274,12 +4131,15 @@ export function ProviderProfilesManager({
     const pollSessionStatuses = async () => {
       const sessionUpdates = await Promise.all(
         activeSessions.map(async ([profileId, session]) => {
-          const response = await fetch(
-            `/api/v1/oauth-sessions/${encodeURIComponent(session.sessionId)}`,
-            { headers: { Accept: 'application/json' } },
-          );
-          if (!response.ok) {
-            return null;
+          let response: Response;
+          try {
+            response = await fetchApiResponse(
+              `/api/v1/oauth-sessions/${encodeURIComponent(session.sessionId)}`,
+              { headers: { Accept: 'application/json' } },
+            );
+          } catch (error) {
+            if (error instanceof ApiError) return null;
+            throw error;
           }
           const updatedSession = (await response.json()) as OAuthSessionResponse;
           return { profileId, session: updatedSession };

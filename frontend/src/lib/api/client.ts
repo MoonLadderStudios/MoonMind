@@ -59,12 +59,8 @@ function detailMessage(detail: unknown): string | null {
   return null;
 }
 
-function readableErrorMessage(
-  status: number,
-  statusText: string,
-  detail: unknown,
-  body: string,
-): string {
+/** The readable reason a response carried: its detail message or a short plain-text body. */
+function responseReason(detail: unknown, body: string): string | null {
   const fromDetail = detailMessage(detail);
   if (fromDetail) return fromDetail;
   const text = body.trim();
@@ -73,15 +69,37 @@ function readableErrorMessage(
   if (text && !text.startsWith('<') && text.length <= MAX_TEXT_ERROR_LENGTH && detail == null) {
     return text;
   }
-  return statusText.trim() || `Request failed with HTTP ${status}`;
+  return null;
+}
+
+function readableErrorMessage(
+  status: number,
+  statusText: string,
+  detail: unknown,
+  body: string,
+): string {
+  return responseReason(detail, body) ?? (statusText.trim() || `Request failed with HTTP ${status}`);
+}
+
+/** What a failed response said, for callers that word their own error message. */
+export interface ApiFailure {
+  readonly status: number;
+  readonly statusText: string;
+  readonly detail: unknown;
+  readonly code: string | null;
+  /** The detail message or short plain-text body the response carried, or null when it had none. */
+  readonly reason: string | null;
+  /** The default message: the reason, else the status text, else the HTTP status. */
+  readonly message: string;
 }
 
 /**
- * Build a typed {@link ApiError} from a failed response. `context` prefixes the
- * readable message ("Failed to fetch workflow: Not Found"). Use it in place of
- * `new Error(response.statusText)` so the status survives for retry decisions
- * and not-found/unavailable states.
+ * How an {@link ApiError} message reads. A string is context that prefixes the
+ * response's reason ("Failed to fetch workflow: Not Found"); a function words
+ * the whole message, e.g. `(failure) => failure.reason ?? 'Failed to load skills.'`.
  */
+export type ApiErrorMessage = string | ((failure: ApiFailure) => string);
+
 async function readBody(response: Response): Promise<string> {
   try {
     return await response.text();
@@ -90,7 +108,12 @@ async function readBody(response: Response): Promise<string> {
   }
 }
 
-export async function responseError(response: Response, context?: string): Promise<ApiError> {
+/**
+ * Build a typed {@link ApiError} from a failed response. Use it in place of
+ * `new Error(response.statusText)` so the status survives for retry decisions
+ * and not-found/unavailable states.
+ */
+export async function responseError(response: Response, message?: ApiErrorMessage): Promise<ApiError> {
   const body = await readBody(response);
   const parsed = body ? parseJson(body) : undefined;
   const detail =
@@ -101,12 +124,23 @@ export async function responseError(response: Response, context?: string): Promi
     detail && typeof detail === 'object' && !Array.isArray(detail)
       ? (detail as Record<string, unknown>).code
       : null;
-  const message = readableErrorMessage(response.status, response.statusText, detail, body);
-  return new ApiError(response.status, response.statusText, body, {
-    message: context ? `${context}: ${message}` : message,
-    detail,
-    code: typeof codeValue === 'string' ? codeValue : null,
-  });
+  const code = typeof codeValue === 'string' ? codeValue : null;
+  const statusText = response.statusText ?? '';
+  const readable = readableErrorMessage(response.status, statusText, detail, body);
+  let text: string;
+  if (typeof message === 'function') {
+    text = message({
+      status: response.status,
+      statusText,
+      detail,
+      code,
+      reason: responseReason(detail, body),
+      message: readable,
+    });
+  } else {
+    text = message ? `${message}: ${readable}` : readable;
+  }
+  return new ApiError(response.status, statusText, body, { message: text, detail, code });
 }
 
 /**
@@ -153,43 +187,21 @@ export function apiErrorKind(error: unknown): ApiErrorKind {
   return 'unavailable';
 }
 
-function withDefaultHeaders(options: RequestInit): Headers {
-  const headers = new Headers(options.headers);
-  if (typeof options.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  return headers;
-}
-
 /**
- * Fetch an API path and return the unread response after checking its status.
- * Streaming and download callers read the body themselves.
+ * The dashboard's one request helper: every page request goes through it so a
+ * failure always throws a status-carrying {@link ApiError} and the shared
+ * retry policy can tell a permanent 4xx from a transient failure. It passes the
+ * caller's URL and request options to `fetch` unchanged and returns the unread
+ * response, so callers decode JSON, text, streams or downloads themselves.
  */
-export async function fetchApiResponse(path: string, options: RequestInit = {}): Promise<Response> {
-  const url = `${path.startsWith('/') ? '' : '/'}${path}`;
-  const response = await fetch(url, { ...options, headers: withDefaultHeaders(options) });
+export async function fetchApiResponse(
+  input: string,
+  init?: RequestInit,
+  message?: ApiErrorMessage,
+): Promise<Response> {
+  const response = await (init === undefined ? fetch(input) : fetch(input, init));
   if (!response.ok) {
-    throw await responseError(response);
+    throw await responseError(response, message);
   }
   return response;
-}
-
-/**
- * Fetch an API path and decode its body: JSON when the response says so, text
- * otherwise, and `undefined` when the body is empty (204, or an empty 200).
- */
-export async function fetchApi<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetchApiResponse(path, options);
-  if (response.status === 204 || response.status === 205) {
-    return undefined as T;
-  }
-  const text = await response.text();
-  if (!text.trim()) {
-    return undefined as T;
-  }
-  const contentType = response.headers.get('Content-Type') || '';
-  if (/[/+]json\b/i.test(contentType)) {
-    return JSON.parse(text) as T;
-  }
-  return text as T;
 }

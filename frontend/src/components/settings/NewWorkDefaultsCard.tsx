@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '../Button';
 import { useDashboardToast } from '../dashboard/DashboardToast';
-import { ApiError, responseError } from '../../lib/api/client';
+import { ApiError, fetchApiResponse } from '../../lib/api/client';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
 import {
   displayValue, fetchCatalog,
@@ -113,11 +113,10 @@ export function NewWorkDefaultsCard() {
     let current = true;
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch('/api/v1/settings/validate', {
+        const response = await fetchApiResponse('/api/v1/settings/validate', {
           method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: signature, signal: controller.signal,
         });
-        if (!response.ok) throw await responseError(response);
         const result = await response.json() as ValidationResult;
         if (current) setValidation({ signature, issues: Object.fromEntries(Object.entries(result.issues_by_key ?? {})
           .map(([key, issues]) => [key, issues.map((issue) => issue.message)])) });
@@ -134,11 +133,10 @@ export function NewWorkDefaultsCard() {
     if (validation?.signature === signature && Object.values(validation.issues).some((issues) => issues.length)) return;
     setBusy(true);
     try {
-      const response = await fetch('/api/v1/settings', {
+      await fetchApiResponse('/api/v1/settings', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ ...proposal, reason: 'Updated from Providers & Secrets.' }),
       });
-      if (!response.ok) throw await responseError(response);
       discard();
       await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
       toast.success({ title: 'Defaults saved' });

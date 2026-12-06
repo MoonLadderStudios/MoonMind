@@ -277,6 +277,33 @@ describe('workflow detail source context presentation (MM-4228)', () => {
     expect(screen.getByText('Created by').closest('div')?.textContent).toBe('Created bySchedule Nightly triage');
   });
 
+  it('keeps the schedule id when its definition cannot be read', async () => {
+    window.history.pushState({}, 'Details', '/workflows/test-123/details');
+    const execution = {
+      ...baseExecution,
+      recurrence: { definitionId: 'schedule-alpha', href: '/schedules/schedule-alpha' },
+    };
+    mockExecutionFetch(execution);
+    const fallback = fetchSpy.getMockImplementation();
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === '/api/recurring-workflows/schedule-alpha'
+        ? Promise.resolve(
+            new Response(JSON.stringify({ detail: 'Recurring workflow not found' }), {
+              status: 404,
+              statusText: 'Not Found',
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          )
+        : fallback!(input, init),
+    );
+    const { queryClient } = renderWithClient(<WorkflowDetailPage payload={payload} />);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(['workflow-detail', 'recurrence-name', 'schedule-alpha'])?.status).toBe('success'),
+    );
+    expect(queryClient.getQueryData(['workflow-detail', 'recurrence-name', 'schedule-alpha'])).toBeNull();
+    expect(screen.getByRole('link', { name: 'schedule-alpha' }).getAttribute('href')).toBe('/schedules/schedule-alpha');
+  });
+
   it('serves the legacy /overview URL as the Details tab', async () => {
     window.history.pushState({}, 'Overview', '/workflows/test-123/overview');
     mockExecutionFetch({ ...baseExecution, repository: 'acme/repo', startingBranch: 'feature/example' });

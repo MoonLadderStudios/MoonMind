@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 
-interface ProviderProfileResponse {
-  profile_id: string;
-  enabled: boolean;
-  launch_ready: boolean;
-}
+import type { components } from "../generated/openapi";
+import { fetchApiResponse } from "../lib/api/client";
+
+type ProviderProfileResponse = Pick<
+  components["schemas"]["ProviderProfileResponse"],
+  "profile_id" | "enabled" | "launch_ready"
+>;
 
 // GitHub access is not a first-run prerequisite: scratch work needs no PAT,
 // and repository work reports its own missing connection when it runs
@@ -17,12 +19,11 @@ export function DashboardAlerts() {
   } = useQuery<ProviderProfileResponse[]>({
     queryKey: ["provider-profiles"],
     queryFn: async () => {
-      const response = await fetch("/api/v1/provider-profiles", {
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error("Failed to fetch provider profiles");
-      }
+      const response = await fetchApiResponse(
+        "/api/v1/provider-profiles",
+        { headers: { Accept: "application/json" } },
+        () => "Failed to fetch provider profiles",
+      );
       return response.json();
     },
   });

@@ -20,6 +20,8 @@ const a11yRulesWithExistingViolations = [
   "role-supports-aria-props",
 ];
 
+const fetchMessage = "Use fetchApiResponse from src/lib/api/client.";
+
 export default tseslint.config(
   { ignores: ["node_modules", "dist", "build", "coverage", "src/generated"] },
   {
@@ -52,6 +54,24 @@ export default tseslint.config(
       ...Object.fromEntries(
         a11yRulesWithExistingViolations.map((rule) => [`jsx-a11y-x/${rule}`, "warn"]),
       ),
+    },
+  },
+  {
+    // Requests go through fetchApiResponse so every failure carries its HTTP
+    // status; the shared retry policy reads a status-less error as a network
+    // failure and retries a permanent 401/403/404 for seconds before showing it.
+    files: ["**/*.{ts,tsx}"],
+    ignores: ["**/src/lib/api/client.ts", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-globals": ["error", { name: "fetch", message: fetchMessage }],
+      "no-restricted-properties": [
+        "error",
+        ...["window", "globalThis", "self"].map((object) => ({
+          object,
+          property: "fetch",
+          message: fetchMessage,
+        })),
+      ],
     },
   }
 );

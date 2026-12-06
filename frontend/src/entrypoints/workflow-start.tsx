@@ -35,6 +35,8 @@ import { useInRouterContext, useLocation } from "react-router-dom";
 
 import type { BootPayload } from "../boot/parseBootPayload";
 import { configQueryDefaults } from "../boot/queryClient";
+import { ApiError, fetchApiResponse } from "../lib/api/client";
+import type { components } from "../generated/openapi";
 import { LoadingPlaceholder } from "../components/dashboard/LoadingPlaceholder";
 import { AttachmentImagePreview } from "../components/AttachmentImagePreview";
 import { SkillCombobox } from "../components/SkillCombobox";
@@ -608,10 +610,18 @@ interface RuntimeCommandPreviewState {
   source: "derived" | "snapshot";
 }
 
-interface ProviderProfile {
+type ProviderProfileResponse = components["schemas"]["ProviderProfileResponse"];
+
+// Fields Create reads loosely come from the generated response; the rest are
+// narrower than the schema's open dictionaries or are not in it.
+type ProviderProfile = Pick<ProviderProfileResponse, "profile_id"> &
+  Partial<Pick<
+    ProviderProfileResponse,
+    | "runtime_id" | "account_label" | "provider_id" | "provider_label"
+    | "default_model" | "default_effort" | "default_model_tier"
+    | "is_default" | "enabled" | "launch_ready" | "priority" | "tags"
+  >> & {
   readiness?: Exclude<NewWorkDefaultProfile["readiness"], undefined>;
-  profile_id: string;
-  runtime_id?: string;
   execution_selection?: {
     profileId: string; version: number; digest: string;
     providerProfileRef: string; launchPolicyRef: string | null;
@@ -619,20 +629,9 @@ interface ProviderProfile {
     harnessId?: string;
   } | null;
   execution_selection_error?: { message: string } | null;
-  account_label?: string | null;
-  provider_id?: string | null;
-  provider_label?: string | null;
-  default_model?: string | null;
-  default_effort?: string | null;
   model_tiers?: ProviderModelEffortTier[] | null;
-  default_model_tier?: number | null;
-  is_default?: boolean;
-  enabled?: boolean;
-  launch_ready?: boolean;
   launchReady?: boolean;
-  priority?: number | null;
-  tags?: string[] | null;
-}
+};
 
 interface OmnigentCatalogGateReason {
   code: string;
@@ -894,11 +893,6 @@ interface TemporalSubmissionDraftLoadResult {
   execution: TemporalTaskEditingExecutionContract;
   draft: ReturnType<typeof buildTemporalSubmissionDraftFromExecution>;
   artifactInput?: Record<string, unknown> | undefined;
-}
-
-interface ResponseErrorDetail {
-  code: string | null;
-  message: string;
 }
 
 interface PresetInputDefinition {
@@ -3960,43 +3954,6 @@ export function resolveObjectiveInstructions(
   return "";
 }
 
-async function responseErrorDetail(
-  response: Response,
-  fallback: string,
-): Promise<ResponseErrorDetail> {
-  try {
-    const rawText = (await response.text()).trim();
-    if (!rawText) {
-      return { code: null, message: fallback };
-    }
-    try {
-      const payload = JSON.parse(rawText) as {
-        detail?: string | { code?: string; message?: string };
-      };
-      if (typeof payload.detail === "string" && payload.detail.trim()) {
-        return { code: null, message: payload.detail.trim() };
-      }
-      if (payload.detail && typeof payload.detail === "object") {
-        const detailCode = String(payload.detail.code || "").trim() || null;
-        const detailMessage = String(payload.detail.message || "").trim();
-        return { code: detailCode, message: detailMessage || fallback };
-      }
-    } catch {
-      return { code: null, message: rawText };
-    }
-  } catch {
-    return { code: null, message: fallback };
-  }
-  return { code: null, message: fallback };
-}
-
-async function responseErrorMessage(
-  response: Response,
-  fallback: string,
-): Promise<string> {
-  return (await responseErrorDetail(response, fallback)).message;
-}
-
 function isPreHandlerAuthRejection(status: number, code: string | null): boolean {
   // These codes come from authentication/admission dependencies, before the
   // route runs. Artifact errors can instead come from post-commit metadata.
@@ -4017,17 +3974,13 @@ async function readBranchResolve(
   branch: string,
   signal?: AbortSignal,
 ): Promise<{ found: boolean; branch: string; inconclusive: boolean }> {
-  const response = await fetch(
+  const response = await fetchApiResponse(
     configuredBranchResolveUrl(resolveEndpoint, repository, branch),
     signal
       ? { headers: { Accept: "application/json" }, signal }
       : { headers: { Accept: "application/json" } },
+    (failure) => failure.reason ?? "Failed to verify branch.",
   );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Failed to verify branch."),
-    );
-  }
   const payload = (await response.json()) as BranchResolveResponse;
   if (typeof payload.found !== "boolean") {
     // Older or unexpected payloads carry no exact evidence; treat them as
@@ -4053,17 +4006,13 @@ async function readBranchMetadata(
   repository: string,
   signal?: AbortSignal,
 ): Promise<{ defaultBranch: string }> {
-  const response = await fetch(
+  const response = await fetchApiResponse(
     configuredBranchMetadataUrl(metadataEndpoint, repository),
     signal
       ? { headers: { Accept: "application/json" }, signal }
       : { headers: { Accept: "application/json" } },
+    (failure) => failure.reason ?? "Failed to load branches.",
   );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(response, "Failed to load branches."),
-    );
-  }
   const payload = (await response.json()) as BranchMetadataResponse;
   if (payload.error) {
     throw new Error(payload.error);
@@ -4075,18 +4024,13 @@ async function readTemporalInputArtifact(
   artifactDownloadEndpoint: string,
   artifactId: string,
 ): Promise<unknown> {
-  const response = await fetch(
+  const response = await fetchApiResponse(
     configuredArtifactDownloadUrl(artifactDownloadEndpoint, artifactId),
     { headers: { Accept: "application/json" } },
+    (failure) =>
+      failure.reason ??
+      "Workflow instructions could not be loaded from the input artifact.",
   );
-  if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        response,
-        "Workflow instructions could not be loaded from the input artifact.",
-      ),
-    );
-  }
   const rawText = await response.text();
   try {
     return JSON.parse(rawText) as unknown;
@@ -4104,7 +4048,7 @@ async function createInputArtifact(
   const sourceWorkflowId = String(options.sourceWorkflowId || "").trim();
   let createResponse: Response;
   try {
-    createResponse = await fetch(createEndpoint, {
+    createResponse = await fetchApiResponse(createEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -4120,7 +4064,7 @@ async function createInputArtifact(
           ...(sourceWorkflowId ? { sourceWorkflowId } : {}),
         },
       }),
-    });
+    }, (failure) => failure.reason ?? "Failed to create input artifact.");
   } catch (error) {
     if (error instanceof TypeError && error.message === "Failed to fetch") {
       console.error("[WorkflowStart] Network failure during artifact creation.", {
@@ -4135,14 +4079,6 @@ async function createInputArtifact(
       );
     }
     throw error;
-  }
-  if (!createResponse.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        createResponse,
-        "Failed to create input artifact.",
-      ),
-    );
   }
   const created = (await createResponse.json()) as {
     artifact_ref?: { artifact_id?: string };
@@ -4175,17 +4111,16 @@ async function createInputArtifact(
       ? created.upload.required_headers
       : {};
 
-  let uploadResponse: Response;
   try {
     const uploadHeaders = new Headers(requiredHeaders);
     if (!uploadHeaders.has("content-type")) {
       uploadHeaders.set("content-type", "application/json; charset=utf-8");
     }
-    uploadResponse = await fetch(uploadUrl, {
+    await fetchApiResponse(uploadUrl, {
       method: "PUT",
       headers: uploadHeaders,
       body,
-    });
+    }, (failure) => failure.reason ?? "Failed to upload workflow input artifact content.");
   } catch (error) {
     if (error instanceof TypeError && error.message === "Failed to fetch") {
       console.error(
@@ -4204,14 +4139,6 @@ async function createInputArtifact(
     }
     throw error;
   }
-  if (!uploadResponse.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        uploadResponse,
-        "Failed to upload workflow input artifact content.",
-      ),
-    );
-  }
 
   await completeArtifactUpload(
     artifactId,
@@ -4225,22 +4152,22 @@ async function completeArtifactUpload(
   failureMessage: string,
 ): Promise<void> {
   const completeUrl = `/api/artifacts/${encodeURIComponent(artifactId)}/complete`;
-  let completeError: Error | null = null;
+  let completeError: ApiError | null = null;
   const completeRetryScheduleMs = [0, ...ARTIFACT_COMPLETE_RETRY_DELAYS_MS];
   for (const [attempt, delayMs] of completeRetryScheduleMs.entries()) {
     if (delayMs > 0) {
       await new Promise((resolve) => window.setTimeout(resolve, delayMs));
     }
-    let completeResponse: Response;
     try {
-      completeResponse = await fetch(completeUrl, {
+      await fetchApiResponse(completeUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
         body: JSON.stringify({ parts: [] }),
-      });
+      }, (failure) => failure.reason ?? failureMessage);
+      return;
     } catch (error) {
       if (error instanceof TypeError && error.message === "Failed to fetch") {
         console.error(
@@ -4258,21 +4185,14 @@ async function completeArtifactUpload(
           { cause: error },
         );
       }
-      throw error;
-    }
-    if (completeResponse.ok) {
-      return;
+      if (!(error instanceof ApiError)) throw error;
+      completeError = error;
     }
 
-    const detail = await responseErrorDetail(
-      completeResponse,
-      failureMessage,
-    );
-    completeError = new Error(detail.message);
     if (
-      completeResponse.status !== 409 ||
-      detail.code !== "artifact_state_error" ||
-      detail.message !== ARTIFACT_COMPLETE_RETRY_MESSAGE ||
+      completeError.status !== 409 ||
+      completeError.code !== "artifact_state_error" ||
+      completeError.message !== ARTIFACT_COMPLETE_RETRY_MESSAGE ||
       attempt === completeRetryScheduleMs.length - 1
     ) {
       throw completeError;
@@ -4298,7 +4218,7 @@ async function createInputAttachmentArtifact(
     : `${context.stepLabel} Attachment`;
   let createResponse: Response;
   try {
-    createResponse = await fetch(createEndpoint, {
+    createResponse = await fetchApiResponse(createEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -4319,7 +4239,7 @@ async function createInputAttachmentArtifact(
             : { stepLabel: context.stepLabel }),
         },
       }),
-    });
+    }, (failure) => failure.reason ?? `Failed to create artifact for ${filename}.`);
   } catch (error) {
     if (error instanceof TypeError && error.message === "Failed to fetch") {
       throw new Error(
@@ -4329,14 +4249,6 @@ async function createInputAttachmentArtifact(
       );
     }
     throw error;
-  }
-  if (!createResponse.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        createResponse,
-        `Failed to create artifact for ${filename}.`,
-      ),
-    );
   }
   const created = (await createResponse.json()) as {
     artifact_ref?: { artifact_id?: string };
@@ -4371,19 +4283,11 @@ async function createInputAttachmentArtifact(
   if (!uploadHeaders.has("content-type")) {
     uploadHeaders.set("content-type", contentType);
   }
-  const uploadResponse = await fetch(uploadUrl, {
+  await fetchApiResponse(uploadUrl, {
     method: "PUT",
     headers: uploadHeaders,
     body: file,
-  });
-  if (!uploadResponse.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        uploadResponse,
-        `Failed to upload attachment ${filename}.`,
-      ),
-    );
-  }
+  }, (failure) => failure.reason ?? `Failed to upload attachment ${filename}.`);
 
   await completeArtifactUpload(
     artifactId,
@@ -4533,15 +4437,10 @@ export async function linkInputArtifact(
   if (progress === "uncertain" && !attempt) {
     // A failed acknowledgment may precede a delayed commit. Only the exact
     // visible link confirms completion; its absence cannot authorize a new POST.
-    const metadataResponse = await fetch(artifactEndpoint, {
+    const metadataResponse = await fetchApiResponse(artifactEndpoint, {
       headers: { Accept: "application/json" },
       cache: "no-store",
-    });
-    if (!metadataResponse.ok) {
-      throw new Error(await responseErrorMessage(
-        metadataResponse, "Failed to verify the previous input artifact link.",
-      ));
-    }
+    }, (failure) => failure.reason ?? "Failed to verify the previous input artifact link.");
     const links = recordValue(await metadataResponse.json()).links;
     if (!Array.isArray(links) || links.some((value) => {
       const link = recordValue(value);
@@ -4561,17 +4460,22 @@ export async function linkInputArtifact(
       "The previous artifact link is still unconfirmed. Open the accepted workflow or check again later; the link was not submitted again.",
     );
   }
-  let response: Response;
   try {
-    response = await fetch(linkEndpoint, {
+    await fetchApiResponse(linkEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
       body: JSON.stringify(linkBody),
-    });
+    }, (failure) => failure.reason ?? "Failed to link input artifact to execution.");
   } catch (error) {
+    if (error instanceof ApiError) {
+      if (retry && attempt && isPreHandlerAuthRejection(error.status, error.code)) {
+        retry.store.rejectArtifactLink(retry.intent, linkKey, attempt);
+      }
+      throw error;
+    }
     if (error instanceof TypeError && error.message === "Failed to fetch") {
       console.error("[WorkflowStart] Network failure during artifact linking.", {
         endpoint: linkEndpoint,
@@ -4586,13 +4490,6 @@ export async function linkInputArtifact(
       );
     }
     throw error;
-  }
-  if (!response.ok) {
-    const detail = await responseErrorDetail(response, "Failed to link input artifact to execution.");
-    if (retry && attempt && isPreHandlerAuthRejection(response.status, detail.code)) {
-      retry.store.rejectArtifactLink(retry.intent, linkKey, attempt);
-    }
-    throw new Error(detail.message);
   }
   retry?.store.completeArtifactLink(retry.intent, linkKey);
 }
@@ -5777,18 +5674,11 @@ function WorkflowStartPageContent({
     queryFn: async (): Promise<TemporalSubmissionDraftLoadResult> => {
       const workflowId = String(pageMode.executionId || "");
       try {
-        const response = await fetch(
+        const response = await fetchApiResponse(
           configuredTemporalDetailUrl(temporalDetailEndpoint, workflowId),
           { headers: { Accept: "application/json" } },
+          (failure) => failure.reason ?? "Failed to load the Temporal execution.",
         );
-        if (!response.ok) {
-          throw new Error(
-            await responseErrorMessage(
-              response,
-              "Failed to load the Temporal execution.",
-            ),
-          );
-        }
         const execution =
           (await response.json()) as TemporalTaskEditingExecutionContract;
         if (String(execution.workflowType || "") !== "MoonMind.UserWorkflow") {
@@ -5897,20 +5787,11 @@ function WorkflowStartPageContent({
     queryFn: async (): Promise<ProviderProfile[]> => {
       const separator = providerProfilesEndpoint.includes("?") ? "&" : "?";
       const providerUrl = `${providerProfilesEndpoint}${separator}include_execution=true`;
-      const response = await fetch(
+      const response = await fetchApiResponse(
         providerUrl,
-        {
-          headers: { Accept: "application/json" },
-        },
+        { headers: { Accept: "application/json" } },
+        (failure) => failure.reason ?? "Failed to load provider profiles.",
       );
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to load provider profiles.",
-          ),
-        );
-      }
       return (await response.json()) as ProviderProfile[];
     },
     // Inventory is shared across runtimes and independent of discovery health.
@@ -5920,8 +5801,11 @@ function WorkflowStartPageContent({
     queryKey: ["workflow-start", "omnigent-agent-profiles"],
     enabled: runtime === "omnigent",
     queryFn: async (): Promise<OmnigentAgentProfileOption[]> => {
-      const response = await fetch("/api/omnigent/agent-profiles", { credentials: "same-origin" });
-      if (!response.ok) throw new Error(await responseErrorMessage(response, "Failed to load agent profiles."));
+      const response = await fetchApiResponse(
+        "/api/omnigent/agent-profiles",
+        { credentials: "same-origin" },
+        (failure) => failure.reason ?? "Failed to load agent profiles.",
+      );
       const value: unknown = await response.json();
       return Array.isArray(value) ? value as OmnigentAgentProfileOption[] : [];
     },
@@ -5985,13 +5869,10 @@ function WorkflowStartPageContent({
   const omnigentCatalogQuery = useQuery({
     queryKey: ["workflow-start", "omnigent-codex-catalog-readiness"],
     queryFn: async (): Promise<OmnigentCodexCatalogReadiness> => {
-      const response = await fetch(omnigentCatalogEndpoint, {
+      const response = await fetchApiResponse(omnigentCatalogEndpoint, {
         headers: { Accept: "application/json" },
         cache: "no-store",
-      });
-      if (!response.ok) {
-        throw new Error(await responseErrorMessage(response, "Failed to load Omnigent readiness."));
-      }
+      }, (failure) => failure.reason ?? "Failed to load Omnigent readiness.");
       return (await response.json()) as OmnigentCodexCatalogReadiness;
     },
     staleTime: 0,
@@ -6009,10 +5890,9 @@ function WorkflowStartPageContent({
     queryKey: ["workflow-start", "omnigent-execution-readiness-v3"],
     enabled: runtime === "omnigent" && selectedProfileIsGenericV2,
     queryFn: async (): Promise<OmnigentExecutionReadinessV3> => {
-      const response = await fetch("/api/omnigent/execution-readiness", {
+      const response = await fetchApiResponse("/api/omnigent/execution-readiness", {
         headers: { Accept: "application/json" }, cache: "no-store",
-      });
-      if (!response.ok) throw new Error(await responseErrorMessage(response, "Failed to load generic Omnigent readiness."));
+      }, (failure) => failure.reason ?? "Failed to load generic Omnigent readiness.");
       return (await response.json()) as OmnigentExecutionReadinessV3;
     },
     staleTime: 0,
@@ -6088,7 +5968,6 @@ function WorkflowStartPageContent({
       fetchProviderProfileTierPreviews(
         providerProfilesEndpoint,
         modelTierPreviewSelections,
-        responseErrorMessage,
       ),
   });
 
@@ -6438,18 +6317,12 @@ function WorkflowStartPageContent({
     enabled: Boolean(remediationDraft?.target.workflowId),
     queryFn: async (): Promise<TemporalTaskEditingExecutionContract> => {
       const workflowId = String(remediationDraft?.target.workflowId || "");
-      const response = await fetch(
+      const response = await fetchApiResponse(
         configuredTemporalDetailUrl(temporalDetailEndpoint, workflowId),
         { headers: { Accept: "application/json" } },
+        (failure) =>
+          failure.reason ?? "Failed to check remediation target freshness.",
       );
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to check remediation target freshness.",
-          ),
-        );
-      }
       return (await response.json()) as TemporalTaskEditingExecutionContract;
     },
   });
@@ -6480,7 +6353,7 @@ function WorkflowStartPageContent({
   const dependencyOptionsQuery = useQuery({
     queryKey: ["workflow-start", "dependency-options", temporalListEndpoint],
     queryFn: async (): Promise<DependencyPickerExecution[]> => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         withQueryParams(temporalListEndpoint, {
           source: "temporal",
           pageSize: "50",
@@ -6490,15 +6363,8 @@ function WorkflowStartPageContent({
         {
           headers: { Accept: "application/json" },
         },
+        (failure) => failure.reason ?? "Failed to load dependency options.",
       );
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to load dependency options.",
-          ),
-        );
-      }
       const data = (await response.json()) as DependencyPickerListResponse;
       return (data.items || []).filter(
         (item) =>
@@ -6512,14 +6378,9 @@ function WorkflowStartPageContent({
     ...configQueryDefaults,
     queryKey: ["workflow-start", "skills"],
     queryFn: async (): Promise<SkillCatalogResult> => {
-      const response = await fetch("/api/workflows/skills", {
+      const response = await fetchApiResponse("/api/workflows/skills", {
         headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(response, "Failed to load skills."),
-        );
-      }
+      }, (failure) => failure.reason ?? "Failed to load skills.");
       const data = (await response.json()) as SkillsResponse;
       const detailsById: Record<string, SkillCapabilityDetail> = {};
       for (const item of data.legacyItems || []) {
@@ -6604,17 +6465,9 @@ function WorkflowStartPageContent({
     enabled: hasToolStep || steps.some((step) => step.stepType === "preset"),
     retry: false,
     queryFn: async (): Promise<TrustedToolDefinition[]> => {
-      const response = await fetch("/mcp/tools", {
+      const response = await fetchApiResponse("/mcp/tools", {
         headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to load trusted Tool discovery.",
-          ),
-        );
-      }
+      }, (failure) => failure.reason ?? "Failed to load trusted Tool discovery.");
       const data = (await response.json()) as ToolDiscoveryResponse;
       return (data.tools || [])
         .map((tool) => {
@@ -6650,12 +6503,9 @@ function WorkflowStartPageContent({
     ],
     enabled: presetCatalogEnabled,
     queryFn: async (): Promise<TemplateOption[]> => {
-      const response = await fetch(taskTemplateListEndpoint, {
+      const response = await fetchApiResponse(taskTemplateListEndpoint, {
         headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(await responseErrorMessage(response, "Failed to load presets."));
-      }
+      }, (failure) => failure.reason ?? "Failed to load presets.");
       const data = (await response.json()) as PresetListResponse;
       return (data.items || [])
         .map((item) => ({
@@ -7900,7 +7750,7 @@ function WorkflowStartPageContent({
       },
     }));
     try {
-      const response = await fetch("/mcp/tools/call", {
+      const response = await fetchApiResponse("/mcp/tools/call", {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -7910,15 +7760,7 @@ function WorkflowStartPageContent({
           tool: "jira.get_transitions",
           arguments: { issueKey, expandFields: true },
         }),
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(
-            response,
-            "Failed to load Jira target statuses.",
-          ),
-        );
-      }
+      }, (failure) => failure.reason ?? "Failed to load Jira target statuses.");
       const data = (await response.json()) as {
         result?: { transitions?: Array<Record<string, unknown>> };
       };
@@ -8294,15 +8136,11 @@ function WorkflowStartPageContent({
   async function loadPresetDetail(
     preset: TemplateOption,
   ): Promise<PresetDetail> {
-    const response = await fetch(
+    const response = await fetchApiResponse(
       interpolatePath(taskTemplateDetailEndpoint, { slug: preset.slug }),
       { headers: { Accept: "application/json" } },
+      (failure) => failure.reason ?? "Failed to load preset details.",
     );
-    if (!response.ok) {
-      throw new Error(
-        await responseErrorMessage(response, "Failed to load preset details."),
-      );
-    }
     return (await response.json()) as PresetDetail;
   }
 
@@ -8335,7 +8173,7 @@ function WorkflowStartPageContent({
           featureRequestOverride,
         );
     const presetRuntime = runtime.trim().toLowerCase();
-    const expandResponse = await fetch(
+    const expandResponse = await fetchApiResponse(
       interpolatePath(taskTemplateExpandEndpoint, { slug: preset.slug }),
       {
         method: "POST",
@@ -8359,12 +8197,8 @@ function WorkflowStartPageContent({
           },
         }),
       },
+      (failure) => failure.reason ?? "Failed to expand preset.",
     );
-    if (!expandResponse.ok) {
-      throw new Error(
-        await responseErrorMessage(expandResponse, "Failed to expand preset."),
-      );
-    }
     const expanded = (await expandResponse.json()) as PresetExpandResponse;
     const expandedSteps = expanded.steps || [];
     return {
@@ -8794,7 +8628,7 @@ function WorkflowStartPageContent({
     setIsSavingPreset(true);
     setTemplateMessage("Saving preset...");
     try {
-      const response = await fetch(taskTemplateSaveEndpoint, {
+      const response = await fetchApiResponse(taskTemplateSaveEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -8808,12 +8642,7 @@ function WorkflowStartPageContent({
           suggestedInputs: [],
           tags: [],
         }),
-      });
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(response, "Failed to save preset."),
-        );
-      }
+      }, (failure) => failure.reason ?? "Failed to save preset.");
       const created = (await response.json()) as { title?: string };
       setTemplateMessage(`Saved preset '${created.title || title}'.`);
       await templateOptionsQuery.refetch();
@@ -8880,18 +8709,14 @@ function WorkflowStartPageContent({
     setIsDeletingPreset(true);
     setTemplateMessage("Deleting preset...");
     try {
-      const response = await fetch(
+      await fetchApiResponse(
         interpolatePath(taskTemplateDetailEndpoint, { slug: target.slug }),
         {
           method: "DELETE",
           headers: { Accept: "application/json" },
         },
+        (failure) => failure.reason ?? "Failed to delete preset.",
       );
-      if (!response.ok) {
-        throw new Error(
-          await responseErrorMessage(response, "Failed to delete preset."),
-        );
-      }
       setSelectedPresetKey("");
       setPresetReapplyNeeded(false);
       setTemplateMessage(`Deleted preset '${target.title}'.`);
@@ -8969,7 +8794,7 @@ function WorkflowStartPageContent({
       updateName,
     });
     try {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         configuredTemporalUpdateUrl(temporalUpdateEndpoint, workflowId),
         {
           method: "POST",
@@ -8979,16 +8804,12 @@ function WorkflowStartPageContent({
           },
           body: JSON.stringify(updatePayload),
         },
-      );
-      if (!response.ok) {
-        const detail = await responseErrorDetail(
-          response,
-          isRerun
+        (failure) =>
+          failure.reason ??
+          (isRerun
             ? "Failed to request workflow rerun."
-            : "Failed to save workflow changes.",
-        );
-        throw new Error(detail.message);
-      }
+            : "Failed to save workflow changes."),
+      );
       const result = (await response.json()) as {
         accepted?: boolean;
         applied?: string | null;
@@ -11094,31 +10915,33 @@ function WorkflowStartPageContent({
         if (createIntent && !createAttempt && scheduleMode === "recurring") {
           throw new Error("Schedule creation outcome is unknown. Check Schedules before starting another schedule.");
         }
-        const response = await fetch(temporalCreateEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify(requestBody),
-        });
-        if (!response.ok) {
-          const detail = await responseErrorDetail(response, "Failed to start workflow.");
+        let response: Response;
+        try {
+          response = await fetchApiResponse(temporalCreateEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(requestBody),
+          }, (failure) => failure.reason ?? "Failed to start workflow.");
+        } catch (error) {
+          if (!(error instanceof ApiError)) throw error;
           // Even a generic 4xx can follow admission or a lost Temporal
           // acknowledgment. Only proven pre-admission failures release retries;
           // the owned transition also preserves any earlier unknown admission.
-          if (createIntent && (isPreHandlerAuthRejection(response.status, detail.code) ||
-            (response.status === 503 && detail.code === "temporal_submit_disabled") ||
-            (response.status === 422 && [
+          if (createIntent && (isPreHandlerAuthRejection(error.status, error.code) ||
+            (error.status === 503 && error.code === "temporal_submit_disabled") ||
+            (error.status === 422 && [
               "schedule_in_past", "dependency_not_found", "dependency_unauthorized",
               "dependency_invalid_identifier", "dependency_unsupported_workflow_type",
               "dependency_self_reference", "dependency_limit_exceeded",
-            ].includes(detail.code || "")))) {
+            ].includes(error.code || "")))) {
             if (createAttempt) createIntentStore?.rejectSubmission(createIntent, createAttempt);
           }
           if (!isCurrentCreate()) return;
-          if (detail.code?.startsWith("dependency_")) {
-            setDependencyMessage(detail.message);
+          if (error.code?.startsWith("dependency_")) {
+            setDependencyMessage(error.message);
             return;
           }
-          throw new Error(detail.message);
+          throw error;
         }
         created = createSubmissionResult((await response.json()) as ExecutionCreateResponse);
         if (createIntent && !createSubmissionDestination(created)) {

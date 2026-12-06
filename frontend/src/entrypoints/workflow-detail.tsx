@@ -50,7 +50,7 @@ import { LogPanel } from '../components/dashboard/LogPanel';
 import { LoadingPlaceholder } from '../components/dashboard/LoadingPlaceholder';
 import { QueryStaleNotice } from '../components/dashboard/StaleDataNotice';
 import { ApiErrorState } from '../components/DashboardErrorState';
-import { responseError } from '../lib/api/client';
+import { ApiError, fetchApiResponse, getErrorStatus, type ApiErrorMessage } from '../lib/api/client';
 import { isTransientError } from '../boot/queryClient';
 import { useLiveClock } from '../lib/liveClock';
 import { formatBytes, formatDurationMs, formatRuntimeLabel, formatStatusLabel } from '../utils/formatters';
@@ -2454,40 +2454,32 @@ const TERMINAL_STATES = new Set(['succeeded', 'failed', 'canceled', 'cancelled',
 
 type LogViewerState = 'not_available' | 'starting' | 'live' | 'ended' | 'error';
 
-class ObservabilityRequestError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'ObservabilityRequestError';
-    this.status = status;
-  }
-}
-
-function buildObservabilityRequestError(status: number): ObservabilityRequestError {
-  if (status === 403) {
-    return new ObservabilityRequestError(status, 'You do not have permission to view observability for this run.');
-  }
-  return new ObservabilityRequestError(status, `Observability request failed: ${status}`);
-}
+/** Wording for failed observability requests; a 403 says the operator lacks permission. */
+const observabilityRequestMessage: ApiErrorMessage = (failure) =>
+  failure.status === 403
+    ? 'You do not have permission to view observability for this run.'
+    : `Observability request failed: ${failure.status}`;
 
 async function fetchMergedTail(
   apiBase: string,
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/merged`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/logs/merged`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2498,18 +2490,21 @@ async function fetchStream(
   stream: 'stdout' | 'stderr',
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/${stream}`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/logs/${stream}`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2519,18 +2514,21 @@ async function fetchDiagnostics(
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/diagnostics`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/diagnostics`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2539,13 +2537,16 @@ async function fetchRunSummaryArtifact(
   apiBase: string,
   artifactId: string,
 ): Promise<z.infer<typeof RunSummaryArtifactSchema> | null> {
-  const resp = await fetch(
-    `${apiBase}/artifacts/${encodeURIComponent(artifactId)}/download`,
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Run summary');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      `${apiBase}/artifacts/${encodeURIComponent(artifactId)}/download`,
+      { credentials: 'include' },
+      'Run summary',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const text = await resp.text();
   if (!text.trim()) return null;
@@ -2558,18 +2559,21 @@ async function fetchArtifactSessionProjection(
   sessionId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ArtifactSessionProjectionSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/artifact-sessions/${encodeURIComponent(sessionId)}`,
-      agentRunRouteParams(agentRunId, { sessionId }),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Session continuity');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/artifact-sessions/${encodeURIComponent(sessionId)}`,
+        agentRunRouteParams(agentRunId, { sessionId }),
+      ),
+      { credentials: 'include' },
+      'Session continuity',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return ArtifactSessionProjectionSchema.parse(await resp.json());
 }
@@ -2580,18 +2584,21 @@ async function fetchSessionResources(
   sessionId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof SessionResourceListSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/sessions/${encodeURIComponent(sessionId)}/resources`,
-      agentRunRouteParams(agentRunId, { sessionId }),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Session resources');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/sessions/${encodeURIComponent(sessionId)}/resources`,
+        agentRunRouteParams(agentRunId, { sessionId }),
+      ),
+      { credentials: 'include' },
+      'Session resources',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return SessionResourceListSchema.parse(await resp.json());
 }
@@ -2603,7 +2610,7 @@ async function controlArtifactSession(
   body: ArtifactSessionControlRequest,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ArtifactSessionControlResponseSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     agentRunRoute(
       apiBase,
       routeTemplate,
@@ -2617,9 +2624,6 @@ async function controlArtifactSession(
       body: JSON.stringify(body),
     },
   );
-  if (!resp.ok) {
-    throw await responseError(resp);
-  }
   return ArtifactSessionControlResponseSchema.parse(await resp.json());
 }
 
@@ -2642,18 +2646,21 @@ async function fetchObservabilitySummary(
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ObservabilitySummarySchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/observability-summary`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/observability-summary`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const body = (await resp.json()) as { summary: Record<string, unknown> };
   return ObservabilitySummarySchema.parse(body.summary);
@@ -2664,18 +2671,21 @@ async function fetchObservabilityEvents(
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ObservabilityEventsResponseSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return ObservabilityEventsResponseSchema.parse(await resp.json());
 }
@@ -2866,8 +2876,11 @@ function GovernanceReportBlock({ workflowId, report }: { workflowId: string; rep
 }
 
 async function fetchBridgeSessionResources(apiBase: string, bridgeSessionId: string): Promise<BridgeResourceProjection> {
-  const resp = await fetch(bridgeSessionRoute(apiBase, bridgeSessionId, 'resources'), { credentials: 'include' });
-  if (!resp.ok) throw buildObservabilityRequestError(resp.status);
+  const resp = await fetchApiResponse(
+    bridgeSessionRoute(apiBase, bridgeSessionId, 'resources'),
+    { credentials: 'include' },
+    observabilityRequestMessage,
+  );
   const body = (await resp.json()) as Partial<BridgeResourceProjection>;
   return {
     completeness: body.completeness || 'pending',
@@ -2892,13 +2905,16 @@ async function resolveBridgeSessionProjection({
   if (idempotencyKey) params.set('idempotencyKey', idempotencyKey);
   if (!params.toString()) return null;
 
-  const resp = await fetch(
-    joinApiBasePath(apiBase, `/omnigent/bridge-sessions/resolve?${params.toString()}`),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      joinApiBasePath(apiBase, `/omnigent/bridge-sessions/resolve?${params.toString()}`),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const body = (await resp.json()) as Record<string, unknown>;
   const bridgeSessionId = typeof body.bridgeSessionId === 'string' ? body.bridgeSessionId.trim() : '';
@@ -2949,10 +2965,12 @@ async function fetchBridgeSessionEvents(
   do {
     const route = bridgeSessionRoute(apiBase, bridgeSessionId, 'events');
     const url = cursor ? `${route}?cursor=${encodeURIComponent(cursor)}` : route;
-    const resp = await fetch(url, { credentials: 'include' });
-    if (!resp.ok) {
-      if (resp.status === 404) return null;
-      throw buildObservabilityRequestError(resp.status);
+    let resp: Response;
+    try {
+      resp = await fetchApiResponse(url, { credentials: 'include' }, observabilityRequestMessage);
+    } catch (error) {
+      if (getErrorStatus(error) === 404) return null;
+      throw error;
     }
     const page = BridgeSessionEventsPageSchema.parse(await resp.json());
     events.push(...page.events);
@@ -2968,10 +2986,7 @@ async function fetchBridgeSessionEvents(
 }
 
 async function fetchStepLedger(stepsHref: string): Promise<z.infer<typeof StepLedgerSnapshotSchema>> {
-  const resp = await fetch(stepsHref, { credentials: 'include' });
-  if (!resp.ok) {
-    throw await responseError(resp, `Steps (${stepsHref})`);
-  }
+  const resp = await fetchApiResponse(stepsHref, { credentials: 'include' }, `Steps (${stepsHref})`);
   return StepLedgerSnapshotSchema.parse(await resp.json());
 }
 
@@ -2979,13 +2994,11 @@ async function fetchCheckpointBranches(
   apiBase: string,
   workflowId: string,
 ): Promise<z.infer<typeof CheckpointBranchListSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     `${apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches`,
     { credentials: 'include' },
+    'Checkpoint branches',
   );
-  if (!resp.ok) {
-    throw await responseError(resp, 'Checkpoint branches');
-  }
   return CheckpointBranchListSchema.parse(await resp.json());
 }
 
@@ -2994,13 +3007,11 @@ async function fetchCheckpointBranchTurns(
   workflowId: string,
   branchId: string,
 ): Promise<z.infer<typeof CheckpointBranchTurnListSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     `${apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches/${encodeURIComponent(branchId)}/turns`,
     { credentials: 'include' },
+    'Branch turns',
   );
-  if (!resp.ok) {
-    throw await responseError(resp, 'Branch turns');
-  }
   return CheckpointBranchTurnListSchema.parse(await resp.json());
 }
 
@@ -3058,10 +3069,11 @@ export function workflowDetailQueryOptions({
         throw new Error('Workflow ID is required.');
       }
       const suffix = sourceTemporal ? '?source=temporal' : '';
-      const response = await fetch(`${apiBase}/executions/${encodedWorkflowId}${suffix}`);
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch workflow');
-      }
+      const response = await fetchApiResponse(
+        `${apiBase}/executions/${encodedWorkflowId}${suffix}`,
+        undefined,
+        'Failed to fetch workflow',
+      );
       return ExecutionDetailSchema.parse(await response.json());
     },
     refetchInterval: (query: {
@@ -5049,8 +5061,11 @@ function BranchExplorerPanel({
     queryKey: ['checkpoint-branch', 'profiles'],
     enabled: actionsEnabled,
     queryFn: async (): Promise<Array<{ profile_id: string; account_label?: string; enabled?: boolean; launch_ready?: boolean }>> => {
-      const response = await fetch(`${apiBase}/v1/provider-profiles?include_execution=true`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, 'Provider Profiles');
+      const response = await fetchApiResponse(
+        `${apiBase}/v1/provider-profiles?include_execution=true`,
+        { credentials: 'same-origin' },
+        'Provider Profiles',
+      );
       const value: unknown = await response.json();
       return Array.isArray(value) ? value : [];
     },
@@ -5708,15 +5723,13 @@ function StepExecutionHistory({
     queryKey: ['workflow-detail-step-executions', workflowId, logicalStepId, sourceTemporal],
     queryFn: async () => {
       const suffix = sourceTemporal ? '?source=temporal' : '';
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${apiBase}/executions/${encodeURIComponent(workflowId)}/steps/${encodeURIComponent(
           logicalStepId,
         )}/step-executions${suffix}`,
         { credentials: 'include' },
+        'Step executions',
       );
-      if (!response.ok) {
-        throw await responseError(response, 'Step executions');
-      }
       return StepExecutionListSchema.parse(await response.json());
     },
     enabled: enabled && Boolean(workflowId) && Boolean(logicalStepId),
@@ -9068,10 +9081,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     queryKey: ['workflow-detail-artifacts', namespace, workflowId, artifactRunId],
     queryFn: async () => {
       const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts`;
-      const response = await fetch(path);
-      if (!response.ok) {
-        throw await responseError(response, 'Artifacts');
-      }
+      const response = await fetchApiResponse(path, undefined, 'Artifacts');
       return ArtifactListSchema.parse(await response.json());
     },
     enabled:
@@ -9087,10 +9097,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     queryKey: ['workflow-detail-latest-report', namespace, workflowId, artifactRunId],
     queryFn: async () => {
       const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts?link_type=report.primary&latest_only=true`;
-      const response = await fetch(path);
-      if (!response.ok) {
-        throw await responseError(response, 'Report');
-      }
+      const response = await fetchApiResponse(path, undefined, 'Report');
       return ArtifactListSchema.parse(await response.json());
     },
     enabled:
@@ -9112,10 +9119,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
   const inboundRemediationsQuery = useQuery({
     queryKey: ['workflow-detail-remediations', workflowId, 'inbound'],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/remediations?direction=inbound`,
+        undefined,
+        'Remediations',
       );
-      if (!response.ok) throw await responseError(response, 'Remediations');
       return RemediationLinksSchema.parse(await response.json());
     },
     enabled: artifactsTabActive && shouldFetchRemediationLinks,
@@ -9124,10 +9132,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
   const outboundRemediationsQuery = useQuery({
     queryKey: ['workflow-detail-remediations', workflowId, 'outbound'],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/remediations?direction=outbound`,
+        undefined,
+        'Remediations',
       );
-      if (!response.ok) throw await responseError(response, 'Remediations');
       return RemediationLinksSchema.parse(await response.json());
     },
     enabled: artifactsTabActive && shouldFetchRemediationLinks,
@@ -9228,14 +9237,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
 
   const updateMutation = useMutation({
     mutationFn: async (body: Record<string, unknown>) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -9250,7 +9256,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       signalName: string;
       payload?: Record<string, unknown>;
     }) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -9258,9 +9264,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           payload: signalPayload ?? {},
         }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -9275,7 +9278,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       action?: 'cancel' | 'reject';
       graceful?: boolean;
     }) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -9283,9 +9286,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           graceful,
         }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: (result, { graceful = true }) => {
@@ -9318,7 +9318,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
 
   const retryPublicationMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/retry-publication`,
         {
           method: 'POST',
@@ -9326,9 +9326,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           headers: { Accept: 'application/json' },
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -9370,7 +9367,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       comment?: string;
     }) => {
       const trimmedComment = (comment || '').trim();
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(remediationWorkflowId)}/remediation/approvals/${encodeURIComponent(requestId)}`,
         {
           method: 'POST',
@@ -9378,9 +9375,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           body: JSON.stringify(trimmedComment ? { decision, comment: trimmedComment } : { decision }),
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -9400,7 +9394,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     }) => {
       const encodedWorkflowId = encodeURIComponent(remediationWorkflowId);
       const isCancel = action === 'cancel';
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodedWorkflowId}/${isCancel ? 'cancel' : 'signal'}`,
         {
           method: 'POST',
@@ -9419,9 +9413,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           ),
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return { action, body: await response.json() };
     },
     onSuccess: ({ action }) => {
@@ -9441,13 +9432,10 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     mutationFn: async (request: BranchMutationRequest) => {
       const branchBase = `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches`;
       if (request.kind === 'compare') {
-        const response = await fetch(
+        const response = await fetchApiResponse(
           `${branchBase}/${encodeURIComponent(request.branch.branchId)}/compare?against=${encodeURIComponent(request.againstBranchId)}`,
           { credentials: 'include' },
         );
-        if (!response.ok) {
-          throw await responseError(response);
-        }
         return { kind: request.kind, body: CheckpointBranchCompareSchema.parse(await response.json()) };
       }
 
@@ -9546,15 +9534,12 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
         };
       }
 
-      const response = await fetch(url, {
+      const response = await fetchApiResponse(url, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return { kind: request.kind, body: await response.json() };
     },
     onSuccess: (result) => {
@@ -9890,8 +9875,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     enabled: detailsTabActive && Boolean(historicalProfileId?.trim()),
     staleTime: 60_000,
     queryFn: async (): Promise<Map<string, string>> => {
-      const response = await fetch(`${payload.apiBase}/v1/provider-profiles`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, 'Provider Profiles');
+      const response = await fetchApiResponse(
+        `${payload.apiBase}/v1/provider-profiles`,
+        { credentials: 'same-origin' },
+        'Provider Profiles',
+      );
       const value: unknown = await response.json();
       const labels = new Map<string, string>();
       if (!Array.isArray(value)) return labels;
@@ -9913,11 +9901,16 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: async (): Promise<string | null> => {
-      const response = await fetch(
-        `${payload.apiBase}/recurring-workflows/${encodeURIComponent(recurrenceDefinitionId)}`,
-        { credentials: 'same-origin' },
-      );
-      if (!response.ok) return null;
+      let response: Response;
+      try {
+        response = await fetchApiResponse(
+          `${payload.apiBase}/recurring-workflows/${encodeURIComponent(recurrenceDefinitionId)}`,
+          { credentials: 'same-origin' },
+        );
+      } catch (error) {
+        if (error instanceof ApiError) return null;
+        throw error;
+      }
       const value: unknown = await response.json();
       const name = value && typeof value === 'object' ? (value as Record<string, unknown>).name : null;
       return typeof name === 'string' && name.trim() ? name.trim() : null;

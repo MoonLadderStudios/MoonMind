@@ -8,7 +8,7 @@ import { useDocumentTitle } from '../components/dashboard/PageHeader';
 import { AssessmentProjectsSettings } from '../components/settings/AssessmentProjectsSettings';
 import { AssessmentAuthorizationsSettings } from '../components/settings/AssessmentAuthorizationsSettings';
 import { SettingsDraftGuardProvider } from '../components/settings/SettingsDraftGuard';
-import { ApiError, responseError } from '../lib/api/client';
+import { ApiError, fetchApiResponse } from '../lib/api/client';
 import { copyAssessmentSnapshot } from '../lib/assessmentProjects';
 import { buildSavedResultPreviewHref, canDownloadSavedResultRaw, buildSavedResultDownloadHref, type SavedResultArtifactLike } from './saved-results';
 
@@ -23,8 +23,7 @@ function linkType(link: { linkType?: unknown; link_type?: unknown }) { return St
 // authorization and reviews the rules of engagement before anything runs.
 function runPlanHref(planRef: string) { return `/workflows/new?preset=security-plan-run&presetInputs=${encodeURIComponent(JSON.stringify({ plan_ref: planRef }))}`; }
 async function read(apiBase: string, path: string, signal?: AbortSignal) {
-  const response = await fetch(`${apiBase}${path}`, { credentials: 'same-origin', ...(signal ? { signal } : {}) });
-  if (!response.ok) throw await responseError(response, 'Security workspace request failed');
+  const response = await fetchApiResponse(`${apiBase}${path}`, { credentials: 'same-origin', ...(signal ? { signal } : {}) }, 'Security workspace request failed');
   return response.json() as Promise<unknown>;
 }
 
