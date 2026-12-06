@@ -15675,274 +15675,235 @@ async def list_executions(
     page_size: int = Query(50, alias="pageSize", ge=1, le=200),
     next_page_token: Optional[str] = Query(None, alias="nextPageToken"),
     source: Optional[str] = Query(None),
-    service: TemporalExecutionService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
     temporal_client: Client = Depends(get_temporal_client),
 ) -> ExecutionListResponse:
+    # One list implementation: an omitted source reads Temporal visibility
+    # exactly like source=temporal, so every filter and sort applies and the
+    # GET never describes or rewrites rows one at a time.
+    if source not in {None, _TEMPORAL_SOURCE}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "invalid_execution_query",
+                "message": "execution lists support source=temporal only.",
+            },
+        )
     effective_owner_type, effective_owner = _effective_execution_owner_scope(
         user=user,
         owner_type=owner_type,
         owner_id=owner_id,
     )
-    usable_search_attributes: frozenset[str] = frozenset()
-
-    if source == "temporal":
-        try:
-            from api_service.core.sync import (
-                map_temporal_state_to_projection,
-                merged_parameters_for_projection,
-            )
-
-            client = temporal_client
-            usable_search_attributes = await _detect_optional_temporal_search_attributes(client)
-            unavailable_filter_aliases = _requested_unavailable_filter_aliases(
-                request,
-                usable_search_attributes,
-            )
-            if unavailable_filter_aliases:
-                logger.info(
-                    "Skipping Temporal execution list query because filters require "
-                    "unregistered Search Attributes: %s",
-                    ", ".join(sorted(unavailable_filter_aliases)),
-                )
-                return ExecutionListResponse(
-                    items=[],
-                    nextPageToken=None,
-                    count=None,
-                    countMode="estimated_or_unknown",
-                    staleState=False,
-                    degradedCount=True,
-                    refreshedAt=datetime.now(UTC),
-                )
-            count_query, list_query = _build_temporal_execution_query(
-                request=request,
-                workflow_type=workflow_type,
-                state=state,
-                state_in=state_in,
-                state_not_in=state_not_in,
-                entry=entry,
-                repo=repo,
-                repo_exact=repo_exact,
-                repo_in=repo_in,
-                repo_not_in=repo_not_in,
-                integration=integration,
-                target_runtime=target_runtime,
-                target_runtime_in=target_runtime_in,
-                target_runtime_not_in=target_runtime_not_in,
-                target_skill_in=target_skill_in,
-                target_skill_not_in=target_skill_not_in,
-                scheduled_from=scheduled_from,
-                scheduled_to=scheduled_to,
-                scheduled_blank=scheduled_blank,
-                updated_from=updated_from,
-                updated_to=updated_to,
-                created_from=created_from,
-                created_to=created_to,
-                finished_from=finished_from,
-                finished_to=finished_to,
-                finished_blank=finished_blank,
-                scope=scope,
-                owner_type=effective_owner_type,
-                owner_id=effective_owner,
-                sort=sort,
-                sort_dir=sort_dir,
-                include_order=True,
-                usable_search_attributes=usable_search_attributes,
-            )
-
-            import base64
-            token_bytes = base64.b64decode(next_page_token) if next_page_token else None
-
-            iterator = client.list_workflows(
-                query=list_query,
-                page_size=page_size,
-                next_page_token=token_bytes,
-            )
-            await iterator.fetch_next_page()
-
-            # MoonLadderStudios/MoonMind#3947 (R1/R2): the direct-Temporal page
-            # is filtered per row through the registry policy, so an upstream
-            # count over the visibility query is not the product total — an
-            # excluded type may sit entirely on a later page the current fetch
-            # never sees. Report the total as unknown independent of which page
-            # was seen instead of treating the broader-domain count as exact.
-            # The DB-backed list path below keeps its exact product-filtered
-            # count; metrics/facets count over the same product-scoped upstream
-            # query. No count RPC is issued here (bounded single-page work);
-            # callers paginate with the underlying continuation token, which is
-            # preserved even when this page filters down to zero items.
-            count_value: int | None = None
-            count_mode = "estimated_or_unknown"
-            degraded_count = True
-
-            page = iterator.current_page or []
-            canonical_map: dict[str, TemporalExecutionCanonicalRecord] = {}
-            if page:
-                workflow_ids = [wf.id for wf in page]
-                stmt = select(TemporalExecutionCanonicalRecord).where(
-                    TemporalExecutionCanonicalRecord.workflow_id.in_(workflow_ids)
-                )
-                canonical_rows = (await session.execute(stmt)).scalars().all()
-                canonical_map = {row.workflow_id: row for row in canonical_rows}
-
-            items: list[ExecutionModel] = []
-            title_filter = _TitleContainsFilter.from_request(request)
-            if page:
-                live_progress_queries: list[tuple[int, str]] = []
-                for wf in page:
-                    try:
-                        payload = await map_temporal_state_to_projection(wf)
-                    except WorkflowProjectionExcluded as exc:
-                        logger.warning("Product projection excluded: %s", exc)
-                        continue
-                    canonical_record = canonical_map.get(wf.id)
-                    payload["parameters"] = merged_parameters_for_projection(
-                        payload, canonical_record
-                    )
-                    if (
-                        payload.get("scheduled_for") is None
-                        and canonical_record is not None
-                    ):
-                        payload["scheduled_for"] = getattr(
-                            canonical_record, "scheduled_for", None
-                        )
-                    if (
-                        payload.get("state") is MoonMindWorkflowState.SCHEDULED
-                        and payload.get("scheduled_for") is not None
-                    ):
-                        payload["started_at"] = None
-                    # We need a record-like object for serialization
-                    from types import SimpleNamespace
-
-                    record_obj = SimpleNamespace(**payload)
-                    if (
-                        not hasattr(record_obj, "updated_at")
-                        or record_obj.updated_at is None
-                    ):
-                        record_obj.updated_at = (
-                            getattr(record_obj, "started_at", None) or datetime.now(UTC)
-                        )
-                    execution = _serialize_execution_list_item(record_obj)
-                    if title_filter is not None and not title_filter.matches(
-                        execution.title,
-                        (payload.get("search_attributes") or {}).get("mm_title"),
-                    ):
-                        continue
-                    if _execution_uses_live_workflow_queries(execution):
-                        live_progress_queries.append((len(items), wf.id))
-                    items.append(execution)
-
-                if live_progress_queries:
-                    progress_results = await asyncio.gather(
-                        *(
-                            _load_execution_progress(
-                                temporal_client=temporal_client,
-                                workflow_id=workflow_id,
-                            )
-                            for _, workflow_id in live_progress_queries
-                        )
-                    )
-                    for (item_index, _workflow_id), (
-                        progress,
-                        queried_run_id,
-                    ) in zip(live_progress_queries, progress_results, strict=True):
-                        update: dict[str, object] = {"progress": progress}
-                        if queried_run_id:
-                            update["run_id"] = queried_run_id
-                            update["temporal_run_id"] = queried_run_id
-                        items[item_index] = items[item_index].model_copy(update=update)
-
-                if _request_has_progress_filters(request):
-                    items = [
-                        item
-                        for item in items
-                        if _execution_matches_progress_request(item, request)
-                    ]
-
-                if sort in {"progress", "progressPct"}:
-                    items = _sort_executions_by_progress(
-                        items,
-                        direction=str(sort_dir or "desc").strip().lower(),
-                    )
-                else:
-                    items.sort(
-                        key=lambda item: (
-                            (
-                                0
-                                if item.state == MoonMindWorkflowState.SCHEDULED.value
-                                else 1
-                            ),
-                            (
-                                -item.scheduled_for.timestamp()
-                                if item.state == MoonMindWorkflowState.SCHEDULED.value
-                                and item.scheduled_for is not None
-                                else float("inf")
-                            ),
-                            -_execution_updated_sort_bucket(item),
-                            -_execution_queued_sort_timestamp(item),
-                            item.workflow_id,
-                        )
-                    )
-
-            new_token_str = None
-            if iterator.next_page_token:
-                new_token_str = base64.b64encode(iterator.next_page_token).decode("utf-8")
-
-            return ExecutionListResponse(
-                items=items,
-                next_page_token=new_token_str,
-                count=count_value,
-                count_mode=count_mode,
-                degraded_count=degraded_count,
-                refreshed_at=datetime.now(UTC),
-            )
-        except TemporalExecutionValidationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={
-                    "code": "invalid_execution_query",
-                    "message": str(exc),
-                },
-            ) from exc
-        except RPCError as exc:
-            logger.warning(
-                "Failed to list Temporal executions directly: %s", exc, exc_info=True
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail={
-                    "code": "temporal_unavailable",
-                    "message": "Temporal service unavailable.",
-                },
-            ) from exc
 
     try:
-        result = await service.list_executions(
-            workflow_type=workflow_type,
-            state=state,
-            entry=entry,
-            owner_type=effective_owner_type,
-            owner_id=effective_owner,
-            repo=repo,
-            integration=integration,
-            page_size=page_size,
-            next_page_token=next_page_token,
+        from api_service.core.sync import (
+            map_temporal_state_to_projection,
+            merged_parameters_for_projection,
         )
 
-        if result.items:
-            from api_service.core.sync import sync_temporal_executions_safely
+        client = temporal_client
+        usable_search_attributes = await _detect_optional_temporal_search_attributes(client)
+        unavailable_filter_aliases = _requested_unavailable_filter_aliases(
+            request,
+            usable_search_attributes,
+        )
+        if unavailable_filter_aliases:
+            logger.info(
+                "Skipping Temporal execution list query because filters require "
+                "unregistered Search Attributes: %s",
+                ", ".join(sorted(unavailable_filter_aliases)),
+            )
+            return ExecutionListResponse(
+                items=[],
+                nextPageToken=None,
+                count=None,
+                countMode="estimated_or_unknown",
+                staleState=False,
+                degradedCount=True,
+                refreshedAt=datetime.now(UTC),
+            )
+        count_query, list_query = _build_temporal_execution_query(
+            request=request,
+            workflow_type=workflow_type,
+            state=state,
+            state_in=state_in,
+            state_not_in=state_not_in,
+            entry=entry,
+            repo=repo,
+            repo_exact=repo_exact,
+            repo_in=repo_in,
+            repo_not_in=repo_not_in,
+            integration=integration,
+            target_runtime=target_runtime,
+            target_runtime_in=target_runtime_in,
+            target_runtime_not_in=target_runtime_not_in,
+            target_skill_in=target_skill_in,
+            target_skill_not_in=target_skill_not_in,
+            scheduled_from=scheduled_from,
+            scheduled_to=scheduled_to,
+            scheduled_blank=scheduled_blank,
+            updated_from=updated_from,
+            updated_to=updated_to,
+            created_from=created_from,
+            created_to=created_to,
+            finished_from=finished_from,
+            finished_to=finished_to,
+            finished_blank=finished_blank,
+            scope=scope,
+            owner_type=effective_owner_type,
+            owner_id=effective_owner,
+            sort=sort,
+            sort_dir=sort_dir,
+            include_order=True,
+            usable_search_attributes=usable_search_attributes,
+        )
 
-            try:
-                client = temporal_client
-                result.items = await sync_temporal_executions_safely(
-                    session, result.items, client
+        import base64
+        token_bytes = base64.b64decode(next_page_token) if next_page_token else None
+
+        iterator = client.list_workflows(
+            query=list_query,
+            page_size=page_size,
+            next_page_token=token_bytes,
+        )
+        await iterator.fetch_next_page()
+
+        # MoonLadderStudios/MoonMind#3947 (R1/R2): the direct-Temporal page
+        # is filtered per row through the registry policy, so an upstream
+        # count over the visibility query is not the product total — an
+        # excluded type may sit entirely on a later page the current fetch
+        # never sees. Report the total as unknown independent of which page
+        # was seen instead of treating the broader-domain count as exact.
+        # Metrics/facets count over the same product-scoped upstream
+        # query. No count RPC is issued here (bounded single-page work);
+        # callers paginate with the underlying continuation token, which is
+        # preserved even when this page filters down to zero items.
+        count_value: int | None = None
+        count_mode = "estimated_or_unknown"
+        degraded_count = True
+
+        page = iterator.current_page or []
+        canonical_map: dict[str, TemporalExecutionCanonicalRecord] = {}
+        if page:
+            workflow_ids = [wf.id for wf in page]
+            stmt = select(TemporalExecutionCanonicalRecord).where(
+                TemporalExecutionCanonicalRecord.workflow_id.in_(workflow_ids)
+            )
+            canonical_rows = (await session.execute(stmt)).scalars().all()
+            canonical_map = {row.workflow_id: row for row in canonical_rows}
+
+        items: list[ExecutionModel] = []
+        title_filter = _TitleContainsFilter.from_request(request)
+        if page:
+            live_progress_queries: list[tuple[int, str]] = []
+            for wf in page:
+                try:
+                    payload = await map_temporal_state_to_projection(wf)
+                except WorkflowProjectionExcluded as exc:
+                    logger.warning("Product projection excluded: %s", exc)
+                    continue
+                canonical_record = canonical_map.get(wf.id)
+                payload["parameters"] = merged_parameters_for_projection(
+                    payload, canonical_record
                 )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to sync executions from Temporal: %s", exc, exc_info=True
+                if (
+                    payload.get("scheduled_for") is None
+                    and canonical_record is not None
+                ):
+                    payload["scheduled_for"] = getattr(
+                        canonical_record, "scheduled_for", None
+                    )
+                if (
+                    payload.get("state") is MoonMindWorkflowState.SCHEDULED
+                    and payload.get("scheduled_for") is not None
+                ):
+                    payload["started_at"] = None
+                # We need a record-like object for serialization
+                from types import SimpleNamespace
+
+                record_obj = SimpleNamespace(**payload)
+                if (
+                    not hasattr(record_obj, "updated_at")
+                    or record_obj.updated_at is None
+                ):
+                    record_obj.updated_at = (
+                        getattr(record_obj, "started_at", None) or datetime.now(UTC)
+                    )
+                execution = _serialize_execution_list_item(record_obj)
+                if title_filter is not None and not title_filter.matches(
+                    execution.title,
+                    (payload.get("search_attributes") or {}).get("mm_title"),
+                ):
+                    continue
+                if _execution_uses_live_workflow_queries(execution):
+                    live_progress_queries.append((len(items), wf.id))
+                items.append(execution)
+
+            if live_progress_queries:
+                progress_results = await asyncio.gather(
+                    *(
+                        _load_execution_progress(
+                            temporal_client=temporal_client,
+                            workflow_id=workflow_id,
+                        )
+                        for _, workflow_id in live_progress_queries
+                    )
+                )
+                for (item_index, _workflow_id), (
+                    progress,
+                    queried_run_id,
+                ) in zip(live_progress_queries, progress_results, strict=True):
+                    update: dict[str, object] = {"progress": progress}
+                    if queried_run_id:
+                        update["run_id"] = queried_run_id
+                        update["temporal_run_id"] = queried_run_id
+                    items[item_index] = items[item_index].model_copy(update=update)
+
+            if _request_has_progress_filters(request):
+                items = [
+                    item
+                    for item in items
+                    if _execution_matches_progress_request(item, request)
+                ]
+
+            if sort in {"progress", "progressPct"}:
+                items = _sort_executions_by_progress(
+                    items,
+                    direction=str(sort_dir or "desc").strip().lower(),
+                )
+            else:
+                items.sort(
+                    key=lambda item: (
+                        (
+                            0
+                            if item.state == MoonMindWorkflowState.SCHEDULED.value
+                            else 1
+                        ),
+                        (
+                            -item.scheduled_for.timestamp()
+                            if item.state == MoonMindWorkflowState.SCHEDULED.value
+                            and item.scheduled_for is not None
+                            else float("inf")
+                        ),
+                        -_execution_updated_sort_bucket(item),
+                        -_execution_queued_sort_timestamp(item),
+                        item.workflow_id,
+                    )
                 )
 
+        new_token_str = None
+        if iterator.next_page_token:
+            new_token_str = base64.b64encode(iterator.next_page_token).decode("utf-8")
+
+        return ExecutionListResponse(
+            items=items,
+            next_page_token=new_token_str,
+            count=count_value,
+            count_mode=count_mode,
+            degraded_count=degraded_count,
+            refreshed_at=datetime.now(UTC),
+        )
     except TemporalExecutionValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -15951,22 +15912,17 @@ async def list_executions(
                 "message": str(exc),
             },
         ) from exc
-
-    now = datetime.now(UTC)
-    return ExecutionListResponse(
-        items=[
-            _serialize_execution_list_item(item)
-            for item in result.items
-        ],
-        next_page_token=result.next_page_token,
-        count=result.count,
-        count_mode="exact",
-        degraded_count=False,
-        refreshed_at=max(
-            (_compatibility_refreshed_at(item, now=now) for item in result.items),
-            default=None,
-        ),
-    )
+    except RPCError as exc:
+        logger.warning(
+            "Failed to list Temporal executions directly: %s", exc, exc_info=True
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "temporal_unavailable",
+                "message": "Temporal service unavailable.",
+            },
+        ) from exc
 
 
 @router.get("/facets", response_model=ExecutionFacetResponse)

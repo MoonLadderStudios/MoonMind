@@ -206,3 +206,26 @@ def test_vector_free_journey_phase_rejects_persisted_probe() -> None:
 
     with pytest.raises(module.JourneyFailure, match="persisted executions"):
         module.vector_free(api, {})
+
+
+def test_journey_execution_list_reads_the_dashboard_list_across_pages() -> None:
+    """The journey lists executions through the dashboard's source=temporal path."""
+    module = _load_journey_helper()
+    pages = {
+        "": {"items": [{"workflowId": "mm:a"}], "nextPageToken": "next/1"},
+        "next/1": {"items": [{"workflowId": "mm:b"}], "nextPageToken": None},
+    }
+    paths: list[str] = []
+
+    class _ListApi:
+        def json(self, method, path, **_kwargs):
+            from urllib.parse import parse_qs, urlsplit
+
+            assert method == "GET"
+            paths.append(path)
+            query = parse_qs(urlsplit(path).query)
+            assert query["source"] == ["temporal"]
+            return pages[query.get("nextPageToken", [""])[0]]
+
+    assert set(module.list_executions(_ListApi())) == {"mm:a", "mm:b"}
+    assert len(paths) == 2

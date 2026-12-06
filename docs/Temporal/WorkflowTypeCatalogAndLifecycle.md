@@ -793,8 +793,8 @@ This document is “done” when:
 Product visibility is defined by each registration's `projection_scope` in
 `workflow_registry.py`. UserWorkflow is the product execution. Retired product
 types (`HISTORICAL_PRODUCT_WORKFLOW_TYPES`, currently `MoonMind.ManifestIngest`)
-have read-only `historical` scope: old rows appear in the DB-backed list and
-detail views, while every control on them is rejected.
+have read-only `historical` scope: old rows stay readable through detail
+views but are not listed, and every control on them is rejected.
 Managers, sessions, agent runs and control owners are operator-only; janitors,
 workspace cleanup and session reconciliation are excluded from product lists.
 Operator evidence remains available through Temporal and the owning resource

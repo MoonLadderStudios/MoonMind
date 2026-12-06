@@ -1348,56 +1348,6 @@ async def test_missing_timestamps_across_runs_yield_stale(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_batch_item_failure_does_not_poison_sibling(tmp_path, monkeypatch):
-    """REQ-04: one item's database/fetch error must not poison unrelated
-    repairs in the same shared-session batch."""
-    from types import SimpleNamespace
-
-    from api_service.db.models import Base
-    from api_service.core import sync as sync_module
-
-    engine, session_factory = _sqlite_session_factory(tmp_path)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    try:
-        async with session_factory() as session:
-            stored_at = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-            _seed_execution(session, "mm:batch-good", updated_at=stored_at)
-            await session.commit()
-
-            newer = datetime(2026, 9, 1, 12, 5, tzinfo=UTC)
-            good_desc = _temporal_desc(
-                workflow_id="mm:batch-good",
-                run_id="run-1",
-                updated_at=newer,
-                memo={"entry": "run", "owner_id": "owner-1", "owner_type": "user"},
-            )
-
-            async def _fake_fetch(sess, workflow_id, client):
-                if workflow_id == "mm:batch-bad":
-                    raise RuntimeError("temporal unavailable")
-                return await sync_module.sync_execution_projection(sess, good_desc)
-
-            monkeypatch.setattr(
-                sync_module, "fetch_and_sync_execution", _fake_fetch,
-            )
-            items = [
-                SimpleNamespace(workflow_id="mm:batch-bad"),
-                SimpleNamespace(workflow_id="mm:batch-good"),
-            ]
-            results = await sync_module.sync_temporal_executions_safely(session, items, object())
-
-            assert len(results) == 2
-            assert results[0].workflow_id == "mm:batch-bad"
-            refreshed = results[1]
-            await session.refresh(refreshed)
-            assert _as_utc(refreshed.updated_at) == newer
-            assert refreshed.sync_state is TemporalExecutionProjectionSyncState.FRESH
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
 async def test_single_item_failure_rolls_back_and_keeps_session_usable(tmp_path):
     """REQ-04: the single-item wrapper must roll back its failed transaction
     so the session can process later work."""

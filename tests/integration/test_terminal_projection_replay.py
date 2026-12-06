@@ -110,7 +110,18 @@ async def test_terminal_describe_repairs_metadata_skew(
         describe=AsyncMock(return_value=desc),
         query=AsyncMock(side_effect=RuntimeError("no live query")),
     )
-    temporal = SimpleNamespace(get_workflow_handle=Mock(return_value=handle))
+
+    class _VisibilityPage:
+        current_page = [desc]
+        next_page_token = None
+
+        async def fetch_next_page(self) -> None:
+            return None
+
+    temporal = SimpleNamespace(
+        get_workflow_handle=Mock(return_value=handle),
+        list_workflows=Mock(side_effect=lambda **_kwargs: _VisibilityPage()),
+    )
     user = OperatorAdmission(via="terminal-projection-fixture")
     app = FastAPI()
     app.include_router(executions.router)
