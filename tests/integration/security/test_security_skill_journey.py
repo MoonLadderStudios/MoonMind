@@ -532,11 +532,9 @@ async def test_scoped_job_journey_reproduces_logic_and_retests_authorized_fix(
 
     temporal.start_container_job.side_effect = backend
 
-    def job_service(session, **kwargs):
-        return ContainerJobService(session, temporal=temporal, **kwargs)
-
-    monkeypatch.setattr(mcp_tools, "ContainerJobService", job_service)
     app = FastAPI()
+    # The route hands container jobs the process Temporal adapter.
+    app.state.temporal_client_adapter = temporal
     app.include_router(mcp_tools.router)
 
     async def session_dependency():

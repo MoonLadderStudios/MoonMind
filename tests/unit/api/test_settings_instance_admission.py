@@ -18,6 +18,7 @@ from api_service.api.routers import (
 from api_service.db import base as db_base
 from api_service.db.models import Base
 from api_service.services.single_user_conversion import run_guarded_upgrade
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 
 @pytest_asyncio.fixture
@@ -43,6 +44,8 @@ async def instance(tmp_path, monkeypatch):
             yield session
 
     app = FastAPI()
+    # Application startup installs the process Temporal adapter.
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.include_router(workflow_console.router)
     app.include_router(settings.router, prefix="/api/v1")
     app.include_router(provider_profiles.router, prefix="/api/v1")

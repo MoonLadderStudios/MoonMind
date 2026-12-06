@@ -11992,7 +11992,7 @@ async def _create_execution_from_workflow_request(
         request_payload=payload,
         user=user,
         session=session,
-        temporal_client_adapter=service.client_adapter,
+        service=service,
         assessment_already_admitted=True,
     )
     if route.recurring_response is not None:
@@ -13778,7 +13778,7 @@ async def _resolve_schedule_routing(
     request_payload: dict[str, Any],
     user: OperatorAdmission,
     session: Any | None,
-    temporal_client_adapter: TemporalClientAdapter,
+    service: TemporalExecutionService,
     assessment_already_admitted: bool = False,
 ) -> _ScheduleRouteResult:
     """Shared schedule routing for both Temporal and task-shaped requests.
@@ -13805,7 +13805,7 @@ async def _resolve_schedule_routing(
             request_payload=request_payload,
             user=user,
             session=session,
-            temporal_client_adapter=temporal_client_adapter,
+            temporal_client_adapter=service.client_adapter,
             assessment_already_admitted=assessment_already_admitted,
         )
         return _ScheduleRouteResult(recurring_response=response)
@@ -15313,7 +15313,7 @@ async def create_execution(
             request_payload=payload,
             user=user,
             session=session,
-            temporal_client_adapter=service.client_adapter,
+            service=service,
             assessment_already_admitted=True,
         )
         if route.recurring_response is not None:

@@ -16,6 +16,7 @@ from api_service.api.routers import mcp_tools
 from api_service.services.container_jobs import ContainerJobService
 from moonmind import container_job_cli
 from moonmind.workflows.temporal.artifacts import ArtifactTransactionOwnership
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.schemas.container_job_models import (
     ContainerJobAccepted,
     ContainerJobLogPage,
@@ -94,6 +95,7 @@ def machine_route(request, monkeypatch):
     monkeypatch.setenv("AUTH_PROVIDER", "disabled")
 
     app = FastAPI()
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.include_router(mcp_tools.router, prefix="/api")
 
     async def get_session():

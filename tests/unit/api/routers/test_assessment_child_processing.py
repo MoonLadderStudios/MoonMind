@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from api_service.api.routers.executions import _inherit_assessment_processing_for_child
 from moonmind.workflows.executions.runtime_inheritance import ExecutionPrincipal
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from tests.unit.services.test_assessment_model_delivery import source
 
 
@@ -57,8 +58,6 @@ async def test_child_recovered_source_must_match_caller_workflow():
 async def test_child_unavailable_source_never_becomes_unrestricted(monkeypatch, fault):
     admitted = source({"allowedProfileRefs": ["profile-a"]})
     if fault == "wrong-run":
-        from moonmind.workflows.temporal.client import TemporalClientAdapter
-
         monkeypatch.setattr(
             TemporalClientAdapter,
             "verify_workflow_continuation",
@@ -73,7 +72,10 @@ async def test_child_unavailable_source_never_becomes_unrestricted(monkeypatch, 
         get=AsyncMock(return_value=None if fault == "missing" else admitted)
     )
     service = SimpleNamespace(
-        describe_execution=AsyncMock(side_effect=ValueError("synthetic-private-source"))
+        describe_execution=AsyncMock(
+            side_effect=ValueError("synthetic-private-source")
+        ),
+        client_adapter=TemporalClientAdapter(),
     )
     payload = {}
     with pytest.raises(HTTPException) as caught:
@@ -169,6 +171,7 @@ async def test_scheduled_child_preserves_original_policy_after_continuation(
     service = SimpleNamespace(
         describe_execution=AsyncMock(return_value=projection),
         read_scheduled_execution_source=AsyncMock(),
+        client_adapter=TemporalClientAdapter(),
     )
     payload = {}
     await _inherit_assessment_processing_for_child(

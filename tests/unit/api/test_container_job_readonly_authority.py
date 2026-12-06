@@ -216,12 +216,9 @@ async def test_workspace_authority_survives_api_persistence_and_worker_launch(
         return None
 
     monkeypatch.setattr(mcp_tools, "get_temporal_artifact_service", artifact_service)
-    monkeypatch.setattr(
-        mcp_tools,
-        "ContainerJobService",
-        lambda session, **kwargs: ContainerJobService(session, temporal=temporal, **kwargs),
-    )
     app = FastAPI()
+    # The router hands container jobs the process Temporal adapter.
+    app.state.temporal_client_adapter = temporal
     app.include_router(mcp_tools.router, prefix="/api")
     async with job_sessions() as session:
 

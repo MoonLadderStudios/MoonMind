@@ -494,13 +494,6 @@ async def test_converted_running_job_preserves_temporal_handoff_and_cancel(
                 **kwargs,
             ),
         )
-        monkeypatch.setattr(
-            container_jobs,
-            "ContainerJobService",
-            lambda session, **kwargs: ContainerJobService(
-                session, temporal=adapter, **kwargs
-            ),
-        )
 
         async def sessions():
             async with pg_maker() as session:
@@ -509,6 +502,7 @@ async def test_converted_running_job_preserves_temporal_handoff_and_cancel(
         # Separate apps and database sessions retain only durable state.
         for attempt in (1, 2):
             app = FastAPI()
+            app.state.temporal_client_adapter = adapter
             app.include_router(container_jobs.router)
             app.dependency_overrides[container_jobs.get_async_session] = sessions
             async with httpx.AsyncClient(

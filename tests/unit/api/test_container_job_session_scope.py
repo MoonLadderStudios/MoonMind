@@ -114,13 +114,6 @@ async def test_scoped_endpoint_binds_all_operations_to_saved_job(
         return evidence
 
     monkeypatch.setattr(mcp_tools, "get_temporal_artifact_service", artifact_service)
-    monkeypatch.setattr(
-        mcp_tools,
-        "ContainerJobService",
-        lambda session, **kwargs: ContainerJobService(
-            session, temporal=temporal, **kwargs
-        ),
-    )
     token = mint_container_job_session_capability(
         secret="test-scoped-job-secret",
         owner=owner,
@@ -136,6 +129,8 @@ async def test_scoped_endpoint_binds_all_operations_to_saved_job(
     )
     app = FastAPI()
     app.include_router(mcp_tools.router)
+    # The router hands container jobs the process Temporal adapter.
+    app.state.temporal_client_adapter = temporal
 
     async def get_session():
         async with session_factory() as session:
