@@ -212,6 +212,11 @@ class MockEventSource {
     );
   }
 
+  triggerEvent(type: string, data: unknown) {
+    const event = new MessageEvent(type, { data: JSON.stringify(data) });
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+
   triggerError() {
     this.onerror?.(new Event('error'));
   }
@@ -222,6 +227,24 @@ async function waitForEventSourceInstance() {
     () => expect(MockEventSource.instances.length).toBeGreaterThan(0),
     { timeout: 5000 },
   );
+}
+
+/**
+ * Fakes only the timers a stream reconnect schedules. Time keeps advancing on
+ * its own so queries and waitFor still run; a test jumps past a reconnect delay
+ * with advancePastReconnectDelay instead of waiting for it.
+ */
+function useStreamReconnectTimers() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
+function advancePastReconnectDelay() {
+  act(() => {
+    vi.advanceTimersByTime(60_000);
+  });
 }
 
 describe('Workflow Detail Entrypoint', () => {
@@ -8749,6 +8772,108 @@ describe('Workflow Detail Entrypoint', () => {
     }
   });
 
+  describe('bridge session stream reconnects (MoonLadderStudios/MoonMind#5501)', () => {
+    const bridgeSessionId = 'brs-resume';
+    const execution = {
+      taskId: 'test-123', workflowId: 'test-123', namespace: 'default', source: 'temporal',
+      temporalRunId: 'resume-run', runId: 'resume-run', title: 'Active bridge session',
+      summary: 'Streaming', status: 'running', state: 'executing', rawState: 'running',
+      createdAt: '2026-07-09T00:00:00Z', updatedAt: '2026-07-09T00:00:10Z', actions: {},
+    };
+    const event = (sequence: number, text: string) => ({
+      sequence, timestamp: `2026-07-09T00:00:${String(sequence).padStart(2, '0')}Z`,
+      stream: 'stdout' as const, kind: 'assistant_message', text, sessionId: bridgeSessionId,
+      metadata: { source: 'omnigent_bridge' },
+    });
+    const statusLine = () => screen.getByText((_content, element) => (
+      element?.tagName === 'P' && (element.textContent ?? '').startsWith(`Bridge session ${bridgeSessionId} - `)
+    ));
+    let priorEventSource: typeof EventSource;
+    let sessionTerminal = false;
+
+    beforeEach(() => {
+      sessionTerminal = false;
+      window.history.pushState({}, 'Bridge resume', '/workflows/test-123/execution?source=temporal#session-diagnostics');
+      MockEventSource.reset();
+      priorEventSource = window.EventSource;
+      window.EventSource = MockEventSource as unknown as typeof EventSource;
+      fetchSpy.mockImplementation(routeFetch([
+        ['/omnigent/bridge-sessions/resolve', () => ({
+          bridgeSessionId, workflowId: 'test-123', status: 'running', capabilities: {},
+        })],
+        [(url) => url.includes(`/${bridgeSessionId}/events`), () => ({
+          schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId,
+          items: [event(1, 'Indexed bridge progress')],
+          after: 0, nextCursor: '1', hasMore: false, terminal: sessionTerminal, latestSequence: 1,
+          ...(sessionTerminal
+            ? { terminalEnvelope: { schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'completed' } }
+            : {}),
+        })],
+        [(url) => url.includes(`/${bridgeSessionId}/resources`), () => ({
+          schemaVersion: 'moonmind.omnigent.resource_projection.v1', bridgeSessionId,
+          completeness: 'harvesting', groups: [],
+        })],
+        ['/artifacts', { artifacts: [] }],
+      ], execution));
+    });
+
+    afterEach(() => {
+      window.EventSource = priorEventSource;
+    });
+
+    async function openBridgeStream() {
+      renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
+      expect((await screen.findAllByText('Indexed bridge progress')).length).toBeGreaterThan(0);
+      await waitForEventSourceInstance();
+      const stream = MockEventSource.instances.at(-1)!;
+      expect(stream.url).toContain(`/${bridgeSessionId}/stream?since=1`);
+      act(() => stream.triggerOpen());
+      return stream;
+    }
+
+    it('resumes a server-ended stream from the last bridge event and keeps appending', async () => {
+      const first = await openBridgeStream();
+      act(() => first.triggerEvent('bridge_event', event(2, 'Before the bound')));
+      expect((await screen.findAllByText('Before the bound')).length).toBeGreaterThan(0);
+
+      useStreamReconnectTimers();
+      act(() => first.triggerError());
+      expect(first.closed).toBe(true);
+      expect(statusLine().textContent).not.toContain('Disconnected');
+      expect(statusLine().textContent).toContain('Reconnecting...');
+
+      advancePastReconnectDelay();
+      expect(MockEventSource.instances).toHaveLength(2);
+      const resumed = MockEventSource.instances.at(-1)!;
+      expect(resumed.url).toContain(`/${bridgeSessionId}/stream?since=2`);
+      act(() => resumed.triggerOpen());
+      act(() => resumed.triggerEvent('bridge_event', event(3, 'After the bound')));
+
+      expect((await screen.findAllByText('After the bound')).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Before the bound').length).toBeGreaterThan(0);
+      expect(statusLine().textContent).toContain('Connected');
+    });
+
+    it('ends without reconnecting after the terminal event', async () => {
+      const stream = await openBridgeStream();
+      useStreamReconnectTimers();
+
+      // The event index the panel refetches on the terminal event now carries the envelope.
+      sessionTerminal = true;
+      act(() => stream.triggerEvent('terminal', {
+        schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'completed',
+      }));
+      // The server closes the response right after the terminal event.
+      act(() => stream.triggerError());
+      advancePastReconnectDelay();
+
+      expect(MockEventSource.instances).toHaveLength(1);
+      expect((await screen.findAllByText('Session completed.')).length).toBeGreaterThan(0);
+      expect(statusLine().textContent).toContain('Stream ended');
+      expect(statusLine().textContent).not.toMatch(/Reconnecting|Disconnected|Connected/);
+    });
+  });
+
   it('renders an understandable failed-before-stream lifecycle with zero provider events', async () => {
     window.history.pushState({}, 'Failed Launch Chat', '/workflows/test-123/execution?source=temporal#session-diagnostics');
     const mockExecution = {
@@ -10769,20 +10894,116 @@ describe('LiveLogsPanel', () => {
     expect(es.closed).toBe(true);
   });
 
-  it('shows Disconnected and artifact backup when SSE onerror fires on non-terminal task', async () => {
+  it('does not reconnect a stream that drops after the run is terminal', async () => {
+    let currentExecution = activeExecution;
+    let currentSummary = activeSummary;
+    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/observability-summary')) {
+        return Promise.resolve({ ok: true, json: async () => currentSummary } as Response);
+      }
+      if (url.includes('/observability/events')) {
+        return Promise.resolve({ ok: true, json: async () => ({ events: [], truncated: false }) } as Response);
+      }
+      if (url.includes('/logs/merged')) {
+        return Promise.resolve({ ok: true, text: async () => '' } as unknown as Response);
+      }
+      if (url.includes('/artifacts')) {
+        return Promise.resolve({ ok: true, json: async () => ({ artifacts: [] }) } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => currentExecution } as Response);
+    });
+
+    renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
+    fireEvent.click(await screen.findByText('Live Logs'));
+
+    await waitForEventSourceInstance();
+    const es = MockEventSource.instances.at(-1)!;
+    act(() => es.triggerOpen());
+
+    currentExecution = terminalExecution;
+    currentSummary = endedSummary;
+    await waitFor(() => expect(screen.getByText(/Stream ended/)).toBeTruthy(), { timeout: 5000 });
+
+    expect(es.closed).toBe(true);
+    const opened = MockEventSource.instances.length;
+
+    useStreamReconnectTimers();
+    act(() => es.triggerError());
+    advancePastReconnectDelay();
+
+    expect(MockEventSource.instances).toHaveLength(opened);
+    expect(screen.getByText(/Stream ended/)).toBeTruthy();
+    expect(screen.queryByText(/Reconnecting|Disconnected/)).toBeNull();
+  });
+
+  it('MoonLadderStudios/MoonMind#5501 resumes a server-ended stream from the last event and keeps appending', async () => {
+    mockFetchSequence(activeExecution, activeSummary, 'first from artifact\n');
+    renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
+
+    fireEvent.click(await screen.findByText('Live Logs'));
+
+    await waitForEventSourceInstance();
+    const first = MockEventSource.instances.at(-1)!;
+    expect(first.url).toContain('since=1');
+    act(() => first.triggerOpen());
+    act(() => first.triggerLogChunk({ sequence: 2, stream: 'stdout', text: 'before the bound\n' }));
+    await waitFor(() => expect(screen.getByText(/before the bound/)).toBeTruthy());
+
+    useStreamReconnectTimers();
+    // The server ends the response at its admission bound; the browser reports
+    // that as an error while the run is still active.
+    act(() => first.triggerError());
+    expect(first.closed).toBe(true);
+    expect(screen.queryByText(/Disconnected/)).toBeNull();
+    expect(screen.getByText(/Reconnecting…/)).toBeTruthy();
+
+    advancePastReconnectDelay();
+    expect(MockEventSource.instances).toHaveLength(2);
+    const resumed = MockEventSource.instances.at(-1)!;
+    expect(resumed.url).toContain('since=2');
+    expect(resumed.options).toEqual({ withCredentials: true });
+
+    act(() => resumed.triggerOpen());
+    act(() => resumed.triggerLogChunk({ sequence: 3, stream: 'stdout', text: 'after the bound\n' }));
+
+    await waitFor(() => expect(screen.getByText(/after the bound/)).toBeTruthy());
+    expect(screen.getByText(/first from artifact/)).toBeTruthy();
+    expect(screen.getByText(/before the bound/)).toBeTruthy();
+    expect(screen.getByText(/Connected/)).toBeTruthy();
+    expect(document.querySelectorAll('[data-stream]').length).toBe(3);
+  });
+
+  it('shows Disconnected and artifact backup only after the reconnect budget is exhausted', async () => {
+    const disconnected = /Disconnected — showing artifact backup/;
     mockFetchSequence(activeExecution, activeSummary, 'artifact backup content\n');
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
     fireEvent.click(await screen.findByText('Live Logs'));
 
     await waitForEventSourceInstance();
-    const es = MockEventSource.instances[0]!;
-    act(() => es.triggerOpen());
-    act(() => es.triggerError());
+    act(() => MockEventSource.instances[0]!.triggerOpen());
+    useStreamReconnectTimers();
 
-    await waitFor(() => expect(screen.getByText(/Disconnected — showing artifact backup/)).toBeTruthy());
-    // Artifact content should still be visible
-    await waitFor(() => expect(screen.getByText(/artifact backup content/)).toBeTruthy());
+    // Every reconnect attempt is refused, so none of them opens.
+    const failLatestAttempt = () => act(() => MockEventSource.instances.at(-1)!.triggerError());
+    failLatestAttempt();
+    expect(screen.queryByText(disconnected)).toBeNull();
+    for (let attempt = 1; attempt <= 20 && !screen.queryByText(disconnected); attempt += 1) {
+      expect(screen.getByText(/Reconnecting…/)).toBeTruthy();
+      advancePastReconnectDelay();
+      expect(MockEventSource.instances).toHaveLength(attempt + 1);
+      failLatestAttempt();
+    }
+
+    expect(screen.getByText(disconnected)).toBeTruthy();
+    const attempts = MockEventSource.instances.length;
+    expect(attempts).toBeGreaterThan(2);
+    advancePastReconnectDelay();
+    advancePastReconnectDelay();
+    expect(MockEventSource.instances).toHaveLength(attempts);
+    // Artifact content stays visible.
+    expect(screen.getByText(/artifact backup content/)).toBeTruthy();
   });
   it('defaults to collapsed and does not fetch observability data until expanded', async () => {
     fetchSpy.mockClear();
