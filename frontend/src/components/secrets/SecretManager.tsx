@@ -4,6 +4,7 @@ import { QueryClient, useMutation } from '@tanstack/react-query';
 
 import { useSettingsDraftGuard, useSettingsDraftRegistration } from '../settings/SettingsDraftGuard';
 import { fetchApiResponse } from '../../lib/api/client';
+import { PROVIDER_PROFILE_LIST_QUERY_KEYS } from '../../lib/sharedQueryKeys';
 import { trapTabWithin } from '../../lib/focusTrap';
 import { formatStatusLabel } from '../../utils/formatters';
 import type { WorkflowActionMenuItem } from '../../lib/workflowActions';
@@ -212,9 +213,13 @@ export function SecretManager({
   const refreshSecretQueries = async () => {
     void queryClient.invalidateQueries({ queryKey: ['secrets'] });
     // Even the first inventory read can contain pre-mutation secret readiness.
-    const profileInventory = { queryKey: ['provider-profiles'], exact: true };
-    await queryClient.cancelQueries(profileInventory);
-    void queryClient.invalidateQueries(profileInventory);
+    // Every profile list carries that readiness, Create's included; creation
+    // choices do not depend on secrets and keep their cache.
+    await Promise.all(PROVIDER_PROFILE_LIST_QUERY_KEYS.map(async (queryKey) => {
+      const profileList = { queryKey, exact: true };
+      await queryClient.cancelQueries(profileList);
+      void queryClient.invalidateQueries(profileList);
+    }));
   };
 
   const createOp = useMutation({

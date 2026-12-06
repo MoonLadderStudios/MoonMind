@@ -5,7 +5,6 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { ProviderProfile } from './ProviderProfilesManager';
 import {
   defaultFormState,
-  PROVIDER_PROFILE_QUERY_KEY,
   ENROLLMENT_REQUEST_TIMEOUT_MS,
   ProviderProfilesManager,
   toFormState,
@@ -30,6 +29,7 @@ import {
   suggestProfileId,
 } from './ProviderProfilesManager';
 import { ApiError } from '../../lib/api/client';
+import { PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { MemoryRouter } from 'react-router-dom';
 import { DashboardToastProvider } from '../dashboard/DashboardToast';
 import { runtimeDefaultTierDraft } from '../../utils/providerProfileTiers';

@@ -16,6 +16,7 @@ import presetSelectionFixtures from "../runtime/fixtures/model-selection-preset-
 import type { BootPayload } from "../boot/parseBootPayload";
 import type { components } from "../generated/openapi";
 import { navigateTo } from "../lib/navigation";
+import { PROVIDER_PROFILE_EXECUTION_QUERY_KEY } from "../lib/sharedQueryKeys";
 import { requestWorkflowStartRouteChange } from "../lib/workflowStartRouteGuard";
 import {
   buildTemporalSubmissionDraftFromExecution,
@@ -987,12 +988,12 @@ describe("MoonLadderStudios/MoonMind#3451 Omnigent readiness", () => {
     expect(request.payload.requestedTargetId).toBeUndefined();
     expect(request.payload.agentProfile).toBeUndefined();
     inventoryState = "unavailable";
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: ["workflow-start", "provider-profiles"] }); });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: PROVIDER_PROFILE_EXECUTION_QUERY_KEY }); });
     expect(profile.value).toBe("opencode-go");
     await waitFor(() => expect(profile.selectedOptions[0]?.textContent).toContain("Needs setup"));
     expect((screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement).disabled).toBe(true);
     inventoryState = "missing";
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: ["workflow-start", "provider-profiles"] }); });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: PROVIDER_PROFILE_EXECUTION_QUERY_KEY }); });
     expect(profile.value).toBe("opencode-go");
     await waitFor(() => expect(profile.selectedOptions[0]?.textContent).toContain("replacement required"));
     expect((screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement).disabled).toBe(true);
@@ -11330,7 +11331,7 @@ describe("Task Create runtime switch layout stability", () => {
     await waitFor(() => expect(profile.value).toBe("native-claude"));
     expect(document.querySelector("[data-backend-summary]")?.textContent).toBe("Backend: Direct Claude compatibility");
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["workflow-start", "provider-profiles"] });
+      await queryClient.invalidateQueries({ queryKey: PROVIDER_PROFILE_EXECUTION_QUERY_KEY });
     });
     expect(profile.value).toBe("native-claude");
     fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Use the selected native Claude profile." } });
@@ -11842,7 +11843,7 @@ describe("Task Create runtime switch layout stability", () => {
     await waitFor(() => expect(profile.value).toBe("runtime-profile"));
     fireEvent.click(screen.getByLabelText("Advanced mode"));
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["workflow-start", "provider-profiles"] });
+      await queryClient.invalidateQueries({ queryKey: PROVIDER_PROFILE_EXECUTION_QUERY_KEY });
     });
     expect(inventoryVersion).toBe(2);
     expect(profile.value).toBe("runtime-profile");

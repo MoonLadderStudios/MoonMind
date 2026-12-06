@@ -35,6 +35,11 @@ import { useInRouterContext, useLocation } from "react-router-dom";
 
 import type { BootPayload } from "../boot/parseBootPayload";
 import { configQueryDefaults } from "../boot/queryClient";
+import {
+  PROVIDER_PROFILE_EXECUTION_QUERY_KEY,
+  PROVIDER_PROFILE_QUERY_KEY,
+  SKILLS_QUERY_KEY,
+} from "../lib/sharedQueryKeys";
 import { ApiError, fetchApiResponse } from "../lib/api/client";
 import type { components } from "../generated/openapi";
 import { LoadingPlaceholder } from "../components/dashboard/LoadingPlaceholder";
@@ -5783,7 +5788,8 @@ function WorkflowStartPageContent({
     runtime === "omnigent" ? selectedOmnigentProviderRuntime : runtime;
   const providerProfilesQuery = useQuery({
     ...configQueryDefaults,
-    queryKey: ["workflow-start", "provider-profiles"],
+    // Shared with Settings, whose profile saves invalidate it.
+    queryKey: PROVIDER_PROFILE_EXECUTION_QUERY_KEY,
     queryFn: async (): Promise<ProviderProfile[]> => {
       const separator = providerProfilesEndpoint.includes("?") ? "&" : "?";
       const providerUrl = `${providerProfilesEndpoint}${separator}include_execution=true`;
@@ -5947,7 +5953,8 @@ function WorkflowStartPageContent({
   const modelSelectionProfileIds = Array.from(new Set(modelTierPreviewSelections.map((selection) => selection.profileId))).sort();
   const modelSelectionCapabilitiesQuery = useQuery({
     ...configQueryDefaults,
-    queryKey: ["workflow-start", "model-selection-capabilities", providerProfilesEndpoint, modelSelectionProfileIds],
+    // Under the profile prefix: fixing a profile in Settings can change the models it offers.
+    queryKey: [...PROVIDER_PROFILE_QUERY_KEY, "model-selection-capabilities", providerProfilesEndpoint, modelSelectionProfileIds],
     enabled: modelSelectionProfileIds.length > 0,
     queryFn: async ({ signal }): Promise<Record<string, { capabilities?: ProviderProfileTierCapabilities; error?: string }>> => {
       const entries = await Promise.all(modelSelectionProfileIds.map(async (profileId) =>
@@ -6376,7 +6383,8 @@ function WorkflowStartPageContent({
 
   const skillsQuery = useQuery({
     ...configQueryDefaults,
-    queryKey: ["workflow-start", "skills"],
+    // Shared with the Skills page, whose saves invalidate it.
+    queryKey: [...SKILLS_QUERY_KEY, "catalog"],
     queryFn: async (): Promise<SkillCatalogResult> => {
       const response = await fetchApiResponse("/api/workflows/skills", {
         headers: { Accept: "application/json" },

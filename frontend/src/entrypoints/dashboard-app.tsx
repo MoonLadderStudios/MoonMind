@@ -58,6 +58,7 @@ import {
 } from '../lib/collectionListDisplayMode';
 import { requestRecurringScheduleFocus } from '../lib/recurringScheduleFocus';
 import { fetchApiResponse } from '../lib/api/client';
+import { DASHBOARD_UI_INFO_QUERY_KEY } from '../lib/sharedQueryKeys';
 import {
   VisibleCollectionItemsContext,
   chooseVisibleItem,
@@ -375,7 +376,8 @@ function PageContent({
 
 function useDashboardUiInfo() {
   return useQuery({
-    queryKey: ['dashboard-ui-info'],
+    // Settings saves invalidate it: its dashboard config carries new-work defaults.
+    queryKey: DASHBOARD_UI_INFO_QUERY_KEY,
     queryFn: async (): Promise<DashboardUiInfo> => {
       const response = await fetchApiResponse(
         '/api/ui/info',

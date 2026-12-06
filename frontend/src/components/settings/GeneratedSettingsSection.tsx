@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { fetchApiResponse } from '../../lib/api/client';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
-import { fetchProviderProfiles, PROVIDER_PROFILE_QUERY_KEY, type ProviderProfile } from './ProviderProfilesManager';
+import { fetchProviderProfiles, type ProviderProfile } from './ProviderProfilesManager';
+import { invalidateSavedSettings, PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { useSettingsDraftRegistration } from './SettingsDraftGuard';
 
 export interface SettingOption {
@@ -595,7 +596,7 @@ export function GeneratedSettingsSection({
       );
       setPending({});
       setNotice('Settings saved.');
-      await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
+      await invalidateSavedSettings(queryClient);
     } catch (error) {
       setNotice(sanitizeError(error));
     }
@@ -617,7 +618,7 @@ export function GeneratedSettingsSection({
         return updated;
       });
       setNotice(`${descriptor.title} reset.`);
-      await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
+      await invalidateSavedSettings(queryClient);
     } catch (error) {
       setNotice(sanitizeError(error));
     }
