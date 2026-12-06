@@ -414,6 +414,22 @@ def test_upgrade_deactivates_each_retired_deployment_owned_preset(engine, slug):
 
 
 @pytest.mark.parametrize("slug", RETIRED_PRESET_SLUGS)
+def test_upgrade_deactivates_retired_seeds_awaiting_single_user_conversion(
+    engine, slug
+):
+    # Before the guarded single-user conversion, deployment seeds keep the
+    # legacy global scope. The conversion later clears the scope without
+    # touching is_active, and nothing after it deactivates retired seeds.
+    with Session(engine) as session:
+        session.add(_preset(slug, scope_type=PresetScopeType.GLOBAL))
+        session.commit()
+
+    _upgrade(engine)
+
+    assert _presets(engine) == {slug: False}
+
+
+@pytest.mark.parametrize("slug", RETIRED_PRESET_SLUGS)
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -423,6 +439,8 @@ def test_upgrade_deactivates_each_retired_deployment_owned_preset(engine, slug):
         {"created_by": uuid4()},
         {"created_by": uuid4(), "seed_source": None},
         {"scope_type": PresetScopeType.PERSONAL, "scope_ref": "operator"},
+        {"scope_type": PresetScopeType.GLOBAL, "created_by": uuid4()},
+        {"scope_type": PresetScopeType.GLOBAL, "seed_source": None},
     ],
 )
 def test_upgrade_keeps_operator_presets_with_a_retired_slug_active(

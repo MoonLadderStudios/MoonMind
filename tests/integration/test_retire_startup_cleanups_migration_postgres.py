@@ -106,6 +106,8 @@ def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
                     scope_ref="operator",
                 )
             )
+            # A deployment seed not yet through the single-user conversion.
+            session.add(_preset("pentest-recon", scope_type=PresetScopeType.GLOBAL))
             session.add(
                 _preset("jira-implement", seed_source="presets/jira-implement.yaml")
             )
@@ -133,12 +135,19 @@ def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
                     sa.select(Preset).where(Preset.scope_type.is_(None))
                 )
             }
-            personal = session.scalars(
-                sa.select(Preset.is_active).where(Preset.scope_type.is_not(None))
-            ).all()
+            legacy_scoped = {
+                preset.scope_type: preset.is_active
+                for preset in session.scalars(
+                    sa.select(Preset).where(Preset.scope_type.is_not(None))
+                )
+            }
 
-        assert personal == [True]
-        assert instance.pop("jira-implement") is True
+        assert legacy_scoped == {
+            PresetScopeType.PERSONAL: True,
+            PresetScopeType.GLOBAL: False,
+        }
+        unretired_seed_active = instance.pop("jira-implement")
+        assert unretired_seed_active is True
         assert set(instance) == set(RETIRED_PRESET_SLUGS)
         for slug in RETIRED_PRESET_SLUGS:
             assert instance[slug] is (slug in operator_presets), slug

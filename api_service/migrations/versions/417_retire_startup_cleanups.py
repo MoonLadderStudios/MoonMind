@@ -15,11 +15,13 @@ boot, although each one can only change rows written by an earlier release:
   applied this while OpenCode was enabled; the upgrade applies it regardless,
   which is the state that profile reached as soon as OpenCode was enabled.
 * Deactivate the deployment-owned seed rows of presets whose YAML was
-  removed. Seed sync never deletes rows, so without this the retired presets
-  stay offered. Operator presets with the same slug stay active.
+  removed, including seeds still in the legacy global scope that the
+  single-user conversion has not yet cleared. Seed sync never deletes rows,
+  so without this the retired presets stay offered. Operator presets with
+  the same slug stay active.
 
-Each predicate is copied from the startup code it replaces, so the same rows
-qualify. Re-running the upgrade is harmless: changed rows no longer match.
+Each predicate matches the rows the startup code it replaces would have
+changed. Re-running the upgrade is harmless: changed rows no longer match.
 Downgrade restores nothing, because the earlier state was the defect these
 cleanups repair.
 
@@ -236,11 +238,17 @@ def _upgrade_opencode_go_model(connection) -> None:
 def _deactivate_retired_preset_seeds(connection) -> None:
     # A deployment seed has no creator and recorded seed provenance; an
     # operator preset can share the slug and is never deactivated here.
+    # Seeds keep the legacy global scope until the guarded single-user
+    # conversion runs at startup. It clears the scope without touching
+    # is_active, so those rows must be retired here too.
     connection.execute(
         _PRESETS.update()
         .where(
             _PRESETS.c.slug.in_(_RETIRED_PRESET_SLUGS),
-            _PRESETS.c.scope_type.is_(None),
+            sa.or_(
+                _PRESETS.c.scope_type.is_(None),
+                sa.cast(_PRESETS.c.scope_type, sa.String()) == "global",
+            ),
             _PRESETS.c.is_active.is_(True),
             _PRESETS.c.created_by.is_(None),
             sa.func.trim(sa.func.coalesce(_PRESETS.c.seed_source, "")) != "",
