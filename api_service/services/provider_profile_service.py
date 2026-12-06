@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -250,7 +252,7 @@ async def sync_provider_profile_manager(
     *,
     session: AsyncSession,
     runtime_id: str,
-    temporal_client_adapter: "TemporalClientAdapter | None" = None,
+    temporal_client_adapter: TemporalClientAdapter | None = None,
 ) -> None:
     """Ensure runtime manager exists and push the latest enabled profiles.
 
