@@ -215,7 +215,7 @@ Rules:
 4. The pinned `Current workflow` row sits above the list, is visually distinct, and must not imply the workflow matches the active filters.
 5. `aria-current="page"` marks the active workflow link; rows are ordinary keyboard links with visible focus states.
 6. Following a row records `lastSelectedWorkflowId` for first-workflow fallback.
-7. Sidebar state must not mutate detail state except by explicit workflow navigation.
+7. Sidebar state does not mutate detail state. Opening another workflow, from the sidebar or with Back/Forward, starts its detail fresh: `WorkflowsWorkspacePage` keys the detail page by workflow ID, so one workflow's notices, errors, open dialogs and selections cannot show on, or submit to, the next. Tab changes keep the ID and that state.
 8. The sidebar is mounted at the workspace grid level as the only sidebar beside the primary pane.
 
 ---
