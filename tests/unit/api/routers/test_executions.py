@@ -2074,6 +2074,25 @@ def test_list_executions_rejects_unsupported_source() -> None:
     mock_service.list_executions.assert_not_awaited()
 
 
+@pytest.mark.parametrize("source_params", [{}, {"source": "temporal"}])
+def test_list_executions_rejects_malformed_page_token(
+    source_params: dict[str, str],
+) -> None:
+    """A malformed continuation token is a query error, not a server error."""
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _mock_service, _session = _dashboard_list_app(temporal_client)
+
+    with TestClient(app) as test_client:
+        response = test_client.get(
+            "/api/executions",
+            params={**source_params, "nextPageToken": "bad"},
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "invalid_execution_query"
+    temporal_client.list_workflows.assert_not_called()
+
+
 def test_create_task_shaped_execution_keeps_integration_as_metadata(
     client: tuple[TestClient, AsyncMock, SimpleNamespace],
 ) -> None:

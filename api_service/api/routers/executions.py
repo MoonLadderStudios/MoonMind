@@ -15759,8 +15759,7 @@ async def list_executions(
             usable_search_attributes=usable_search_attributes,
         )
 
-        import base64
-        token_bytes = base64.b64decode(next_page_token) if next_page_token else None
+        token_bytes = _decode_execution_facet_page_token(next_page_token)
 
         iterator = client.list_workflows(
             query=list_query,
