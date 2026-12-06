@@ -3580,40 +3580,6 @@ class PresetCatalogService:
             },
         )
 
-    async def deactivate_seed_templates(
-        self,
-        *,
-        slugs: Sequence[str],
-    ) -> int:
-
-        normalized_slugs = [
-            _normalize_slug(slug) for slug in slugs if str(slug or "").strip()
-        ]
-        if not normalized_slugs:
-            return 0
-
-        result = await self._session.execute(
-            select(Preset).where(
-                Preset.slug.in_(normalized_slugs),
-                Preset.scope_type.is_(None),
-                Preset.is_active.is_(True),
-            )
-        )
-        templates = [row for row in result.scalars() if _is_deployment_seed(row)]
-        for template in templates:
-            template.is_active = False
-
-        changed_slugs = [template.slug for template in templates]
-        if templates:
-            await self._session.commit()
-            logger.info(
-                "preset_catalog.deactivate",
-                extra={
-                    "slugs": changed_slugs,
-                },
-            )
-        return len(templates)
-
     async def set_release_status(
         self,
         *,

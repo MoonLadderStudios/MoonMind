@@ -267,12 +267,12 @@ async def _seed_default_deployment(
 ) -> None:
     """Reproduce the default deployment's startup authority in dependency order."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     snapshot, harness, trust = _publish_opencode_catalog_authority(monkeypatch)
 
     # Provider defaults are seeded before the first Omnigent reconciliation.
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert "opencode" in seeded
 
     session.add(

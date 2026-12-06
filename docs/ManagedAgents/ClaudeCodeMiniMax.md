@@ -31,7 +31,7 @@ The simplest path: add one line to your `.env` and `docker compose up`.
 
    The `api` service, which seeds the profile, and `temporal-worker-agent-runtime`, which launches Claude Code, both load `env_file: .env` in `docker-compose.yaml`, so the key reaches the containers that need it.
 
-2. Run `docker compose up` (or restart if already running). On startup, the API service calls `_auto_seed_provider_profiles()` which checks for `MINIMAX_API_KEY` in the environment. If present, it seeds a `claude_minimax` profile alongside the default profiles:
+2. Run `docker compose up` (or restart if already running). On startup, the API service seeds provider profiles (`seed_provider_profiles()` in `api_service/services/provider_profile_seeding.py`), which checks for `MINIMAX_API_KEY` in the environment. If present, it seeds a `claude_minimax` profile alongside the default profiles:
 
    ```
    profile_id:           claude_minimax
