@@ -18874,7 +18874,11 @@ export interface operations {
         parameters: {
             query?: {
                 since?: number | null;
+                /** @description Only return events with a sequence lower than this one */
+                before?: number | null;
                 limit?: number;
+                /** @description Return the newest matching events instead of the oldest */
+                tail?: boolean;
                 stream?: ("stdout" | "stderr" | "system" | "session")[] | null;
                 kind?: string[] | null;
                 sessionEpoch?: number[] | null;

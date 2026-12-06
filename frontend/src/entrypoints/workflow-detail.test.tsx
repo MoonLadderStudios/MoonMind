@@ -10903,6 +10903,89 @@ describe('LiveLogsPanel', () => {
     expect(systemLine?.getAttribute('data-stream')).toBe('system');
   });
 
+  /**
+   * Answer /observability/events the way the API does for a journal-backed run:
+   * `since`/`before` bound the sequence range, `limit` (default 500) is the page
+   * size, a page holds the oldest matching events unless `tail=true` asks for the
+   * newest, and `truncated` says more matching events exist than the page holds.
+   */
+  function pagedObservabilityEvents(total: number) {
+    const events = Array.from({ length: total }, (_, index) => ({
+      sequence: index + 1,
+      timestamp: new Date(Date.UTC(2026, 3, 8) + index * 1000).toISOString(),
+      stream: 'stdout',
+      text: `output line ${index + 1} of ${total}`,
+    }));
+    return (url: string) => {
+      const params = new URL(url, 'http://localhost').searchParams;
+      const since = Number(params.get('since') ?? 0);
+      const before = params.has('before') ? Number(params.get('before')) : Number.POSITIVE_INFINITY;
+      const limit = Number(params.get('limit') ?? 500);
+      const matching = events.filter((event) => event.sequence > since && event.sequence < before);
+      const page = params.get('tail') === 'true' ? matching.slice(-limit) : matching.slice(0, limit);
+      return { events: page, truncated: matching.length > limit };
+    };
+  }
+
+  it('shows the end of a finished run log and says when earlier output is omitted', async () => {
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', endedSummary],
+      ['/observability/events', pagedObservabilityEvents(1200)],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
+
+    renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
+    fireEvent.click(await screen.findByText('Live Logs'));
+
+    expect(await screen.findByText('output line 1200 of 1200')).toBeTruthy();
+    expect(screen.queryByText('output line 1 of 1200')).toBeNull();
+    const notice = screen.getByRole('status', { name: /earlier output omitted/i });
+    expect(within(notice).getByRole('link', { name: 'Download full log' })).toBeTruthy();
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Load earlier output' }));
+    expect(await screen.findByText('output line 201 of 1200')).toBeTruthy();
+    expect(screen.queryByText('output line 200 of 1200')).toBeNull();
+    fireEvent.click(
+      within(screen.getByRole('status', { name: /earlier output omitted/i }))
+        .getByRole('button', { name: 'Load earlier output' }),
+    );
+
+    expect(await screen.findByText('output line 1 of 1200')).toBeTruthy();
+    expect(screen.queryByRole('status', { name: /earlier output omitted/i })).toBeNull();
+    const renderedLines = screen
+      .getAllByText(/^output line \d+ of 1200$/)
+      .map((element) => Number(/\d+/.exec(element.textContent ?? '')?.[0]));
+    expect(renderedLines).toEqual(Array.from({ length: 1200 }, (_, index) => index + 1));
+  });
+
+  it('points to the download when omitted artifact output cannot be paged', async () => {
+    fetchSpy.mockImplementation(routeFetch([
+      ['/observability-summary', endedSummary],
+      ['/observability/events', {
+        events: [{
+          sequence: 0,
+          timestamp: '2026-04-08T00:00:00Z',
+          stream: 'stdout',
+          kind: 'stdout_chunk',
+          offset: 65536,
+          text: 'last artifact chunk',
+        }],
+        truncated: true,
+      }],
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [] }],
+      ['/artifacts', { artifacts: [] }],
+    ], terminalExecution));
+
+    renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
+    fireEvent.click(await screen.findByText('Live Logs'));
+
+    expect(await screen.findByText('last artifact chunk')).toBeTruthy();
+    const notice = screen.getByRole('status', { name: /earlier output omitted/i });
+    expect(within(notice).getByRole('link', { name: 'Download full log' })).toBeTruthy();
+    expect(within(notice).queryByRole('button', { name: 'Load earlier output' })).toBeNull();
+  });
+
   it('renders session reset boundaries as explicit timeline rows with session badges', async () => {
     fetchSpy.mockImplementation(routeFetch([
       ['/observability-summary', {

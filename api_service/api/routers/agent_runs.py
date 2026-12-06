@@ -948,6 +948,23 @@ def _iter_text_artifact_events(
 
     yield from chunk_events
 
+def _artifact_output_omitted(events: list[dict[str, object]]) -> bool:
+    """Whether the artifact fallback dropped the start of a stdout/stderr log.
+
+    ``_iter_text_artifact_events`` keeps only the newest chunks of each stream,
+    and an artifact's first chunk starts at offset 0.
+    """
+    first_offsets: dict[str, int] = {}
+    for event in events:
+        offset = event.get("offset")
+        if not isinstance(offset, int):
+            continue
+        if event.get("kind") not in {"stdout_chunk", "stderr_chunk"}:
+            continue
+        stream = str(event.get("stream") or "")
+        first_offsets[stream] = min(offset, first_offsets.get(stream, offset))
+    return any(offset > 0 for offset in first_offsets.values())
+
 def _build_session_artifact_event(
     *,
     kind: str,
@@ -1112,6 +1129,8 @@ def _load_agent_run_observability_events(
     session_record: CodexManagedSessionRecord | None,
     limit: int,
     since: int | None = None,
+    before: int | None = None,
+    tail: bool = False,
     streams: set[str] | None = None,
     kinds: set[str] | None = None,
     session_epochs: set[int] | None = None,
@@ -1138,6 +1157,8 @@ def _load_agent_run_observability_events(
                 _iter_event_journal(event_journal_path, run_id=record_run_id),
                 limit=limit,
                 since=since,
+                before=before,
+                tail=tail,
                 streams=streams,
                 kinds=kinds,
                 session_epochs=session_epochs,
@@ -1156,6 +1177,8 @@ def _load_agent_run_observability_events(
                 normalized_events,
                 limit=limit,
                 since=since,
+                before=before,
+                tail=tail,
                 streams=streams,
                 kinds=kinds,
                 session_epochs=session_epochs,
@@ -1178,6 +1201,7 @@ def _event_matches_observability_filters(
     event: dict[str, object],
     *,
     since: int | None = None,
+    before: int | None = None,
     streams: set[str] | None = None,
     kinds: set[str] | None = None,
     session_epochs: set[int] | None = None,
@@ -1185,6 +1209,8 @@ def _event_matches_observability_filters(
 ) -> bool:
     sequence = _coerce_sequence(event.get("sequence"))
     if since is not None and sequence is not None and sequence > 0 and sequence <= since:
+        return False
+    if before is not None and sequence is not None and sequence > 0 and sequence >= before:
         return False
     stream = str(event.get("stream") or "").strip()
     if streams and stream not in streams:
@@ -1207,17 +1233,25 @@ def _collect_matching_observability_events(
     *,
     limit: int,
     since: int | None = None,
+    before: int | None = None,
+    tail: bool = False,
     streams: set[str] | None = None,
     kinds: set[str] | None = None,
     session_epochs: set[int] | None = None,
     thread_ids: set[str] | None = None,
 ) -> list[dict[str, object]]:
-    collected: list[dict[str, object]] = []
+    """Keep one more matching event than ``limit`` so callers can tell truncation.
+
+    A page holds the oldest matches, or the newest with ``tail``, which must read
+    every event to find them.
+    """
     max_events = max(1, limit) + 1
+    collected: deque[dict[str, object]] = deque(maxlen=max_events if tail else None)
     for event in events:
         if not _event_matches_observability_filters(
             event,
             since=since,
+            before=before,
             streams=streams,
             kinds=kinds,
             session_epochs=session_epochs,
@@ -1225,14 +1259,15 @@ def _collect_matching_observability_events(
         ):
             continue
         collected.append(event)
-        if len(collected) >= max_events:
+        if not tail and len(collected) >= max_events:
             break
-    return collected
+    return list(collected)
 
 def _filter_observability_events(
     events: list[dict[str, object]],
     *,
     since: int | None = None,
+    before: int | None = None,
     streams: set[str] | None = None,
     kinds: set[str] | None = None,
     session_epochs: set[int] | None = None,
@@ -1243,6 +1278,7 @@ def _filter_observability_events(
         if not _event_matches_observability_filters(
             event,
             since=since,
+            before=before,
             streams=streams,
             kinds=kinds,
             session_epochs=session_epochs,
@@ -1694,7 +1730,16 @@ async def control_agent_run_artifact_session(
 async def get_agent_run_observability_events(
     id: str,
     since: int | None = Query(default=None, ge=0),
+    before: int | None = Query(
+        default=None,
+        ge=1,
+        description="Only return events with a sequence lower than this one",
+    ),
     limit: int = Query(default=500, ge=1, le=5000),
+    tail: bool = Query(
+        default=False,
+        description="Return the newest matching events instead of the oldest",
+    ),
     stream: list[Literal["stdout", "stderr", "system", "session"]] | None = Query(default=None),
     kind: list[str] | None = Query(default=None),
     session_epoch: list[int] | None = Query(default=None, alias="sessionEpoch"),
@@ -1731,28 +1776,33 @@ async def get_agent_run_observability_events(
         session_record=session_record,
         limit=limit,
         since=since,
+        before=before,
+        tail=tail,
         streams=stream_filters,
         kinds=kind_filters,
         session_epochs=session_epoch_filters,
         thread_ids=thread_id_filters,
     )
+    artifact_output_omitted = False
     if source == "artifacts":
         events = _filter_observability_events(
             events,
             since=since,
+            before=before,
             streams=stream_filters,
             kinds=kind_filters,
             session_epochs=session_epoch_filters,
             thread_ids=thread_id_filters,
         )
+        artifact_output_omitted = _artifact_output_omitted(events)
     events.sort(key=_event_sort_key)
     truncated = len(events) > limit
     if truncated:
-        events = events[:limit]
+        events = events[-limit:] if tail else events[:limit]
 
     return {
         "events": events,
-        "truncated": truncated,
+        "truncated": truncated or artifact_output_omitted,
         "sessionSnapshot": _build_session_snapshot(session_record)
         or _build_record_session_snapshot(record),
     }
