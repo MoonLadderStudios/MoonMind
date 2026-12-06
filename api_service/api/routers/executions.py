@@ -4957,6 +4957,27 @@ def _serialize_execution(
         ).strip()
         or None
     )
+    if (
+        state_value == "waiting_on_dependencies"
+        and record.close_status is None
+        and dependency_resolution in {None, "not_applicable"}
+        and isinstance(dependencies_block.get("waitStartedAt"), str)
+    ):
+        # The workflow republishes waitDurationMs only when the gate changes,
+        # so an open gate's live duration comes from its published start.
+        try:
+            wait_started_at = datetime.fromisoformat(
+                dependencies_block["waitStartedAt"].replace("Z", "+00:00")
+            )
+        except ValueError:
+            wait_started_at = None
+        if wait_started_at is not None and wait_started_at.tzinfo is not None:
+            live_wait_ms = int(
+                (datetime.now(UTC) - wait_started_at).total_seconds() * 1000
+            )
+            dependency_wait_duration_ms = max(
+                dependency_wait_duration_ms or 0, live_wait_ms
+            )
     failed_dependency_id = str(
         dependencies_block.get("failedDependencyId")
         if "failedDependencyId" in dependencies_block

@@ -549,8 +549,14 @@ domain state has not changed coalesces evidence rather than recording each
 identical observation as a step attempt. It keeps the first and latest
 observations in compact state, records durable artifacts only for state
 transitions, terminal outcomes, operator actions, and coarse periodic
-checkpoints, keeps repeated activity inputs compact, and skips Memo/Search
-Attribute upserts and step-attempt manifests on internal polling ticks.
+checkpoints, keeps repeated activity inputs compact, and skips step-attempt
+manifests on internal polling ticks. UserWorkflow skips Memo and Search
+Attribute upserts whose values are unchanged; `mm_updated_at` and wait
+durations alone are not a change. Its idle waits (dependency backstop, Jira
+blockers, recurring admission) double their recheck interval from 30 seconds
+to 30 minutes and end after 30 days with a recorded reason, because a fixed
+30-second tick reached Temporal's default 51,200-event limit in under two days
+and the server terminated the run without finalization.
 
 Workflow history holds the commands needed for replay and enough compact
 state to explain the current wait, not every "still waiting" sample.
