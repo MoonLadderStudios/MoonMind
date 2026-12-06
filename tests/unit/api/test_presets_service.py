@@ -2180,78 +2180,6 @@ async def test_soft_delete_template_not_found(tmp_path):
                 )
 
 
-async def test_deactivate_seed_templates_marks_matching_rows_inactive(tmp_path):
-    async with template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = PresetCatalogService(session)
-            await service.create_template(
-                slug="speckit-orchestrate",
-                title="SpecKit Orchestrate",
-                description="Legacy preset",
-                tags=[],
-                inputs_schema=[],
-                steps=[{"instructions": "Legacy orchestration"}],
-                seed_source="seed-catalog",
-            )
-            await service.create_template(
-                slug="legacy-checklist",
-                title="Legacy Checklist",
-                description="Another legacy preset",
-                tags=[],
-                inputs_schema=[],
-                steps=[{"instructions": "Legacy checklist orchestration"}],
-                seed_source="seed-catalog",
-            )
-            await service.create_template(
-                slug="jira-implement",
-                title="Jira Implement",
-                description="Current preset",
-                tags=[],
-                inputs_schema=[],
-                steps=[{"instructions": "Current orchestration"}],
-                seed_source="seed-catalog",
-            )
-
-            await service.create_template(
-                slug="operator-legacy",
-                title="Operator Legacy",
-                description="Keep this workflow",
-                tags=[],
-                inputs_schema=[],
-                steps=[{"instructions": "Operator workflow"}],
-            )
-
-            deactivated = await service.deactivate_seed_templates(
-                slugs=["speckit-orchestrate", "legacy-checklist", "operator-legacy"],
-            )
-
-            assert deactivated == 2
-
-            with pytest.raises(PresetNotFoundError, match="Template not found."):
-                await service._get_instance_template(
-                    slug="speckit-orchestrate",
-                    include_inactive=False,
-                )
-
-            legacy_template = await service._get_instance_template(
-                slug="speckit-orchestrate",
-                include_inactive=True,
-            )
-            assert legacy_template.is_active is False
-
-            second_legacy_template = await service._get_instance_template(
-                slug="legacy-checklist",
-                include_inactive=True,
-            )
-            assert second_legacy_template.is_active is False
-
-            current_template = await service._get_instance_template(
-                slug="jira-implement",
-                include_inactive=False,
-            )
-            assert current_template.is_active is True
-
-
 async def test_import_seed_templates_success(tmp_path):
     seed_dir = tmp_path / "seeds"
     seed_data = {
@@ -3638,13 +3566,6 @@ async def test_seed_refresh_preserves_custom_collision_through_expansion(
             seed_source,
         )
         assert (result.created, result.updated) == (0, 0)
-        # The startup cleanup must not disable the same operator-owned row.
-        assert (
-            await service.deactivate_seed_templates(
-                slugs=["custom"],
-            )
-            == 0
-        )
         assert row.is_active
 
 

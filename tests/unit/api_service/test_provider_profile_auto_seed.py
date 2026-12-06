@@ -1,8 +1,7 @@
-"""Unit tests for _auto_seed_provider_profiles startup function."""
+"""Unit tests for the startup provider-profile seeding routine."""
 
 import asyncio
 from datetime import UTC, datetime
-from enum import Enum
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -37,73 +36,6 @@ FIRST_PARTY_API_PROFILE_IDS = {
 
 OPENCODE_PROFILE_IDS = {"opencode-zen-free"}
 BASE_PROFILE_IDS = FIRST_PARTY_SETUP_PROFILE_IDS | OPENCODE_PROFILE_IDS
-
-LEGACY_SETUP_PROFILE_SPECS = {
-    "claude_anthropic_default": (
-        "claude_code",
-        "anthropic",
-        "Claude Code (setup required)",
-    ),
-    "claude_anthropic": (
-        "claude_code",
-        "anthropic",
-        "Claude Code (setup required)",
-    ),
-    "codex_openai_default": ("codex_cli", "openai", "Codex CLI (setup required)"),
-    "codex_default": ("codex_cli", "openai", "Codex CLI (setup required)"),
-    "gemini_google_default": (
-        "gemini_cli",
-        "google",
-        "Gemini CLI (setup required)",
-    ),
-    "gemini_default": ("gemini_cli", "google", "Gemini CLI (setup required)"),
-}
-
-
-def test_legacy_setup_profile_detection_accepts_enum_values() -> None:
-    """Database rows may expose enum objects instead of their stored strings."""
-    from api_service.main import _is_untouched_legacy_setup_profile
-
-    class DatabaseValue(Enum):
-        NONE = "none"
-        API_KEY_ENV = "api_key_env"
-        NOT_CONFIGURED = "not_configured"
-        MISSING_CREDENTIALS = "missing_credentials"
-
-    assert _is_untouched_legacy_setup_profile(
-        "claude_anthropic",
-        {
-            "runtime_id": "claude_code",
-            "provider_id": "anthropic",
-            "provider_label": "Anthropic",
-            "account_label": "Claude Code (setup required)",
-            "default_model": None,
-            "default_effort": None,
-            "model_overrides": None,
-            "enabled": False,
-            "is_default": False,
-            "credential_source": DatabaseValue.NONE,
-            "runtime_materialization_mode": DatabaseValue.API_KEY_ENV,
-            "auth_state": DatabaseValue.NOT_CONFIGURED,
-            "disabled_reason": DatabaseValue.MISSING_CREDENTIALS,
-            "secret_refs": None,
-            "tags": None,
-            "priority": 100,
-            "clear_env_keys": None,
-            "env_template": None,
-            "file_templates": None,
-            "home_path_overrides": None,
-            "command_behavior": None,
-            "max_parallel_runs": 1,
-            "cooldown_after_429_seconds": 900,
-            "rate_limit_policy": "backoff",
-            "max_lease_duration_seconds": 7200,
-            "volume_ref": None,
-            "volume_mount_path": None,
-            "last_auth_method": None,
-        },
-    )
-
 
 @pytest.fixture()
 def _module_db(tmp_path):
@@ -153,9 +85,9 @@ def _clear_seed_env(monkeypatch):
 @pytest.mark.asyncio
 async def test_auto_seed_creates_default_profiles(_module_db, monkeypatch):
     """When the table is empty, auto-seeding should create disabled OAuth profiles."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert set(seeded) == {"codex_cli", "claude_code", "opencode"}
 
     # Verify they exist in the DB with correct profile_id values.
@@ -230,11 +162,11 @@ async def test_auto_seed_creates_default_profiles(_module_db, monkeypatch):
 async def test_auto_seed_never_attaches_the_deployment_key_to_zen(
     _module_db, monkeypatch
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         profile = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
@@ -346,9 +278,9 @@ async def test_opencode_go_enrollment_preserves_the_seeded_zen_default(
     the credentialless Zen seed until that seed is explicitly disabled.
     """
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     manager_sync_signals = await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
 
     async with db_base.async_session_maker() as session:
@@ -398,9 +330,9 @@ async def test_operator_disabled_zen_hands_the_runtime_default_to_opencode_go(
 ):
     """An explicit operator disable is the documented way to release the default."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         zen = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
         assert zen is not None
@@ -477,9 +409,9 @@ async def test_restart_reclaims_opencode_default_from_pre_change_go_authority(
     default selection) occurred.
     """
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
     await _apply_pre_change_go_default_authority()
 
@@ -488,7 +420,7 @@ async def test_restart_reclaims_opencode_default_from_pre_change_go_authority(
     assert before["opencode-go-default"].is_default is True
 
     # A plain restart: the seeder runs again over the pre-change rows.
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-zen-free"].enabled is True
@@ -505,13 +437,13 @@ async def test_restart_leaves_the_opencode_default_with_operator_disabled_zen(
 ):
     """The paired negative: an explicit operator disable stays authoritative."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
     await _apply_pre_change_go_default_authority(zen_operator_disabled=True)
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-zen-free"].enabled is False
@@ -530,13 +462,13 @@ async def test_restart_preserves_an_explicit_operator_default_selection(
 ):
     """The other documented release condition: an explicit default selection."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
     await _apply_pre_change_go_default_authority(go_selected_by_operator=True)
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-zen-free"].enabled is True
@@ -558,9 +490,9 @@ async def test_first_zen_seed_reclaims_the_default_from_an_incumbent_go_profile(
     seeder states its preference.
     """
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
     await _apply_pre_change_go_default_authority()
 
@@ -570,7 +502,7 @@ async def test_first_zen_seed_reclaims_the_default_from_an_incumbent_go_profile(
         await session.delete(zen)
         await session.commit()
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert "opencode" in seeded
 
     profiles = await _opencode_profiles()
@@ -586,13 +518,13 @@ async def test_restart_is_idempotent_once_the_zen_default_is_settled(
 ):
     """A second restart over correct rows leaves the settled default alone."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
 
-    await _auto_seed_provider_profiles()
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-zen-free"].is_default is True
@@ -638,9 +570,9 @@ async def test_operator_selected_opencode_default_survives_restart(
     the automatic Zen preference must not take the default back.
     """
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
 
     async with _operator_client() as client:
@@ -658,7 +590,7 @@ async def test_operator_selected_opencode_default_survives_restart(
     assert selected["opencode-zen-free"].is_default is False
     assert selected["opencode-zen-free"].default_selected_by_operator is False
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-go-default"].is_default is True
@@ -674,9 +606,9 @@ async def test_operator_returning_the_default_to_zen_clears_the_prior_stamp(
 ):
     """Reselecting Zen moves the stamp, so no stale claim outlives the change."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
 
     async with _operator_client() as client:
@@ -692,7 +624,7 @@ async def test_operator_returning_the_default_to_zen_clears_the_prior_stamp(
     assert away.status_code == 200, away.text
     assert back.status_code == 200, back.text
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     profiles = await _opencode_profiles()
     assert profiles["opencode-zen-free"].is_default is True
@@ -703,97 +635,14 @@ async def test_operator_returning_the_default_to_zen_clears_the_prior_stamp(
 
 
 @pytest.mark.asyncio
-async def test_auto_seed_upgrades_bootstrap_owned_opencode_go_model_tier(
-    _module_db, monkeypatch
-):
-    from api_service.main import _auto_seed_provider_profiles
-
-    await _auto_seed_provider_profiles()
-    await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
-
-    async with db_base.async_session_maker() as session:
-        profile = await session.get(
-            ManagedAgentProviderProfile, "opencode-go-default"
-        )
-        assert profile is not None
-        profile.default_model = "opencode-go/muse-spark-1.2-contributor"
-        profile.model_tiers = [
-            {
-                "label": "Runtime default",
-                "model": None,
-                "effort": "xhigh",
-                "parameters": {},
-                "annotations": {},
-            }
-        ]
-        await session.commit()
-
-    assert await _auto_seed_provider_profiles() == []
-
-    async with db_base.async_session_maker() as session:
-        migrated = await session.get(
-            ManagedAgentProviderProfile, "opencode-go-default"
-        )
-    assert migrated is not None
-    assert migrated.default_model == "opencode-go/muse-spark-1.3-contributor"
-    assert migrated.model_tiers == [
-        {
-            "label": "Muse Spark 1.3 Contributor",
-            "model": "opencode-go/muse-spark-1.3-contributor",
-            "effort": "xhigh",
-            "parameters": {},
-            "annotations": {},
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_auto_seed_preserves_operator_authored_opencode_go_tiers(
-    _module_db, monkeypatch
-):
-    from api_service.main import _auto_seed_provider_profiles
-
-    await _auto_seed_provider_profiles()
-    await _enroll_opencode_go_with_pinned_runtime(monkeypatch)
-    custom_tiers = [
-        {
-            "label": "Custom",
-            "model": "opencode-go/operator-model",
-            "effort": "high",
-            "parameters": {},
-            "annotations": {},
-        }
-    ]
-
-    async with db_base.async_session_maker() as session:
-        profile = await session.get(
-            ManagedAgentProviderProfile, "opencode-go-default"
-        )
-        assert profile is not None
-        profile.default_model = "opencode-go/muse-spark-1.2-contributor"
-        profile.model_tiers = custom_tiers
-        await session.commit()
-
-    assert await _auto_seed_provider_profiles() == []
-
-    async with db_base.async_session_maker() as session:
-        preserved = await session.get(
-            ManagedAgentProviderProfile, "opencode-go-default"
-        )
-    assert preserved is not None
-    assert preserved.default_model == "opencode-go/muse-spark-1.2-contributor"
-    assert preserved.model_tiers == custom_tiers
-
-
-@pytest.mark.asyncio
 async def test_failed_opencode_go_validation_preserves_seeded_zen_default(
     _module_db, monkeypatch
 ):
     """A rejected candidate never receives runtime-default authority."""
 
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     with pytest.raises(ValueError, match="credential rejected"):
         await _enroll_opencode_go_with_pinned_runtime(
             monkeypatch,
@@ -818,10 +667,10 @@ async def test_failed_opencode_go_validation_preserves_seeded_zen_default(
 async def test_auto_seed_preserves_operator_disabled_zen_profile(
     _module_db, monkeypatch
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         profile = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
@@ -840,7 +689,7 @@ async def test_auto_seed_preserves_operator_disabled_zen_profile(
         }
         await session.commit()
 
-    assert await _auto_seed_provider_profiles() == []
+    assert await seed_provider_profiles() == []
 
     async with db_base.async_session_maker() as session:
         preserved = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
@@ -856,10 +705,10 @@ async def test_auto_seed_preserves_operator_disabled_zen_profile(
 async def test_auto_seed_migrates_the_zen_profile_to_the_exact_runtime_model(
     _module_db, monkeypatch
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         profile = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
@@ -881,7 +730,7 @@ async def test_auto_seed_migrates_the_zen_profile_to_the_exact_runtime_model(
         ]
         await session.commit()
 
-    assert await _auto_seed_provider_profiles() == []
+    assert await seed_provider_profiles() == []
 
     async with db_base.async_session_maker() as session:
         migrated = await session.get(ManagedAgentProviderProfile, "opencode-zen-free")
@@ -903,7 +752,7 @@ async def test_auto_seed_persists_legacy_codex_oauth_capacity_repair(
     _module_db, enum_values
 ):
     """Startup repairs both enum-shaped and string-shaped legacy ORM rows."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     credential_source = (
         ProviderCredentialSource.OAUTH_VOLUME if enum_values else "oauth_volume"
@@ -952,7 +801,7 @@ async def test_auto_seed_persists_legacy_codex_oauth_capacity_repair(
         await session.commit()
         await session.execute(text("PRAGMA ignore_check_constraints = OFF"))
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         repaired = await session.get(
@@ -983,12 +832,12 @@ async def test_auto_seed_includes_first_party_api_profiles_when_env_set(
     _module_db, monkeypatch
 ):
     """OpenAI and Anthropic env keys create enabled API-backed profiles."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert seeded.count("codex_cli") == 2
     assert seeded.count("claude_code") == 2
 
@@ -1045,15 +894,15 @@ async def test_auto_seed_includes_first_party_api_profiles_when_env_set(
 @pytest.mark.asyncio
 async def test_auto_seed_is_idempotent(_module_db, monkeypatch):
     """Calling auto-seed twice should not duplicate profiles."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
-    first = await _auto_seed_provider_profiles()
+    first = await seed_provider_profiles()
     assert len(first) == len(BASE_PROFILE_IDS)
 
-    second = await _auto_seed_provider_profiles()
+    second = await seed_provider_profiles()
     assert second == []
 
     # The base provider profiles remain unique.
@@ -1066,10 +915,10 @@ async def test_auto_seed_is_idempotent(_module_db, monkeypatch):
 @pytest.mark.asyncio
 async def test_auto_seed_skipped_when_env_set(_module_db, monkeypatch):
     """Seeding should be skipped when MOONMIND_SKIP_PROVIDER_PROFILE_SEED is set."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("MOONMIND_SKIP_PROVIDER_PROFILE_SEED", "true")
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert seeded == []
 
     async with db_base.async_session_maker() as session:
@@ -1081,12 +930,12 @@ async def test_auto_seed_skipped_when_env_set(_module_db, monkeypatch):
 @pytest.mark.asyncio
 async def test_auto_seed_includes_minimax_when_env_set(_module_db, monkeypatch):
     """When MINIMAX_API_KEY is set, MiniMax Claude and Codex profiles are seeded."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("MINIMAX_API_KEY", "test-minimax-key")
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert "claude_code" in seeded
     assert "codex_cli" in seeded
 
@@ -1161,17 +1010,17 @@ async def test_auto_seed_includes_minimax_when_env_set(_module_db, monkeypatch):
 @pytest.mark.asyncio
 async def test_auto_seed_adds_minimax_after_initial_seed(_module_db, monkeypatch):
     """MINIMAX_API_KEY added after initial seed → claude_minimax is inserted on next call."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     # First seed without MiniMax key.
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    first = await _auto_seed_provider_profiles()
+    first = await seed_provider_profiles()
     assert len(first) == len(BASE_PROFILE_IDS)
 
     # Now the key becomes available.
     monkeypatch.setenv("MINIMAX_API_KEY", "test-minimax-key")
-    second = await _auto_seed_provider_profiles()
+    second = await seed_provider_profiles()
     assert "claude_code" in second  # minimax profile was added
 
     async with db_base.async_session_maker() as session:
@@ -1190,9 +1039,9 @@ async def test_auto_seed_preserves_user_default_model_on_oauth_profile(
     _module_db, monkeypatch
 ):
     """The reconciliation loop must not clear user-set default_model values."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     # Simulate a user setting an explicit model on the seeded profile.
     async with db_base.async_session_maker() as session:
@@ -1202,7 +1051,7 @@ async def test_auto_seed_preserves_user_default_model_on_oauth_profile(
         await session.commit()
 
     # Run auto-seed again — it must not overwrite the user-set value.
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert seeded == []
 
     async with db_base.async_session_maker() as session:
@@ -1216,9 +1065,9 @@ async def test_auto_seed_repairs_legacy_codex_oauth_capacity_to_one(
     _module_db, monkeypatch
 ):
     """Startup reconciliation repairs unsafe pre-invariant OAuth rows."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         await session.execute(text("PRAGMA ignore_check_constraints = ON"))
@@ -1232,7 +1081,7 @@ async def test_auto_seed_repairs_legacy_codex_oauth_capacity_to_one(
         await session.commit()
         await session.execute(text("PRAGMA ignore_check_constraints = OFF"))
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert seeded == []
 
     async with db_base.async_session_maker() as session:
@@ -1242,96 +1091,11 @@ async def test_auto_seed_repairs_legacy_codex_oauth_capacity_to_one(
 
 
 @pytest.mark.asyncio
-async def test_auto_seed_deletes_untouched_legacy_setup_profiles(
-    _module_db, monkeypatch
-):
-    """All generated legacy setup stubs are removed during startup seeding."""
-    from api_service.main import _auto_seed_provider_profiles
-
-    async with db_base.async_session_maker() as session:
-        for profile_id, (
-            runtime_id,
-            provider_id,
-            account_label,
-        ) in LEGACY_SETUP_PROFILE_SPECS.items():
-            session.add(
-                ManagedAgentProviderProfile(
-                    profile_id=profile_id,
-                    runtime_id=runtime_id,
-                    provider_id=provider_id,
-                    provider_label={
-                        "anthropic": "Anthropic",
-                        "openai": "OpenAI",
-                        "google": "Google",
-                    }[provider_id],
-                    account_label=account_label,
-                    credential_source=ProviderCredentialSource.NONE,
-                    runtime_materialization_mode=RuntimeMaterializationMode.API_KEY_ENV,
-                    enabled=False,
-                    is_default=False,
-                    auth_state=ProviderProfileAuthState.NOT_CONFIGURED,
-                    disabled_reason=ProviderProfileDisabledReason.MISSING_CREDENTIALS,
-                )
-            )
-        await session.commit()
-
-    seeded = await _auto_seed_provider_profiles()
-    assert set(seeded) == {"codex_cli", "claude_code", "opencode"}
-
-    async with db_base.async_session_maker() as session:
-        rows = (
-            (await session.execute(select(ManagedAgentProviderProfile.profile_id)))
-            .scalars()
-            .all()
-        )
-
-    assert set(rows) == BASE_PROFILE_IDS
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("edit_field", ["secret_refs", "volume_ref", "default_model"])
-async def test_auto_seed_preserves_edited_legacy_setup_profile(_module_db, edit_field):
-    """A legacy ID with credential state is user data, not a generated stub."""
-    from api_service.main import _auto_seed_provider_profiles
-
-    values = {
-        "profile_id": "claude_anthropic",
-        "runtime_id": "claude_code",
-        "provider_id": "anthropic",
-        "account_label": "Claude Code (setup required)",
-        "credential_source": ProviderCredentialSource.NONE,
-        "runtime_materialization_mode": RuntimeMaterializationMode.API_KEY_ENV,
-        "enabled": False,
-        "is_default": False,
-        "auth_state": ProviderProfileAuthState.NOT_CONFIGURED,
-        "disabled_reason": ProviderProfileDisabledReason.MISSING_CREDENTIALS,
-        edit_field: (
-            {"anthropic_api_key": "secret://configured"}
-            if edit_field == "secret_refs"
-            else (
-                "claude_oauth_volume"
-                if edit_field == "volume_ref"
-                else "operator-selected-model"
-            )
-        ),
-    }
-    async with db_base.async_session_maker() as session:
-        session.add(ManagedAgentProviderProfile(**values))
-        await session.commit()
-
-    await _auto_seed_provider_profiles()
-
-    async with db_base.async_session_maker() as session:
-        preserved = await session.get(ManagedAgentProviderProfile, "claude_anthropic")
-    assert preserved is not None
-
-
-@pytest.mark.asyncio
 async def test_auto_seed_excludes_minimax_when_env_unset(_module_db, monkeypatch):
     """When MINIMAX_API_KEY is absent, only first-party setup stubs are seeded."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert set(seeded) == {"codex_cli", "claude_code", "opencode"}
 
     async with db_base.async_session_maker() as session:
@@ -1357,12 +1121,12 @@ async def test_auto_seed_creates_opencode_openrouter_profile_when_env_set(
     generic OpenCode credential strategy (``opencode_api_key`` role, composite
     materialization) with no Codex launch fields.
     """
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
 
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert "opencode" in seeded
 
     async with db_base.async_session_maker() as session:
@@ -1422,15 +1186,15 @@ async def test_auto_seed_creates_opencode_openrouter_profile_when_env_set(
 @pytest.mark.asyncio
 async def test_auto_seed_ignores_blank_openrouter_key(_module_db, monkeypatch):
     """Missing, empty, and whitespace-only keys create neither profile."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     # Seed the base profiles first (the credentialless Zen seed reports the
     # opencode runtime), then prove blank keys add neither OpenRouter profile.
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     for blank in ("", "   "):
         monkeypatch.setenv("OPENROUTER_API_KEY", blank)
-        await _auto_seed_provider_profiles()
+        await seed_provider_profiles()
         async with db_base.async_session_maker() as session:
             result = await session.execute(select(ManagedAgentProviderProfile))
             profile_ids = {p.profile_id for p in result.scalars().all()}
@@ -1444,11 +1208,11 @@ async def test_auto_seed_respects_opencode_disable_controls_for_openrouter(
     _module_db, monkeypatch
 ):
     """Explicit OpenCode/Omnigent disable controls suppress the OpenRouter seed."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setenv("MOONMIND_OMNIGENT_OPENCODE_ENABLED", "false")
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         result = await session.execute(select(ManagedAgentProviderProfile))
         profile_ids = {p.profile_id for p in result.scalars().all()}
@@ -1457,7 +1221,7 @@ async def test_auto_seed_respects_opencode_disable_controls_for_openrouter(
 
     monkeypatch.delenv("MOONMIND_OMNIGENT_OPENCODE_ENABLED", raising=False)
     monkeypatch.setenv("MOONMIND_OMNIGENT_GENERIC_HOST_ENABLED", "false")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         result = await session.execute(select(ManagedAgentProviderProfile))
         profile_ids = {p.profile_id for p in result.scalars().all()}
@@ -1469,10 +1233,10 @@ async def test_auto_seed_repeated_startup_is_idempotent_for_openrouter(
     _module_db, monkeypatch
 ):
     """Repeat startup neither duplicates the profile nor overwrites model edits."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    first = await _auto_seed_provider_profiles()
+    first = await seed_provider_profiles()
     assert "opencode" in first
 
     async with db_base.async_session_maker() as session:
@@ -1482,7 +1246,7 @@ async def test_auto_seed_repeated_startup_is_idempotent_for_openrouter(
         profile.default_model = "openrouter/acme-custom"
         await session.commit()
 
-    second = await _auto_seed_provider_profiles()
+    second = await seed_provider_profiles()
     assert second == []
 
     async with db_base.async_session_maker() as session:
@@ -1497,212 +1261,16 @@ async def test_auto_seed_repeated_startup_is_idempotent_for_openrouter(
 
 
 @pytest.mark.asyncio
-async def test_auto_seed_retires_untouched_legacy_codex_openrouter_seed(
-    _module_db, monkeypatch
-):
-    """Upgrades disable the untouched legacy stock seed without resurrection."""
-    from api_service.main import (
-        _auto_seed_provider_profiles,
-        _is_untouched_legacy_codex_openrouter_profile,
-    )
-    from api_service.db.models import (
-        ManagedAgentRateLimitPolicy,
-    )
-
-    # Untouched legacy stock row, as previously seeded.
-    async with db_base.async_session_maker() as session:
-        session.add(
-            ManagedAgentProviderProfile(
-                profile_id="codex_openrouter_qwen36_plus",
-                runtime_id="codex_cli",
-                provider_id="openrouter",
-                provider_label="OpenRouter",
-                default_model="qwen/qwen3.6-plus",
-                credential_source=ProviderCredentialSource.SECRET_REF,
-                runtime_materialization_mode=RuntimeMaterializationMode.COMPOSITE,
-                secret_refs={"provider_api_key": "env://OPENROUTER_API_KEY"},
-                env_template={
-                    "OPENROUTER_API_KEY": {"from_secret_ref": "provider_api_key"}
-                },
-                file_templates=[
-                    {
-                        "path": "{{runtime_support_dir}}/codex-home/config.toml",
-                        "format": "toml",
-                        "merge_strategy": "replace",
-                        "content_template": {
-                            "model_provider": "openrouter",
-                            "model_providers": {
-                                "openrouter": {
-                                    "name": "OpenRouter",
-                                    "env_key": "OPENROUTER_API_KEY",
-                                }
-                            },
-                        },
-                        "permissions": "0600",
-                    }
-                ],
-                home_path_overrides={
-                    "CODEX_HOME": "{{runtime_support_dir}}/codex-home"
-                },
-                command_behavior={"suppress_default_model_flag": True},
-                account_label="Codex CLI via OpenRouter (auto-seeded)",
-                enabled=True,
-                is_default=False,
-                auth_state=ProviderProfileAuthState.CONNECTED,
-                max_parallel_runs=4,
-                cooldown_after_429_seconds=300,
-                rate_limit_policy=ManagedAgentRateLimitPolicy.BACKOFF,
-                max_lease_duration_seconds=7200,
-            )
-        )
-        await session.commit()
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    await _auto_seed_provider_profiles()
-
-    async with db_base.async_session_maker() as session:
-        legacy = await session.get(
-            ManagedAgentProviderProfile, "codex_openrouter_qwen36_plus"
-        )
-        assert legacy.enabled is False
-        assert legacy.is_default is False
-        assert (
-            legacy.auth_state == ProviderProfileAuthState.NOT_CONFIGURED
-        )
-        replacement = await session.get(
-            ManagedAgentProviderProfile, "opencode-openrouter"
-        )
-        assert replacement is not None
-        assert replacement.runtime_id == "opencode"
-
-    # A second startup must not resurrect the retired seed.
-    await _auto_seed_provider_profiles()
-    async with db_base.async_session_maker() as session:
-        legacy = await session.get(
-            ManagedAgentProviderProfile, "codex_openrouter_qwen36_plus"
-        )
-        assert legacy.enabled is False
-
-
-@pytest.mark.asyncio
-async def test_auto_seed_preserves_customized_legacy_codex_openrouter_profile(
-    _module_db, monkeypatch
-):
-    """A customized legacy profile is preserved, never renamed or re-harnessed."""
-    from api_service.main import _auto_seed_provider_profiles
-    from api_service.db.models import (
-        ManagedAgentRateLimitPolicy,
-    )
-
-    async with db_base.async_session_maker() as session:
-        session.add(
-            ManagedAgentProviderProfile(
-                profile_id="codex_openrouter_qwen36_plus",
-                runtime_id="codex_cli",
-                provider_id="openrouter",
-                provider_label="OpenRouter",
-                default_model="openrouter/acme-custom",
-                credential_source=ProviderCredentialSource.SECRET_REF,
-                runtime_materialization_mode=RuntimeMaterializationMode.COMPOSITE,
-                secret_refs={"provider_api_key": "env://OPENROUTER_API_KEY"},
-                env_template={
-                    "OPENROUTER_API_KEY": {"from_secret_ref": "provider_api_key"}
-                },
-                file_templates=[
-                    {
-                        "path": "{{runtime_support_dir}}/codex-home/config.toml",
-                        "format": "toml",
-                        "merge_strategy": "replace",
-                        "content_template": {"model": "custom"},
-                        "permissions": "0600",
-                    }
-                ],
-                home_path_overrides={
-                    "CODEX_HOME": "{{runtime_support_dir}}/codex-home"
-                },
-                command_behavior={"suppress_default_model_flag": True},
-                account_label="Codex CLI via OpenRouter (auto-seeded)",
-                enabled=True,
-                is_default=False,
-                auth_state=ProviderProfileAuthState.CONNECTED,
-                max_parallel_runs=4,
-                cooldown_after_429_seconds=300,
-                rate_limit_policy=ManagedAgentRateLimitPolicy.BACKOFF,
-                max_lease_duration_seconds=7200,
-            )
-        )
-        await session.commit()
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    await _auto_seed_provider_profiles()
-
-    async with db_base.async_session_maker() as session:
-        legacy = await session.get(
-            ManagedAgentProviderProfile, "codex_openrouter_qwen36_plus"
-        )
-        assert legacy.enabled is True
-        assert legacy.runtime_id == "codex_cli"
-        assert legacy.default_model == "openrouter/acme-custom"
-
-
-def test_untouched_legacy_predicate_preserves_operator_default_selection():
-    """An operator-selected legacy default is never classified as untouched."""
-    from api_service.main import _is_untouched_legacy_codex_openrouter_profile
-
-    base_row = {
-        "runtime_id": "codex_cli",
-        "provider_id": "openrouter",
-        "account_label": "Codex CLI via OpenRouter (auto-seeded)",
-        "default_model": "qwen/qwen3.6-plus",
-        "default_effort": None,
-        "model_tiers": None,
-        "model_overrides": None,
-        "secret_refs": {"provider_api_key": "env://OPENROUTER_API_KEY"},
-        "home_path_overrides": {"CODEX_HOME": "{{runtime_support_dir}}/codex-home"},
-        "command_behavior": {"suppress_default_model_flag": True},
-        "file_templates": [
-            {
-                "content_template": {
-                    "model_providers": {"openrouter": {"env_key": "OPENROUTER_API_KEY"}}
-                }
-            }
-        ],
-        "disabled_reason": None,
-        "is_default": False,
-        "default_selected_by_operator": False,
-    }
-    assert (
-        _is_untouched_legacy_codex_openrouter_profile(
-            "codex_openrouter_qwen36_plus", dict(base_row)
-        )
-        is True
-    )
-    assert (
-        _is_untouched_legacy_codex_openrouter_profile(
-            "codex_openrouter_qwen36_plus", {**base_row, "is_default": True}
-        )
-        is False
-    )
-    assert (
-        _is_untouched_legacy_codex_openrouter_profile(
-            "codex_openrouter_qwen36_plus",
-            {**base_row, "default_selected_by_operator": True},
-        )
-        is False
-    )
-
-
-@pytest.mark.asyncio
 async def test_auto_seed_first_party_stubs_have_default_readiness_labels(
     _module_db, monkeypatch
 ):
     """First-party setup stubs carry the documented command_behavior labels."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     expected_command_behavior = {
         "supported_auth_methods": ["oauth_volume", "secret_ref"],
@@ -1737,15 +1305,15 @@ async def test_auto_seed_disables_and_reenables_env_api_profiles(
     _module_db, monkeypatch
 ):
     """Env-backed API profiles track whether their backing env key exists."""
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    seeded = await _auto_seed_provider_profiles()
+    seeded = await seed_provider_profiles()
     assert seeded == []
 
     async with db_base.async_session_maker() as session:
@@ -1771,7 +1339,7 @@ async def test_auto_seed_disables_and_reenables_env_api_profiles(
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         codex_api = await session.get(ManagedAgentProviderProfile, "codex_openai_api")
@@ -1807,11 +1375,11 @@ def _assert_family_template(profile, families):
 async def test_fresh_seed_gives_first_party_profiles_four_family_tiers(
     _module_db, monkeypatch
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key-123456")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key-123456")
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
 
     async with db_base.async_session_maker() as session:
         for profile_id, families in FIRST_PARTY_FAMILIES.items():
@@ -1848,9 +1416,9 @@ async def _set_legacy_runtime_default_tiers(profile_id: str, **fields) -> None:
 async def test_restart_upgrades_untouched_first_party_seed_tiers_once(
     _module_db, monkeypatch, annotations
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     await _set_legacy_runtime_default_tiers(
         "claude_anthropic_oauth",
         annotations=annotations,
@@ -1859,7 +1427,7 @@ async def test_restart_upgrades_untouched_first_party_seed_tiers_once(
         disabled_reason=None,
     )
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         profile = await session.get(
             ManagedAgentProviderProfile, "claude_anthropic_oauth"
@@ -1870,7 +1438,7 @@ async def test_restart_upgrades_untouched_first_party_seed_tiers_once(
         assert profile.auth_state == ProviderProfileAuthState.CONNECTED
         first_upgrade = [dict(tier) for tier in profile.model_tiers]
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         profile = await session.get(
             ManagedAgentProviderProfile, "claude_anthropic_oauth"
@@ -1882,9 +1450,9 @@ async def test_restart_upgrades_untouched_first_party_seed_tiers_once(
 async def test_restart_preserves_customized_and_legacy_explicit_first_party_tiers(
     _module_db, monkeypatch
 ):
-    from api_service.main import _auto_seed_provider_profiles
+    from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     customized = [
         {
             "label": "Mine",
@@ -1914,7 +1482,7 @@ async def test_restart_preserves_customized_and_legacy_explicit_first_party_tier
         "codex_openai_oauth", default_model="gpt-user-custom"
     )
 
-    await _auto_seed_provider_profiles()
+    await seed_provider_profiles()
     async with db_base.async_session_maker() as session:
         claude = await session.get(
             ManagedAgentProviderProfile, "claude_anthropic_oauth"

@@ -1828,7 +1828,7 @@ async def test_postgres_controller_startup_conversion_recovery(
     for name in (
         "_initialize_operator_admission",
         "_sync_preset_seed_catalog",
-        "_auto_seed_provider_profiles",
+        "seed_provider_profiles",
         "_sync_env_managed_secrets",
         "_sweep_secret_invalidation_outbox",
     ):

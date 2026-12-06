@@ -74,7 +74,7 @@ async def test_http_serves_while_bootstrap_waits_and_lifespan_owns_cleanup(
     for name in (
         "_initialize_operator_admission",
         "_sync_preset_seed_catalog",
-        "_auto_seed_provider_profiles",
+        "seed_provider_profiles",
         "_sync_env_managed_secrets",
         "ensure_provider_profile_managers_started",
         "ensure_managed_session_reconcile_schedule_started",
