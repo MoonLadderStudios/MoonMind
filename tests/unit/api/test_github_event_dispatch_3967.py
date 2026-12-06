@@ -39,7 +39,6 @@ from api_service.db.models import (
     GitHubEventDeliveryReceipt,
     TemporalExecutionCanonicalRecord,
 )
-from api_service.services import github_event_dispatch as dispatch_module
 from api_service.services.github_event_dispatch import (
     TemporalEventExecutionDispatcher,
     apply_event_execution_limits,
@@ -97,7 +96,7 @@ def mock_client_adapter():
 
 
 @pytest.fixture
-def service_session_factory(tmp_path, monkeypatch, mock_client_adapter):
+def service_session_factory(tmp_path):
     """Real DB + real TemporalExecutionService, stubbed Temporal server hop."""
     import asyncio
 
@@ -110,15 +109,6 @@ def service_session_factory(tmp_path, monkeypatch, mock_client_adapter):
 
     asyncio.run(_init())
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    real_service_cls = dispatch_module.TemporalExecutionService
-
-    def _service_factory(session: AsyncSession):
-        return real_service_cls(session, client_adapter=mock_client_adapter)
-
-    monkeypatch.setattr(
-        dispatch_module, "TemporalExecutionService", _service_factory
-    )
     try:
         yield maker
     finally:
@@ -156,7 +146,9 @@ def test_dispatcher_parameters_pass_real_admission_gates(
             execution_limits={},
         )
         async with maker() as session:
-            dispatcher = TemporalEventExecutionDispatcher(session)
+            dispatcher = TemporalEventExecutionDispatcher(
+                session, temporal_client_adapter=mock_client_adapter
+            )
             ref = await dispatcher.dispatch(
                 preset_slug="github-issue-search-and-implement",
                 identity_key=identity_key,
@@ -197,7 +189,9 @@ def test_dispatcher_expands_preset_steps_not_prose(
             execution_limits={},
         )
         async with maker() as session:
-            dispatcher = TemporalEventExecutionDispatcher(session)
+            dispatcher = TemporalEventExecutionDispatcher(
+                session, temporal_client_adapter=mock_client_adapter
+            )
             ref = await dispatcher.dispatch(
                 preset_slug="github-issue-search-and-implement",
                 identity_key=identity_key,
@@ -288,7 +282,9 @@ def test_dispatcher_reuses_execution_for_same_identity_key(
             execution_limits={},
         )
         async with maker() as session:
-            dispatcher = TemporalEventExecutionDispatcher(session)
+            dispatcher = TemporalEventExecutionDispatcher(
+                session, temporal_client_adapter=mock_client_adapter
+            )
             return await dispatcher.dispatch(
                 preset_slug="github-issue-search-and-implement",
                 identity_key=identity_key,
@@ -334,7 +330,8 @@ def test_signed_fixture_traverses_ingress_to_real_service(
         lambda: {"github-webhook-secret": _SECRET}
     )
     # NOTE: no dispatcher override — the production
-    # TemporalEventExecutionDispatcher runs with the patched service factory.
+    # TemporalEventExecutionDispatcher runs with the stubbed process adapter.
+    app.state.temporal_client_adapter = mock_client_adapter
     client = TestClient(app, raise_server_exceptions=False)
 
     raw = json.dumps(_payload()).encode("utf-8")

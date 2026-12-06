@@ -39,8 +39,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-from functools import lru_cache
-
 from fastapi import (
     APIRouter,
     Body,
@@ -156,6 +154,7 @@ from api_service.services.remediation_capabilities import (
     project_remediation_action_inputs,
     remediation_link_capabilities,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.config.settings import DEFAULT_ATTACHMENT_CONTENT_TYPES, settings
 from moonmind.omnigent.bridge_store import (
     BridgeChatBindingAmbiguousError,
@@ -1091,6 +1090,7 @@ async def _instruction_identity(
     user: OperatorAdmission,
     instructions: Any,
     branch_turn_id: str,
+    client: TemporalClientAdapter,
 ) -> tuple[str, str]:
     instruction_ref = str(getattr(instructions, "instruction_ref", "") or "").strip()
     instruction_digest = str(
@@ -1103,6 +1103,7 @@ async def _instruction_identity(
         session,
         principal=_execution_principal(user),
         access=ArtifactAccessContext.for_operator(user),
+        client=client,
     ).persist_instruction_text(
         text=text,
         branch_turn_id=branch_turn_id,
@@ -2457,11 +2458,6 @@ def _enum_value(value: object | None) -> str | None:
     if value is None:
         return None
     return getattr(value, "value", value)
-
-
-@lru_cache(maxsize=1)
-def get_temporal_client_adapter() -> TemporalClientAdapter:
-    return TemporalClientAdapter()
 
 
 async def get_temporal_client(
@@ -4301,9 +4297,11 @@ def _resolve_execution_entry(record, search_attributes: dict[str, object]) -> st
 
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         integration_task_queue=settings.temporal.activity_integrations_task_queue,
         integration_poll_initial_seconds=(
@@ -11994,6 +11992,7 @@ async def _create_execution_from_workflow_request(
         request_payload=payload,
         user=user,
         session=session,
+        temporal_client_adapter=service.client_adapter,
         assessment_already_admitted=True,
     )
     if route.recurring_response is not None:
@@ -13682,6 +13681,7 @@ async def _handle_recurring_schedule(
     request_payload: dict[str, Any],
     user: OperatorAdmission,
     session: Any,
+    temporal_client_adapter: TemporalClientAdapter,
     assessment_already_admitted: bool = False,
 ) -> ScheduleCreatedResponse:
     """Delegate recurring schedule creation to RecurringWorkflowsService."""
@@ -13694,7 +13694,9 @@ async def _handle_recurring_schedule(
     # authors every scope; scope persists as history-compatible provenance.
     # The shared admission boundary (get_instance_access) owns operator access.
     scope_type = schedule.scope_type or "personal"
-    svc = RecurringWorkflowsService(session)
+    svc = RecurringWorkflowsService(
+        session, temporal_client_adapter=temporal_client_adapter
+    )
     runtime_metadata = await _resolve_recurring_runtime_metadata(
         request_payload,
         session=session,
@@ -13776,6 +13778,7 @@ async def _resolve_schedule_routing(
     request_payload: dict[str, Any],
     user: OperatorAdmission,
     session: Any | None,
+    temporal_client_adapter: TemporalClientAdapter,
     assessment_already_admitted: bool = False,
 ) -> _ScheduleRouteResult:
     """Shared schedule routing for both Temporal and task-shaped requests.
@@ -13802,6 +13805,7 @@ async def _resolve_schedule_routing(
             request_payload=request_payload,
             user=user,
             session=session,
+            temporal_client_adapter=temporal_client_adapter,
             assessment_already_admitted=assessment_already_admitted,
         )
         return _ScheduleRouteResult(recurring_response=response)
@@ -15309,6 +15313,7 @@ async def create_execution(
             request_payload=payload,
             user=user,
             session=session,
+            temporal_client_adapter=service.client_adapter,
             assessment_already_admitted=True,
         )
         if route.recurring_response is not None:
@@ -16596,6 +16601,7 @@ async def create_checkpoint_branch(
                     session,
                     principal=_execution_principal(user),
                     access=ArtifactAccessContext.for_operator(user),
+                    client=temporal_client_adapter,
                 ).launch(
                     workflow_id=workflow_id,
                     branch_id=branch.branch_id,
@@ -16616,6 +16622,7 @@ async def create_checkpoint_branch(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     agent_profile_snapshot = None
     if payload.agent_profile is not None:
@@ -16719,6 +16726,7 @@ async def create_checkpoint_branch(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=branch_id,
@@ -16840,6 +16848,7 @@ async def _record_branch_turn_operation(
     operation_name: str,
     session: AsyncSession,
     user: OperatorAdmission,
+    temporal_client_adapter: TemporalClientAdapter,
     parent_turn_id: str | None = None,
 ) -> CheckpointBranchTurnModel:
     _validate_branch_policy(
@@ -16884,6 +16893,7 @@ async def _record_branch_turn_operation(
                 session,
                 principal=_execution_principal(user),
                 access=ArtifactAccessContext.for_operator(user),
+                client=temporal_client_adapter,
             ).launch(
                 workflow_id=workflow_id,
                 branch_id=branch.branch_id,
@@ -16903,6 +16913,7 @@ async def _record_branch_turn_operation(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     source_checkpoint_ref, source_checkpoint_digest, accepted_parent_turn_id = (
         await _require_accepted_branch_head(session=session, branch=branch)
@@ -16966,6 +16977,7 @@ async def _record_branch_turn_operation(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=branch.branch_id,
@@ -16992,6 +17004,9 @@ async def continue_checkpoint_branch(
     service: TemporalExecutionService = Depends(_get_service),
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
+    temporal_client_adapter: TemporalClientAdapter = Depends(
+        get_temporal_client_adapter
+    ),
 ) -> CheckpointBranchTurnModel:
     record = await _get_owned_execution(
         service=service, workflow_id=workflow_id, user=user
@@ -17007,6 +17022,7 @@ async def continue_checkpoint_branch(
         operation_name="checkpoint_branch.continue",
         session=session,
         user=user,
+        temporal_client_adapter=temporal_client_adapter,
     )
 
 
@@ -17080,6 +17096,9 @@ async def fork_checkpoint_branch(
     service: TemporalExecutionService = Depends(_get_service),
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
+    temporal_client_adapter: TemporalClientAdapter = Depends(
+        get_temporal_client_adapter
+    ),
 ) -> CheckpointBranchModel:
     record = await _get_owned_execution(
         service=service, workflow_id=workflow_id, user=user
@@ -17173,6 +17192,7 @@ async def fork_checkpoint_branch(
                     session,
                     principal=_execution_principal(user),
                     access=ArtifactAccessContext.for_operator(user),
+                    client=temporal_client_adapter,
                 ).launch(
                     workflow_id=workflow_id,
                     branch_id=branch.branch_id,
@@ -17193,6 +17213,7 @@ async def fork_checkpoint_branch(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     await _prepare_checkpoint_branch_launch(
         session=session,
@@ -17282,6 +17303,7 @@ async def fork_checkpoint_branch(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=forked_branch_id,

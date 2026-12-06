@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_service.api.routers.executions import _serialize_execution
 from api_service.db.base import get_async_session
 from api_service.db.models import TemporalArtifactRedactionLevel
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.config.settings import settings
 from moonmind.schemas.temporal_models import ExecutionModel, IntegrationCallbackRequest
 from moonmind.workflows.temporal import (
@@ -23,6 +24,7 @@ from moonmind.workflows.temporal import (
     TemporalExecutionService,
     TemporalExecutionValidationError,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 _DEFAULT_CALLBACK_MAX_PAYLOAD_BYTES = 64 * 1024
@@ -170,9 +172,11 @@ async def _validate_callback_request(
 
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         integration_task_queue=settings.temporal.activity_integrations_task_queue,
         integration_poll_initial_seconds=(

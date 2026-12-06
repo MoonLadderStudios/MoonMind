@@ -21,6 +21,7 @@ from api_service.db.models import TemporalExecutionCanonicalRecord
 from api_service.services.container_jobs import ContainerJobService
 from api_service.services.remediation_actions import build_remediation_action_executor
 from api_service.services.remediation_evidence import ManagedRunRemediationLogAdapter
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.workflows.temporal.artifacts import ArtifactTransactionOwnership
 from moonmind.config.settings import settings
 from moonmind.integrations.jira.errors import JiraToolError
@@ -71,6 +72,7 @@ from moonmind.security.operator_admission import (
 from moonmind.statuses.workflow import TERMINAL_WORKFLOW_STATES
 from moonmind.workflows import get_temporal_artifact_service
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.temporal.remediation_tools import RemediationEvidenceToolService
 
 logger = logging.getLogger(__name__)
@@ -280,6 +282,7 @@ async def _dispatch_container_job_tool(
     owner: OwnerIdentity,
     session: AsyncSession,
     *,
+    temporal: TemporalClientAdapter,
     capability: ContainerJobSessionCapability | None = None,
     operator: OperatorAdmission | None = None,
 ) -> Any:
@@ -299,6 +302,7 @@ async def _dispatch_container_job_tool(
             ),
             capability=capability,
             operator=operator,
+            temporal=temporal,
         ),
         owner=owner,
         transport="mcp",
@@ -321,6 +325,8 @@ async def _dispatch_tool_call(
     payload: ToolCallRequest,
     caller: McpCaller,
     session: AsyncSession | None = None,
+    *,
+    temporal: TemporalClientAdapter,
 ) -> Any:
     if isinstance(caller, McpToolCapability):
         if not caller.allows_tool(payload.tool):
@@ -341,7 +347,11 @@ async def _dispatch_tool_call(
                 },
             )
         return await _dispatch_container_job_tool(
-            payload, container_job_owner(caller), session, operator=caller
+            payload,
+            container_job_owner(caller),
+            session,
+            temporal=temporal,
+            operator=caller,
         )
     if _execution_tool_registry.has_tool(payload.tool):
         raise HTTPException(
@@ -411,7 +421,9 @@ async def _dispatch_tool_call(
                 ),
                 log_reader=log_adapter,
                 live_follower=log_adapter,
-                action_executor=build_remediation_action_executor(session=session),
+                action_executor=build_remediation_action_executor(
+                    client=temporal, session=session
+                ),
             ),
             principal=_caller_principal(caller),
             access=(
@@ -534,6 +546,8 @@ async def _handle_json_rpc_request(
     message: Any,
     caller: McpCaller,
     session: AsyncSession | None = None,
+    *,
+    temporal: TemporalClientAdapter,
 ) -> dict[str, Any] | None:
     if _is_json_rpc_notification(message) or _is_json_rpc_response(message):
         return None
@@ -610,6 +624,7 @@ async def _handle_json_rpc_request(
                 ToolCallRequest(tool=tool_name, arguments=arguments),
                 caller,
                 session,
+                temporal=temporal,
             )
             return _json_rpc_result(request_id, _tool_result_payload(result))
     except HTTPException as exc:
@@ -653,6 +668,7 @@ async def handle_streamable_http_post(
     request: Request,
     caller: McpCaller = Depends(get_mcp_caller),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> Response:
     """Handle MCP Streamable HTTP JSON-RPC messages at the single MCP endpoint."""
 
@@ -688,7 +704,9 @@ async def handle_streamable_http_post(
         responses = [
             response
             for response in [
-                await _handle_json_rpc_request(message, caller, session)
+                await _handle_json_rpc_request(
+                    message, caller, session, temporal=temporal
+                )
                 for message in payload
             ]
             if response is not None
@@ -697,7 +715,9 @@ async def handle_streamable_http_post(
             return Response(status_code=status.HTTP_202_ACCEPTED)
         return JSONResponse(responses)
 
-    response = await _handle_json_rpc_request(payload, caller, session)
+    response = await _handle_json_rpc_request(
+        payload, caller, session, temporal=temporal
+    )
     if response is None:
         return Response(status_code=status.HTTP_202_ACCEPTED)
     return JSONResponse(response)
@@ -731,6 +751,7 @@ async def call_tool(
     payload: ToolCallRequest,
     caller: McpCaller = Depends(get_mcp_caller),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ToolCallResponse:
     """Dispatch one MCP tool invocation."""
 
@@ -739,6 +760,7 @@ async def call_tool(
             payload,
             caller,
             session,
+            temporal=temporal,
         )
     except HTTPException:
         raise
@@ -823,6 +845,7 @@ async def call_managed_session_container_tool(
     payload: ToolCallRequest,
     authorization: str | None = Header(None, alias="Authorization"),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ToolCallResponse:
     """Dispatch only container tools under a scoped managed-session capability."""
 
@@ -849,6 +872,6 @@ async def call_managed_session_container_tool(
         ) from exc
     _enforce_container_capability_scope(payload, capability)
     result = await _dispatch_container_job_tool(
-        payload, capability.owner, session, capability=capability
+        payload, capability.owner, session, temporal=temporal, capability=capability
     )
     return ToolCallResponse(result=result)

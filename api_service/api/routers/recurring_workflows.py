@@ -30,8 +30,10 @@ from api_service.services.recurring_workflows_service import (
     ScheduleRunExecution,
     _normalize_target,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.schemas.temporal_models import ObjectiveOutcomeValue
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 router = APIRouter(prefix="/api/recurring-workflows", tags=["recurring-workflows"])
 logger = logging.getLogger(__name__)
@@ -196,12 +198,14 @@ class UpdateRecurringWorkflowRequest(BaseModel):
     policy: Optional[dict[str, Any]] = Field(None, alias="policy")
     version: int = Field(..., ge=1, alias="version")
 
-from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
+    temporal_client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> RecurringWorkflowsService:
-    return RecurringWorkflowsService(session, temporal_client_adapter=TemporalClientAdapter())
+    return RecurringWorkflowsService(
+        session, temporal_client_adapter=temporal_client_adapter
+    )
 
 def _serialize_definition(
     definition: RecurringWorkflowDefinition,

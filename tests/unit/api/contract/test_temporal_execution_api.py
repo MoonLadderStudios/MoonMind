@@ -213,6 +213,15 @@ def _reset_dependency_overrides():
 
 
 @pytest.fixture(autouse=True)
+def _process_temporal_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the process adapter that application startup would create."""
+
+    monkeypatch.setattr(
+        app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
+
+
+@pytest.fixture(autouse=True)
 def _fake_temporal_cancel_confirmation(monkeypatch):
     """Confirm graceful cancels without live Temporal workers.
 

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_service.auth_providers import get_instance_access, instance_operator_principal
 from api_service.db.base import get_async_session
 from api_service.services.container_jobs import ContainerJobService
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.workflows.temporal.artifacts import ArtifactTransactionOwnership
 from moonmind.config.settings import settings
 from moonmind.mcp.container_job_tool_registry import (
@@ -41,6 +42,7 @@ from moonmind.schemas.container_job_models import (
 )
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows import get_temporal_artifact_service
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +119,9 @@ def container_job_owner(access: OperatorAdmission) -> OwnerIdentity:
 
 
 def _build_service(
-    session: AsyncSession, operator: OperatorAdmission
+    session: AsyncSession,
+    operator: OperatorAdmission,
+    temporal: TemporalClientAdapter,
 ) -> ContainerJobService:
     return ContainerJobService(
         session,
@@ -125,6 +129,7 @@ def _build_service(
             session, transaction_ownership=ArtifactTransactionOwnership.CALLER
         ),
         operator=operator,
+        temporal=temporal,
     )
 
 
@@ -156,12 +161,13 @@ async def submit_container_job(
     request: Request,
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ContainerJobAccepted:
     """Create-or-replay a durable container job and start its Temporal workflow."""
 
     try:
         _require_ready()
-        service = _build_service(session, user)
+        service = _build_service(session, user, temporal)
         accepted = await service.submit(owner=container_job_owner(user), request=payload)
     except Exception as exc:  # noqa: BLE001 - normalized to a stable problem detail
         raise _raise_from(exc) from exc
@@ -177,9 +183,10 @@ async def get_container_job_status(
     request: Request,
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ContainerJobStatus:
     _require_ready()
-    service = _build_service(session, user)
+    service = _build_service(session, user, temporal)
     try:
         snapshot = await service.status(owner=container_job_owner(user), job_id=job_id)
     except Exception as exc:  # noqa: BLE001 - normalized to a stable problem detail
@@ -198,9 +205,10 @@ async def get_container_job_logs(
     limit: int = Query(100, ge=1, le=MAX_LOG_PAGE_ENTRIES),
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ContainerJobLogPage:
     _require_ready()
-    service = _build_service(session, user)
+    service = _build_service(session, user, temporal)
     try:
         page = await service.logs(
             owner=container_job_owner(user),
@@ -225,9 +233,10 @@ async def get_container_job_artifacts(
     limit: int = Query(MAX_ARTIFACT_PAGE_ENTRIES, ge=1, le=MAX_ARTIFACT_PAGE_ENTRIES),
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ContainerJobArtifactPage:
     _require_ready()
-    service = _build_service(session, user)
+    service = _build_service(session, user, temporal)
     try:
         page = await service.artifacts(
             owner=container_job_owner(user), job_id=job_id, cursor=cursor, limit=limit
@@ -249,9 +258,10 @@ async def cancel_container_job(
     request: Request,
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> ContainerJobCancelResult:
     _require_ready()
-    service = _build_service(session, user)
+    service = _build_service(session, user, temporal)
     try:
         result = await service.cancel(
             owner=container_job_owner(user), job_id=job_id, request=payload

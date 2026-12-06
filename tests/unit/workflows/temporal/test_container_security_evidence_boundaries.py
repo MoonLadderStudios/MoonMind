@@ -38,6 +38,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactRepository,
     TemporalArtifactService,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from tests.artifact_access import access_for_test
 from tests.unit.security import test_cloud_assessment as cloud
 from tests.unit.services import test_container_jobs as job_fixtures
@@ -288,7 +289,8 @@ async def test_terminal_publication_and_owner_api_survive_lost_canonical_and_rev
             "api_service.api.routers.container_jobs.get_temporal_artifact_service",
             lambda *a, **kw: job.service,
         )
-        jobs = _build_service(session, job.operator)
+        temporal = TemporalClientAdapter()
+        jobs = _build_service(session, job.operator, temporal)
         assert (await jobs.logs(owner=job.owner, job_id=job.record.job_id)).entries[
             0
         ].text == "Retained terminal evidence"
@@ -302,6 +304,7 @@ async def test_terminal_publication_and_owner_api_survive_lost_canonical_and_rev
 
         app = FastAPI()
         app.include_router(http_router.router)
+        app.state.temporal_client_adapter = temporal
         app.dependency_overrides[http_router.get_instance_access] = lambda: job.operator
 
         async def current_session():

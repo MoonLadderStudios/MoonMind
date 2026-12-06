@@ -23,6 +23,7 @@ from api_service.db.models import (
     ProviderProfileDisabledReason,
     RuntimeMaterializationMode,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 FIRST_PARTY_SETUP_PROFILE_IDS = {
     "codex_openai_oauth",
@@ -64,6 +65,17 @@ def _module_db(tmp_path):
     yield
     db_base.DATABASE_URL, db_base.engine, db_base.async_session_maker = _orig
     asyncio.run(_teardown(engine))
+
+
+@pytest.fixture(autouse=True)
+def _process_temporal_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the process adapter that application startup would create."""
+
+    from api_service.main import app
+
+    monkeypatch.setattr(
+        app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
 
 
 @pytest.fixture(autouse=True)

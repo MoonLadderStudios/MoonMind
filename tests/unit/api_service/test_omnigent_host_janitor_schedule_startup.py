@@ -28,13 +28,15 @@ async def test_janitor_registration_failure_is_visible_and_retryable(
         api_main.app.state, "omnigent_host_janitor_schedule_ready", True, raising=False
     )
 
-    await api_main.ensure_omnigent_oauth_host_janitor_schedule_started()
+    adapter = TemporalClientAdapter()
+
+    await api_main.ensure_omnigent_oauth_host_janitor_schedule_started(adapter)
 
     assert api_main.app.state.omnigent_host_janitor_schedule_ready is False
     assert "host janitor schedule registration deferred" in caplog.text
     assert "private-provider-detail" not in caplog.text
 
-    await api_main.ensure_omnigent_oauth_host_janitor_schedule_started()
+    await api_main.ensure_omnigent_oauth_host_janitor_schedule_started(adapter)
 
     assert api_main.app.state.omnigent_host_janitor_schedule_ready is True
     assert register.await_count == 2
@@ -63,8 +65,8 @@ async def test_schedule_observer_retries_janitor_until_registered(monkeypatch):
     reconcile = AsyncMock()
 
     class RecurringWorkflowsService:
-        def __init__(self, session):
-            pass
+        def __init__(self, session, *, temporal_client_adapter):
+            assert temporal_client_adapter is adapter
 
         reconcile_manual_runs = reconcile
 
@@ -83,8 +85,11 @@ async def test_schedule_observer_retries_janitor_until_registered(monkeypatch):
 
     monkeypatch.setattr(api_main.asyncio, "sleep", sleep)
 
+    # A connected adapter: the observer's connect check returns at once.
+    adapter = TemporalClientAdapter(client=object())
+
     with pytest.raises(asyncio.CancelledError):
-        await api_main._observe_manual_schedule_requests()
+        await api_main._observe_manual_schedule_requests(adapter)
 
     assert register.await_count == 2
     assert api_main.app.state.omnigent_host_janitor_schedule_ready is True
@@ -116,7 +121,10 @@ async def test_unresponsive_janitor_registration_is_deferred(monkeypatch):
     monkeypatch.setattr(api_main.asyncio, "timeout", immediate_timeout)
 
     await asyncio.wait_for(
-        api_main.ensure_omnigent_oauth_host_janitor_schedule_started(), timeout=1
+        api_main.ensure_omnigent_oauth_host_janitor_schedule_started(
+            TemporalClientAdapter()
+        ),
+        timeout=1,
     )
 
     assert started.is_set()
@@ -133,4 +141,6 @@ async def test_janitor_registration_propagates_shutdown(monkeypatch):
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await api_main.ensure_omnigent_oauth_host_janitor_schedule_started()
+        await api_main.ensure_omnigent_oauth_host_janitor_schedule_started(
+            TemporalClientAdapter()
+        )

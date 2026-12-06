@@ -90,7 +90,11 @@ async def assessment_context_for_execution(
     *,
     service=None,
 ):
-    """Read admitted processing and snapshot through the shared source owner."""
+    """Read admitted processing and snapshot through the shared source owner.
+
+    A given ``service`` supplies its Temporal client, so API callers reuse the
+    process connection.
+    """
     from api_service.db.models import (
         TemporalExecutionCanonicalRecord,
         TemporalExecutionRecord,
@@ -98,13 +102,14 @@ async def assessment_context_for_execution(
     from moonmind.workflows.temporal.client import TemporalClientAdapter
     from moonmind.workflows.temporal.schedule_mapping import scheduled_definition_id
 
+    temporal = service.client_adapter if service is not None else TemporalClientAdapter()
     try:
         source = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
         if source is not None:
             if source.workflow_id != workflow_id or not source.run_id:
                 raise ValueError("Canonical source identity is unavailable")
             if run_id is not None and source.run_id != run_id:
-                await TemporalClientAdapter().verify_workflow_continuation(
+                await temporal.verify_workflow_continuation(
                     workflow_id,
                     run_id=run_id,
                     source_run_id=source.run_id,
@@ -126,11 +131,9 @@ async def assessment_context_for_execution(
             # Schedules have no API source row. The existing start-input owner
             # follows server first-run authority and rejects authored schedule
             # identities; continuation arguments cannot relax the original policy.
-            admitted = (
-                await TemporalClientAdapter().read_scheduled_workflow_start_input(
-                    workflow_id,
-                    run_id=run_id,
-                )
+            admitted = await temporal.read_scheduled_workflow_start_input(
+                workflow_id,
+                run_id=run_id,
             )
             parameters = admitted.get("initial_parameters")
             if not isinstance(parameters, Mapping):
@@ -150,7 +153,7 @@ async def assessment_context_for_execution(
             from moonmind.workflows.temporal.service import TemporalExecutionService
 
             source = await (
-                service or TemporalExecutionService(session)
+                service or TemporalExecutionService(session, client_adapter=temporal)
             ).read_scheduled_execution_source(projection)
         if (
             source is None

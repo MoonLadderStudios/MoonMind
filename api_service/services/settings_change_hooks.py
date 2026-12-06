@@ -65,26 +65,18 @@ async def _list_runtime_ids_from_db() -> list[str]:
         return []
 
 
-async def _default_temporal_client_provider() -> Any:
-    """Default Temporal client provider used in production wiring."""
-
-    from moonmind.workflows.temporal.client import TemporalClientAdapter
-
-    adapter = TemporalClientAdapter()
-    return await adapter.get_client()
-
-
 def make_provider_profile_refresh_hook(
     *,
-    temporal_client_provider: Callable[[], Awaitable[Any]] | None = None,
+    temporal_client_provider: Callable[[], Awaitable[Any]],
     runtime_ids_provider: Callable[[], Awaitable[list[str]]] | None = None,
 ) -> Callable[[ProviderProfileRefreshIntent], Awaitable[None]]:
     """Build an ``on_refresh`` hook that signals every running
     ``ProviderProfileManager`` workflow with ``sync_profiles`` so the manager
     re-pulls profile state from the authoritative DB.
+
+    ``temporal_client_provider`` returns the process's Temporal client.
     """
 
-    resolve_client = temporal_client_provider or _default_temporal_client_provider
     resolve_runtime_ids = runtime_ids_provider or _list_runtime_ids_from_db
 
     async def _hook(intent: ProviderProfileRefreshIntent) -> None:
@@ -106,7 +98,7 @@ def make_provider_profile_refresh_hook(
             return
 
         try:
-            client = await resolve_client()
+            client = await temporal_client_provider()
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "ProviderProfileManager refresh hook could not reach Temporal: %s",

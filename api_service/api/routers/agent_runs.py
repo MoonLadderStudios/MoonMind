@@ -4,7 +4,6 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -25,6 +24,7 @@ from api_service.auth_providers import (
     get_artifact_access,
     get_instance_access,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.observability.transport import SpoolLogReader
 from moonmind.schemas.agent_runtime_models import (
     RunObservabilityEvent,
@@ -97,10 +97,6 @@ async def _load_managed_run_record(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid agent run id",
         ) from exc
-
-@lru_cache(maxsize=1)
-def get_temporal_client_adapter() -> TemporalClientAdapter:
-    return TemporalClientAdapter()
 
 def _enum_value(value: object) -> object:
     return getattr(value, "value", value)
@@ -1616,6 +1612,7 @@ async def control_agent_run_artifact_session(
     payload: ArtifactSessionControlRequest,
     _user: Any = Depends(get_instance_access),
     artifact_service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
+    client: TemporalClientAdapter = Depends(get_temporal_client_adapter),
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ArtifactSessionControlResponse:
@@ -1651,7 +1648,6 @@ async def control_agent_run_artifact_session(
             detail="This managed session is not available for control actions.",
         )
 
-    client = get_temporal_client_adapter()
     workflow_id = _agent_run_session_workflow_id(
         agent_run_id=agent_run_id,
         runtime_id=record.runtime_id,

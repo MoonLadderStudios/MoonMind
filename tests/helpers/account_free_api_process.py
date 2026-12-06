@@ -14,11 +14,17 @@ from api_service import main
 from api_service.db import base
 
 
-async def external_schedule_maintenance():
+async def external_schedule_maintenance(*_args):
     pass
 
 
+async def temporal_reachable(*_args, **_kwargs):
+    return True
+
+
+main.temporal_reachable = temporal_reachable
 for name in (
+    "reconcile_provider_profile_isolation_at_startup",
     "ensure_provider_profile_managers_started",
     "ensure_managed_session_reconcile_schedule_started",
     "ensure_managed_runtime_workspace_cleanup_schedule_started",

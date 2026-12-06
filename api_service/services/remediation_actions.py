@@ -636,15 +636,21 @@ class TemporalRemediationControlPlane:
 
 
 def build_remediation_action_executor(
-    *, session: AsyncSession | None = None
+    *,
+    client: TemporalClientAdapter | None = None,
+    session: AsyncSession | None = None,
 ) -> MoonMindControlPlaneRemediationActionExecutor:
-    """Build explicit owning adapters for every policy-visible action."""
+    """Build explicit owning adapters for every policy-visible action.
+
+    The API passes its process Temporal client. Callers that only list the
+    available action kinds pass none and never connect.
+    """
 
     from api_service.services.remediation_session_controls import (
         RemediationSessionControlService,
     )
 
-    client = TemporalClientAdapter()
+    client = client or TemporalClientAdapter()
     execution_service = (
         TemporalExecutionService(session, client_adapter=client)
         if session is not None

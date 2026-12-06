@@ -15,7 +15,8 @@ from sqlalchemy.orm import sessionmaker
 from api_service import main as api_main
 from api_service.db import base as db_base
 from api_service.db.models import Base
-from api_service.services import provider_profile_seeding
+from api_service.services import provider_account_usage, provider_profile_seeding
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 
 @pytest.mark.asyncio
@@ -36,7 +37,17 @@ async def test_startup_runs_provider_profile_seeding_once(monkeypatch, tmp_path)
     monkeypatch.setattr(provider_profile_seeding, "seed_provider_profiles", seed)
 
     # Keep unrelated startup integrations hermetic; the ProviderProfileManager
-    # starter runs for real and finds no profiles, so it needs no Temporal.
+    # starter runs for real and finds no profiles, so it calls no Temporal API.
+    # Startup's adapter comes up connected so startup reaches it.
+    monkeypatch.setattr(
+        api_main,
+        "TemporalClientAdapter",
+        lambda: TemporalClientAdapter(client=object()),
+    )
+    monkeypatch.setattr(
+        api_main.app.state, "temporal_client_adapter", None, raising=False
+    )
+    monkeypatch.setattr(provider_account_usage, "_dispatcher", None)
     for name in (
         "_initialize_operator_admission",
         "_sync_preset_seed_catalog",
@@ -53,7 +64,9 @@ async def test_startup_runs_provider_profile_seeding_once(monkeypatch, tmp_path)
         "_run_guarded_single_user_upgrade",
         AsyncMock(return_value={"published": True}),
     )
-    monkeypatch.setattr(api_main, "_register_settings_change_subscribers", lambda: None)
+    monkeypatch.setattr(
+        api_main, "_register_settings_change_subscribers", lambda *_args: None
+    )
 
     try:
         await api_main.startup_event()

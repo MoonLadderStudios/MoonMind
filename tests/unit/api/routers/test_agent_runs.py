@@ -48,6 +48,8 @@ def client(test_user: User) -> Iterator[tuple[TestClient, AsyncMock]]:
         lambda: access_for_test("operator")
     )
     app.dependency_overrides[_get_temporal_artifact_service] = lambda: artifact_service
+    # The production app holds the process Temporal adapter on app.state.
+    app.state.temporal_client_adapter = AsyncMock()
 
     with TestClient(app) as test_client:
         yield test_client, artifact_service
@@ -3495,7 +3497,7 @@ def test_post_agent_run_artifact_session_control_routes_same_session_continuatio
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3558,7 +3560,7 @@ def test_post_agent_run_artifact_session_control_routes_clear_session_and_return
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3602,7 +3604,7 @@ def test_post_agent_run_artifact_session_control_routes_interrupt_turn(
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3644,7 +3646,7 @@ def test_post_agent_run_artifact_session_control_routes_cancel_session(
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3676,7 +3678,7 @@ def test_post_agent_run_artifact_session_control_rejects_false_capability(
     client_adapter = AsyncMock()
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={

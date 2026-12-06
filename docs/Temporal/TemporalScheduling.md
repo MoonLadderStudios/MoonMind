@@ -95,7 +95,9 @@ ID prove the observed start; the latest action and lifetime skip count do not.
 For Skip, a positively observed running owner can answer "already running"
 without submitting another trigger. After an uncertain acknowledgement, the
 API-owned observer reads the recorded request every 30 seconds and after restart.
-It never resubmits a pending request. After five minutes from the persisted
+It never resubmits a pending request. Each cycle makes one bounded attempt to
+reach Temporal over the API's single connection; while that fails, the cycle
+observes and settles nothing. After five minutes from the persisted
 request creation time, a final exact-evidence observation either confirms the
 start or settles the request as `dispatch_error` with an explicit unconfirmed
 acceptance message and a schedule-history link before retry. This request

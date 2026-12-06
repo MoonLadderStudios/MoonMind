@@ -17,7 +17,10 @@ from api_service.db.models import Base
 from api_service.main import app
 from moonmind.config.settings import settings
 from moonmind.security.operator_admission import OperatorAdmission
-from moonmind.workflows.temporal.client import WorkflowStartResult
+from moonmind.workflows.temporal.client import (
+    TemporalClientAdapter,
+    WorkflowStartResult,
+)
 from tests.helpers.integration_monitoring import seed_integration_monitoring
 
 CURRENT_USER_DEP = get_instance_access
@@ -76,6 +79,15 @@ def _reset_callback_rate_limiter():
     execution_integrations_router._callback_rate_limiter = (
         execution_integrations_router._CallbackRateLimiter()
     )
+
+@pytest.fixture(autouse=True)
+def _process_temporal_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the process adapter that application startup would create."""
+
+    monkeypatch.setattr(
+        app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
+
 
 @pytest.fixture(autouse=True)
 def _stub_temporal_adapter(monkeypatch: pytest.MonkeyPatch):

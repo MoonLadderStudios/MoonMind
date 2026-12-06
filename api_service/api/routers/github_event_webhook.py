@@ -41,6 +41,7 @@ from api_service.services.github_event_dispatch import (
     build_dispatch_parameters,
 )
 from api_service.services.secrets import SecretsService
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.workflows.adapters.github_event_delivery import (
     MAX_WEBHOOK_BODY_BYTES,
     EventTriggerConfig,
@@ -53,6 +54,7 @@ from moonmind.workflows.adapters.github_event_delivery import (
     resolve_trigger,
     verify_webhook_signature,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = structlog.get_logger(__name__)
 
@@ -148,9 +150,12 @@ async def resolve_webhook_secrets(
 
 def get_event_dispatcher(
     session: AsyncSession = Depends(get_async_session),
+    temporal_client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> EventExecutionDispatcher:
     """Return the Temporal-backed dispatcher (single dispatch identity)."""
-    return TemporalEventExecutionDispatcher(session)
+    return TemporalEventExecutionDispatcher(
+        session, temporal_client_adapter=temporal_client_adapter
+    )
 
 
 def _sanitize_dispatch_diagnostic(message: str, *, limit: int = 40) -> str:

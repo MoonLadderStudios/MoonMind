@@ -47,7 +47,6 @@ from sqlalchemy.ext.asyncio import (
 from temporalio.testing import WorkflowEnvironment
 
 from api_service.db.models import Base, TemporalExecutionCanonicalRecord
-from api_service.services import github_event_dispatch as dispatch_module
 from api_service.services.github_event_dispatch import (
     TemporalEventExecutionDispatcher,
     build_dispatch_parameters,
@@ -87,16 +86,7 @@ async def test_production_dispatcher_starts_real_workflow_under_identity_key(
         async with await WorkflowEnvironment.start_time_skipping() as env:
             await register_deployment_search_attributes(env)
 
-            real_service_cls = dispatch_module.TemporalExecutionService
-
-            def _service_factory(session: AsyncSession):
-                return real_service_cls(
-                    session, client_adapter=TemporalClientAdapter(env.client)
-                )
-
-            monkeypatch.setattr(
-                dispatch_module, "TemporalExecutionService", _service_factory
-            )
+            adapter = TemporalClientAdapter(env.client)
 
             delivery_id = f"del-boundary-{uuid4().hex[:12]}"
             digest = payload_digest(delivery_id.encode("utf-8"))
@@ -116,7 +106,9 @@ async def test_production_dispatcher_starts_real_workflow_under_identity_key(
             )
 
             async with maker() as session:
-                dispatcher = TemporalEventExecutionDispatcher(session)
+                dispatcher = TemporalEventExecutionDispatcher(
+                    session, temporal_client_adapter=adapter
+                )
                 ref = await dispatcher.dispatch(
                     preset_slug="github-issue-search-and-implement",
                     identity_key=identity_key,
@@ -156,7 +148,9 @@ async def test_production_dispatcher_starts_real_workflow_under_identity_key(
             # A redelivery under the same identity key reconciles to the same
             # logical execution instead of minting a second workflow.
             async with maker() as session:
-                dispatcher = TemporalEventExecutionDispatcher(session)
+                dispatcher = TemporalEventExecutionDispatcher(
+                    session, temporal_client_adapter=adapter
+                )
                 repeat_ref = await dispatcher.dispatch(
                     preset_slug="github-issue-search-and-implement",
                     identity_key=identity_key,
