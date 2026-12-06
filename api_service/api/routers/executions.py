@@ -10874,10 +10874,7 @@ async def _apply_canonical_projection_patch_via_mutator(
     immutable-creation rewrites are rejected by the mutator instead of
     merging silently. The caller owns commit/refresh.
     """
-    try:
-        canonical = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
-    except (StopAsyncIteration, StopIteration, TypeError, AttributeError):
-        canonical = None
+    canonical = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
     if not isinstance(canonical, TemporalExecutionCanonicalRecord):
         raise ValueError(f"canonical record not found for {workflow_id}")
     payload = {
@@ -11006,47 +11003,15 @@ async def _persist_original_workflow_input_snapshot(
                     refs.append(ref)
             target_record.artifact_refs = refs
     else:
-        try:
-            await _apply_snapshot_memo_patch_via_mutator(
-                session=session,
-                workflow_id=canonical_record.workflow_id,
-                memo_patch=memo_patch,
-                artifact_refs=new_refs,
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable rows (unit mocks, fake services):
-            # fall back to direct in-memory lineage so callers holding
-            # detached records still observe it. Real sessions persist via the
-            # mutator above; this mirrors that same memo/refs shape.
-            pass
-        for target_record in [canonical_record] if record is canonical_record else [canonical_record, record]:
-            try:
-                memo = dict(getattr(target_record, "memo", None) or {})
-            except Exception:
-                continue
-            memo.update(memo_patch)
-            try:
-                target_record.memo = memo
-            except Exception:
-                # Detached double without attribute-write support; the durable
-                # row was already reconciled through the shared mutator.
-                pass
-            try:
-                refs = list(getattr(target_record, "artifact_refs", None) or [])
-            except Exception:
-                refs = []
-            updated = False
-            for ref in new_refs:
-                if ref not in refs:
-                    refs.append(ref)
-                    updated = True
-            if updated:
-                try:
-                    target_record.artifact_refs = refs
-                except Exception:
-                    # Detached double without attribute-write support; durable
-                    # refs were already reconciled through the shared mutator.
-                    pass
+        # The mutator updates the caller's session rows in place, so its
+        # rejection is the request's failure: nothing writes these fields
+        # directly after it.
+        await _apply_snapshot_memo_patch_via_mutator(
+            session=session,
+            workflow_id=canonical_record.workflow_id,
+            memo_patch=memo_patch,
+            artifact_refs=new_refs,
+        )
     return completed.artifact_id
 
 
@@ -11114,119 +11079,76 @@ async def _reuse_original_task_input_snapshot_from_source(
         snapshot_version = _WORKFLOW_INPUT_SNAPSHOT_VERSION
     records_to_update: list[
         TemporalExecutionRecord | TemporalExecutionCanonicalRecord
-    ] = []
-    if isinstance(
-        target_record,
-        (TemporalExecutionRecord, TemporalExecutionCanonicalRecord),
-    ):
-        records_to_update.append(target_record)
-        if not isinstance(target_record, TemporalExecutionCanonicalRecord):
-            try:
-                canonical_record = await session.get(
-                    TemporalExecutionCanonicalRecord,
-                    target_record.workflow_id,
-                )
-            except (StopAsyncIteration, StopIteration, TypeError, AttributeError):
-                canonical_record = None
-            if isinstance(canonical_record, TemporalExecutionCanonicalRecord):
-                records_to_update.append(canonical_record)
-    linked_execution_keys: set[tuple[str, str, str]] = set()
-    # Snapshot memo/refs go through the shared snapshot-owner mutator (REQ-02)
-    # so field authority and versioning stay cohesive; the artifact-link rows
-    # below remain direct bookkeeping writes (separate linkage table, no
-    # lifecycle/identity/memo content) under the caller's commit contract.
-    # The in-memory records are updated as well so callers holding detached
-    # doubles (unit mocks, fake services without DB rows) still observe the
-    # admitted snapshot lineage; with a real session the mutator already
-    # persisted the same values, making this idempotent.
+    ] = [target_record]
+    if not isinstance(target_record, TemporalExecutionCanonicalRecord):
+        canonical_record = await session.get(
+            TemporalExecutionCanonicalRecord,
+            target_record.workflow_id,
+        )
+        if canonical_record is not None:
+            records_to_update.append(canonical_record)
     memo_patch = {
         "task_input_snapshot_ref": snapshot_ref,
         "task_input_snapshot_version": snapshot_version,
         "task_input_snapshot_source_kind": "rerun",
     }
-    try:
+    stored_refs = {
+        _workflow_input_snapshot_ref_from_memo(dict(target.memo or {}))
+        for target in records_to_update
+    } - {None}
+    if stored_refs == {snapshot_ref}:
+        # Field-scope note (REQ-02, justified direct write): an in-place rerun
+        # (RequestRerun on a running workflow) re-admits the snapshot this
+        # workflow already stores, so only its version and source kind change.
+        # The shared mutator keeps snapshot identity immutable per workflow,
+        # so this API-authorized relabel stays an explicit write like the
+        # replacement in _persist_original_workflow_input_snapshot; it touches
+        # only snapshot memo keys and artifact refs.
+        for target in records_to_update:
+            target.memo = {**dict(target.memo or {}), **memo_patch}
+            refs = list(target.artifact_refs or [])
+            if snapshot_ref not in refs:
+                target.artifact_refs = [*refs, snapshot_ref]
+    else:
+        # First snapshot for the destination: the shared snapshot-owner mutator
+        # (REQ-02) writes it on the caller's session rows. A destination that
+        # already stores another snapshot, or has no durable row, is rejected
+        # there and the rerun fails instead of recording that lineage.
         await _apply_snapshot_memo_patch_via_mutator(
             session=session,
             workflow_id=target_record.workflow_id,
             memo_patch=memo_patch,
             artifact_refs=[snapshot_ref],
         )
-    except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-        # Session double without durable rows (unit mocks, fake services);
-        # in-memory lineage below still carries the evidence for the caller.
-        pass
+    # Artifact-link rows are direct bookkeeping writes (separate linkage table,
+    # no lifecycle/identity/memo content) under the caller's commit contract.
+    linked_execution_keys: set[tuple[str, str, str]] = set()
     for target in records_to_update:
-        try:
-            memo = dict(getattr(target, "memo", None) or {})
-        except Exception:
-            # Detached double without readable memo; nothing to preserve.
-            continue
-        memo.update(memo_patch)
-        try:
-            target.memo = memo
-        except Exception:
-            # Detached double without attribute-write support; the durable
-            # row was already reconciled through the shared mutator.
-            pass
-        try:
-            refs = list(getattr(target, "artifact_refs", None) or [])
-        except Exception:
-            refs = []
-        if snapshot_ref not in refs:
-            refs.append(snapshot_ref)
-            try:
-                target.artifact_refs = refs
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # refs were already reconciled through the shared mutator.
-                pass
-    for target in records_to_update:
-        try:
-            execution_key = (target.namespace, target.workflow_id, target.run_id)
-        except Exception:
-            # Detached double without namespace identity; nothing linkable.
-            continue
+        execution_key = (target.namespace, target.workflow_id, target.run_id)
         if execution_key in linked_execution_keys:
             continue
         linked_execution_keys.add(execution_key)
-        try:
-            exists = await session.execute(
-                select(TemporalArtifactLink.id).where(
-                    TemporalArtifactLink.artifact_id == snapshot_ref,
-                    TemporalArtifactLink.namespace == target.namespace,
-                    TemporalArtifactLink.workflow_id == target.workflow_id,
-                    TemporalArtifactLink.run_id == target.run_id,
-                    TemporalArtifactLink.link_type == _TASK_INPUT_SNAPSHOT_LINK_TYPE,
-                ).limit(1)
-            )
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without execute support (unit mocks): link rows
-            # cannot be persisted here; in-memory memo/refs above already carry
-            # the lineage for the caller.
-            continue
-        except Exception:
-            raise
-        try:
-            needs_link = exists.scalar_one_or_none() is None
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            continue
-        if needs_link:
-            try:
-                session.add(
-                    TemporalArtifactLink(
-                        id=uuid4(),
-                        artifact_id=snapshot_ref,
-                        namespace=target.namespace,
-                        workflow_id=target.workflow_id,
-                        run_id=target.run_id,
-                        link_type=_TASK_INPUT_SNAPSHOT_LINK_TYPE,
-                        label="Original task input snapshot",
-                    )
+        exists = await session.execute(
+            select(TemporalArtifactLink.id).where(
+                TemporalArtifactLink.artifact_id == snapshot_ref,
+                TemporalArtifactLink.namespace == target.namespace,
+                TemporalArtifactLink.workflow_id == target.workflow_id,
+                TemporalArtifactLink.run_id == target.run_id,
+                TemporalArtifactLink.link_type == _TASK_INPUT_SNAPSHOT_LINK_TYPE,
+            ).limit(1)
+        )
+        if exists.scalar_one_or_none() is None:
+            session.add(
+                TemporalArtifactLink(
+                    id=uuid4(),
+                    artifact_id=snapshot_ref,
+                    namespace=target.namespace,
+                    workflow_id=target.workflow_id,
+                    run_id=target.run_id,
+                    link_type=_TASK_INPUT_SNAPSHOT_LINK_TYPE,
+                    label="Original task input snapshot",
                 )
-            except (AttributeError, TypeError):
-                # Session double without add support; in-memory memo/refs
-                # above already carry the lineage for the caller.
-                pass
+            )
     return snapshot_ref
 
 
@@ -12949,10 +12871,9 @@ async def _create_execution_from_workflow_request(
         snapshot_ref = prelaunch_task_input_snapshot_ref
         # Snapshot memo keys go through the snapshot owner and the plan
         # binding keys through the canonical owner (REQ-02); both route
-        # through the shared mutator instead of direct row writes. Caller
-        # owns the commit below. Detached doubles (unit mocks, fake services
-        # without durable rows) fall back to the same in-memory lineage so the
-        # returned record still carries it.
+        # through the shared mutator, which updates the caller's session rows
+        # in place. A rejection fails the request, so the response never
+        # reports lineage that was not persisted. Caller owns the commit below.
         _snapshot_memo = {
             "task_input_snapshot_ref": snapshot_ref,
             "task_input_snapshot_version": _WORKFLOW_INPUT_SNAPSHOT_VERSION,
@@ -12969,48 +12890,18 @@ async def _create_execution_from_workflow_request(
                 persisted_omnigent_plan.binding.plan_artifact_ref
             ),
         }
-        _plan_refs = list(persisted_omnigent_plan.artifact_refs)
-        try:
-            await _apply_snapshot_memo_patch_via_mutator(
-                session=session,
-                workflow_id=record.workflow_id,
-                memo_patch=_snapshot_memo,
-                artifact_refs=[snapshot_ref],
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable rows; in-memory lineage below
-            # still carries the evidence for the caller.
-            pass
-        try:
-            await _apply_canonical_projection_patch_via_mutator(
-                session=session,
-                workflow_id=record.workflow_id,
-                memo_patch=_plan_memo,
-                artifact_refs=_plan_refs,
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable destination rows; in-memory
-            # lineage below still carries the evidence for the caller.
-            pass
-        try:
-            _rec_memo = dict(getattr(record, "memo", None) or {})
-            _rec_memo.update(_snapshot_memo)
-            _rec_memo.update(_plan_memo)
-            record.memo = _rec_memo
-        except Exception:
-            # Detached double without attribute-write support; durable rows
-            # were already reconciled through the shared mutator above.
-            pass
-        try:
-            _rec_refs = list(getattr(record, "artifact_refs", None) or [])
-            for _ref in [snapshot_ref, *_plan_refs]:
-                if _ref not in _rec_refs:
-                    _rec_refs.append(_ref)
-            record.artifact_refs = _rec_refs
-        except Exception:
-            # Detached double without attribute-write support; durable refs
-            # were already reconciled through the shared mutator above.
-            pass
+        await _apply_snapshot_memo_patch_via_mutator(
+            session=session,
+            workflow_id=record.workflow_id,
+            memo_patch=_snapshot_memo,
+            artifact_refs=[snapshot_ref],
+        )
+        await _apply_canonical_projection_patch_via_mutator(
+            session=session,
+            workflow_id=record.workflow_id,
+            memo_patch=_plan_memo,
+            artifact_refs=list(persisted_omnigent_plan.artifact_refs),
+        )
     elif persisted_omnigent_plan is None:
         snapshot_ref = await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -13023,19 +12914,9 @@ async def _create_execution_from_workflow_request(
             access=access,
         )
     if snapshot_ref:
-        try:
-            await session.commit()
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without commit support; in-memory lineage above
-            # already carries the evidence for the caller.
-            pass
+        await session.commit()
     if isinstance(record, (TemporalExecutionRecord, TemporalExecutionCanonicalRecord)):
-        try:
-            await session.refresh(record)
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without refresh support; the in-memory record
-            # already carries the reconciled lineage.
-            pass
+        await session.refresh(record)
     execution = _serialize_execution(record, user=user)
     return execution
 
@@ -19094,29 +18975,15 @@ async def continue_in_new_workflow(
             )
             if source_memo.get(key) is not None
         }
-        # Plan binding keys go through the canonical-owner mutator (REQ-02)
-        # instead of a direct row write; caller owns the commit below.
-        # Detached doubles (fake services without durable destination rows)
-        # fall back to the same in-memory lineage.
+        # Plan binding keys go through the canonical-owner mutator (REQ-02),
+        # which updates the caller's session rows in place; a rejection fails
+        # the request. Caller owns the commit below.
         if plan_memo_patch:
-            try:
-                await _apply_canonical_projection_patch_via_mutator(
-                    session=session,
-                    workflow_id=record.workflow_id,
-                    memo_patch=plan_memo_patch,
-                )
-            except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-                # Detached doubles without durable destination rows; in-memory
-                # lineage below still carries the evidence for the caller.
-                pass
-            try:
-                _dest_memo = dict(getattr(record, "memo", None) or {})
-                _dest_memo.update(plan_memo_patch)
-                record.memo = _dest_memo
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # rows were already reconciled when present.
-                pass
+            await _apply_canonical_projection_patch_via_mutator(
+                session=session,
+                workflow_id=record.workflow_id,
+                memo_patch=plan_memo_patch,
+            )
     else:
         await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -19751,28 +19618,15 @@ async def rerun_execution(
             )
             if source_memo.get(key) is not None
         }
-        # Plan binding keys go through the canonical-owner mutator (REQ-02)
-        # instead of a direct row write; caller owns the commit below.
-        # Detached doubles fall back to the same in-memory lineage.
+        # Plan binding keys go through the canonical-owner mutator (REQ-02),
+        # which updates the caller's session rows in place; a rejection fails
+        # the request. Caller owns the commit below.
         if plan_memo_patch:
-            try:
-                await _apply_canonical_projection_patch_via_mutator(
-                    session=session,
-                    workflow_id=record.workflow_id,
-                    memo_patch=plan_memo_patch,
-                )
-            except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-                # Detached doubles without durable destination rows; in-memory
-                # lineage below still carries the evidence for the caller.
-                pass
-            try:
-                _dest_memo = dict(getattr(record, "memo", None) or {})
-                _dest_memo.update(plan_memo_patch)
-                record.memo = _dest_memo
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # rows were already reconciled when present.
-                pass
+            await _apply_canonical_projection_patch_via_mutator(
+                session=session,
+                workflow_id=record.workflow_id,
+                memo_patch=plan_memo_patch,
+            )
     else:
         snapshot_ref = await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -19795,18 +19649,8 @@ async def rerun_execution(
         )
 
     if snapshot_ref:
-        try:
-            await session.commit()
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without commit support; in-memory lineage above
-            # already carries the evidence for the caller.
-            pass
-        try:
-            await session.refresh(record)
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without refresh support; the in-memory record
-            # already carries the reconciled lineage.
-            pass
+        await session.commit()
+        await session.refresh(record)
     execution = _serialize_execution(record, user=user)
     return execution
 
