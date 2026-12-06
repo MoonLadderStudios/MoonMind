@@ -126,12 +126,16 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
     );
   }
 
+  // Keyed by workflow id so notices, errors, open dialogs and selections end
+  // with the workflow they belong to; tab changes keep the same id.
+  const detail = (
+    <Suspense fallback={<DetailLoading />}>
+      <WorkflowDetailPage key={workflowId} payload={payload} />
+    </Suspense>
+  );
+
   if (!isDesktop || !workspaceShellEnabled) {
-    return (
-      <Suspense fallback={<DetailLoading />}>
-        <WorkflowDetailPage payload={payload} />
-      </Suspense>
-    );
+    return detail;
   }
 
   return (
@@ -145,9 +149,7 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
         search={search}
         displayMode={displayMode}
       >
-        <Suspense fallback={<DetailLoading />}>
-          <WorkflowDetailPage payload={payload} />
-        </Suspense>
+        {detail}
       </WorkflowWorkspaceShell>
     </section>
   );
