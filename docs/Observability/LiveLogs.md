@@ -374,7 +374,7 @@ HTTP behavior:
 
 ## 11.3 Reconnect behavior
 
-The canonical resume cursor is the run-global `sequence`. **Resume is best-effort**: it works while the spool still holds the events; otherwise artifacts and structured history define what happened. If the stream cannot resume, the viewer shows the latest durable content and re-enters live mode only if the run is still active and streaming is available.
+The canonical resume cursor is the run-global `sequence`. The server ends every live stream when its five-minute operator admission expires, even on an active run, so drops are routine. Both dashboard log panels stream through `frontend/src/lib/resumableEventStream.ts`, which reopens a dropped stream on an active run with `since=<last shown sequence>` under bounded backoff. An event, or a connection that stays open long enough, restores the attempt budget, so quiet steps keep streaming and an instantly failing stream still gives up. A terminal run or bridge `terminal` event ends the stream without reconnecting. **Resume is best-effort**: it works while the spool still holds the events; otherwise artifacts and structured history define what happened.
 
 ---
 
@@ -447,7 +447,7 @@ If the summary indicates `supportsLiveStreaming: false` or `liveStreamStatus: en
 
 ## 14.3 States
 
-Viewer states are `not_available` (no content and no stream yet), `starting` (summary or initial content loading), `live` (connected and receiving events), `ended` (terminal or non-streaming run showing durable content), and `error` (stream or initial fetch failed; the viewer keeps or falls back to durable content).
+Viewer states are `not_available` (no content and no stream yet), `starting` (summary or initial content loading), `live` (connected and receiving events), `reconnecting` (the stream dropped on an active run and is reopening), `ended` (terminal or non-streaming run showing durable content), and `error` (initial fetch failed or every reconnect attempt failed, shown as Disconnected; the viewer keeps or falls back to durable content).
 
 ## 14.4 Panel lifecycle rules
 
@@ -456,7 +456,7 @@ Viewer states are `not_available` (no content and no stream yet), `starting` (su
 - **open + ended run**: fetch initial content only; never connect stream
 - **collapse**: disconnect immediately
 - **background tab**: disconnect; reconnect on foreground only if the panel is open and the run is still active
-- **stream error**: transition to fallback content; never leave the panel blank or erase visible history
+- **stream drop**: on an active run, reconnect from the last sequence; show Disconnected only after the attempts run out, and never leave the panel blank or erase visible history
 
 ## 14.5 Feature flag
 

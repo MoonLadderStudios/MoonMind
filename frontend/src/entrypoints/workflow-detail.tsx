@@ -53,6 +53,7 @@ import { ApiErrorState } from '../components/DashboardErrorState';
 import { ApiError, fetchApiResponse, getErrorStatus, type ApiErrorMessage } from '../lib/api/client';
 import { isTransientError } from '../boot/queryClient';
 import { useLiveClock } from '../lib/liveClock';
+import { useResumableEventStream } from '../lib/resumableEventStream';
 import { formatBytes, formatDurationMs, formatRuntimeLabel, formatStatusLabel } from '../utils/formatters';
 import {
   recordTemporalTaskEditingClientEvent,
@@ -2452,7 +2453,7 @@ function buildDebugFieldEntries(execution: z.infer<typeof ExecutionDetailSchema>
 
 const TERMINAL_STATES = new Set(['succeeded', 'failed', 'canceled', 'cancelled', 'completed']);
 
-type LogViewerState = 'not_available' | 'starting' | 'live' | 'ended' | 'error';
+type LogViewerState = 'not_available' | 'starting' | 'live' | 'reconnecting' | 'ended' | 'error';
 
 /** Wording for failed observability requests; a 403 says the operator lacks permission. */
 const observabilityRequestMessage: ApiErrorMessage = (failure) =>
@@ -5964,7 +5965,6 @@ function LiveLogsPanel({
   const [expanded, setExpanded] = useState(!disclosure || autoExpand);
   const isVisible = usePageVisibility();
   const lastSeqRef = useRef<number | null>(null);
-  const esRef = useRef<EventSource | null>(null);
   const isTerminalRef = useRef(isTerminal);
   const agentRunIdRef = useRef(agentRunId);
   const [sessionSnapshot, setSessionSnapshot] = useState<SessionSnapshot | null>(null);
@@ -6125,98 +6125,64 @@ function LiveLogsPanel({
     }
   }, [historyEmpty, historyUnavailable, tailQuery.data, tailQuery.isSuccess]);
 
-  // Connect to SSE only after tail succeeds, if streaming is supported and active
-  useEffect(() => {
-    if (!agentRunId || !expanded || !summaryQuery.isSuccess || !isVisible) return;
-    if (!historyQuery.isSuccess && !tailQuery.isSuccess) return;
-
-    const summary = summaryQuery.data;
-    const runIsTerminal =
-      isTerminalRef.current || (summary ? TERMINAL_RUN_STATUSES.has(summary.status) : false);
-    const supportsStreaming = summary?.supportsLiveStreaming ?? false;
-
-    if (runIsTerminal || !supportsStreaming) return;
-
-    let cancelled = false;
-
-    const since = lastSeqRef.current != null ? `?since=${lastSeqRef.current}` : '';
-    const streamUrl = agentRunRoute(
-      apiBase,
-      routes.logsStream,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/stream`,
-      agentRunRouteParams(agentRunId),
-    );
-    const url = `${streamUrl}${since}`;
-    const es = new EventSource(url, { withCredentials: true });
-    esRef.current = es;
-
-    es.onopen = () => {
-      if (!cancelled) setViewerState('live');
-    };
-
-    const handleLogChunk = (event: MessageEvent) => {
-      if (cancelled) return;
-      try {
-        const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
-        lastSeqRef.current = data.sequence;
-
-        setLogContent((prev) => {
-          return [...prev, ...eventToTimelineRows(data)];
-        });
-        setSessionSnapshot((prev) => deriveSessionSnapshotFromEvent(data, prev));
-      } catch {
-        // ignore malformed events
-      }
-    };
-
-    es.onmessage = handleLogChunk;
-    es.addEventListener('log_chunk', handleLogChunk);
-
-    es.onerror = () => {
-      es.close();
-      esRef.current = null;
-      if (cancelled) return;
-      // Degrade gracefully
-      setViewerState(isTerminalRef.current ? 'ended' : 'error');
-    };
-
-    return () => {
-      cancelled = true;
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-    };
-  }, [
-    apiBase,
-    expanded,
-    historyQuery.isSuccess,
-    isVisible,
-    summaryQuery.data,
-    summaryQuery.isSuccess,
-    tailQuery.isSuccess,
-    agentRunId,
-  ]);
-
-  // Close the stream once the task reaches a terminal state.
-  useEffect(() => {
-    if (isTerminal && esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-      setViewerState('ended');
+  const handleLogChunk = (event: MessageEvent) => {
+    try {
+      const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
+      lastSeqRef.current = data.sequence;
+      setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
+      setSessionSnapshot((prev) => deriveSessionSnapshotFromEvent(data, prev));
+    } catch {
+      // ignore malformed events
     }
-  }, [isTerminal]);
+  };
+
+  // Stream after initial content loads, while streaming is supported and the run is active.
+  const streamSummary = summaryQuery.data;
+  const streamReady =
+    expanded &&
+    isVisible &&
+    summaryQuery.isSuccess &&
+    (historyQuery.isSuccess || tailQuery.isSuccess) &&
+    !(streamSummary && TERMINAL_RUN_STATUSES.has(streamSummary.status)) &&
+    (streamSummary?.supportsLiveStreaming ?? false);
+  useResumableEventStream({
+    url: agentRunId
+      ? agentRunRoute(
+          apiBase,
+          routes.logsStream,
+          `/agent-runs/${encodeURIComponent(agentRunId)}/logs/stream`,
+          agentRunRouteParams(agentRunId),
+        )
+      : null,
+    enabled: streamReady && !isTerminal,
+    lastSequence: () => lastSeqRef.current,
+    isFinished: () => isTerminal,
+    listeners: { message: handleLogChunk, log_chunk: handleLogChunk },
+    onOpen: () => setViewerState('live'),
+    onReconnecting: () => setViewerState('reconnecting'),
+    onEnded: () => setViewerState('ended'),
+    onExhausted: () => setViewerState('error'),
+  });
+
+  // The stream ends with the task; a stream that already gave up stays disconnected.
+  useEffect(() => {
+    if (isTerminal && streamReady) {
+      setViewerState((state) => (state === 'error' ? state : 'ended'));
+    }
+  }, [isTerminal, streamReady]);
 
   const statusLabel =
     viewerState === 'live'
       ? 'Connected'
-      : viewerState === 'ended'
-        ? 'Stream ended'
-        : viewerState === 'error'
-          ? 'Disconnected — showing artifact backup'
-          : viewerState === 'not_available'
-            ? 'Not yet available'
-            : 'Loading…';
+      : viewerState === 'reconnecting'
+        ? 'Reconnecting…'
+        : viewerState === 'ended'
+          ? 'Stream ended'
+          : viewerState === 'error'
+            ? 'Disconnected — showing artifact backup'
+            : viewerState === 'not_available'
+              ? 'Not yet available'
+              : 'Loading…';
 
   const emptyLabel =
     viewerState === 'not_available'
@@ -6367,7 +6333,7 @@ function BridgeSessionLogsPanel({
   const [wrapLines, setWrapLines] = useState(true);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const lastSeqRef = useRef<number | null>(null);
-  const esRef = useRef<EventSource | null>(null);
+  const terminalEventSeenRef = useRef(false);
   const isVisible = usePageVisibility();
   const chatBlocks = useMemo(
     () => reduceTimelineRowsToChatBlocks(logContent, bridgeSessionId, []),
@@ -6453,6 +6419,7 @@ function BridgeSessionLogsPanel({
   useEffect(() => {
     setLogContent([]);
     lastSeqRef.current = null;
+    terminalEventSeenRef.current = false;
     setViewerState('starting');
   }, [bridgeSessionId]);
 
@@ -6465,68 +6432,57 @@ function BridgeSessionLogsPanel({
     if (sequences && sequences.length > 0) {
       lastSeqRef.current = Math.max(lastSeqRef.current ?? 0, ...sequences);
     }
-    setViewerState('live');
+    // The index refetched after the terminal event must not report the stream live again.
+    setViewerState((state) => (state === 'ended' ? state : 'live'));
   }, [eventsQuery.data, eventsQuery.isSuccess, historyRows]);
 
   useEffect(() => {
     if (isTerminal) setViewerState('ended');
   }, [isTerminal]);
 
-  useEffect(() => {
-    if (!bridgeSessionId || !eventsQuery.isSuccess || isTerminal || !isVisible) return;
-    let cancelled = false;
-    const since = lastSeqRef.current != null ? `?since=${lastSeqRef.current}` : '';
-    const es = new EventSource(`${bridgeSessionRoute(apiBase, bridgeSessionId, 'stream')}${since}`, {
-      withCredentials: true,
-    });
-    esRef.current = es;
-
-    const handleBridgeEvent = (event: MessageEvent) => {
-      if (cancelled) return;
-      try {
-        const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
-        lastSeqRef.current = data.sequence;
-        setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
-        if (data.kind !== 'assistant_message_delta') {
-          setLiveAnnouncement('New session activity is available.');
-        }
-      } catch {
-        // Ignore malformed bridge events; the fetched event index remains visible.
+  const handleBridgeEvent = (event: MessageEvent) => {
+    try {
+      const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
+      lastSeqRef.current = data.sequence;
+      setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
+      if (data.kind !== 'assistant_message_delta') {
+        setLiveAnnouncement('New session activity is available.');
       }
-    };
+    } catch {
+      // Ignore malformed bridge events; the fetched event index remains visible.
+    }
+  };
 
-    es.onopen = () => {
-      if (!cancelled) setViewerState('live');
-    };
-    es.onmessage = handleBridgeEvent;
-    es.addEventListener('bridge_event', handleBridgeEvent);
-    es.addEventListener('terminal', () => {
-      if (cancelled) return;
-      setViewerState('ended');
-      void eventsQuery.refetch();
-    });
-    es.onerror = () => {
-      es.close();
-      esRef.current = null;
-      if (!cancelled) setViewerState(isTerminal ? 'ended' : 'error');
-    };
-    return () => {
-      cancelled = true;
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-    };
-  }, [apiBase, bridgeSessionId, eventsQuery.isSuccess, isTerminal, isVisible]);
+  useResumableEventStream({
+    url: bridgeSessionId ? bridgeSessionRoute(apiBase, bridgeSessionId, 'stream') : null,
+    enabled: eventsQuery.isSuccess && !isTerminal && isVisible,
+    lastSequence: () => lastSeqRef.current,
+    isFinished: () => isTerminal || terminalEventSeenRef.current,
+    listeners: {
+      message: handleBridgeEvent,
+      bridge_event: handleBridgeEvent,
+      terminal: () => {
+        terminalEventSeenRef.current = true;
+        setViewerState('ended');
+        void eventsQuery.refetch();
+      },
+    },
+    onOpen: () => setViewerState('live'),
+    onReconnecting: () => setViewerState('reconnecting'),
+    onEnded: () => setViewerState('ended'),
+    onExhausted: () => setViewerState('error'),
+  });
 
   const statusLabel =
     viewerState === 'live'
       ? 'Connected'
-      : viewerState === 'ended'
-        ? 'Stream ended'
-        : viewerState === 'error'
-          ? 'Disconnected - showing bridge event index'
-          : 'Loading...';
+      : viewerState === 'reconnecting'
+        ? 'Reconnecting...'
+        : viewerState === 'ended'
+          ? 'Stream ended'
+          : viewerState === 'error'
+            ? 'Disconnected - showing bridge event index'
+            : 'Loading...';
 
   const handleCopy = () => {
     if (logContent.length === 0) return;
