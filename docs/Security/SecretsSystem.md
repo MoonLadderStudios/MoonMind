@@ -376,6 +376,8 @@ When MoonMind itself owns the provider request path, the preferred model is:
 
 This reduces the number of runtimes that ever need the raw provider secret.
 
+A managed launch with an Anthropic or OpenAI API-key profile follows this model: the runtime receives `{MOONMIND_URL}/api/v1/proxy/<provider>` as its provider base URL and a MoonMind proxy token in place of the key. The token expires with the profile's lease so it lasts the whole run, the proxy refuses any token without an expiry, and provider responses stream back as they arrive.
+
 ### 9.2 Runtime Materialization as Escape Hatch
 
 Some third-party runtimes require credentials in-process.

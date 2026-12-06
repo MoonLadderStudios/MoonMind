@@ -1396,6 +1396,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         get: operations["proxy_pass_through_get"];
         /**
@@ -1403,6 +1405,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         put: operations["proxy_pass_through_put"];
         /**
@@ -1410,6 +1414,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         post: operations["proxy_pass_through_post"];
         /**
@@ -1417,6 +1423,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         delete: operations["proxy_pass_through_delete"];
         /**
@@ -1424,6 +1432,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         options: operations["proxy_pass_through_options"];
         /**
@@ -1431,6 +1441,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         head: operations["proxy_pass_through_head"];
         /**
@@ -1438,6 +1450,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         patch: operations["proxy_pass_through_patch"];
         trace?: never;

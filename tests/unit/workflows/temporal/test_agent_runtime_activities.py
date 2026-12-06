@@ -3777,6 +3777,106 @@ async def test_agent_runtime_build_launch_context_prefers_proxy_for_supported_se
     assert "proxy/anthropic" in env_overrides["ANTHROPIC_BASE_URL"]
     assert "db://anthropic" not in env_overrides.values()
 
+def _default_compose_moonmind_url() -> tuple[str, set[str]]:
+    """MOONMIND_URL as the agent-runtime worker sees it with no operator override."""
+    import re
+
+    import yaml
+
+    compose_path = Path(__file__).resolve().parents[4] / "docker-compose.yaml"
+    compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    environment = compose["services"]["temporal-worker-agent-runtime"]["environment"]
+    entry = next(item for item in environment if item.startswith("MOONMIND_URL="))
+    value = entry.split("=", 1)[1]
+    resolved = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
+    return resolved, set(compose["services"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "base_url_key", "proxy_suffix"),
+    [
+        ("anthropic", "ANTHROPIC_BASE_URL", "/api/v1/proxy/anthropic"),
+        ("openai", "OPENAI_BASE_URL", "/api/v1/proxy/openai/v1"),
+    ],
+)
+async def test_agent_runtime_build_launch_context_proxy_url_follows_default_compose(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    base_url_key: str,
+    proxy_suffix: str,
+) -> None:
+    from urllib.parse import urlparse
+
+    moonmind_url, compose_services = _default_compose_moonmind_url()
+    monkeypatch.setenv("MOONMIND_URL", moonmind_url)
+    monkeypatch.setenv("MOONMIND_ALLOW_LOCAL_ENCRYPTION_KEY_GENERATION", "1")
+
+    result = await TemporalAgentRuntimeActivities().agent_runtime_build_launch_context(
+        {
+            "profile": {
+                "profile_id": f"{provider}-api",
+                "credential_source": "secret_ref",
+                "runtime_materialization_mode": "api_key_env",
+                "provider_id": provider,
+                "secret_refs": {"provider_api_key": f"db://{provider}"},
+            },
+            "runtime_for_profile": "codex_cli" if provider == "openai" else "claude_code",
+            "workflow_id": f"wf-proxy-compose-{provider}",
+            "default_credential_source": "secret_ref",
+        }
+    )
+
+    base_url = result["delta_env_overrides"][base_url_key]
+    assert base_url == moonmind_url.rstrip("/") + proxy_suffix
+    # The agent reaches the proxy only if Docker DNS resolves this host.
+    assert urlparse(base_url).hostname in compose_services
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_lease", "expected_lifetime"),
+    [({"max_lease_duration_seconds": 5400}, 5400), ({}, 7200)],
+)
+async def test_agent_runtime_build_launch_context_proxy_token_lives_for_profile_lease(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_lease: dict[str, int],
+    expected_lifetime: int,
+) -> None:
+    import time
+
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key().decode("utf-8")
+    monkeypatch.setattr("api_service.core.encryption.get_encryption_key", lambda: key)
+
+    before = time.time()
+    result = await TemporalAgentRuntimeActivities().agent_runtime_build_launch_context(
+        {
+            "profile": {
+                "profile_id": "claude-anthropic-api",
+                "credential_source": "secret_ref",
+                "runtime_materialization_mode": "api_key_env",
+                "provider_id": "anthropic",
+                "secret_refs": {"provider_api_key": "db://anthropic"},
+                **profile_lease,
+            },
+            "runtime_for_profile": "claude_code",
+            "workflow_id": "wf-proxy-lease",
+            "default_credential_source": "secret_ref",
+        }
+    )
+    after = time.time()
+
+    token = result["delta_env_overrides"]["MOONMIND_PROXY_TOKEN"]
+    payload = json.loads(
+        Fernet(key.encode("utf-8")).decrypt(
+            token.removeprefix("mm-proxy-token:").encode("utf-8")
+        )
+    )
+    assert before + expected_lifetime <= payload["exp"] <= after + expected_lifetime
+
+
 @pytest.mark.asyncio
 async def test_agent_runtime_build_launch_context_keeps_minimax_direct_by_default(
     monkeypatch: pytest.MonkeyPatch,
