@@ -242,7 +242,7 @@ execution views. Retired product types listed in
 `HISTORICAL_PRODUCT_WORKFLOW_TYPES` (currently `MoonMind.ManifestIngest`)
 have `historical` scope: they are
 never registered or launchable, but their old-release rows stay readable
-through the DB-backed list, detail, projection sync, and artifact readers.
+through detail, projection sync, and artifact readers.
 `require_product_projection` admits only
 registered product types unless a reader passes `include_historical=True`.
 The executions router's owned-execution loader denies historical rows by
@@ -257,12 +257,13 @@ Internal supervisors, managers and control
 owners have operator scope; janitors and reconciliation loops are excluded.
 Unknown types are reported as unknown and never relabeled as UserWorkflow.
 Product admission and list/detail readers enforce the same registry policy.
-The direct-Temporal list/count, metrics, and facet paths share one query
+The execution list, metrics, and facet paths share one query
 builder (`_build_temporal_execution_query`) whose product-domain clause is
 derived from the registry (`_product_temporal_scope_query`), with the
 caller's owner filter applied in the same upstream query and stays limited
-to `product_workflow_types()`; the DB-backed list filters
-`product_read_workflow_types()` (product plus historical) in SQL.
+to `product_workflow_types()`. `GET /api/executions` has only this
+implementation: an omitted `source` equals `source=temporal`, and the list
+never describes or writes rows; detail reads repair projections.
 
 Direct-Temporal list totals are always `estimated_or_unknown` with a null
 count: the page is filtered per row through

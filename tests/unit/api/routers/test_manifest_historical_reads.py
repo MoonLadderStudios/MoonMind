@@ -1,8 +1,8 @@
 """Historical ``MoonMind.ManifestIngest`` rows stay readable, never controllable.
 
 The retired type has no registration, worker, or launch path, but its
-old-release rows must stay readable through the generic execution list,
-detail, and artifact surfaces. These tests drive the real executions router
+old-release rows must stay readable through the generic execution detail
+and artifact surfaces. These tests drive the real executions router
 and the real ``TemporalExecutionService`` over a populated database (no
 ``describe_execution`` mock) and prove that reading a historical row does not
 make it controllable. Rejection of new Manifest work lives in
@@ -152,20 +152,14 @@ class _RetiredTemporalClient:
 
 
 @pytest.mark.asyncio
-async def test_operator_reads_historical_manifest_run_through_generic_list_and_detail(
+async def test_operator_reads_historical_manifest_run_through_generic_detail(
     tmp_path: Path,
 ) -> None:
+    # The execution list reads Temporal visibility for product types only, so
+    # a historical run is reached through its detail route, not the list.
     owner = str(uuid4())
     async with _historical_app(tmp_path, owner_id=owner) as ctx:
         record = ctx.record
-
-        listed = await ctx.client.get("/api/executions", params={"entry": "manifest"})
-        assert listed.status_code == 200, listed.text
-        body = listed.json()
-        assert body["count"] == 1
-        [item] = body["items"]
-        assert item["workflowId"] == record.workflow_id
-        assert item["workflowType"] == "MoonMind.ManifestIngest"
 
         detail = await ctx.client.get(f"/api/executions/{record.workflow_id}")
         assert detail.status_code == 200, detail.text
