@@ -156,7 +156,8 @@ def _route_app(
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[_get_service] = lambda: service
-    app.dependency_overrides[get_temporal_client] = lambda: AsyncMock()
+    temporal_client = AsyncMock()
+    app.dependency_overrides[get_temporal_client] = lambda: temporal_client
     app.dependency_overrides[get_async_session] = lambda: session
     _override_user_dependencies(app, is_superuser=True)
     monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
