@@ -9,7 +9,8 @@ import {
   providerProfileOptionLabel, valuesEqual,
   type SettingDescriptor,
 } from './GeneratedSettingsSection';
-import { fetchProviderProfiles, PROVIDER_PROFILE_QUERY_KEY } from './ProviderProfilesManager';
+import { fetchProviderProfiles } from './ProviderProfilesManager';
+import { invalidateSavedSettings, PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { useSettingsDraftRegistration } from './SettingsDraftGuard';
 import { settingDestination } from '../../lib/settingsDestinations';
 
@@ -138,7 +139,7 @@ export function NewWorkDefaultsCard() {
         body: JSON.stringify({ ...proposal, reason: 'Updated from Providers & Secrets.' }),
       });
       discard();
-      await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
+      await invalidateSavedSettings(queryClient);
       toast.success({ title: 'Defaults saved' });
     } catch (error) { await handleFailure(error, Object.keys(proposal.expected_versions)); }
     finally { setBusy(false); }

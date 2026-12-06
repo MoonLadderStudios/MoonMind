@@ -34,6 +34,7 @@ import {
 import { updateDashboardPreferences } from '../utils/dashboardPreferences';
 import { SKILLS_CREATE_REQUEST_EVENT } from '../lib/skillsCreateRequest';
 import { fetchApiResponse } from '../lib/api/client';
+import { SKILLS_QUERY_KEY } from '../lib/sharedQueryKeys';
 import { usePublishVisibleCollectionItems } from '../lib/visibleCollectionItems';
 
 /**
@@ -733,7 +734,7 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
     : 'table';
 
   const skillsQuery = useQuery({
-    queryKey: ['skills', 'detail'],
+    queryKey: [...SKILLS_QUERY_KEY, 'detail'],
     queryFn: async (): Promise<SkillCatalogItem[]> => {
       const response = await fetchApiResponse(
         '/api/workflows/skills?includeContent=true',
@@ -883,7 +884,8 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
     },
     onSuccess: async () => {
       const createdSkillId = name.trim();
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'detail'] });
+      // Create's catalog is keyed under the same prefix.
+      await queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
       setName('');
       setMarkdown('');
       setShowCreatePreview(false);
@@ -919,7 +921,7 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
     },
     onSuccess: async (result) => {
       const uploadedSkillId = result.name || zipFile?.name.replace(/\.zip$/i, '') || '';
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'detail'] });
+      await queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
       setIsDrawerOpen(false);
       setZipFile(null);
       setMessage(null);

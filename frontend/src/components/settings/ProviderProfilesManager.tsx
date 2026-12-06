@@ -6,6 +6,7 @@ import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 
 import type { components } from '../../generated/openapi';
 import { ApiError, fetchApiResponse, type ApiErrorMessage } from '../../lib/api/client';
+import { PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
 import { trapTabWithin } from '../../lib/focusTrap';
 import { formatStatusLabel } from '../../utils/formatters';
@@ -98,7 +99,7 @@ type ProviderProfileCreationChoices =
 
 /** Backend-projected Harness/Provider choices for creation (#4001). */
 export const PROVIDER_PROFILE_CREATION_CHOICES_QUERY_KEY = [
-  'provider-profiles',
+  ...PROVIDER_PROFILE_QUERY_KEY,
   'creation-choices',
 ] as const;
 
@@ -283,8 +284,6 @@ interface OAuthSessionState {
   terminalBridgeId?: string | null | undefined;
   failureReason?: string | null | undefined;
 }
-
-export const PROVIDER_PROFILE_QUERY_KEY = ['provider-profiles'] as const;
 
 /** The saved Provider Profiles, cached under {@link PROVIDER_PROFILE_QUERY_KEY}. */
 export async function fetchProviderProfiles(): Promise<ProviderProfile[]> {

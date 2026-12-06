@@ -22,10 +22,10 @@ import {
   ALL_RUNTIMES_FILTER_VALUE,
   fetchProviderProfiles,
   PROVIDER_PROFILE_DRAFT_ID,
-  PROVIDER_PROFILE_QUERY_KEY,
   ProviderProfilesManager,
   type ProviderProfile,
 } from '../components/settings/ProviderProfilesManager';
+import { PROVIDER_PROFILE_QUERY_KEY } from '../lib/sharedQueryKeys';
 import { SourceControlConnections } from '../components/settings/SourceControlConnections';
 import {
   SettingsDraftGuardProvider,
