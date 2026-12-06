@@ -22,6 +22,7 @@ import { WorkflowRowActionsMenu } from '../components/WorkflowRowActionsMenu';
 import {
   WORKFLOW_LIST_CONTEXT_RETURN_PARAM,
   consumeWorkflowListReturnFocusIntent,
+  withLocalDayInstants,
   workflowDetailHref,
 } from '../lib/workflowListContext';
 import {
@@ -1663,7 +1664,7 @@ export function WorkflowListPage({ payload }: { payload: BootPayload }) {
         if (typeof pageParam === 'string' && pageParam) params.set('nextPageToken', pageParam);
         appendFilterParams(params, facetFilters);
         const response = await fetchApiResponse(
-          `${payload.apiBase}/executions/facets?${params}`,
+          `${payload.apiBase}/executions/facets?${withLocalDayInstants(params)}`,
           { signal },
           'Failed to fetch facets',
         );
