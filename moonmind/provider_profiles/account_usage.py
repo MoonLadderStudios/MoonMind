@@ -115,6 +115,7 @@ class RefreshTrigger(StrEnum):
     VISIBILITY = "visibility"
     OAUTH = "oauth"
     NATIVE_HINT = "native_hint"
+    MODEL_CATALOG = "model_catalog"
 
     @property
     def automatic(self) -> bool:

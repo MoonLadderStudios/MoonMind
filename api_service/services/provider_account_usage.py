@@ -957,7 +957,11 @@ class ProviderAccountUsageService:
             # observation time, so re-delivered cached telemetry cannot loop.
             succeeded = row.get("last_success_at")
             due = (
-                trigger in {RefreshTrigger.MANUAL, RefreshTrigger.OAUTH}
+                trigger in {
+                    RefreshTrigger.MANUAL,
+                    RefreshTrigger.OAUTH,
+                    RefreshTrigger.MODEL_CATALOG,
+                }
                 or succeeded is None
                 or reset_due
                 or now - succeeded >= STALE_AFTER
