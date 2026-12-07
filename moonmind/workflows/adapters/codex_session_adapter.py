@@ -28,6 +28,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentTerminalContract,
     ManagedRuntimeProfile,
     ManagedSessionRunRecordUpdate,
+    TERMINAL_AGENT_RUN_STATES,
     extract_durable_retrieval_metadata,
 )
 from moonmind.schemas.container_job_models import OwnerIdentity
@@ -2207,22 +2208,36 @@ class CodexSessionAdapter(ManagedAgentAdapter):
         )
         if self._save_run_record is None:
             return
-        await self._save_run_record(
-            self._run_record_update(
-                run_id=run_id,
-                agent_id=agent_id,
-                managed_run_id=managed_run_id,
-                binding=binding,
-                workspace_path=workspace_path,
-                locator=locator,
-                active_turn_id=active_turn_id,
-                result=result,
-                status=status,
-                started_at=started_at,
-                finished_at=finished_at,
-                step_execution=step_execution,
+        try:
+            await self._save_run_record(
+                self._run_record_update(
+                    run_id=run_id,
+                    agent_id=agent_id,
+                    managed_run_id=managed_run_id,
+                    binding=binding,
+                    workspace_path=workspace_path,
+                    locator=locator,
+                    active_turn_id=active_turn_id,
+                    result=result,
+                    status=status,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    step_execution=step_execution,
+                )
             )
-        )
+        except ActivityError as exc:
+            if status not in TERMINAL_AGENT_RUN_STATES:
+                raise
+            # The outcome is already confirmed and stays in workflow memory.
+            # Turning a record-save failure into a run failure would replace
+            # that outcome, and a follow-up failed save could overwrite a
+            # record the Activity wrote before its completion was lost.
+            logger.warning(
+                "Failed to save %s managed run record for run %s: %s",
+                status,
+                managed_run_id or run_id,
+                exc,
+            )
 
     def _run_record_update(
         self,
@@ -2432,29 +2447,20 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             ),
             metadata=metadata,
         )
-        try:
-            await self._save_run_state(
-                run_id=run_id,
-                agent_id=agent_id,
-                managed_run_id=managed_run_id,
-                binding=binding,
-                workspace_path=workspace_path,
-                locator=locator,
-                active_turn_id=active_turn_id,
-                result=failure_result.model_dump(mode="json", by_alias=True),
-                status="failed",
-                started_at=started_at,
-                finished_at=finished_at,
-                profile_id=profile_id,
-            )
-        except ActivityError as exc:
-            # The failure result stays in workflow memory and is returned to
-            # the caller; a record-save failure must not replace it.
-            logger.warning(
-                "Failed to save managed run record for failed run %s: %s",
-                managed_run_id or run_id,
-                exc,
-            )
+        await self._save_run_state(
+            run_id=run_id,
+            agent_id=agent_id,
+            managed_run_id=managed_run_id,
+            binding=binding,
+            workspace_path=workspace_path,
+            locator=locator,
+            active_turn_id=active_turn_id,
+            result=failure_result.model_dump(mode="json", by_alias=True),
+            status="failed",
+            started_at=started_at,
+            finished_at=finished_at,
+            profile_id=profile_id,
+        )
         return failure_result
 
     async def _publish_failure_artifacts(

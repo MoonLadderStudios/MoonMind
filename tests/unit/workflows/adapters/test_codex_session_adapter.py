@@ -2143,6 +2143,102 @@ async def test_start_keeps_turn_failure_when_failed_run_record_save_fails(
 
     assert saved_statuses == ["running", "failed"]
 
+async def test_start_keeps_completed_result_when_completed_run_record_save_fails(
+    tmp_path: Path,
+) -> None:
+    binding = _binding()
+    workspace_path = tmp_path / "agent_jobs" / binding.agent_run_id / "repo"
+    saved_statuses: list[str] = []
+
+    async def _save_run_record(update: Any) -> None:
+        saved_statuses.append(update.status)
+        if update.status == "completed":
+            raise ActivityError(
+                "activity failed",
+                scheduled_event_id=1,
+                started_event_id=2,
+                identity="test-worker",
+                activity_type="agent_runtime.save_session_run_record",
+                activity_id="activity-1",
+                retry_state=None,
+            )
+
+    async def _load_snapshot(_workflow_id: str) -> CodexManagedSessionSnapshot:
+        return _snapshot(binding=binding)
+
+    async def _launch_session(_request: Any) -> CodexManagedSessionHandle:
+        return _session_handle(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    async def _send_turn(_request: Any) -> CodexManagedSessionTurnResponse:
+        return _turn_response(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    async def _fetch_summary(_request: Any) -> CodexManagedSessionSummary:
+        return _summary(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    async def _publish_artifacts(
+        _request: Any,
+    ) -> CodexManagedSessionArtifactsPublication:
+        return _publication(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    adapter = CodexSessionAdapter(
+        profile_fetcher=_fake_profiles(
+            [{"profile_id": "codex-default", "credential_source": "oauth_volume"}]
+        ),
+        slot_requester=_async_noop,
+        slot_releaser=_async_noop,
+        cooldown_reporter=_async_noop,
+        workflow_id="wf-agent-run-1",
+        runtime_id="codex_cli",
+        save_run_record=_save_run_record,
+        load_session_snapshot=_load_snapshot,
+        launch_session=_launch_session,
+        session_status=_async_noop,
+        prepare_turn_instructions=_prepare_turn_instructions,
+        send_turn=_send_turn,
+        interrupt_turn=_async_noop,
+        clear_remote_session=_async_noop,
+        terminate_remote_session=_async_noop,
+        fetch_remote_summary=_fetch_summary,
+        publish_remote_artifacts=_publish_artifacts,
+        attach_runtime_handles=_async_noop,
+        apply_session_control_action=_async_noop,
+        workspace_root=str(tmp_path / "agent_jobs"),
+        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
+    )
+
+    handle = await adapter.start(
+        _request(binding, workspace_path=str(workspace_path))
+    )
+    result = await adapter.fetch_result(handle.run_id)
+
+    # The confirmed turn stays completed, and no failed save follows that
+    # could overwrite a completed record the Activity may already have written.
+    assert handle.status == "completed"
+    assert saved_statuses == ["running", "completed"]
+    assert result.failure_class is None
+    assert result.summary == "Implemented through the session container."
+    assert "artifact:session-checkpoint" in result.output_refs
+
 async def test_start_resets_session_once_after_empty_assistant_activity_failure(
     tmp_path: Path,
 ) -> None:
