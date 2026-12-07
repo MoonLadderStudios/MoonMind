@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1248,6 +1250,160 @@ async def test_controller_launch_normalizes_created_paths_for_container_user(
         for _path, _uid, _gid, follow_symlinks in chown_calls
     )
     assert any(command[:2] == ("docker", "run") for command in commands)
+
+@pytest.mark.asyncio
+async def test_launch_ownership_walk_leaves_control_lane_activities_serviceable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A slow ownership walk during launch must not stall the shared worker loop.
+
+    One worker process serves the agent-runtime and control task queues with
+    async Activities and no Activity executor, so they share one event loop.
+    """
+
+    from temporalio import activity
+    from temporalio.testing import ActivityEnvironment
+
+    from moonmind.workflows.temporal import activity_runtime as activity_runtime_module
+    from moonmind.workflows.temporal.activity_runtime import (
+        TemporalAgentRuntimeActivities,
+    )
+
+    workspace_root = tmp_path / "agent_jobs"
+    workspace_path = workspace_root / "task-1" / "repo"
+    (workspace_path / "src").mkdir(parents=True)
+    (workspace_path / "src" / "large-tree-entry.txt").write_text("content")
+    request = {
+        "agentRunId": "task-1",
+        "sessionId": "sess-1",
+        "threadId": "logical-thread-1",
+        "workspacePath": str(workspace_path),
+        "sessionWorkspacePath": str(workspace_root / "task-1" / "session"),
+        "artifactSpoolPath": str(workspace_root / "task-1" / "artifacts"),
+        "codexHomePath": "/home/app/.codex",
+        "imageRef": "ghcr.io/moonladderstudios/moonmind:latest",
+    }
+    walk_reached = threading.Event()
+    walk_released = threading.Event()
+    released_by_control_lane: list[bool] = []
+
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.runtime.managed_session_controller.os.geteuid",
+        lambda: 0,
+    )
+
+    def _slow_chown(
+        path: str | Path,
+        uid: int,
+        gid: int,
+        *,
+        follow_symlinks: bool = True,
+        dir_fd: int | None = None,
+    ) -> None:
+        # Stands in for a walk over a large clone: it holds until the
+        # control-lane Activity has heartbeated and completed, which a
+        # blocked event loop never lets happen.
+        if str(path) == "large-tree-entry.txt" and not walk_reached.is_set():
+            walk_reached.set()
+            released_by_control_lane.append(walk_released.wait(timeout=5))
+
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.runtime.managed_session_controller.os.chown",
+        _slow_chown,
+    )
+    monkeypatch.setattr(
+        activity_runtime_module,
+        "_SESSION_CONTROLLER_HEARTBEAT_INTERVAL_SECONDS",
+        0.01,
+    )
+
+    async def _no_recorded_git_identity() -> None:
+        # The test Activity has no Temporal client to read admission from.
+        return None
+
+    monkeypatch.setattr(
+        DockerCodexManagedSessionController,
+        "_admitted_git_identity",
+        staticmethod(_no_recorded_git_identity),
+    )
+
+    async def _fake_runner(
+        command: tuple[str, ...],
+        *,
+        input_text: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> tuple[int, str, str]:
+        if command[:3] == ("docker", "rm", "-f"):
+            return 1, "", "No such container"
+        if command[:2] == ("docker", "run"):
+            return 0, "ctr-1\n", ""
+        if "ready" in command:
+            return 0, '{"ready": true}\n', ""
+        if "launch_session" in command:
+            payload = {
+                "sessionState": {
+                    "sessionId": "sess-1",
+                    "sessionEpoch": 1,
+                    "containerId": "ctr-1",
+                    "threadId": "logical-thread-1",
+                },
+                "status": "ready",
+                "imageRef": request["imageRef"],
+                "controlUrl": "docker-exec://mm-codex-session-sess-1",
+            }
+            return 0, json.dumps(payload), ""
+        raise AssertionError(f"unexpected command: {command}")
+
+    controller = DockerCodexManagedSessionController(
+        workspace_volume_name="agent_workspaces",
+        codex_volume_name="codex_auth_volume",
+        workspace_root=str(workspace_root),
+        command_runner=_fake_runner,
+        ready_poll_interval_seconds=0,
+    )
+    activities = TemporalAgentRuntimeActivities(session_controller=controller)
+    launch_heartbeats: list[tuple[Any, ...]] = []
+    control_heartbeats: list[tuple[Any, ...]] = []
+    launch_environment = ActivityEnvironment()
+    launch_environment.on_heartbeat = lambda *details: launch_heartbeats.append(details)
+    control_environment = ActivityEnvironment()
+    control_environment.on_heartbeat = (
+        lambda *details: control_heartbeats.append(details)
+    )
+
+    async def _control_lane_activity() -> str:
+        # A short control Activity (cancel, stop_host, host-lease heartbeat)
+        # scheduled on the same worker while the launch walks the clone.
+        while not walk_reached.is_set():
+            await asyncio.sleep(0.005)
+        activity.heartbeat({"phase": "control"})
+        await asyncio.sleep(0.05)
+        activity.heartbeat({"phase": "control"})
+        return "completed"
+
+    async def _control_lane() -> str:
+        try:
+            return await control_environment.run(_control_lane_activity)
+        finally:
+            walk_released.set()
+
+    handle, control_result = await asyncio.wait_for(
+        asyncio.gather(
+            launch_environment.run(
+                activities.agent_runtime_launch_session, request
+            ),
+            _control_lane(),
+        ),
+        timeout=30,
+    )
+
+    assert released_by_control_lane == [True]
+    assert control_result == "completed"
+    assert len(control_heartbeats) == 2
+    # The launch Activity keeps heartbeating while its own walk runs.
+    assert launch_heartbeats
+    assert handle.status == "ready"
 
 @pytest.mark.asyncio
 async def test_controller_launch_clones_workspace_before_starting_container(
