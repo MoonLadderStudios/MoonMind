@@ -1719,6 +1719,17 @@ async def test_create_rejects_ownership_collision(tmp_path) -> None:
         await backend.create_container(_request(tmp_path))
 
 
+def _is_state_inspect(args: tuple[str, ...]) -> bool:
+    return args[0] == "inspect" and "{{.State.Status}}" in args[2]
+
+
+def _render_state(template: str, container_id: str, status: str) -> bytes:
+    """Answer a state ``inspect`` the way the daemon renders its template."""
+
+    rendered = template.replace("{{.Id}}", container_id)
+    return rendered.replace("{{.State.Status}}", status).encode() + b"\n"
+
+
 def _own_container_runner(commands, *, status: bytes):
     """A daemon that already holds this job's container in ``status``."""
 
@@ -1727,8 +1738,8 @@ def _own_container_runner(commands, *, status: bytes):
         commands.append(args)
         if args[:3] == ("inspect", "--format", "{{json .Config.Labels}}"):
             return 0, json.dumps({LABEL_OWNERSHIP: f"{JOB_ID}:v1"}).encode(), b""
-        if args[:3] == ("inspect", "--format", "{{.State.Status}}"):
-            return 0, status + b"\n", b""
+        if _is_state_inspect(args):
+            return 0, _render_state(args[2], "lost-attempt-id", status.decode()), b""
         if args[0] == "version":
             return 0, b"27.0.0", b""
         return 0, b"", b""
@@ -1749,12 +1760,68 @@ async def test_create_retry_replaces_its_own_never_started_container(
         command_runner=_own_container_runner(commands, status=b"created"),
     )
 
-    result = await backend.create_container(_request(tmp_path))
+    await backend.create_container(_request(tmp_path))
 
-    name = result.container_ref
-    removal = commands.index(("rm", "--force", name))
+    # Removal is bound to the inspected container and never forced.
+    removal = commands.index(("rm", "lost-attempt-id"))
     creation = next(i for i, c in enumerate(commands) if c[0] == "create")
     assert removal < creation
+    assert [c for c in commands if c[0] == "rm"] == [("rm", "lost-attempt-id")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed_id", ["lost-attempt-id", "successor-id"])
+async def test_stale_create_retry_cannot_remove_a_started_successor(
+    tmp_path, observed_id
+) -> None:
+    """Overlapping create attempts never kill the successor's workload.
+
+    A stale attempt observes a never-started container (its predecessor's, or
+    one a newer attempt has just created) and stalls. Meanwhile the newer
+    attempt's container is started under the reused name. When the stale
+    attempt resumes, its cleanup must leave the running successor alone, and
+    its own create is refused by name.
+    """
+
+    (tmp_path / "art_workspace").mkdir()
+    request = _request(tmp_path)
+    name = DockerContainerJobBackend._name(request)
+    daemon = {"id": observed_id, "status": "created"}
+    commands: list[tuple[str, ...]] = []
+
+    async def runner(args):
+        args = tuple(args)
+        commands.append(args)
+        if args[:3] == ("inspect", "--format", "{{json .Config.Labels}}"):
+            return 0, json.dumps({LABEL_OWNERSHIP: f"{JOB_ID}:v1"}).encode(), b""
+        if _is_state_inspect(args):
+            observed = _render_state(args[2], daemon["id"], daemon["status"])
+            # The stale attempt stalls here; a newer attempt replaces the
+            # container and the workflow starts it before this one resumes.
+            daemon.update(id="successor-id", status="running")
+            return 0, observed, b""
+        if args[0] == "rm":
+            if args[-1] not in {name, daemon["id"]}:
+                return 1, b"", f"Error: No such container: {args[-1]}".encode()
+            if daemon["status"] == "running" and "--force" not in args:
+                return 1, b"", b"cannot remove container: container is running"
+            daemon.update(id=None, status=None)
+            return 0, b"", b""
+        if args[0] == "create":
+            if daemon["id"] is not None:
+                return 125, b"", b"Conflict. The container name is already in use"
+            daemon.update(id="stale-attempt-id", status="created")
+            return 0, b"", b""
+        if args[0] == "version":
+            return 0, b"27.0.0", b""
+        return 0, b"", b""
+
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=runner)
+
+    with pytest.raises(RuntimeError, match="docker create failed"):
+        await backend.create_container(request)
+
+    assert daemon == {"id": "successor-id", "status": "running"}
 
 
 @pytest.mark.asyncio

@@ -863,13 +863,22 @@ class DockerContainerJobBackend:
         worker was lost and holds no workload. Replacing it lets the retry
         launch with its own evidence. A container in any other state is kept,
         and ``docker create`` refuses the name as before.
+
+        Attempts can overlap: a stalled attempt may resume after a newer one
+        replaced the container and the workflow started it. Removal therefore
+        targets the inspected container ID, never the reused name, and is
+        never forced, so the daemon refuses to remove a running container.
         """
 
         code, stdout, _ = await self._runner(
-            ("inspect", "--format", "{{.State.Status}}", "--type", "container", name)
+            (
+                "inspect", "--format", "{{.Id}} {{.State.Status}}",
+                "--type", "container", name,
+            )
         )
-        if not code and stdout.strip() == b"created":
-            await self._runner(("rm", "--force", name))
+        observed = stdout.decode(errors="replace").split()
+        if not code and len(observed) == 2 and observed[1] == "created":
+            await self._runner(("rm", observed[0]))
 
     def _correlation_label(self, request: ContainerJobActivityRequest) -> str:
         source = request.request.source
