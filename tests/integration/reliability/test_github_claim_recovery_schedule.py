@@ -90,6 +90,7 @@ async def test_startup_installs_automatic_recovery_and_restart_releases_claim(
     # Isolate lifespan-owned task handles from other tests' application/event
     # loops; startup and shutdown still use the production lifespan owner.
     monkeypatch.setattr(api_main, "app", FastAPI())
+    api_main.app.state.temporal_client_adapter = clients.TemporalClientAdapter()
 
     state, service, sessions = journey
     client = await resolver_test_client(
@@ -273,7 +274,9 @@ async def test_startup_installs_automatic_recovery_and_restart_releases_claim(
             monkeypatch.setattr(
                 api_main,
                 "startup_event",
-                api_main.ensure_recurring_workflow_schedules_reconciled,
+                lambda: api_main.ensure_recurring_workflow_schedules_reconciled(
+                    api_main.app.state.temporal_client_adapter
+                ),
             )
             monkeypatch.setattr(api_main, "get_async_session_context", database)
             monkeypatch.setattr(
@@ -287,7 +290,9 @@ async def test_startup_installs_automatic_recovery_and_restart_releases_claim(
                 calls == 2 and api_main.app.state.github_claim_recovery_schedule_ready
             )
         else:
-            await api_main.ensure_recurring_workflow_schedules_reconciled()
+            await api_main.ensure_recurring_workflow_schedules_reconciled(
+                api_main.app.state.temporal_client_adapter
+            )
         handle = client.get_schedule_handle(queue)
         try:
             description = await handle.describe()

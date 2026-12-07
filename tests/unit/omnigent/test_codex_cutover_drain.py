@@ -1,8 +1,7 @@
 """MoonLadderStudios/MoonMind#3931 drain-and-delete path tests.
 
-Covers the minimal verified cutover contract: exact generic support evidence
-(linked, never inferred), retired-lane admission rejection behind one
-deployment-owned cutoff, bounded drain inventory with four-state reporting,
+Covers the minimal verified cutover contract: retired-lane admission rejection
+behind one deployment-owned cutoff, bounded drain inventory with four-state reporting,
 explicit retained-history disposition with per-branch removal conditions, and
 boundary coverage (restart/cancel/retry/reset/credential/publication/cleanup).
 """
@@ -25,9 +24,6 @@ from moonmind.omnigent.codex_cutover_drain import (
     collect_drain_inventory,
     cutover_authorities,
     direct_retired_by_cutoff,
-    generic_codex_promotion_permitted,
-    require_exact_generic_support,
-    resolve_linked_generic_qualification,
     retained_disposition,
     run_codex_drain_procedure,
     verify_retained_branch_runtime,
@@ -43,62 +39,6 @@ class _RecordedDecodeReplayWorkflow:
         decoded = decode_legacy_workspace_path(payload)
         await workflow.sleep(1)
         return decoded or "missing"
-
-
-def _selection(**overrides):
-    base = {
-        "image": "example/host@sha256:" + "a" * 64,
-        "runtime_pack": "codex-native-pack@1",
-        "materializer": "generic-omnigent-host@1",
-        "ownership_mode": "provider-profile-ledger",
-        "capabilities": ["execute", "checkpoint-resume"],
-    }
-    base.update(overrides)
-    return base
-
-
-def _qualification(selection, **overrides):
-    base = {
-        "linked_qualification_ref": "artifacts/qualification/generic-codex.json",
-        "qualification_digest": "b" * 64,
-        "observed_result": "passed",
-        "dimensions": {
-            "image": selection["image"],
-            "runtime_pack": selection["runtime_pack"],
-            "materializer": selection["materializer"],
-            "ownership_mode": selection["ownership_mode"],
-            "capabilities": list(selection["capabilities"]),
-        },
-    }
-    base.update(overrides)
-    return base
-
-
-def test_exact_support_requires_linked_qualification_not_registry():
-    selection = _selection()
-    with pytest.raises(ValueError, match="linked_qualification_ref_required"):
-        require_exact_generic_support(
-            selection, {"registry_member": True, "shared_image_build": True}
-        )
-
-
-def test_exact_support_rejects_dimension_mismatch_without_fallback():
-    selection = _selection()
-    qualification = _qualification(selection)
-    qualification["dimensions"] = dict(qualification["dimensions"])
-    qualification["dimensions"]["materializer"] = "different-materializer@9"
-    with pytest.raises(ValueError, match="support_dimension_mismatch"):
-        require_exact_generic_support(selection, qualification)
-
-
-def test_exact_support_accepts_linked_evidence():
-    selection = _selection()
-    bound = require_exact_generic_support(selection, _qualification(selection))
-    assert bound["image"] == selection["image"]
-    assert bound["qualification_ref"] == "artifacts/qualification/generic-codex.json"
-    # No fallback: the bound evidence never names an alternate runtime/path.
-    assert "fallback" not in bound
-    assert "alternate" not in str(bound)
 
 
 def test_cutoff_rejects_new_direct_work_into_retired_lane():
@@ -201,150 +141,6 @@ def test_boundary_coverage_names_changed_boundaries():
         assert coverage, boundary
 
 
-def _write_qualification_artifact(tmp_path, dimensions, observed_result="passed"):
-    import hashlib
-    import json
-
-    payload = {"observed_result": observed_result, "dimensions": dict(dimensions)}
-    content = json.dumps(payload, sort_keys=True).encode("utf-8")
-    path = tmp_path / "generic-codex-qualification.json"
-    path.write_bytes(content)
-    return str(path), hashlib.sha256(content).hexdigest()
-
-
-def _selection_dimensions(selection):
-    return {
-        "image": selection["image"],
-        "runtime_pack": selection["runtime_pack"],
-        "materializer": selection["materializer"],
-        "ownership_mode": selection["ownership_mode"],
-        "capabilities": list(selection["capabilities"]),
-    }
-
-
-def _linked_env_with_artifact(tmp_path, selection, **overrides):
-    import json
-
-    ref, digest = _write_qualification_artifact(
-        tmp_path, _selection_dimensions(selection)
-    )
-    env = {
-        "MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": "true",
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_REF": ref,
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST": digest,
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_RESULT": "passed",
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS": json.dumps(
-            _selection_dimensions(selection)
-        ),
-    }
-    env.update(overrides)
-    return env
-
-
-def _linked_env(selection, **overrides):
-    import json
-
-    env = {
-        "MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": "true",
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_REF": "artifacts/qualification/generic-codex.json",
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST": "b" * 64,
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_RESULT": "passed",
-        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS": json.dumps(
-            {
-                "image": selection["image"],
-                "runtime_pack": selection["runtime_pack"],
-                "materializer": selection["materializer"],
-                "ownership_mode": selection["ownership_mode"],
-                "capabilities": list(selection["capabilities"]),
-            }
-        ),
-    }
-    env.update(overrides)
-    return env
-
-
-def test_linked_qualification_unconfigured_defers_to_boolean_gate():
-    assert resolve_linked_generic_qualification({}) is None
-    assert resolve_linked_generic_qualification(
-        {"MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": "true"}
-    ) is None
-
-
-def test_linked_qualification_rejects_bad_digest():
-    selection = _selection()
-    env = _linked_env(selection, MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST="zz")
-    with pytest.raises(ValueError, match="linked_qualification_digest_required"):
-        resolve_linked_generic_qualification(env)
-
-
-def test_linked_qualification_rejects_fabricated_ref_without_artifact():
-    """P1: a bare ref plus digest without resolvable bytes never promotes."""
-
-    selection = _selection()
-    env = _linked_env(
-        selection,
-        MOONMIND_CODEX_GENERIC_QUALIFICATION_REF="artifact://fabricated/q.json",
-        MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST="c" * 64,
-    )
-    with pytest.raises(ValueError, match="linked_qualification_ref_"):
-        resolve_linked_generic_qualification(env)
-    assert generic_codex_promotion_permitted(selection, env) is False
-
-
-def test_linked_qualification_rejects_digest_mismatch(tmp_path):
-    selection = _selection()
-    ref, _digest = _write_qualification_artifact(
-        tmp_path, _selection_dimensions(selection)
-    )
-    env = _linked_env(
-        selection,
-        MOONMIND_CODEX_GENERIC_QUALIFICATION_REF=ref,
-        MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST="0" * 64,
-    )
-    with pytest.raises(ValueError, match="linked_qualification_digest_mismatch"):
-        resolve_linked_generic_qualification(env)
-    assert generic_codex_promotion_permitted(selection, env) is False
-
-
-def test_generic_promotion_requires_linked_evidence_for_new_defaults(tmp_path):
-    selection = _selection()
-    # No linked evidence declared: preserve the existing boolean promotion so
-    # the usable path is not removed before its qualified replacement exists.
-    assert (
-        generic_codex_promotion_permitted(
-            selection, {"MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": "true"}
-        )
-        is True
-    )
-    # Linked exact evidence promotes only when the referenced artifact
-    # resolves and its bytes match the declared digest.
-    assert (
-        generic_codex_promotion_permitted(
-            selection, _linked_env_with_artifact(tmp_path, selection)
-        )
-        is True
-    )
-    # Dimension mismatch never falls back to another runtime/path.
-    bad = _linked_env_with_artifact(tmp_path, selection)
-    import json
-
-    dims = json.loads(bad["MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS"])
-    dims["materializer"] = "different-materializer@9"
-    bad["MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS"] = json.dumps(dims)
-    assert generic_codex_promotion_permitted(selection, bad) is False
-    # Declared linked evidence with no verifiable selection fails closed.
-    assert (
-        generic_codex_promotion_permitted(
-            None, _linked_env_with_artifact(tmp_path, selection)
-        )
-        is False
-    )
-    # Boolean false stays disabled even with linked evidence present.
-    env = _linked_env_with_artifact(tmp_path, selection)
-    env["MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED"] = "false"
-    assert generic_codex_promotion_permitted(selection, env) is False
-
-
 def test_collect_drain_inventory_maps_source_failure_to_unknown():
     def ok():
         return [{"id": "s-1", "state": "clean"}]
@@ -377,9 +173,7 @@ def test_retained_branches_bind_to_runtime_mechanisms():
 def test_cutover_authorities_name_single_deployment_cutoff():
     authorities = cutover_authorities()
     assert authorities["deployment_cutoff_env"] == DEPLOYMENT_CUTOFF_ENV
-    assert "rollout" in authorities["authorities"]
-    assert "retirement" in authorities["authorities"]
-    assert "deployment_cutoff" in authorities["authorities"]
+    assert authorities["authorities"] == ("rollout", "deployment_cutoff")
     assert authorities["adds_state_machine"] is False
 
 
@@ -397,45 +191,6 @@ def test_recorded_history_decoding_survives_retired_lane_cutoff():
     )
 
 
-def test_select_runtime_rejects_retired_lane_for_explicit_and_default():
-    """R2 at the production admission boundary (cutover.select_runtime)."""
-
-    from moonmind.omnigent.cutover import CutoverPhase, select_runtime
-
-    env = {DEPLOYMENT_CUTOFF_ENV: "2026-01-01T00:00:00Z"}
-    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    phase = CutoverPhase.OPT_IN
-    with pytest.raises(ValueError, match="codex_direct_retired_by_deployment_cutoff"):
-        select_runtime(
-            authored_runtime="codex_cli",
-            configured_default="omnigent",
-            phase=phase,
-            env=env,
-            now=now,
-        )
-    for kind in ("create", "schedule", "preset"):
-        with pytest.raises(
-            ValueError, match="codex_direct_retired_by_deployment_cutoff"
-        ):
-            select_runtime(
-                authored_runtime=None,
-                configured_default="codex_cli",
-                phase=phase,
-                submission_kind=kind,
-                env=env,
-                now=now,
-            )
-    # The surviving path still admits new work after the cutoff.
-    selected = select_runtime(
-        authored_runtime=None,
-        configured_default="omnigent",
-        phase=phase,
-        env=env,
-        now=now,
-    )
-    assert selected.runtime_id == "omnigent"
-
-
 def test_retained_history_replays_through_cutover_boundary_after_cutoff():
     """R4: retained decoders/inputs/routing survive the retired-lane cutoff."""
 
@@ -449,18 +204,6 @@ def test_retained_history_replays_through_cutover_boundary_after_cutoff():
     # Every retained branch still binds to its runtime mechanism after cutoff.
     statuses = verify_retained_branch_runtime()
     assert all(status["resolved"] is True for status in statuses.values())
-    # Old conformance/promotion evidence still evaluates through the cutover
-    # boundary so retained histories replay instead of failing on deleted
-    # command branches.
-    from moonmind.omnigent.cutover import CutoverPhase, evaluate_promotion
-
-    decision = evaluate_promotion(
-        current_phase=CutoverPhase.BROAD_DEFAULT,
-        requested_phase=CutoverPhase.OPT_IN,
-        evidence=None,
-        now=now,
-    )
-    assert decision.allowed is True
     # Already-recorded raw-path payloads still decode for migration/replay.
     assert (
         decode_legacy_workspace_path({"workspacePath": "/recorded/path"})
@@ -738,94 +481,36 @@ def test_recorded_launch_inputs_decode_across_retained_schema_shapes():
     assert_new_admission_allowed("omnigent", env=env, now=now)
 
 
-def test_linked_promotion_cannot_reopen_profile_bound_admission(tmp_path):
-    """Qualification governs shared promotion; historical admission stays closed."""
+def test_generic_codex_promotion_ignores_retired_linked_qualification_env(tmp_path):
+    """The admission setting alone promotes shared Codex; no digest gate remains."""
 
-    import hashlib
     import json
 
     from moonmind.omnigent.runtime_provider_rollout import (
         default_runtime_provider_rollout_policy,
     )
 
-    selection = _selection()
-    base_env = {
+    # Values the retired linked-qualification gate would have rejected: a
+    # mismatched selection, an unresolvable reference and a non-pass result.
+    retired_env = {
         "MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": "true",
-        "MOONMIND_CODEX_GENERIC_SELECTION": json.dumps(selection),
+        "MOONMIND_CODEX_GENERIC_SELECTION": json.dumps(
+            {"image": "different", "materializer": "different-materializer@9"}
+        ),
+        "MOONMIND_CODEX_GENERIC_QUALIFICATION_REF": str(tmp_path / "missing.json"),
+        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST": "0" * 64,
+        "MOONMIND_CODEX_GENERIC_QUALIFICATION_RESULT": "failed",
+        "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS": "not-json",
     }
-
-    def _artifact_env(dimensions):
-        payload = {"observed_result": "passed", "dimensions": dict(dimensions)}
-        content = json.dumps(payload, sort_keys=True).encode("utf-8")
-        path = tmp_path / f"qualification-{len(content)}.json"
-        path.write_bytes(content)
-        return {
-            "MOONMIND_CODEX_GENERIC_QUALIFICATION_REF": str(path),
-            "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIGEST": hashlib.sha256(
-                content
-            ).hexdigest(),
-            "MOONMIND_CODEX_GENERIC_QUALIFICATION_RESULT": "passed",
-            "MOONMIND_CODEX_GENERIC_QUALIFICATION_DIMENSIONS": json.dumps(
-                dimensions
-            ),
-        }
-
-    # Mismatched linked evidence keeps shared Codex explicit-only without
-    # restoring another lifecycle or changing credential selection.
-    bad_env = dict(base_env)
-    bad_env.update(
-        _artifact_env({**selection, "materializer": "different-materializer@9"})
-    )
     rules = {
         rule.target_id: rule
-        for rule in default_runtime_provider_rollout_policy(env=bad_env).rules
-    }
-    assert rules["codex.generic-omnigent"].state.name == "explicit_only"
-    assert rules["codex.legacy-profile-bound-omnigent"].state.name == (
-        "retired_for_new_work"
-    )
-    # Exact linked evidence promotes shared Codex; the historical row stays retired.
-    good_env = dict(base_env)
-    good_env.update(_artifact_env(selection))
-    rules = {
-        rule.target_id: rule
-        for rule in default_runtime_provider_rollout_policy(env=good_env).rules
+        for rule in default_runtime_provider_rollout_policy(env=retired_env).rules
     }
     assert rules["codex.generic-omnigent"].state.name == "new_work_default"
+    # The historical profile-bound row stays closed to new work.
     assert rules["codex.legacy-profile-bound-omnigent"].state.name == (
         "retired_for_new_work"
     )
-
-
-def test_direct_launch_readiness_reflects_deployment_cutoff(monkeypatch):
-    """P2: published readiness matches admission once the cutoff passes."""
-
-    from moonmind.omnigent.cutover import CutoverPhase, EffectivePhase
-
-    status = EffectivePhase(
-        configured_phase=CutoverPhase.OPT_IN,
-        deployed_phase=CutoverPhase.OPT_IN,
-        phase=CutoverPhase.OPT_IN,
-        evidence_ref=None,
-        evidence={},
-        blockers=(),
-    )
-    monkeypatch.delenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", raising=False)
-    assert status.as_dict()["directLaunchAllowed"] is True
-    monkeypatch.setenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", "2026-01-01T00:00:00Z")
-    assert status.as_dict()["directLaunchAllowed"] is False
-    # Single deployment-owned cutoff: phase alone never closes the lane, so
-    # a DISABLED phase with no cutoff still publishes the direct path.
-    disabled = EffectivePhase(
-        configured_phase=CutoverPhase.DIRECT_LAUNCH_DISABLED,
-        deployed_phase=CutoverPhase.DIRECT_LAUNCH_DISABLED,
-        phase=CutoverPhase.DIRECT_LAUNCH_DISABLED,
-        evidence_ref=None,
-        evidence={},
-        blockers=(),
-    )
-    monkeypatch.delenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", raising=False)
-    assert disabled.as_dict()["directLaunchAllowed"] is True
 
 
 @pytest.mark.parametrize(
@@ -852,7 +537,6 @@ def test_generic_codex_default_and_promotion_share_admission_setting(value, enab
 
     env = {} if value is None else {"MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED": value}
     assert generic_codex_qualified(env=env) is enabled
-    assert generic_codex_promotion_permitted(None, env) is enabled
     policy = default_runtime_provider_rollout_policy(env=env)
     rows = {row.target_id: row for row in policy.rules}
     assert rows["codex.generic-omnigent"].state == (
@@ -864,7 +548,7 @@ def test_generic_codex_default_and_promotion_share_admission_setting(value, enab
     )
 
 
-def test_generic_codex_invalid_setting_keeps_boundary_error_and_promotion_denial():
+def test_generic_codex_invalid_setting_keeps_boundary_error():
     from moonmind.omnigent.runtime_provider_rollout import (
         default_runtime_provider_rollout_policy,
     )
@@ -875,7 +559,6 @@ def test_generic_codex_invalid_setting_keeps_boundary_error_and_promotion_denial
         generic_codex_qualified(env=env)
     with pytest.raises(ValueError, match="invalid boolean"):
         default_runtime_provider_rollout_policy(env=env)
-    assert generic_codex_promotion_permitted(None, env) is False
 
 
 def test_drain_procedure_reports_items_for_a_named_category_set():

@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 
+import { fetchApiResponse } from '../lib/api/client';
+
 const ReadinessSchema = z.object({
   status: z.literal('unverified'),
   imageSourceRef: z.string(),
@@ -21,8 +23,11 @@ export function RepositoryScannerReadiness() {
   const query = useQuery({
     queryKey: ['repository-scanner-readiness'],
     queryFn: async ({ signal }) => {
-      const response = await fetch('/api/v1/settings/repository-scanners/readiness', { signal });
-      if (!response.ok) throw new Error('Scanner configuration unavailable');
+      const response = await fetchApiResponse(
+        '/api/v1/settings/repository-scanners/readiness',
+        { signal },
+        () => 'Scanner configuration unavailable',
+      );
       return ReadinessSchema.parse(await response.json());
     },
     staleTime: 30_000,

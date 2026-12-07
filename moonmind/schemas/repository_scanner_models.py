@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Annotated, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -591,20 +593,80 @@ def web_origin(value: str) -> str:
 
 
 def web_route(value: str) -> str:
-    """A normalized absolute path prefix without query, fragment or dot parts."""
+    """A normalized absolute path prefix without query, fragment or dot parts.
+
+    It must also mean one path on any server: an exclusion with no canonical
+    form would match nothing.
+    """
     if (
         len(value) > 512
         or not _ROUTE.fullmatch(value)
         or any(part in {".", ".."} for part in value.split("/"))
         or "//" in value
+        or canonical_path(value) is None
     ):
         raise ValueError("web routes are normalized absolute path prefixes")
     return value.rstrip("/") or "/"
 
 
-def route_within(path: str, prefix: str) -> bool:
-    """Whether ``path`` is ``prefix`` or below it on a segment boundary."""
-    return prefix == "/" or path == prefix or path.startswith(prefix + "/")
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_HEX = frozenset("0123456789ABCDEFabcdef")
+# Escaped "/", "\\", ";" and NUL: servers disagree on whether each is data or
+# structure, so a path holding one has no single meaning.
+_AMBIGUOUS_ESCAPES = frozenset({"2F", "5C", "3B", "00"})
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def canonical_path(path: str) -> str | None:
+    """The path servers resolve ``path`` to, or ``None`` when they differ.
+
+    Servers treat these spellings as one path, so they compare as one:
+    unreserved characters are decoded and other escapes upper-cased, each
+    segment's ``;`` parameters are dropped, empty segments collapse and dot
+    segments resolve. A backslash, a malformed escape, an escaped separator,
+    parameter delimiter or NUL, or a climb above the root has no canonical
+    form. The request guard in ``web_assessments`` computes the same form.
+    """
+    if not path.startswith("/") or "\\" in path:
+        return None
+    head, *escaped = path.split("%")
+    text = [head]
+    for piece in escaped:
+        code = piece[:2]
+        if len(code) != 2 or not set(code) <= _HEX:
+            return None
+        code = code.upper()
+        if code in _AMBIGUOUS_ESCAPES:
+            return None
+        char = chr(int(code, 16))
+        text.append((char if char in _UNRESERVED else "%" + code) + piece[2:])
+    segments: list[str] = []
+    for segment in "".join(text).split("/"):
+        segment = segment.partition(";")[0]
+        if segment == "..":
+            if not segments:
+                return None
+            segments.pop()
+        elif segment not in {"", "."}:
+            segments.append(segment)
+    return "/" + "/".join(segments)
+
+
+def route_within(path: str, prefix: str, *, ignore_case: bool = False) -> bool:
+    """Whether ``path`` is ``prefix`` or below it on a segment boundary.
+
+    Both compare in canonical form; a path without one is within nothing.
+    Exclusions ignore case, as a server may; routes never do, so case
+    cannot widen one.
+    """
+    within, base = canonical_path(path), canonical_path(prefix)
+    if within is None or base is None:
+        return False
+    if ignore_case:
+        within, base = within.translate(_ASCII_LOWER), base.translate(_ASCII_LOWER)
+    return base == "/" or within == base or within.startswith(base + "/")
 
 
 class WebRoute(Contract):
@@ -757,12 +819,22 @@ class WebAssessment(Contract):
             raise ValueError("duplicate web route")
         if len(set(self.discovery)) != len(self.discovery):
             raise ValueError("duplicate discovery method")
-        if "/" in self.exclusions:
+        if any(canonical_path(e) == "/" for e in self.exclusions):
             raise ValueError("an exclusion cannot cover the whole origin")
 
         def admitted(path: str, method: str = "GET") -> bool:
-            return not any(route_within(path, e) for e in self.exclusions) and any(
-                route_within(path, r.path) and method in r.methods for r in self.routes
+            # ZAP's context and its message export match a URL as spelled, so
+            # a path the plan sends must also be spelled inside its route and
+            # outside every exclusion, or its requests leave crawl and evidence.
+            def spelled(prefix: str) -> bool:
+                return prefix == "/" or path == prefix or path.startswith(prefix + "/")
+
+            return not any(
+                spelled(e) or route_within(path, e, ignore_case=True)
+                for e in self.exclusions
+            ) and any(
+                spelled(r.path) and route_within(path, r.path) and method in r.methods
+                for r in self.routes
             )
 
         if not all(admitted(p) for p in self.start_paths):
@@ -967,4 +1039,78 @@ class TLSAssessment(Contract):
                 "execution": "execution.json",
                 "summary": "summary.json",
             }.items()
+        ]
+
+
+NetworkExportKind = Literal["device_config", "cloud_network", "topology"]
+#: Exports an analyzer job reads; each is bounded on its own.
+MAX_NETWORK_EXPORTS = 32
+MAX_NETWORK_FLOWS = 64
+
+
+class NetworkExport(Contract):
+    """One operator-supplied export: what was supplied, by whom, as of when.
+
+    MoonMind did not observe the running device. The export time, device
+    identity and supplier are the operator's statement and travel with every
+    finding derived from the export.
+    """
+
+    artifact_ref: str = Field(pattern=r"^art_[0-9A-Za-z]{1,64}$")
+    file_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    device: Text
+    exported_at: AwareDatetime
+    supplier: Text
+    kind: NetworkExportKind = "device_config"
+
+
+class NetworkFlow(Contract):
+    """A destination the exported rules are asked about, never a probe."""
+
+    host: str
+    port: int = Field(ge=1, le=65535)
+    protocol: Literal["tcp", "udp"] = "tcp"
+
+    @field_validator("host")
+    @classmethod
+    def ip_literal(cls, value):
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            raise ValueError("flows name an IP address literal") from None
+
+
+class NetworkConfigAssessment(Contract):
+    """Offline analysis of retained network configuration exports.
+
+    The analyzer job reads captured artifacts with no network, credential or
+    target authority. Flows are questions to the exported rules, not traffic.
+    """
+
+    exports: list[NetworkExport] = Field(min_length=1, max_length=MAX_NETWORK_EXPORTS)
+    flows: list[NetworkFlow] = Field(default_factory=list, max_length=MAX_NETWORK_FLOWS)
+    max_export_age_days: int = Field(90, ge=1, le=3650)
+    max_input_bytes: int = Field(8 * 1024 * 1024, ge=1, le=64 * 1024 * 1024)
+    timeout_seconds: int = Field(600, ge=60, le=3600)
+    output_directory: str = "network-config"
+
+    @field_validator("output_directory")
+    @classmethod
+    def output_relative(cls, value):
+        return relative_path(value)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len({e.artifact_ref for e in self.exports}) != len(self.exports):
+            raise ValueError("duplicate export artifact")
+        if len({e.file_name for e in self.exports}) != len(self.exports):
+            raise ValueError("duplicate export file name")
+        keys = [(f.host, f.port, f.protocol) for f in self.flows]
+        if len(set(keys)) != len(keys):
+            raise ValueError("duplicate flow")
+        return self
+
+    def outputs(self) -> list[dict]:
+        return [
+            {"name": "native", "relativePath": f"{self.output_directory}/native.json"}
         ]

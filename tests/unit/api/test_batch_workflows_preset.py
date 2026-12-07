@@ -110,7 +110,6 @@ async def test_batch_workflows_seed_validates_and_exposes_batch_contract(tmp_pat
             assert schema["properties"]["run_ref"]["enum"] == [
                 "skill:jira-verify",
                 "preset:jira-implement",
-                "preset:jira-orchestrate",
             ]
 
             assert schema["properties"]["publish_mode"]["enum"] == [
@@ -128,7 +127,7 @@ async def test_batch_workflows_seed_validates_and_exposes_batch_contract(tmp_pat
                 "widget": "checkbox",
                 "visibleWhen": {
                     "field": "run_ref",
-                    "oneOf": ["preset:jira-implement", "preset:jira-orchestrate"],
+                    "equals": "preset:jira-implement",
                 },
             }
             assert ui_schema["update_status"] == {
@@ -153,7 +152,6 @@ async def test_batch_workflows_seed_validates_and_exposes_batch_contract(tmp_pat
                     "map": {
                         "skill:jira-verify": "none",
                         "preset:jira-implement": "pr",
-                        "preset:jira-orchestrate": "pr",
                     },
                 },
             }
@@ -188,12 +186,7 @@ async def test_batch_workflows_seed_validates_and_exposes_batch_contract(tmp_pat
                 bindings["preset:jira-implement"]["run_verify"]
                 == "{{ shared.run_verify }}"
             )
-            assert bindings["preset:jira-orchestrate"] == {
-                "jira_issue": "{{ target.jiraIssue }}",
-                "jira_issue_key": "{{ target.jiraIssue.key }}",
-                "constraints": "{{ shared.constraints }}",
-                "run_verify": "{{ shared.run_verify }}",
-            }
+            assert set(bindings) == {"skill:jira-verify", "preset:jira-implement"}
             assert all("github" not in run_ref for run_ref in bindings)
 
             # Workflow-level directives.
@@ -346,7 +339,6 @@ async def test_batch_workflows_ignores_removed_target_preset_version_input(tmp_p
     [
         ("skill:jira-verify", "none"),
         ("preset:jira-implement", "pr"),
-        ("preset:jira-orchestrate", "pr"),
     ],
 )
 async def test_batch_workflows_child_publish_default_follows_run_ref(

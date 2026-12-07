@@ -35,16 +35,6 @@ else
   exit 127
 fi
 
-if [[ ! -f "$REPO_ROOT/.env" ]]; then
-  if [[ -f "$REPO_ROOT/.env-template" ]]; then
-    cp "$REPO_ROOT/.env-template" "$REPO_ROOT/.env"
-    echo "Created $REPO_ROOT/.env from .env-template for docker compose tests."
-  else
-    echo "Error: missing $REPO_ROOT/.env and $REPO_ROOT/.env-template." >&2
-    exit 1
-  fi
-fi
-
 mkdir -p "$(dirname "$RESULT_PATH")"
 
 "${COMPOSE_CMD[@]}" --project-name "$TEST_COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" --project-directory "$REPO_ROOT" build pytest

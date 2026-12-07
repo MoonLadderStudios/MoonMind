@@ -57,7 +57,8 @@ import {
   type CollectionListDisplayMode,
 } from '../lib/collectionListDisplayMode';
 import { requestRecurringScheduleFocus } from '../lib/recurringScheduleFocus';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
+import { DASHBOARD_UI_INFO_QUERY_KEY } from '../lib/sharedQueryKeys';
 import {
   VisibleCollectionItemsContext,
   chooseVisibleItem,
@@ -259,18 +260,20 @@ function listItems(body: unknown): unknown[] {
 // published its visible rows yet: they read the same list query the table
 // reads from the URL.
 async function workflowListIds(apiBase: string, search: URLSearchParams): Promise<string[]> {
-  const response = await fetch(`${apiBase}/executions?${workflowListApiQueryFromContext(search)}`);
-  if (!response.ok) {
-    throw await responseError(response, 'Failed to resolve first workflow');
-  }
+  const response = await fetchApiResponse(
+    `${apiBase}/executions?${workflowListApiQueryFromContext(search)}`,
+    undefined,
+    'Failed to resolve first workflow',
+  );
   return listItems(await response.json()).map(workflowRowId).filter(Boolean);
 }
 
 async function recurringListIds(apiBase: string, search: string): Promise<string[]> {
-  const response = await fetch(`${apiBase}/recurring-workflows${search}`, { credentials: 'include' });
-  if (!response.ok) {
-    throw await responseError(response, 'Recurring schedule list request failed');
-  }
+  const response = await fetchApiResponse(
+    `${apiBase}/recurring-workflows${search}`,
+    { credentials: 'include' },
+    'Recurring schedule list request failed',
+  );
   return listItems(await response.json())
     .map((item) => {
       const record = item && typeof item === 'object' ? (item as { id?: unknown; definitionId?: unknown }) : {};
@@ -281,12 +284,11 @@ async function recurringListIds(apiBase: string, search: string): Promise<string
 }
 
 async function visibleSkillIds(apiBase: string): Promise<string[]> {
-  const response = await fetch(`${apiBase}/workflows/skills`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw await responseError(response, 'Skill catalog request failed');
-  }
+  const response = await fetchApiResponse(
+    `${apiBase}/workflows/skills`,
+    { headers: { Accept: 'application/json' } },
+    'Skill catalog request failed',
+  );
   const payload = (await response.json()) as { legacyItems?: Array<{ id?: unknown }> } | null;
   return (payload?.legacyItems ?? [])
     .map((item) => (typeof item?.id === 'string' ? item.id.trim() : ''))
@@ -374,12 +376,14 @@ function PageContent({
 
 function useDashboardUiInfo() {
   return useQuery({
-    queryKey: ['dashboard-ui-info'],
+    // Settings saves invalidate it: its dashboard config carries new-work defaults.
+    queryKey: DASHBOARD_UI_INFO_QUERY_KEY,
     queryFn: async (): Promise<DashboardUiInfo> => {
-      const response = await fetch('/api/ui/info', { credentials: 'same-origin' });
-      if (!response.ok) {
-        throw await responseError(response, 'UI info request failed');
-      }
+      const response = await fetchApiResponse(
+        '/api/ui/info',
+        { credentials: 'same-origin' },
+        'UI info request failed',
+      );
       const uiInfo = (await response.json()) as DashboardUiInfo;
       if (uiInfo.destinations && !matchesDashboardDestinationRegistry(uiInfo.destinations)) {
         // Version skew between the served JS bundle and the API (stale or

@@ -6,8 +6,6 @@ Keep pull request feedback useful and fast without silently losing coverage. Run
 
 The executable owners are `tools/select_test_suites.py`, `tests/conftest.py`, `tools/verify_test_shard_ownership.py`, and `.github/workflows/pytest-unit-tests.yml`. This document describes their responsibilities and the verification policy.
 
-Per [AGENTS.md](../../AGENTS.md), targeted local tests support development and diagnosis, while GitHub Actions owns broader regression, integration, and browser verification.
-
 ## Test Categories
 
 Classification follows resources started by a test, not simply the module it imports.
@@ -22,61 +20,33 @@ Classification follows resources started by a test, not simply the module it imp
 | Hermetic integration CI | `integration` and `integration_ci` | Disposable Compose-backed local dependencies, without external credentials. |
 | Provider verification | `provider_verification` and provider markers | Live external-provider checks in explicitly credentialed environments, outside required credential-free PR CI. |
 
-`pyproject.toml` owns marker registration. `tests/conftest.py` owns classification for existing tests. Unit ownership precedence is `slow > temporal_boundary > component > unit_fast`. The ownership verifier checks every provider-free unit, API component and integration node, including integration tests with missing ownership markers. Live provider, GPU and operator-owned deployment fixtures declare their external resource requirements. Host-side controller and credential-free exact-artifact tests retain their existing executable runners outside the Compose pytest service.
+`pyproject.toml` owns marker registration. `tests/conftest.py` owns classification for existing tests. Unit ownership precedence is `slow > temporal_boundary > component > unit_fast`. The ownership verifier collects all of `tests/` and fails any node no CI job runs, whatever its directory or markers. Live provider, GPU and operator-owned deployment tests declare their external resource and are exempt only when their file is listed in `OPERATOR_RUN_SUITES` with the gate that runs it. Host-side controller and credential-free exact-artifact tests retain their existing executable runners outside the Compose pytest service.
 
 Reliability tests are excluded from the general Compose integration corpus so the same journeys are not executed twice under different names.
 
 ## Selector Contract
 
-`tools/select_test_suites.py` consumes changed paths and emits:
-
-```text
-unit_fast=true|false
-unit_slow=true|false
-api_component=true|false
-temporal_boundary=true|false
-integration_ci=true|false
-integration_hermetic=true|false
-integration_fresh_journey=true|false
-integration_upgrade_journey=true|false
-integration_controller_journey=true|false
-ownership_full=true|false
-reliability_journey=true|false
-exact_artifact=true|false
-host_recovery=true|false
-omnigent_conformance=true|false
-full_backend=true|false
-frontend_static=true|false
-frontend_browser_chromium=true|false
-frontend_browser_firefox=true|false
-full_frontend=true|false
-```
-
-`backend_matrix` and `integration_matrix` additionally contain compact JSON for the selected Actions rows. The integration aggregate is the OR of its four lane decisions. The installed matrix contains the three journey lanes; hermetic tests start independently of application-image preparation. Empty matrices are intentional only when their job is unselected. `ci-required` independently validates every boolean and the exact row inventory, including all four reliability partitions, before accepting native aggregate results. Malformed/missing outputs, omitted or duplicate rows, selector failures, and selected failures/cancellations/timeouts are rejected.
+`tools/select_test_suites.py` consumes changed paths and emits `true` or `false` for each suite in its `OUTPUT_KEYS`. `backend_matrix` and `integration_matrix` additionally contain compact JSON for the selected Actions rows. The integration aggregate is the OR of its four lane decisions. The installed matrix contains the three journey lanes; hermetic tests start independently of application-image preparation. Empty matrices are intentional only when their job is unselected. `ci-required` independently validates every boolean and the exact row inventory, including all four reliability partitions, before accepting native aggregate results. Malformed/missing outputs, omitted or duplicate rows and selector failures are rejected.
 
 ### Shared Changed-File Helper
 
-`tools/ci/compute_changed_files.sh` owns event-aware base/head resolution for selection, deployment validation, and generated-contract detection. `select-test-suites` runs it once and derives both suite selection and the `generated_contracts` output from the same list. It fetches exact commits as needed from a shallow checkout and emits a two-dot tree diff. Known PR, push, and merge-group changes use their actual base/head. Unavailable history, first pushes, schedules, and manual runs take the conservative unknown-change path. Do not add a second event classifier.
+`tools/ci/compute_changed_files.sh` owns event-aware base/head resolution for selection, deployment validation, and generated-contract detection. `select-test-suites` runs it once and derives both suite selection and the `generated_contracts` output from the same list. It fetches exact commits as needed from a shallow checkout and emits a two-dot tree diff. Known PR, push, and merge-group changes use their actual base/head. Unavailable history, first pushes, schedules, and manual runs take the conservative unknown-change path.
 
 ### Backend Detection
 
-Backend source, tests, tooling, migrations, and sensitive generated contracts select the fast-unit safety net. The selector exempts six explicitly audited prose paths from the general Markdown fast-unit rule. Unlisted Markdown retains existing coverage, including executable examples and Skill contracts. Sensitive, mixed, unknown, and full-run changes keep their existing suite decisions; prose exemptions never override them. Cheap preflight policy checks run in every source/full verification. Artifact-only qualification requires the complete current source receipt instead of repeating those checks. Full ownership collection runs for changed collection inputs as described below.
+Backend source, tests, tooling, migrations, and sensitive generated contracts select the fast-unit safety net. Markdown under `docs/`, `AGENTS.md`, and `README.md` selects no suite: no test asserts on documentation wording. A generated reference under `docs/` is drift-checked with its generator or inputs and on full runs. Sensitive, mixed, unknown, and full-run changes keep their existing suite decisions. Cheap preflight policy checks run in every source/full verification. Artifact-only qualification requires the complete current source receipt instead of repeating those checks. Full ownership collection runs for changed collection inputs as described below.
 
 Frontend selection is independent. Generated API-client changes require static validation. UI source selects static checks and Chromium. Browser tests, styles, configuration, and dependency changes can also require Firefox. Full/unknown paths select full frontend coverage.
 
-### Component Selection
+### Import-Derived Selection
 
-API routers, authentication, database/service wiring, component/API tests, and generated API contracts select component coverage. Exact path predicates and their regression tests live in the selector and `tests/unit/tools/test_select_test_suites.py`, rather than a second path registry in this document.
+A changed Python file selects every shard that collects a test importing it. The selector parses `tests/` with the standard library and gives each test the shard owning its directory in `tools/verify_test_shard_ownership.py`, plus unit-slow for files in `tools/ci/slow-test-paths.txt`. Any changed path under `tests/`, data included, selects its directory's shard.
 
-### Temporal Boundary Selection
+Imports are direct: statements, relative imports and literal `importlib.import_module()` names, with their parent packages. Support modules under `tests/` pass on their importers' shards and a conftest reaches every test below it. Production and test modules do not: through production imports 656 of 829 modules would select every shard, and through test imports the modules selecting every primary suite rise from 80 to 212. A deleted module still selects the tests naming it, and an unparsable test counts as importing everything.
 
-Workflow/runtime/worker code, Temporal-facing schemas, relevant tests, and changes to replay-visible invocation or payload behavior require Temporal-boundary coverage. Adapter changes select both Temporal and reliability coverage because adapter results cross durable workflow boundaries.
+Only changes with a Python path build the index (several seconds); documentation and frontend changes skip it. In unit-fast, `tests/unit/tools/test_select_test_suites_imports.py` fails when a test's direct import of a repository module would not select the test's shard.
 
-### Reliability Journey Selection
-
-Reliability coverage is selected for orchestration and runtime seams, checkpoints, skill materialization, replay fixtures, and managed runtime packaging. Saved-preset definitions, catalog/readiness code and conversion also select the journeys that consume them. Shared CI, dependency, selector, or global test-configuration changes take the full-backend path.
-
-The credential-refresh journey uses generated gh/Git readers against controlled HTTPS, including lost acknowledgment and revoked issuance. Docker and GitHub App edges are substituted; live accounts and host-container lifecycle remain unverified.
+Tables keep only what imports cannot reveal: Compose, Dockerfiles, scripts, migrations, data and generated API contracts; layers reached through the application or Temporal worker (routers, services, workflows, activities, adapters and payload schemas); and cross-layer gates such as the Omnigent contract, exact artifact and journey lanes. A module a test imports needs no row.
 
 ### Backend Matrix Ownership And Failure Propagation
 
@@ -90,7 +60,7 @@ The workflow initializes only submodules a selected job needs: unit-fast initial
 
 ### Selective Ownership Preflight
 
-Policy scans and MoonSpec projection remain unconditional in the existing parallel preflight job. `ownership_full` selects the unchanged real verifier for tests (including fixtures, conftests, markers, plugins and duration data), collection/reporting tools, dependencies, workflow/selector changes, unknown or malformed inputs, and full-main/scheduled/manual events. Known production-only and audited prose changes do not rerun collection. The selector's tested input map is the authority; new collection inputs must extend it.
+Policy scans and MoonSpec projection remain unconditional in the existing parallel preflight job. `ownership_full` selects the unchanged real verifier for tests (including fixtures, conftests, markers, plugins and duration data), collection/reporting tools, dependencies, workflow/selector changes, unknown or malformed inputs, and full-main/scheduled/manual events. Documentation and production-only changes that select no hermetic lane do not rerun collection. The selector's tested input map is the authority; new collection inputs must extend it.
 
 A selected verification still collects real pytest nodes, proves exactly one logical owner, and invokes the installed pytest-split plugin for all four partitions to prove completeness and disjointness. No replicated partition algorithm or cached assertion substitutes for that proof. The verifier's failure remains a preflight failure.
 
@@ -150,23 +120,13 @@ The collected reliability universe is split into four groups through pytest-spli
 
 ```text
 --splits 4 --group N --splitting-algorithm least_duration
---durations-path tests/.reliability-test-durations.json
 ```
 
-`N` is 1 through 4. All shards use the same checkout, collection inputs, and advisory hints. `tools/ci/refresh_reliability_durations.py --validate-only` checks hint usability. Missing or unusable history warns and falls back consistently; it must not exclude new tests or make an otherwise correct test fail. The ownership verifier checks the actual plugin collections for complete, disjoint coverage.
+`N` is 1 through 4. Every shard derives the same deterministic partition from the same checkout and collection inputs, and the ownership verifier checks the actual plugin collections for complete, disjoint coverage.
 
-#### Measured Duration Hints
+The credential-refresh journey uses generated gh/Git readers against controlled HTTPS, including lost acknowledgment and revoked issuance. Docker and GitHub App edges are substituted; live accounts and host-container lifecycle remain unverified.
 
-`tests/.reliability-test-durations.json` contains observed per-node JUnit total durations (setup + call + teardown), never file averages or seeded estimates. Pytest-split estimates untimed new/renamed cases and still selects them exactly once. Missing, boolean, negative or non-finite hints trigger the consistent no-history fallback.
-
-The existing pytest evidence plugin writes each shard's exact node IDs, semantics and source/run/attempt. Refresh only from one complete passing four-shard run:
-
-```bash
-gh run download <run-id> -p 'pytest-reliability-shard-*-attempt-<n>' -D /tmp/reliability-durations
-python3 tools/ci/refresh_reliability_durations.py import /tmp/reliability-durations
-```
-
-The importer rejects incomplete/mixed identities, failed shards, duplicate nodes or invalid durations without changing the committed file. An accepted import atomically replaces it with measured observations and prints provenance and per-shard load. Keep that evidence in the PR; timing artifacts are advisory placement data, not a correctness cache.
+The shards run without duration hints. Measured against observed per-test times, freshly refreshed hints shortened the slowest shard by under 20 seconds, while every reliability shard finished more than ten minutes before the run's slowest job, so hints could not shorten CI. The committed hints also went stale and balanced worse than none. Each shard still uploads a durations snapshot (exact node IDs with JUnit setup + call + teardown times); measure from those snapshots before reintroducing hints.
 
 ### Reliability Docker Fixture Layers
 
@@ -194,15 +154,12 @@ Retiring an authorized obsolete capability is not equivalent coverage of the del
 
 The integration selection has four lanes: the independent hermetic job and the installed fresh-journey, upgrade-journey, and controller-journey matrix (including host journal transitions). Each owns its checkout, Compose project, artifacts and teardown. Matrix fail-fast and the wrapper's `--maxfail=1` apply outside schedules. Compose cleanup gets `MOONMIND_TEST_CLEANUP_TIMEOUT` seconds (default 120) plus a 10-second kill grace. The [CI workflow](../../.github/workflows/pytest-unit-tests.yml) bounds hermetic setup, proxy and scoped-egress checks, suite, cleanup and reports separately. Each row collects its own redacted outputs: the hermetic JUnit report, log and project diagnostics on every run, or failed journey logs, including journal transition evidence on controller-journey. The hermetic row also prints a receipt timing digest to its log and step summary, which stay readable when artifact downloads fail. Runner loss, cancellation or excess overhead can prevent reporting.
 
-The executable dependency map narrows only audited lane-local inputs: ordinary integration tests/fixtures select hermetic; the journal transition test selects controller-journey; unclassified host tests/fixtures retain hermetic plus controller-journey; shared journey scripts select all three journeys. Mixed changes union their lanes. The shared changed-file helper includes rename sources and destinations and deleted paths, so removal does not erase an owner.
+Integration tests, their data and imported modules select hermetic; the journal-transition test selects controller-journey, other host-update tests both. Journey scripts select their journeys: the provider helper fresh and upgrade, the cutover helper upgrade, the shared runner, API checker and browser all three. Unknown changes, dependencies, Docker/Compose, shared boot, runtime, auth and configuration, migrations, generated OpenAPI and its transport, Omnigent contracts and single-user impact paths (settings, secrets, presets, worker binding, machine authority, credential conversion, `tests/unit/single_user/`) select all four. Mixed changes union their lanes; the changed-file helper lists rename sources and deleted paths, so removal does not erase an owner.
 
-Unknown/full changes, dependencies, Docker/Compose, shared boot/runtime/auth/config and migration boundaries conservatively retain all four. Generated OpenAPI, its generators, shared client transport and native-chat/Omnigent contracts retain cross-layer coverage. Frontend paths are not blanket exclusions. Reliability journeys keep their separate owner.
-
-- Single-user impact: settings/secrets/preset routers and services, frontend transport, worker binding, machine-authority helpers, the credential-conversion services (`api_service/services/profile_secret_migration.py`, `api_service/services/single_user_conversion.py`), and the single-user test package (`tests/unit/single_user/`).
 - Existing Compose journeys exercise fresh installation, account-era upgrade and controller Operations through the API and built dashboard, without a seeded person or live provider credential. The eligible upgrade requires publication; PostgreSQL separately covers protected refusal. Workspace settings, global presets, schedules and executions retain their data through instance consumers without no-op plugins. Unsupported personal data refuses unchanged. Presets retain explicit inputs across restart and upgrade. Controller checks cover submission, errors/logs, reconnect after API replacement and retry without a Docker daemon. Failed or unobserved checks fail their lane.
 - Fresh and upgraded candidates also admit immediate scratch work with deployment-default selections. A test-only worker controls external provider catalog observation and execution: an exact-host probe advertises one fixed supported model, while normal host attestation and model-membership checks remain intact. The worker opens the real admitted Omnigent session and runs deterministic report computation in its actual host. Production owners persist compute, archive the workspace and finalize/clean the host. The operator API downloads and verifies the generated report, then the helper removes only that verified saved workspace and downloads again. This proves composed application integration, not native model-turn execution or external free-model availability. Lost-acknowledgment redelivery must retain one execution and consistent compute evidence.
-- Each deployment uses a disposable worktree, project-specific runtime volumes/networks and scoped teardown. `tools/single_user_journey_provider.py` selects fresh/upgrade CI; the cutover helper selects upgrade only; shared runner, API checker and browser changes select all three journey rows.
-- Single-user integration suites select `integration_ci=true` through the `tests/integration/` prefix (reliability-owned `tests/integration/reliability/` stays excluded). `ci-required` checks the selected hermetic and installed-job results independently.
+- Each deployment uses a disposable worktree, project-specific runtime volumes/networks and scoped teardown.
+- `ci-required` checks the selected hermetic and installed-job results independently.
 
 The candidate waits for a ready default profile before admission, redelivery and cancellation. Upgrade submits through authenticated controller WSGI admission. Pull refusal preserves workers and operator access. After Compose apply, a process gate delays API startup while the observer loses acknowledgment. A new observer resumes the installed checkpoint once; redelivery preserves operation and container identities. Opening the gate runs normal startup and healthchecks. Retained work remains readable; a fresh journey follows. Production ingress remains separately unverified.
 
@@ -272,7 +229,7 @@ Full execution does not switch fast-unit into a broad wrapper that duplicates sp
 
 For primary backend execution it consumes the matrix aggregate result, not the last matrix row's output. Failed, timed-out, canceled, or unexpectedly skipped selected work cannot pass. Explicit selector nonselection is allowed but is not execution evidence. A matrix with no selected Python work must not conceal an unsuccessful selector.
 
-`preflight-policy` remains the existing owner of repository policy checks and the other always-run static invariants (the MoonSpec projection drift gate and the shard-ownership verifier), not a reason to rescan the repository in test rows or test documentation phrasing. The ownership verifier protects complete/disjoint selection.
+`preflight-policy` owns repository policy checks, the MoonSpec projection drift gate and, when selected, the shard-ownership verifier that protects complete, disjoint ownership. Test rows do not rescan the repository or test documentation phrasing.
 
 Branch-protection requirements remain `ci-required` for the aggregated suites and the standalone `migration-gate`. Do not rename public required contexts or change branch protection as a side effect of test optimization. Separate requirements for retired/renamed internal aggregators should be reconciled through their owning configuration, not worked around with fake checks.
 
@@ -280,7 +237,7 @@ Required evidence must correspond to the current merge candidate. Use the existi
 
 ## Main, Manual, And Scheduled Runs
 
-Main pushes, manual dispatches, and schedules run the full path. The existing test workflow owns hermetic integration for these events. Scheduled diagnostics disable matrix fail-fast but retain bounds. No second scheduled reporter or standalone duplicate integration workflow is required. Credentialed provider checks run only where that access is explicitly available and authorized.
+The existing test workflow owns hermetic integration for these events. Scheduled diagnostics disable matrix fail-fast but retain bounds. No second scheduled reporter or standalone duplicate integration workflow is required. Credentialed provider checks run only where that access is explicitly available and authorized.
 
 ## Local Commands
 
@@ -298,9 +255,9 @@ Outside a managed workflow:
 
 The same entrypoints accept other targeted paths or node IDs. Broader suites normally run in GitHub Actions. For a justified host-side integration reproduction, use `./tools/test_integration.sh` and its disposable services. Managed agents do not run nested Docker or acquire a deployment socket to reproduce CI.
 
-To reproduce a reliability partition in an already prepared, disposable host/CI test environment, use its recorded pytest command with `--splits 4 --group N --splitting-algorithm least_duration` and the same validated hints. Omitting the hints path reproduces the consistent no-history fallback. Service addresses, networks, and fixture prerequisites must match that isolated environment, not the installed deployment. The workflow contains the exact suite commands, marker expressions, and environment setup.
+To reproduce a reliability partition in an already prepared, disposable host/CI test environment, use its recorded pytest command with `--splits 4 --group N --splitting-algorithm least_duration`. Service addresses, networks, and fixture prerequisites must match that isolated environment, not the installed deployment. The workflow contains the exact suite commands, marker expressions, and environment setup.
 
-`python3 tools/ci/refresh_reliability_durations.py` validates the committed hints; its `import` subcommand refreshes them from observed CI timings (see [Measured Duration Hints](#measured-duration-hints)). `python tools/verify_test_shard_ownership.py` checks the eligible provider-free universe in its supported environment. These are not broad local prerequisites to every PR.
+`python tools/verify_test_shard_ownership.py` checks the whole `tests/` tree in its supported environment. These are not broad local prerequisites to every PR.
 
 The source-destroying checkpoint-resume journey still exercises durable capture/restore and idempotent recovery. It does not by itself prove the entire Temporal-to-managed-runtime journey. Use the appropriate owning integration boundary rather than treating one helper test as complete product verification.
 

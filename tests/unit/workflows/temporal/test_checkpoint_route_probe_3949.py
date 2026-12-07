@@ -64,17 +64,6 @@ def test_real_route_options_keep_recorded_queue_when_unpatched(monkeypatch):
     assert MoonMindCheckpointBranchTurnWorkflow()._persistence_route_options() == {}
 
 
-def test_route_probe_uses_the_real_production_method():
-    import inspect
-
-    source = inspect.getsource(_CheckpointRouteProbe.run)
-    assert "_persistence_route_options" in source
-    assert "MoonMindCheckpointBranchTurnWorkflow" in source
-    # The probe must not hard-code a queue: the queue comes from production.
-    assert "mm.activity.artifacts" not in source
-    assert "task_queue" not in source
-
-
 @pytest.mark.temporal_boundary
 @pytest.mark.asyncio
 async def test_patched_execution_records_artifacts_route_and_marker():

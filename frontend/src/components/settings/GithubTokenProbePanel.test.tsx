@@ -355,7 +355,15 @@ describe('GithubTokenProbePanel (selected-connection Test connection)', () => {
   });
 
   it('renders backend error responses with their detail and surfaces a notice', async () => {
-    stubFetch({ detail: 'Repository connection not found.' }, { ok: false, status: 404 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: 'Repository connection not found.' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
     const onNotice = vi.fn();
     renderPanel({ onNotice });
 

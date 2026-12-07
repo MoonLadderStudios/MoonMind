@@ -1617,6 +1617,7 @@ async def test_provider_rejection_after_injection_completion(
         ).read_text()
     )
     if native_failure == "quota":
+        replay["events"][2]["timestamp"] = "2026-12-02T09:05:30Z"
         replay["events"][2]["error"] = {
             "code": "native_turn_error",
             "message": "You've hit your session limit · resets 12:30pm (UTC)",
@@ -1727,6 +1728,7 @@ async def test_provider_rejection_after_injection_completion(
         assert result.retry_recommendation == "retry_after_cooldown"
         assert result.provider_error_code == "native_turn_error"
         assert result.provider_failure["providerErrorClass"] == "rate_limit"
+        assert result.provider_failure["resetAt"] == "2026-12-02T12:30:00+00:00"
         assert result.retry_disposition == "wait"
         from moonmind.workflows.temporal.workflows.agent_run import MoonMindAgentRun
 
@@ -3097,6 +3099,78 @@ def test_native_provider_structured_failure_precedes_text_fallback(structured_er
     assert result.provider_failure["providerErrorClass"] == "auth"
     assert result.retry_recommendation == "reauthenticate"
     assert result.retry_disposition == "no_retry"
+
+
+@pytest.mark.parametrize(
+    ("reset_text", "structured_timing", "expected_reset"),
+    [
+        ("4pm (UTC)", {}, "2026-12-02T16:00:00+00:00"),
+        ("12:05am (UTC)", {}, "2026-12-03T00:05:00+00:00"),
+        ("4pm (UTC)", {"resetAt": "2026-12-04T12:00:00Z"}, "2026-12-04T12:00:00Z"),
+        ("4pm (UTC)", {"retryAfterSeconds": 17}, None),
+        ("12:70pm (UTC)", {}, None),
+        ("4pm", {}, None),
+    ],
+)
+def test_terminal_quota_reset_survives_recovery(
+    reset_text, structured_timing, expected_reset
+):
+    message = f"You've hit your weekly limit · resets {reset_text}"
+    snapshot = {
+        "updated_at": 1796241600,  # Metadata edit at 20:00, after the 16:00 reset.
+        "labels": {
+            "omnigent.last_task_error_at": "1796202000",  # 09:00 UTC
+            "omnigent.last_task_error_message": message,
+        },
+        "last_task_error": {
+            "code": "native_turn_error",
+            "message": message,
+            **structured_timing,
+        },
+    }
+    refs = build_omnigent_terminal_refs(
+        _bundle(), terminal_status="failed", final_snapshot=snapshot
+    )
+    restored = build_omnigent_result(
+        request=_request(),
+        terminal_status="failed",
+        session_id="sess-1",
+        agent_id="agent-1",
+        final_snapshot=refs,
+        event_count=1,
+        capture_bundle=_bundle(),
+    )
+    assert restored.provider_failure.get("resetAt") == expected_reset
+    assert restored.provider_failure.get("retryAfterSeconds") == structured_timing.get(
+        "retryAfterSeconds"
+    )
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {},
+        {
+            "omnigent.last_task_error_at": "1796202000",
+            "omnigent.last_task_error_message": "other error",
+        },
+    ],
+)
+def test_quota_reset_requires_observation_time_for_the_same_error(labels):
+    refs = build_omnigent_terminal_refs(
+        _bundle(),
+        terminal_status="failed",
+        final_snapshot={
+            "last_task_error": {
+                "code": "native_turn_error",
+                "message": "You've hit your weekly limit · resets 4pm (UTC)",
+            },
+            "labels": labels,
+            "updated_at": 1796241600,
+        },
+    )
+    assert refs["providerFailure"]["providerErrorClass"] == "rate_limit"
+    assert "resetAt" not in refs["providerFailure"]
 
 
 @pytest.mark.parametrize("source", ["last_task_error", "providerFailure"])

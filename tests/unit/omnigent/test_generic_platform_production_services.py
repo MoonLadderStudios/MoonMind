@@ -4137,6 +4137,44 @@ async def test_auxiliary_cleanup_failure_after_confirmed_stop_keeps_successor(
 
 
 @pytest.mark.asyncio
+async def test_host_removal_failure_after_completed_turn_names_its_cause(
+    caplog,
+) -> None:
+    """A step that waits on host capacity can see why the last host stayed.
+
+    The completed turn keeps its result and the janitor keeps the cleanup,
+    but the original removal error is logged and its code stays on the binding.
+    """
+
+    harness = await _generic_publication_harness(_PUSHED_PUBLICATION)
+    removal_error = HarnessPlatformError(
+        "docker rm timed out", code="OMNIGENT_HOST_CLEANUP_FAILED"
+    )
+
+    async def failing_host_cleanup(**_kwargs):
+        raise removal_error
+
+    harness.realizer._host_runtime.cleanup = failing_host_cleanup
+    with caplog.at_level("WARNING", logger="moonmind.omnigent.realizers.generic_host"):
+        result = await harness.realizer.execute(
+            harness.publish_request, _plan("opencode-go/model")
+        )
+
+    assert result.summary == "done"
+    binding = await harness.runtime_store.get(result.metadata["runtimeBindingRef"])
+    assert binding.state is RuntimeBindingState.cleanup_pending
+    assert binding.failureCode == "OMNIGENT_HOST_CLEANUP_FAILED"
+    assert binding.terminalResult["summary"] == "done"
+    [record] = [
+        record
+        for record in caplog.records
+        if record.exc_info and record.exc_info[1] is removal_error
+    ]
+    assert binding.bindingId in record.getMessage()
+    assert "OMNIGENT_HOST_CLEANUP_FAILED" in record.getMessage()
+
+
+@pytest.mark.asyncio
 async def test_full_artifact_store_keeps_workspace_and_restarts_only_the_step() -> None:
     """Replays mm:c6eeb5e8-...T13:00:00Z: a live turn lost to a full disk.
 

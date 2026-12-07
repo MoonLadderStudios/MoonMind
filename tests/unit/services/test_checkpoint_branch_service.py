@@ -23,7 +23,9 @@ from api_service.services.checkpoint_branch_service import (
     build_branch_turn_launch_idempotency_key,
 )
 from moonmind.schemas.checkpoint_branch_models import (
+    CheckpointBranchContinueRequest,
     CheckpointBranchCreateModel,
+    CheckpointBranchCreateRequest,
     CheckpointBranchTurnCreateModel,
     StepExecutionBranchMetadataModel,
 )
@@ -417,6 +419,39 @@ def test_checkpoint_branch_requires_checkpoint_or_typed_source_state() -> None:
     model = CheckpointBranchCreateModel.model_validate(payload)
 
     assert model.source.source_state_kind == "provider_session"
+
+
+def test_checkpoint_branch_requests_reject_retired_vector_retrieval() -> None:
+    create = {
+        "source": {
+            "runId": "run-1",
+            "checkpointBoundary": "before_execution",
+            "checkpointRef": "artifact://checkpoints/branch.json",
+        },
+        "label": "branch",
+        "instructions": {"text": "do work"},
+        "workspacePolicy": "continue_from_previous_execution",
+        "idempotencyKey": "idem-branch-1",
+    }
+    with pytest.raises(ValidationError, match="4105"):
+        CheckpointBranchCreateRequest.model_validate(
+            {**create, "followUpRetrieval": {"enabled": True, "collections": ["repo"]}}
+        )
+    # The disabled form still parses so stored payloads keep loading.
+    disabled = CheckpointBranchCreateRequest.model_validate(
+        {**create, "followUpRetrieval": {"enabled": False}}
+    )
+    assert disabled.follow_up_retrieval == {"enabled": False}
+
+    with pytest.raises(ValidationError, match="4105"):
+        CheckpointBranchContinueRequest.model_validate(
+            {
+                "label": "continue",
+                "instructions": {"text": "continue work"},
+                "idempotencyKey": "idem-continue-1",
+                "followUpRetrieval": {"enabled": True},
+            }
+        )
 
 
 def test_checkpoint_branch_child_fork_requires_parent_branch_and_turn() -> None:

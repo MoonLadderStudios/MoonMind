@@ -54,7 +54,7 @@ capability negotiation, plan compilation) are owned by
 | `api_service/api/routers/omnigent_bridge_composition.py` | Which concrete store, transport, facade, and credential profile backs a bridge route | Composition |
 | `moonmind/omnigent/conformance.py`, `exact_artifact_conformance.py`, `workflow_chat_acceptance.py`, `control_plane/timeline.py` | Conformance, acceptance, and timeline evidence | Evidence |
 | `tools/omnigent_faultlab/` | Fault-injection corpus, reference model, and invariants for the reconciler | Evidence (test-facing) |
-| `moonmind/omnigent/legacy_retirement.py`, `session_supervisor_rollback.py` | Legacy admission table, rollback authority | Governance |
+| `moonmind/omnigent/legacy_retirement.py` | Register of retained legacy paths (CI-checked) | Governance |
 
 GitHub projection readiness (`mounted_tool_preflight.py`) separates local
 credential delivery from remote repository access. The token lookup discards
@@ -240,40 +240,28 @@ dependencies; contract tests keep both from gaining capabilities.
 
 ## 5. Retained duplicate architecture and its retirement owners
 
-`legacy_retirement.py` decides whether new work may still select a retained
-legacy path and which path each boundary exemption shelters. CI fails when the
-repository grows a legacy surface that no row classifies.
+`legacy_retirement.py` registers each retained legacy path and the path each
+boundary exemption shelters. CI fails when the repository grows a legacy
+surface that no row names. The register decides nothing at runtime: new
+Omnigent work is stopped by `MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`
+([Runtime Provider Rollout §5](RuntimeProviderRollout.md#5-canary-cohorts-and-the-stop-control))
+and the direct lane by `MOONMIND_CODEX_DIRECT_RETIRED_AT`.
 
 - `RETIREMENT_INVENTORY` holds one row per retained legacy path that a
   new-admission boundary can select or that an architecture exemption names.
-  Each row records its owner, **retirement class**, surfaces, the source
-  that still admits new work, the actual consumer it serves (journeys,
-  explicit choices, retained histories), and the observable removal
-  condition. A row that still admits new work also names the shared
-  lifecycle operation that would serve its consumer and the concrete outcome
-  that operation still lacks, so a path stays live for a named gap, not its
-  age. §5.3 lists the current rows.
+  Each row records its owner, surfaces, the source that still admits new
+  work, the actual consumer it serves (journeys, explicit choices, retained
+  histories), the observable removal condition, the shared lifecycle
+  operation that would serve its consumer, and the concrete outcome that
+  operation still lacks, so a path stays live for a named gap, not its age.
+  §5.2 lists the current rows.
 - `ARCHITECTURE_BOUNDARY_EXCEPTIONS` holds the boundary exemptions and names the
   row each one shelters.
 - `moonmind/omnigent/retirement_surfaces.py` derives the legacy surfaces the
   repository actually contains from code and deployment configuration rather
   than a hand-maintained list.
 
-### 5.1 Retirement classes
-
-| Class | Meaning |
-| --- | --- |
-| `active_product_path` | Still the supported path for new work. |
-| `new_admission_disabled` | No new plan may select it; recorded work continues. |
-
-Plan compilation (`harness_platform/planner.py:compile_execution_plan`) and runtime
-selection (`cutover.py:select_runtime` via `moonmind/workflows/executions/new_work_runtime.py`) consult the class
-before admitting, so a trusted planner default, an alternate API client's
-explicit selection, a schedule, and a preset are all held to the same
-code-owned state. Disabling new admission never affects execution,
-cancellation, cleanup, replay, or reads for already-recorded plans.
-
-### 5.2 Removing a retained path
+### 5.1 Removing a retained path
 
 Removal is an ordinary change sized to the component. Delete the code,
 its row, any exemption that names the row, and the tests that existed only for
@@ -296,18 +284,18 @@ with the owner of the affected behavior:
 `assert_inventory_is_complete` also rejects a row whose surface is gone, so a
 deletion removes its row in the same change rather than leaving a stale entry.
 
-### 5.3 Retained components
+### 5.2 Retained components
 
-| Shim / retained component | Owner record | Class today |
-| --- | --- | --- |
-| Direct Codex launch strategy | `omnigent.legacy.direct_codex_launch` | `active_product_path` |
-| Direct Claude launch strategy | `omnigent.legacy.direct_claude_launch` | `active_product_path` |
-| `ManagedRuntimeLauncher` for the direct strategies | `omnigent.legacy.managed_runtime_launcher` | `active_product_path` |
-| Direct Codex `MoonMind.AgentSession`, session runtime and Docker controller | `omnigent.legacy.direct_agent_session` | `active_product_path` |
-| Deprecated generic host image variables | `omnigent.legacy.host_image_variable_alias` | `active_product_path` |
-| Deprecated OpenCode image variable | `omnigent.legacy.opencode_host_image_alias` | `active_product_path` |
-| Pi host image variable | `omnigent.legacy.pi_host_image_alias` | `active_product_path` |
-| `native_ui_compat.py` chat projection | `omnigent.legacy.native_ui_compat` | `active_product_path` |
+| Shim / retained component | Owner record |
+| --- | --- |
+| Direct Codex launch strategy | `omnigent.legacy.direct_codex_launch` |
+| Direct Claude launch strategy | `omnigent.legacy.direct_claude_launch` |
+| `ManagedRuntimeLauncher` for the direct strategies | `omnigent.legacy.managed_runtime_launcher` |
+| Direct Codex `MoonMind.AgentSession`, session runtime and Docker controller | `omnigent.legacy.direct_agent_session` |
+| Deprecated generic host image variables | `omnigent.legacy.host_image_variable_alias` |
+| Deprecated OpenCode image variable | `omnigent.legacy.opencode_host_image_alias` |
+| Pi host image variable | `omnigent.legacy.pi_host_image_alias` |
+| `native_ui_compat.py` chat projection | `omnigent.legacy.native_ui_compat` |
 
 Direct Codex/Claude and AgentSession adapters retain recorded work, opaque
 serialized plans, native extension inputs/direct targets, Profiles without exact shared
@@ -510,26 +498,27 @@ One enforced-boundary exemption is owned by a row above: `omnigent_catalog.py`'s
 in-handler readiness projection reading the materializer descriptor registry
 (`omnigent.legacy.native_ui_compat`).
 
-### 5.4 Obsolete configuration
+### 5.3 Obsolete configuration
 
-`OBSOLETE_CONFIGURATION` is the one deprecate-then-reject table for retired
-environment names. Each row names its replacement (or says to remove the
-variable) and its deletion owner: the retirement row whose code still honors it,
-or its own removal condition once nothing reads it. API and worker startup check
-it against what settings read, the process environment over `.env`: during a
-deprecation window a supplied value warns naming the replacement; after removal
-startup fails. Names match case-insensitively. A blank value, the
-shipped template default, or a value the release controller rendered into
-`.env.deploy` counts as omitted.
+`OBSOLETE_CONFIGURATION` (`moonmind/config/obsolete_configuration.py`) is the
+one deprecate-then-reject table for retired environment names. Each row names
+its replacement (or says to remove the variable) and its deletion owner: the
+retirement row whose code still honors it, or its own removal condition once
+nothing reads it. API and worker startup check it against what settings read,
+the process environment over `.env`: during a deprecation window a supplied
+value warns naming the replacement; after removal startup fails. Names match
+case-insensitively. A blank value, the shipped template default, or a value the
+release controller rendered into `.env.deploy` counts as omitted.
 
 The generic host-image aliases and `OMNIGENT_OPENCODE_HOST_IMAGE_REF` are in
 their deprecation window and still honored; the Pi alias is not deprecated.
-Names nothing reads any more (the MinIO and artifact-root aliases, user
-Workflow cutover paths, `MEMORY_LONG_TERM`, and retired rollout controls) fail
-startup for one release, since ignoring a credential alias would silently fall
-back to a default and a kept shadow or canary setting would silently go live.
-A retired control's previous default, in any spelling settings parse as that
-boolean, still counts as omitted.
+The generic aliases stay until the release controller stops recording a
+`codex` host image, which it still renders as `OMNIGENT_HOST_IMAGE_REF`. The
+retired session supervisor rollback mode (`OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE`,
+also with the `FEATURE_FLAGS__` prefix or as a key of the `FEATURE_FLAGS` JSON
+value) fails startup for one release unless
+it is `none`, so a stop an operator still sets cannot silently re-enable new
+work; the error names the equivalent rollback control.
 
 ## 6. Adding an approved harness
 

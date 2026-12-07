@@ -33,7 +33,8 @@ import {
 } from '../lib/collectionListDisplayMode';
 import { updateDashboardPreferences } from '../utils/dashboardPreferences';
 import { SKILLS_CREATE_REQUEST_EVENT } from '../lib/skillsCreateRequest';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
+import { SKILLS_QUERY_KEY } from '../lib/sharedQueryKeys';
 import { usePublishVisibleCollectionItems } from '../lib/visibleCollectionItems';
 
 /**
@@ -733,16 +734,17 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
     : 'table';
 
   const skillsQuery = useQuery({
-    queryKey: ['skills', 'detail'],
+    queryKey: [...SKILLS_QUERY_KEY, 'detail'],
     queryFn: async (): Promise<SkillCatalogItem[]> => {
-      const response = await fetch('/api/workflows/skills?includeContent=true', {
-        headers: {
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        '/api/workflows/skills?includeContent=true',
+        {
+          headers: {
+            Accept: 'application/json',
+          },
         },
-      });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to load skills');
-      }
+        'Failed to load skills',
+      );
       return normalizeSkillCatalog(await response.json());
     },
   });
@@ -863,25 +865,27 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch('/api/workflows/skills', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        '/api/workflows/skills',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            name,
+            markdown,
+          }),
         },
-        body: JSON.stringify({
-          name,
-          markdown,
-        }),
-      });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to create skill');
-      }
+        'Failed to create skill',
+      );
       return response.json();
     },
     onSuccess: async () => {
       const createdSkillId = name.trim();
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'detail'] });
+      // Create's catalog is keyed under the same prefix.
+      await queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
       setName('');
       setMarkdown('');
       setShowCreatePreview(false);
@@ -902,21 +906,22 @@ export function SkillsPage({ payload }: { payload: BootPayload }) {
       const body = new FormData();
       body.append('file', zipFile);
       body.append('collision_policy', collisionPolicy);
-      const response = await fetch('/api/skills/imports', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
+      const response = await fetchApiResponse(
+        '/api/skills/imports',
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+          },
+          body,
         },
-        body,
-      });
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to upload skill zip');
-      }
+        'Failed to upload skill zip',
+      );
       return response.json() as Promise<{ name?: string }>;
     },
     onSuccess: async (result) => {
       const uploadedSkillId = result.name || zipFile?.name.replace(/\.zip$/i, '') || '';
-      await queryClient.invalidateQueries({ queryKey: ['skills', 'detail'] });
+      await queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
       setIsDrawerOpen(false);
       setZipFile(null);
       setMessage(null);

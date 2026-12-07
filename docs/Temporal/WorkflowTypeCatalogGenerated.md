@@ -119,6 +119,7 @@ with deterministic workflow code, not Temporal Local Activities.
 | `agent_runtime.reclaim_docker_storage` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.reconcile_managed_sessions` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.restore_workspace_checkpoint` | `agent_runtime` | `mm.activity.agent_runtime` |
+| `agent_runtime.save_session_run_record` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.send_turn` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.session_status` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.status` | `agent_runtime` | `mm.activity.agent_runtime` |

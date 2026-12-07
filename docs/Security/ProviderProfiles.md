@@ -510,12 +510,12 @@ slot nor the execution timeout. The workflow releases the lease after the Codex
 coordinator confirms host cleanup; failed cleanup keeps capacity spent for
 verified janitor teardown.
 
-On an attributable 429 or quota exhaustion, AgentRun reports cooldown, releases
-its slot, and re-requests with the same selector or exact profile. MoonMind
-keeps the requested model and credential and retries after cooldown with bounded
-backoff (three retries by default), then returns the structured provider failure.
-Strategies trigger this by classifying rate limits as
-`failure_class="integration_error"` with `provider_error_code="429"`.
+For new Omnigent steps, AgentRun reports a confirmed rate limit before releasing
+the account lease. The manager holds that capacity scope through the provider’s
+retry interval or reset time, including the UTC time in Claude’s quota notice.
+Without provider timing, the scope uses the profile cooldown, capped at one hour.
+Retries preserve the requested model and profile selection. After three retries
+by default, the step returns the structured provider failure.
 
 ### 9.3 Lease modes
 

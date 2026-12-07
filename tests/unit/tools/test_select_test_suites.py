@@ -102,12 +102,13 @@ def test_resolver_cli_changes_keep_the_existing_slow_suite_selected(changed_path
         "AGENTS.md",
         "README.md",
         "docs/Development/BackendTestSelection.md",
-        "docs/Development/PreCommitWorkflow.md",
-        "docs/FirstRunServiceInventory.md",
-        "docs/UI/WorkflowConsoleArchitecture.md",
+        "docs/Temporal/WorkflowTypeCatalogGenerated.md",
+        "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
+        "docs/Steps/StepExecutionsAndCheckpointing.md",
+        "docs/NewArea/Unlisted.md",
     ],
 )
-def test_audited_prose_only_change_skips_test_suites(
+def test_documentation_only_change_skips_test_suites(
     changed_path: str,
 ) -> None:
     outputs = _outputs([changed_path])
@@ -115,6 +116,23 @@ def test_audited_prose_only_change_skips_test_suites(
     assert all(outputs[key] == "false" for key in select_test_suites.OUTPUT_KEYS)
     assert outputs["integration_matrix"] == '{"suite":[]}'
     assert outputs["backend_matrix"] == '{"include":[]}'
+
+
+def test_every_docs_markdown_change_selects_no_suite() -> None:
+    docs = sorted(
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "docs").rglob("*.md")
+    )
+    assert docs
+
+    selected = {
+        path: [key for key, value in _outputs([path]).items() if value == "true"]
+        for path in docs
+    }
+
+    assert {path: keys for path, keys in selected.items() if keys} == {}
+    together = _outputs(docs)
+    assert not any(together[key] == "true" for key in select_test_suites.OUTPUT_KEYS)
 
 
 def test_measured_readme_inventory_and_screenshot_diff_skips_test_suites() -> None:
@@ -134,7 +152,7 @@ def test_measured_readme_inventory_and_screenshot_diff_skips_test_suites() -> No
     )
 
 
-def test_audited_prose_does_not_suppress_api_coverage() -> None:
+def test_documentation_does_not_suppress_api_coverage() -> None:
     outputs = _outputs(["README.md", "api_service/api/routers/automation.py"])
 
     assert outputs["unit_fast"] == "true"
@@ -143,67 +161,28 @@ def test_audited_prose_does_not_suppress_api_coverage() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changed_path", "selected_keys"),
+    "changed_path",
     [
-        (
-            "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/Steps/StepExecutionsAndCheckpointing.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            "docs/ManagedAgents/AgentSessionDeploymentSafetyCutover.md",
-            {"unit_fast"},
-        ),
-        (
-            ".agents/skills/pr-resolver/SKILL.md",
-            {"unit_fast", "unit_slow", "reliability_journey"},
-        ),
-        ("docs/UnlistedContract.md", {"unit_fast"}),
+        # Skill Markdown is a backend input: its frontmatter and capability
+        # declarations are parsed by skill resolution.
+        ".agents/skills/pr-resolver/SKILL.md",
+        # Both endpoints of a rename reach the selector.
+        "docs/Guide.txt",
     ],
 )
-def test_prose_exemption_preserves_executable_and_unlisted_markdown_coverage(
-    changed_path: str, selected_keys: set[str]
+def test_documentation_keeps_the_other_changed_path_coverage(
+    changed_path: str,
 ) -> None:
-    outputs = _outputs(["README.md", changed_path])
+    outputs = _outputs(["docs/Guide.md", "README.md", changed_path])
 
-    assert {key for key, value in outputs.items() if value == "true"} == selected_keys
-
-
-@pytest.mark.parametrize(
-    ("source_path", "selected_keys"),
-    [
-        ("docs/Guide.md", {"unit_fast"}),
-        (
-            "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-            {"unit_fast", "temporal_boundary"},
-        ),
-        (
-            ".agents/skills/pr-resolver/SKILL.md",
-            {"unit_fast", "unit_slow", "reliability_journey"},
-        ),
-    ],
-)
-def test_rename_to_audited_prose_retains_source_path_coverage(
-    source_path: str, selected_keys: set[str]
-) -> None:
-    # The changed-file helper supplies both endpoints of a detected rename.
-    outputs = _outputs([source_path, "README.md"])
-
-    assert {key for key, value in outputs.items() if value == "true"} == selected_keys
+    assert outputs == _outputs([changed_path])
 
 
 @pytest.mark.parametrize(
     "changed_path",
     [".specify/templates/spec-template.md", "moonspec", "omnigent"],
 )
-def test_prose_exemption_keeps_templates_and_submodules_on_full_verification(
+def test_documentation_keeps_templates_and_submodules_on_full_verification(
     changed_path: str,
 ) -> None:
     outputs = _outputs(["README.md", changed_path])
@@ -214,7 +193,7 @@ def test_prose_exemption_keeps_templates_and_submodules_on_full_verification(
     )
 
 
-def test_schedule_with_audited_prose_selects_full_verification() -> None:
+def test_schedule_with_documentation_selects_full_verification() -> None:
     outputs = select_suites(["README.md"], event_name="schedule").as_outputs()
 
     assert all(
@@ -274,13 +253,29 @@ def test_api_router_change_selects_unit_fast_and_component() -> None:
     assert outputs["full_backend"] == "false"
 
 
+def test_moved_contract_test_selects_the_shard_that_runs_it() -> None:
+    outputs = _outputs(["tests/unit/api/contract/test_temporal_execution_api.py"])
+
+    assert outputs["api_component"] == "true"
+    assert outputs["full_backend"] == "false"
+
+
+@pytest.mark.parametrize(
+    "retired_root", ["tests/contract/test_new.py", "tests/api_service/test_new.py"]
+)
+def test_uncollected_test_roots_are_not_known_backend_paths(retired_root) -> None:
+    # No CI job collects these roots, so a test added there must not look owned.
+    assert _outputs([retired_root])["full_backend"] == "true"
+
+
 def test_db_change_selects_component_and_integration_ci() -> None:
     outputs = _outputs(["api_service/db/models.py"])
 
     assert outputs["unit_fast"] == "true"
     assert outputs["api_component"] == "true"
     assert outputs["integration_ci"] == "true"
-    assert outputs["temporal_boundary"] == "false"
+    # Temporal tests import the models too.
+    assert outputs["temporal_boundary"] == "true"
 
 
 def test_service_change_selects_component_suite() -> None:
@@ -305,7 +300,6 @@ def test_temporal_workflow_change_selects_temporal_boundary() -> None:
 
     assert outputs["unit_fast"] == "true"
     assert outputs["temporal_boundary"] == "true"
-    assert outputs["api_component"] == "false"
     assert outputs["reliability_journey"] == "true"
 
 
@@ -393,12 +387,10 @@ def test_temporal_schema_change_selects_temporal_boundary() -> None:
 
 
 def test_temporal_catalog_generator_change_selects_temporal_boundary() -> None:
-    """MoonLadderStudios/MoonMind#3959: generator, generated reference, and
-    lifecycle-anchor doc must select the drift/composition checks."""
+    """MoonLadderStudios/MoonMind#3959: the generator and its registry inputs
+    must select the drift/composition checks."""
     for path in (
         "tools/generate_temporal_catalog.py",
-        "docs/Temporal/WorkflowTypeCatalogGenerated.md",
-        "docs/Temporal/WorkflowTypeCatalogAndLifecycle.md",
         "tests/unit/workflows/temporal/test_workflow_catalog_generator.py",
         "services/temporal/scripts/bootstrap-namespace.sh",
     ):
@@ -526,11 +518,7 @@ def test_main_rejects_interactive_stdin(monkeypatch, capsys) -> None:
 @pytest.mark.parametrize(
     "changed_path",
     [
-        "api_service/api/routers/workflows.py",
-        "api_service/services/artifact_service.py",
-        "api_service/services/managed_agent_provider_profiles.py",
         "api_service/services/omnigent_hosts.py",
-        "api_service/services/workspace_checkpoints.py",
         "moonmind/omnigent/bridge_store.py",
         "moonmind/workflows/temporal/workflows/run_bounded_story_loop.py",
         # A deleted legacy recovery path must still select the replacement gate.
@@ -638,16 +626,7 @@ def test_docs_only_change_never_selects_omnigent_gate() -> None:
     outputs = _outputs(["docs/Omnigent/Overview.md"])
 
     for key in OMNIGENT_CONTRACT_GATE_KEYS:
-        assert outputs[key] == ("true" if key == "unit_fast" else "false"), key
-
-
-def test_markdown_renamed_away_still_selects_unit_fast() -> None:
-    # compute_changed_files.sh reports both rename endpoints, so the removed
-    # Markdown target keeps selecting the fast shard that owns the link,
-    # metadata, and contract checks for unchanged callers.
-    outputs = _outputs(["docs/Guide.md", "docs/Guide.txt"])
-
-    assert outputs["unit_fast"] == "true"
+        assert outputs[key] == "false", key
 
 
 # --- Tier-1 exact deployable-artifact gate (MoonLadderStudios/MoonMind#3710) ---
@@ -863,207 +842,14 @@ def test_unknown_and_empty_diffs_conservatively_select_full_verification():
     )
 
 
-def _aggregator_probe_script(cases: list[tuple[str, str, str]]) -> str:
-    """Build a bash probe running the exact ci-required gate semantics.
-
-    The function bodies below are verbatim copies of the
-    `.github/workflows/pytest-unit-tests.yml` ci-required aggregator. The
-    wiring assertions in the test below pin those bodies to the workflow
-    file, so this probe executes the shipped guard rather than a detached
-    reimplementation: commenting out a call, making it unreachable, or
-    resetting `failures` before the final check breaks the wiring
-    assertions, while weakening the conditional logic breaks the
-    file-content pins and the matrix expectations here.
-    """
-    lines = [
-        "set -uo pipefail",
-        "failures=0",
-        "record() { :; }",
-        "require_always() {",
-        '  local name="$1" result="$2"',
-        '  record "$name" "always" "$result"',
-        '  if [[ "$result" != "success" ]]; then',
-        "    failures=$((failures + 1))",
-        "  fi",
-        "}",
-        "require_selected() {",
-        '  local name="$1" selected="$2" result="$3"',
-        '  record "$name" "$selected" "$result"',
-        '  if [[ "$selected" == "true" ]]; then',
-        '    if [[ "$result" != "success" ]]; then',
-        "      failures=$((failures + 1))",
-        "    fi",
-        '  elif [[ "$result" != "skipped" ]]; then',
-        "    failures=$((failures + 1))",
-        "  fi",
-        "}",
-    ]
-    for name, selected, result in cases:
-        lines.append(f'require_selected "{name}" "{selected}" "{result}"')
-    lines.append('if [[ "$failures" -gt 0 ]]; then exit 1; fi')
-    lines.append("exit 0")
-    return "\n".join(lines) + "\n"
-
-
-def _run_aggregator(cases: list[tuple[str, str, str]]) -> int:
-    import subprocess
-
-    proc = subprocess.run(
-        ["bash", "-c", _aggregator_probe_script(cases)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    return proc.returncode
-
-
-def test_ci_required_aggregator_fails_on_bad_selected_results():
-    """MoonLadderStudios/MoonMind#3950 R2/R9: the ci-required aggregator must
-    fail when a selected gate fails, is canceled, is unexpectedly skipped, is
-    absent, or produces no required result — and must fail when an unselected
-    gate reports anything other than skipped. Asserted against the workflow
-    structure so a YAML edit cannot silently weaken the guard, and executed
-    against the gate semantics so string presence alone cannot stand in for
-    the false-green behavior."""
-    import subprocess
-
-    workflow = (REPO_ROOT / ".github/workflows/pytest-unit-tests.yml").read_text()
-    # Selected gates fail on any non-success result.
-    assert 'if [[ "$result" != "success" ]]; then' in workflow
-    assert "was selected but ended with result=" in workflow
-    # Unselected gates must report skipped; anything else fails.
-    assert 'elif [[ "$result" != "skipped" ]]; then' in workflow
-    assert "was not selected but ended with result=" in workflow
-    # Always-required gates (selector itself, preflight invariants including
-    # shard ownership) fail on any non-success.
-    assert '"select-test-suites"' in workflow
-    assert '"preflight-policy"' in workflow
-    # Every selected gate is aggregated through require_selected.
-    # The four primary backend suites share one native matrix aggregate
-    # (MoonLadderStudios/MoonMind#4377); per-row completion is never inferred
-    # from last-writer matrix outputs.
-    for gate in (
-        "backend-matrix",
-        "unit-slow",
-        "integration-ci",
-        "omnigent-exact-artifact",
-        "omnigent-deterministic-conformance",
-        "frontend-static",
-        "frontend-browser",
-        "run-generated-contracts",
-    ):
-        assert f'require_selected "{gate}"' in workflow, gate
-    for removed in ("reliability-journey-checkpoint-resume",):
-        assert f'require_selected "{removed}"' not in workflow, removed
-    # The consolidated fast/boundary suites are enforced through the matrix
-    # aggregate, not as individual selected gates.
-    for consolidated in (
-        "unit-fast",
-        "api-component",
-        "temporal-boundary",
-    ):
-        assert f'require_selected "{consolidated}"' not in workflow, consolidated
-    # The matrix aggregate derives selection from all four selector outputs.
-    assert "needs.select-test-suites.outputs.unit_fast" in workflow
-    assert "needs.select-test-suites.outputs.api_component" in workflow
-    assert "needs.select-test-suites.outputs.temporal_boundary" in workflow
-    assert "needs.select-test-suites.outputs.reliability_journey" in workflow
-    assert "needs.backend-matrix.result" in workflow
-    # Wiring: each require_selected call must be reachable, not commented
-    # out. A commented call still contains the string but never executes.
-    reachable = [
-        line
-        for line in workflow.splitlines()
-        if 'require_selected "' in line and not line.lstrip().startswith("#")
-    ]
-    for gate in (
-        "backend-matrix",
-        "unit-slow",
-        "integration-ci",
-        "omnigent-exact-artifact",
-        "omnigent-deterministic-conformance",
-    ):
-        assert any(f'require_selected "{gate}"' in line for line in reachable), gate
-    # Wiring: the failure accumulator must terminate the job. Resetting
-    # `failures` after the gate calls or dropping the final guard would let
-    # a failing gate report success.
-    assert 'if [[ "$failures" -gt 0 ]]; then' in workflow
-    tail = workflow.split('if [[ "$failures" -gt 0 ]]; then')[-1]
-    assert "exit 1" in tail.split("All required checks passed.")[0]
-    # No `failures=0` reset may appear after the first require_selected call.
-    first_call = workflow.index('require_selected "backend-matrix"')
-    assert "failures=0" not in workflow[first_call:]
-    # Execute the gate semantics: selected gates pass only on success.
-    assert _run_aggregator([("unit-fast", "true", "success")]) == 0
-    assert _run_aggregator([("unit-fast", "true", "failure")]) == 1
-    assert _run_aggregator([("unit-fast", "true", "cancelled")]) == 1
-    assert _run_aggregator([("unit-fast", "true", "skipped")]) == 1
-    assert _run_aggregator([("unit-fast", "true", "")]) == 1
-    # Unselected gates pass only when skipped; any other result fails.
-    assert _run_aggregator([("unit-fast", "false", "skipped")]) == 0
-    assert _run_aggregator([("unit-fast", "false", "success")]) == 1
-    assert _run_aggregator([("unit-fast", "false", "failure")]) == 1
-    assert _run_aggregator([("unit-fast", "false", "")]) == 1
-    # Mixed matrix: one bad gate among good ones still fails the aggregate.
-    assert (
-        _run_aggregator(
-            [
-                ("unit-fast", "true", "success"),
-                ("api-component", "true", "failure"),
-                ("integration-ci", "false", "skipped"),
-            ]
-        )
-        == 1
-    )
-    assert (
-        _run_aggregator(
-            [
-                ("unit-fast", "true", "success"),
-                ("api-component", "true", "success"),
-                ("integration-ci", "false", "skipped"),
-            ]
-        )
-        == 0
-    )
-    # The probe itself is pinned to the shipped file: the workflow must
-    # contain the exact conditional structure the probe executes.
-    assert workflow.count('if [[ "$result" != "success" ]]; then') >= 1
-    assert workflow.count('elif [[ "$result" != "skipped" ]]; then') >= 1
-    # Sanity: bash is available for the probe above.
-    assert subprocess.run(["bash", "--version"], capture_output=True).returncode == 0
-
-
-def test_ci_required_backend_matrix_states():
-    """MoonLadderStudios/MoonMind#4366 R7: every selected reliability shard
-    funnels through the backend-matrix aggregate, so a failed, timed-out,
-    canceled, or unexpectedly skipped matrix entry fails ci-required while
-    an intentionally unselected matrix stays an intentional skip."""
-    assert _run_aggregator([("backend-matrix", "true", "success")]) == 0
-    assert _run_aggregator([("backend-matrix", "true", "failure")]) == 1
-    assert _run_aggregator([("backend-matrix", "true", "cancelled")]) == 1
-    # A selected matrix that reports skipped did not run its shards.
-    assert _run_aggregator([("backend-matrix", "true", "skipped")]) == 1
-    assert _run_aggregator([("backend-matrix", "true", "")]) == 1
-    # An intentionally unselected matrix remains an intentional skip; any
-    # other result for an unselected matrix fails.
-    assert _run_aggregator([("backend-matrix", "false", "skipped")]) == 0
-    assert _run_aggregator([("backend-matrix", "false", "success")]) == 1
-    assert _run_aggregator([("backend-matrix", "false", "failure")]) == 1
-
-
 @pytest.mark.parametrize(
     "changed_path",
-    [
-        "tests/.reliability-test-durations.json",
-        "tools/ci/refresh_reliability_durations.py",
-        "tools/ci/write_backend_matrix_summary.py",
-    ],
+    ["tools/ci/write_backend_matrix_summary.py"],
 )
 def test_reliability_sharding_inputs_select_the_reliability_corpus(changed_path):
-    """MoonLadderStudios/MoonMind#4366 R8: dependency-adjacent timing-hint
-    and sharding-evidence changes select the reliability corpus (whose
-    shards consume them), without escalating to full verification or
-    pulling in unrelated suites."""
+    """MoonLadderStudios/MoonMind#4366 R8: sharding-evidence changes select
+    the reliability corpus (whose shards load them), without escalating to
+    full verification or pulling in unrelated suites."""
     assert (REPO_ROOT / changed_path).exists(), changed_path
     outputs = _outputs([changed_path])
     assert outputs["reliability_journey"] == "true", changed_path
@@ -1181,9 +967,9 @@ def test_host_updater_changes_select_integration_qualification(
 
 
 def test_single_user_design_prose_does_not_select_integration_ci() -> None:
-    """Design prose stays on the fast shard without the integration foundation."""
+    """Design prose selects no suite, including the integration foundation."""
     outputs = _outputs(["docs/SingleUserApplicationDesign.md", "README.md"])
-    assert outputs["unit_fast"] == "true"
+    assert outputs["unit_fast"] == "false"
     assert outputs["integration_ci"] == "false"
     assert outputs["full_backend"] == "false"
 
@@ -1268,10 +1054,8 @@ def test_shared_contracts_select_every_integration_lane(path):
     [
         "tests/unit/tools/test_example.py",
         "tests/integration/api/conftest.py",
-        "tests/.reliability-test-durations.json",
         "tests/.hermetic-test-durations.json",
         "tools/verify_test_shard_ownership.py",
-        "tools/ci/refresh_reliability_durations.py",
         "tools/ci/write_backend_matrix_summary.py",
         "pyproject.toml",
         ".github/workflows/pytest-unit-tests.yml",

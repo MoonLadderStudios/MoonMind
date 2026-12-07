@@ -1396,6 +1396,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         get: operations["proxy_pass_through_get"];
         /**
@@ -1403,6 +1405,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         put: operations["proxy_pass_through_put"];
         /**
@@ -1410,6 +1414,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         post: operations["proxy_pass_through_post"];
         /**
@@ -1417,6 +1423,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         delete: operations["proxy_pass_through_delete"];
         /**
@@ -1424,6 +1432,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         options: operations["proxy_pass_through_options"];
         /**
@@ -1431,6 +1441,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         head: operations["proxy_pass_through_head"];
         /**
@@ -1438,6 +1450,8 @@ export interface paths {
          * @description Transparent proxy endpoint for agent runtimes executing in proxy-first mode.
          *     Takes a symmetric-encrypted token (MOONMIND_PROXY_TOKEN), extracts the secret reference,
          *     resolves the real secret via the database, and proxies to the upstream URL.
+         *     The upstream body is streamed back as it arrives so streamed completions
+         *     reach the runtime incrementally.
          */
         patch: operations["proxy_pass_through_patch"];
         trace?: never;
@@ -3388,26 +3402,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/omnigent/runtime-provider-migration": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Runtime Provider Migration Status
-         * @description Return the current runtime-provider migration state per combination.
-         */
-        get: operations["get_runtime_provider_migration_status_api_omnigent_runtime_provider_migration_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/omnigent/sessions/{session_id}/timeline": {
         parameters: {
             query?: never;
@@ -4421,31 +4415,6 @@ export interface components {
          */
         AccountUsageStatus: "unknown" | "fresh" | "stale" | "unavailable" | "not_reported" | "not_supported" | "usage_access_missing" | "reconnect_required";
         /**
-         * AdvertisedConcurrencyView
-         * @description The concurrency peak one exact combination may advertise.
-         *
-         *     MoonLadderStudios/MoonMind#3885: a deployment must not advertise a peak it
-         *     never validated. ``validatedLevel`` is the level the protected concurrency
-         *     record observed for *this* combination; ``advertisedLevel`` is that level
-         *     or the operator's lower configured ceiling, never more. A combination with
-         *     no current passing concurrency evidence advertises ``0`` -- unqualified is
-         *     not implicitly one, because nothing observed it.
-         *
-         *     This view never rewrites the configured ceiling: ``operatorCeiling`` is
-         *     reported as configured so the operator can see which of the two bounds is
-         *     binding.
-         */
-        AdvertisedConcurrencyView: {
-            /** Advertisedlevel */
-            advertisedLevel: number;
-            /** Validatedlevel */
-            validatedLevel: number;
-            /** Operatorceiling */
-            operatorCeiling: number;
-            /** Limitedby */
-            limitedBy: string;
-        };
-        /**
          * AgentProfileAuthoringDocument
          * @description Write contract; historical retrieval remains decodable by the base model.
          */
@@ -5029,7 +4998,10 @@ export interface components {
         AuxiliaryOutcomeState: "not_attempted" | "succeeded" | "failed";
         /** Body_create_skill_import_api_skills_imports_post */
         Body_create_skill_import_api_skills_imports_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Collision Policy
@@ -6143,6 +6115,7 @@ export interface components {
             webAssessment?: components["schemas"]["WebAssessment"] | null;
             cloudAssessment?: components["schemas"]["CloudAssessment"] | null;
             endpointAssessment?: components["schemas"]["EndpointAssessment"] | null;
+            networkConfigAssessment?: components["schemas"]["NetworkConfigAssessment"] | null;
             workloadProfile?: components["schemas"]["WorkloadProfileSelection"] | null;
             /** Image */
             image?: string | null;
@@ -9267,62 +9240,6 @@ export interface components {
             /** Edition */
             edition: string;
         };
-        /**
-         * MigrationEvidenceView
-         * @description Non-sensitive evidence provenance for one combination.
-         */
-        MigrationEvidenceView: {
-            /** Tier */
-            tier: string;
-            /** Evidenceref */
-            evidenceRef: string;
-            /** Supportcombinationkey */
-            supportCombinationKey: string;
-            /**
-             * Generatedat
-             * Format: date-time
-             */
-            generatedAt: string;
-            /**
-             * Expiresat
-             * Format: date-time
-             */
-            expiresAt: string;
-            /** Ageseconds */
-            ageSeconds: number;
-            /** Expired */
-            expired: boolean;
-        };
-        /**
-         * MigrationOutcomeCounts
-         * @description Bounded recent-outcome counters for one harness class.
-         */
-        MigrationOutcomeCounts: {
-            /** Launchreadiness */
-            launchReadiness?: {
-                [key: string]: number;
-            };
-            /** Supportevidencedenials */
-            supportEvidenceDenials?: {
-                [key: string]: number;
-            };
-            /** Fallbackdenials */
-            fallbackDenials?: {
-                [key: string]: number;
-            };
-            /** Followupavailability */
-            followupAvailability?: {
-                [key: string]: number;
-            };
-            /** Cleanupoutcomes */
-            cleanupOutcomes?: {
-                [key: string]: number;
-            };
-            /** Selectedpaths */
-            selectedPaths?: {
-                [key: string]: number;
-            };
-        };
         /** ModelDefaults */
         ModelDefaults: {
             /** Model */
@@ -9391,6 +9308,84 @@ export interface components {
             targetNetworkRef?: string | null;
             /** Targetcontainerref */
             targetContainerRef?: string | null;
+        };
+        /**
+         * NetworkConfigAssessment
+         * @description Offline analysis of retained network configuration exports.
+         *
+         *     The analyzer job reads captured artifacts with no network, credential or
+         *     target authority. Flows are questions to the exported rules, not traffic.
+         */
+        NetworkConfigAssessment: {
+            /** Exports */
+            exports: components["schemas"]["NetworkExport"][];
+            /** Flows */
+            flows?: components["schemas"]["NetworkFlow"][];
+            /**
+             * Maxexportagedays
+             * @default 90
+             */
+            maxExportAgeDays: number;
+            /**
+             * Maxinputbytes
+             * @default 8388608
+             */
+            maxInputBytes: number;
+            /**
+             * Timeoutseconds
+             * @default 600
+             */
+            timeoutSeconds: number;
+            /**
+             * Outputdirectory
+             * @default network-config
+             */
+            outputDirectory: string;
+        };
+        /**
+         * NetworkExport
+         * @description One operator-supplied export: what was supplied, by whom, as of when.
+         *
+         *     MoonMind did not observe the running device. The export time, device
+         *     identity and supplier are the operator's statement and travel with every
+         *     finding derived from the export.
+         */
+        NetworkExport: {
+            /** Artifactref */
+            artifactRef: string;
+            /** Filename */
+            fileName: string;
+            /** Device */
+            device: string;
+            /**
+             * Exportedat
+             * Format: date-time
+             */
+            exportedAt: string;
+            /** Supplier */
+            supplier: string;
+            /**
+             * Kind
+             * @default device_config
+             * @enum {string}
+             */
+            kind: "device_config" | "cloud_network" | "topology";
+        };
+        /**
+         * NetworkFlow
+         * @description A destination the exported rules are asked about, never a probe.
+         */
+        NetworkFlow: {
+            /** Host */
+            host: string;
+            /** Port */
+            port: number;
+            /**
+             * Protocol
+             * @default tcp
+             * @enum {string}
+             */
+            protocol: "tcp" | "udp";
         };
         /** NetworkPolicy */
         NetworkPolicy: {
@@ -9513,14 +9508,8 @@ export interface components {
             hostModes: string[];
             /** Gatereasons */
             gateReasons: components["schemas"]["GateReason"][];
-            /** Supportgatereasons */
-            supportGateReasons: components["schemas"]["GateReason"][];
             /** Compatibilitydiagnostics */
             compatibilityDiagnostics: {
-                [key: string]: unknown;
-            };
-            /** Cutover */
-            cutover: {
                 [key: string]: unknown;
             };
             /** Admissionreadiness */
@@ -12217,121 +12206,6 @@ export interface components {
             /** Deprecationref */
             deprecationRef?: string | null;
         };
-        /**
-         * RolloutState
-         * @description Per-combination rollout state.
-         *
-         *     Ordered from least to most promoted so ranking is a property of the
-         *     vocabulary rather than a scattered comparison table.
-         * @enum {string}
-         */
-        RolloutState: "disabled" | "retired_for_new_work" | "direct_compatibility_only" | "explicit_only" | "canary" | "preferred" | "new_work_default";
-        /**
-         * RuntimeProviderMigrationRow
-         * @description One combination's operator-visible migration status.
-         */
-        RuntimeProviderMigrationRow: {
-            /** Targetid */
-            targetId: string;
-            /** Label */
-            label: string;
-            /**
-             * Description
-             * @default
-             */
-            description: string;
-            pathClass: components["schemas"]["RuntimeProviderPathClass"];
-            rolloutState: components["schemas"]["RolloutState"];
-            /** Rolloutgeneration */
-            rolloutGeneration: number;
-            /** Defaultstatus */
-            defaultStatus: string;
-            /** Compatibilitypathstatus */
-            compatibilityPathStatus: string;
-            /** Harnessid */
-            harnessId?: string | null;
-            /** Agentprofilecompatibilityclass */
-            agentProfileCompatibilityClass: string;
-            /** Hostclassref */
-            hostClassRef: string;
-            /** Runtimepackref */
-            runtimePackRef: string;
-            /** Credentialmaterializerref */
-            credentialMaterializerRef: string;
-            /** Launchpolicyref */
-            launchPolicyRef: string;
-            /** Hostmode */
-            hostMode: string;
-            /**
-             * Architectures
-             * @default []
-             */
-            architectures: string[];
-            /** Modelconfigurationclass */
-            modelConfigurationClass: string;
-            /** Executionrealizerref */
-            executionRealizerRef: string;
-            deterministicEvidence?: components["schemas"]["MigrationEvidenceView"] | null;
-            protectedEvidence?: components["schemas"]["MigrationEvidenceView"] | null;
-            advertisedConcurrency: components["schemas"]["AdvertisedConcurrencyView"];
-            /** Lastsuccessfulcanaryat */
-            lastSuccessfulCanaryAt?: string | null;
-            recentOutcomes: components["schemas"]["MigrationOutcomeCounts"];
-            /**
-             * Applicablerollbackcontrols
-             * @default []
-             */
-            applicableRollbackControls: string[];
-            /**
-             * Activerollbackcontrols
-             * @default []
-             */
-            activeRollbackControls: string[];
-            /** Rollbackavailable */
-            rollbackAvailable: boolean;
-        };
-        /**
-         * RuntimeProviderMigrationStatus
-         * @description The complete operator-visible migration view.
-         */
-        RuntimeProviderMigrationStatus: {
-            /**
-             * Schemaversion
-             * @default moonmind.omnigent-runtime-provider-migration-status.v1
-             */
-            schemaVersion: string;
-            /** Policyversion */
-            policyVersion: string;
-            /** Policygeneration */
-            policyGeneration: number;
-            /**
-             * Observedat
-             * Format: date-time
-             */
-            observedAt: string;
-            /**
-             * Activerollbackcontrols
-             * @default []
-             */
-            activeRollbackControls: string[];
-            /** Nativeinteractivechatallowed */
-            nativeInteractiveChatAllowed: boolean;
-            /** Evidencesourcesavailable */
-            evidenceSourcesAvailable?: {
-                [key: string]: boolean;
-            };
-            /**
-             * Combinations
-             * @default []
-             */
-            combinations: components["schemas"]["RuntimeProviderMigrationRow"][];
-        };
-        /**
-         * RuntimeProviderPathClass
-         * @description Which runtime architecture generation a target belongs to.
-         * @enum {string}
-         */
-        RuntimeProviderPathClass: "generic_omnigent" | "legacy_profile_bound_omnigent" | "direct_compatibility";
         /** SandboxWorkspaceLocator */
         SandboxWorkspaceLocator: {
             /**
@@ -19014,7 +18888,11 @@ export interface operations {
         parameters: {
             query?: {
                 since?: number | null;
+                /** @description Only return events with a sequence lower than this one */
+                before?: number | null;
                 limit?: number;
+                /** @description Return the newest matching events instead of the oldest */
+                tail?: boolean;
                 stream?: ("stdout" | "stderr" | "system" | "session")[] | null;
                 kind?: string[] | null;
                 sessionEpoch?: number[] | null;
@@ -21815,26 +21693,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_runtime_provider_migration_status_api_omnigent_runtime_provider_migration_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RuntimeProviderMigrationStatus"];
                 };
             };
         };

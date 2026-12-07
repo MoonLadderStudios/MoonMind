@@ -90,16 +90,18 @@ async def test_sync_execution_projection_upsert_no_duplicates(db_session: AsyncS
     assert len(records) == 1
 
 @pytest.mark.asyncio
-async def test_list_executions_router_sync_behavior(db_session):
-    """MoonLadderStudios/MoonMind#3927: HTTP reads repair persisted drift."""
+async def test_list_executions_reads_visibility_without_repairing_projection(db_session):
+    """MoonLadderStudios/MoonMind#5498: the list reads Temporal visibility once;
+    it neither describes rows one at a time nor rewrites their projections,
+    whether or not ``source=temporal`` is passed."""
     from api_service.api.routers import executions
     from api_service.auth_providers import get_instance_access
     from api_service.db.base import get_async_session
 
     now = datetime.now(UTC)
     desc = Mock(spec=WorkflowExecutionDescription)
-    desc.id = "mm:projection-router-3927"
-    desc.run_id = "run-3927"
+    desc.id = "mm:projection-list-5498"
+    desc.run_id = "run-5498"
     desc.namespace = "default"
     desc.workflow_type = "MoonMind.UserWorkflow"
     desc.status = WorkflowExecutionStatus.RUNNING
@@ -109,21 +111,31 @@ async def test_list_executions_router_sync_behavior(db_session):
     desc.search_attributes = {}
     desc.memo = AsyncMock(return_value={
         "entry": "user_workflow",
-        "owner_id": "owner-3927",
+        "owner_id": "owner-5498",
         "owner_type": "user",
     })
     record = await sync_execution_projection(db_session, desc)
     await db_session.commit()
     assert record.state.value == "executing"
 
+    # Temporal now reports the run closed; the stored projection is stale.
     desc.status = WorkflowExecutionStatus.COMPLETED
     desc.close_time = now
+
+    class _VisibilityPage:
+        current_page = [desc]
+        next_page_token = None
+
+        async def fetch_next_page(self) -> None:
+            return None
+
     handle = SimpleNamespace(describe=AsyncMock(return_value=desc))
-    temporal = SimpleNamespace(get_workflow_handle=Mock(return_value=handle))
-    service = SimpleNamespace(list_executions=AsyncMock(return_value=SimpleNamespace(
-        items=[record], next_page_token=None, count=1,
-    )))
-    user = SimpleNamespace(id="owner-3927", is_superuser=False)
+    temporal = SimpleNamespace(
+        list_workflows=Mock(side_effect=lambda **_kwargs: _VisibilityPage()),
+        get_workflow_handle=Mock(return_value=handle),
+    )
+    service = SimpleNamespace(list_executions=AsyncMock())
+    user = SimpleNamespace(id="owner-5498", is_superuser=False)
     app = FastAPI()
     app.include_router(executions.router)
 
@@ -151,28 +163,30 @@ async def test_list_executions_router_sync_behavior(db_session):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        response = await client.get("/api/executions")
+        for params in ({}, {"source": "temporal"}):
+            response = await client.get("/api/executions", params=params)
+            assert response.status_code == 200, response.text
+            assert [
+                (item["workflowId"], item["state"])
+                for item in response.json()["items"]
+            ] == [(desc.id, "completed")]
 
-    assert response.status_code == 200, response.text
-    assert response.json()["items"][0]["state"] == "completed"
-    temporal.get_workflow_handle.assert_called_once_with(desc.id)
-    handle.describe.assert_awaited_once()
+    assert temporal.list_workflows.call_count == 2
+    temporal.get_workflow_handle.assert_not_called()
+    handle.describe.assert_not_awaited()
+    service.list_executions.assert_not_awaited()
     await db_session.refresh(record)
-    assert record.state.value == "completed"
-    assert record.close_status.value == "completed"
-    assert record.projection_version == 2
+    assert record.state.value == "executing"
+    assert record.close_status is None
+    assert record.projection_version == 1
 
 
-async def test_product_list_repairs_included_rows_and_excludes_persisted_internal_type(
-    db_session, monkeypatch
+async def test_service_list_repairs_included_rows_and_excludes_persisted_internal_type(
+    db_session,
 ):
-    """The real HTTP/service/DB path applies registry policy to legacy rows."""
+    """The service/DB list applies registry policy to legacy rows."""
     from uuid import uuid4
     from temporalio import workflow
-    from api_service.api.routers import executions
-    from api_service.auth_providers import get_instance_access
-    from api_service.core import sync
-    from api_service.db.base import get_async_session
     from api_service.db.models import TemporalExecutionCanonicalRecord, TemporalWorkflowType
     from moonmind.workflows.temporal.service import TemporalExecutionService
     from moonmind.workflows.temporal.workflow_registry import (
@@ -198,40 +212,11 @@ async def test_product_list_repairs_included_rows_and_excludes_persisted_interna
         db_session.add(record)
     await db_session.commit()
     service = TemporalExecutionService(db_session)
-    app = FastAPI()
-    app.include_router(executions.router)
 
-    async def session_dependency():
-        yield db_session
-
-    app.dependency_overrides[get_async_session] = session_dependency
-    app.dependency_overrides[executions._get_service] = lambda: service
-    app.dependency_overrides[executions.get_temporal_client] = lambda: None
-    user = SimpleNamespace(id=owner, is_superuser=False)
-    app.dependency_overrides[get_instance_access] = lambda: user
-    routes = list(app.routes)
-    while routes:
-        route = routes.pop()
-        routes.extend(getattr(getattr(route, "original_router", route), "routes", ()))
-        for dependency in getattr(getattr(route, "dependant", None), "dependencies", ()):
-            if getattr(dependency.call, "__name__", "") in {
-                "_current_user_fallback",
-                "get_instance_access",
-                "get_instance_access_optional",
-            }:
-                app.dependency_overrides[dependency.call] = lambda: user
-
-    # Registry policy is owned by the projection read; Temporal sync is out of scope.
-    async def _skip_temporal_sync(_session, items, _client):
-        return items
-
-    monkeypatch.setattr(sync, "sync_temporal_executions_safely", _skip_temporal_sync)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-        response = await client.get("/api/executions")
-    assert response.status_code == 200, response.text
+    result = await service.list_executions(page_size=200)
     expected = {record.workflow_id for registration, record in records if registration.projection_scope == "product"}
-    assert {item["workflowId"] for item in response.json()["items"]} == expected
-    assert response.json()["count"] == len(expected)
+    assert {item.workflow_id for item in result.items} == expected
+    assert result.count == len(expected)
     await db_session.commit()
     for registration, record in records:
         projection = await db_session.get(TemporalExecutionRecord, record.workflow_id)

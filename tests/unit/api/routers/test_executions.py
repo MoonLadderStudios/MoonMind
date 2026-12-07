@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from temporalio.api.enums.v1 import IndexedValueType
+from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
 from api_service.api.routers import executions as executions_module
@@ -591,20 +592,22 @@ class _SnapshotReuseSession:
         self,
         *,
         canonical: TemporalExecutionCanonicalRecord | None = None,
+        projection: TemporalExecutionRecord | None = None,
         existing_link: object | None = None,
     ) -> None:
         self._canonical = canonical
+        self._projection = projection
         self._existing_link = existing_link
         self.added: list[object] = []
-        # The double answers canonical-row reads with the canned record and
-        # reports the execution projection as genuinely absent so the shared
-        # mutator exercises its missing-row repair instead of tripping the
-        # miswired-row guard.
+
+        # Like an identity map, reads return the stored row instances, so the
+        # shared mutator updates the same records the caller holds. A missing
+        # projection is genuinely absent and the mutator repairs it.
         async def _model_aware_get(model: object, pk: object, **kwargs: object) -> object:
             if model is TemporalExecutionCanonicalRecord:
                 return self._canonical
-            # Projection row is absent so the shared mutator exercises the
-            # missing-projection repair path (one record add).
+            if model is TemporalExecutionRecord:
+                return self._projection
             return None
 
         self.get = AsyncMock(side_effect=_model_aware_get)
@@ -623,6 +626,10 @@ class _SnapshotReuseSession:
 
     def add(self, value: object) -> None:
         self.added.append(value)
+
+    def __contains__(self, value: object) -> bool:
+        return value in (self._canonical, self._projection, *self.added)
+
 
 def _completed_attachment_artifact(
     artifact_id: str,
@@ -1279,6 +1286,48 @@ async def test_goal_preset_submission_expands_before_planner(
 
 
 @pytest.mark.asyncio
+async def test_general_goal_submission_runs_the_goal_as_instructions() -> None:
+    task_payload = {
+        "title": "Create dropdown",
+        "goal": "Add a repository dropdown to Create.",
+    }
+
+    await _expand_goal_preset_for_workflow_submission(
+        task_payload=task_payload,
+        request_payload={"repository": "MoonLadderStudios/MoonMind"},
+        session=object(),
+        user=SimpleNamespace(id=uuid4(), is_superuser=False),
+    )
+
+    assert task_payload == {
+        "title": "Create dropdown",
+        "goal": "Add a repository dropdown to Create.",
+        "instructions": "Add a repository dropdown to Create.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_general_goal_submission_carries_the_goal_with_explicit_instructions() -> None:
+    task_payload = {
+        "goal": "Add a repository dropdown to Create.",
+        "instructions": "Follow docs/UI/CreatePage.md.",
+    }
+
+    await _expand_goal_preset_for_workflow_submission(
+        task_payload=task_payload,
+        request_payload={},
+        session=object(),
+        user=SimpleNamespace(id=uuid4(), is_superuser=False),
+    )
+
+    # The planner reads only instructions, so the goal must travel with them.
+    assert task_payload["instructions"] == (
+        "Add a repository dropdown to Create.\n\nFollow docs/UI/CreatePage.md."
+    )
+    assert "taskTemplate" not in task_payload
+
+
+@pytest.mark.asyncio
 async def test_security_plan_goal_expands_the_plan_preset_with_stated_inputs(
     tmp_path,
 ) -> None:
@@ -1517,7 +1566,7 @@ async def test_goal_preset_submission_uses_default_runtime_for_composite_context
         await engine.dispose()
 
     downstream_task = task_payload["steps"][3]["jiraOrchestration"]["task"]
-    assert task_payload["presetSchedule"]["presetSlug"] == "jira-breakdown-orchestrate"
+    assert task_payload["presetSchedule"]["presetSlug"] == "jira-breakdown-implement"
     assert downstream_task["repository"] == "MoonLadderStudios/MoonMind"
     assert downstream_task["runtime"] == {"mode": "claude_code"}
 
@@ -1783,18 +1832,106 @@ def _client_with_service() -> Iterator[tuple[TestClient, AsyncMock]]:
 
     app.dependency_overrides.clear()
 
-def test_list_executions_passes_temporal_filters_for_admin() -> None:
+class _DashboardListSession:
+    """Session double for the list path: no canonical rows, observable writes."""
+
+    def __init__(self, rows: list[object] | None = None) -> None:
+        self._rows = list(rows or [])
+        self.commit = AsyncMock()
+        self.rollback = AsyncMock()
+        self.add = Mock()
+
+    async def execute(self, _stmt: object) -> _ExecuteResult:
+        return _ExecuteResult(self._rows)
+
+
+def _visibility_row(
+    workflow_id: str,
+    *,
+    status: Any,
+    mm_state: str,
+    start_time: datetime,
+    close_time: datetime | None = None,
+    memo: dict[str, Any] | None = None,
+) -> SimpleNamespace:
+    """A Temporal visibility row as ``Client.list_workflows`` yields it."""
+
+    memo_value = {"title": f"Title {workflow_id}", **(memo or {})}
+
+    async def _memo() -> dict[str, Any]:
+        return dict(memo_value)
+
+    return SimpleNamespace(
+        id=workflow_id,
+        run_id=f"run-{workflow_id}",
+        namespace="default",
+        workflow_type="MoonMind.UserWorkflow",
+        status=status,
+        start_time=start_time,
+        close_time=close_time,
+        execution_time=None,
+        search_attributes={
+            "mm_state": mm_state,
+            "mm_owner_id": "system",
+            "mm_owner_type": "system",
+            "mm_entry": "run",
+        },
+        memo=_memo,
+    )
+
+
+def _dashboard_list_temporal_client(
+    rows: list[object], *, next_page_token: bytes | None = None
+) -> SimpleNamespace:
+    """Temporal client double that serves one visibility page per list call."""
+
+    class _WorkflowIterator:
+        def __init__(self) -> None:
+            self.current_page = list(rows)
+            self.next_page_token = next_page_token
+
+        async def fetch_next_page(self) -> None:
+            return None
+
+    handle = SimpleNamespace(
+        describe=AsyncMock(),
+        query=AsyncMock(side_effect=RuntimeError("no live progress query")),
+    )
+    return SimpleNamespace(
+        operator_service=SimpleNamespace(
+            list_search_attributes=AsyncMock(
+                return_value=SimpleNamespace(custom_attributes={})
+            )
+        ),
+        count_workflows=AsyncMock(return_value=SimpleNamespace(count=len(rows))),
+        list_workflows=Mock(side_effect=lambda **_kwargs: _WorkflowIterator()),
+        get_workflow_handle=Mock(return_value=handle),
+        handle=handle,
+    )
+
+
+def _dashboard_list_app(
+    temporal_client: SimpleNamespace,
+    *,
+    session: _DashboardListSession | None = None,
+    is_superuser: bool = True,
+) -> tuple[FastAPI, AsyncMock, _DashboardListSession]:
     app = FastAPI()
     app.include_router(router)
     mock_service = AsyncMock()
-    mock_service.list_executions.return_value = SimpleNamespace(
-        items=[],
-        next_page_token=None,
-        count=0,
-    )
+    list_session = session or _DashboardListSession()
     app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=True)
+    app.dependency_overrides[get_async_session] = lambda: list_session
+    app.dependency_overrides[get_temporal_client] = lambda: temporal_client
+    _override_user_dependencies(app, is_superuser=is_superuser)
+    return app, mock_service, list_session
+
+
+def test_list_executions_without_source_passes_filters_to_temporal_query() -> None:
+    """MoonLadderStudios/MoonMind#5498: an omitted source reads Temporal
+    visibility with the caller's filters and paging, not the projection DB."""
+    temporal_client = _dashboard_list_temporal_client([])
+    app, mock_service, _session = _dashboard_list_app(temporal_client)
 
     owner_id = uuid4()
     with TestClient(app) as test_client:
@@ -1809,21 +1946,157 @@ def test_list_executions_passes_temporal_filters_for_admin() -> None:
                 "repo": "Moon/Mind",
                 "integration": "github",
                 "pageSize": 25,
-                "nextPageToken": "token-123",
+                "nextPageToken": base64.b64encode(b"token-123").decode("ascii"),
             },
         )
 
-    assert response.status_code == 200
-    kwargs = mock_service.list_executions.await_args.kwargs
-    assert kwargs["workflow_type"] == "MoonMind.UserWorkflow"
-    assert kwargs["state"] == "executing"
-    assert kwargs["entry"] == "run"
-    assert kwargs["owner_type"] == "user"
-    assert kwargs["owner_id"] == str(owner_id)
-    assert kwargs["repo"] == "Moon/Mind"
-    assert kwargs["integration"] == "github"
+    assert response.status_code == 200, response.text
+    kwargs = temporal_client.list_workflows.call_args.kwargs
+    query = kwargs["query"]
+    assert 'WorkflowType="MoonMind.UserWorkflow"' in query
+    assert 'mm_state="executing"' in query
+    assert 'mm_owner_type="user"' in query
+    assert f'mm_owner_id="{owner_id}"' in query
+    assert 'mm_repo="Moon/Mind"' in query
+    assert 'mm_integration="github"' in query
     assert kwargs["page_size"] == 25
-    assert kwargs["next_page_token"] == "token-123"
+    assert kwargs["next_page_token"] == b"token-123"
+    mock_service.list_executions.assert_not_awaited()
+
+
+def test_list_executions_omitted_source_matches_source_temporal() -> None:
+    """MoonLadderStudios/MoonMind#5498: the same filter set returns the same
+    result whether or not ``source=temporal`` is passed."""
+    rows = [
+        _visibility_row(
+            "mm:parity-running",
+            status=WorkflowExecutionStatus.RUNNING,
+            mm_state="executing",
+            start_time=datetime(2026, 4, 10, 9, 0, tzinfo=UTC),
+        ),
+        _visibility_row(
+            "mm:parity-completed",
+            status=WorkflowExecutionStatus.COMPLETED,
+            mm_state="completed",
+            start_time=datetime(2026, 4, 5, 9, 0, tzinfo=UTC),
+            close_time=datetime(2026, 4, 5, 10, 0, tzinfo=UTC),
+        ),
+    ]
+    temporal_client = _dashboard_list_temporal_client(
+        rows, next_page_token=b"parity-next"
+    )
+    app, mock_service, session = _dashboard_list_app(temporal_client)
+    filters = {
+        "stateIn": "executing,completed",
+        "createdFrom": "2026-04-01",
+        "createdTo": "2026-04-30",
+        "sort": "createdAt",
+        "sortDir": "asc",
+        "pageSize": 10,
+    }
+
+    bodies = []
+    with TestClient(app) as test_client:
+        for params in (filters, {**filters, "source": "temporal"}):
+            response = test_client.get("/api/executions", params=params)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            body.pop("refreshedAt")
+            bodies.append(body)
+
+    omitted_call, temporal_call = temporal_client.list_workflows.call_args_list
+    assert omitted_call.kwargs == temporal_call.kwargs
+    query = omitted_call.kwargs["query"]
+    assert (
+        '((mm_state="executing" AND ExecutionStatus="Running") '
+        'OR ExecutionStatus="Completed")'
+    ) in query
+    assert 'StartTime>="2026-04-01T00:00:00Z"' in query
+    assert 'StartTime<="2026-04-30T23:59:59.999999Z"' in query
+    assert "ORDER BY StartTime ASC" in query
+    omitted_body, temporal_body = bodies
+    assert omitted_body == temporal_body
+    assert {item["workflowId"] for item in omitted_body["items"]} == {
+        "mm:parity-running",
+        "mm:parity-completed",
+    }
+    assert omitted_body["nextPageToken"] == base64.b64encode(b"parity-next").decode()
+    mock_service.list_executions.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source_params", [{}, {"source": "temporal"}])
+def test_list_executions_issues_no_per_row_describe_or_projection_write(
+    source_params: dict[str, str],
+) -> None:
+    """MoonLadderStudios/MoonMind#5498: a list GET reads one visibility page;
+    it never describes rows one at a time or rewrites their projections."""
+    rows = [
+        _visibility_row(
+            f"mm:no-describe-{index}",
+            status=(
+                WorkflowExecutionStatus.RUNNING
+                if index % 2
+                else WorkflowExecutionStatus.COMPLETED
+            ),
+            mm_state="executing" if index % 2 else "completed",
+            start_time=datetime(2026, 4, 4, 18, index, tzinfo=UTC),
+            close_time=None if index % 2 else datetime(2026, 4, 4, 19, tzinfo=UTC),
+        )
+        for index in range(4)
+    ]
+    temporal_client = _dashboard_list_temporal_client(rows)
+    app, mock_service, session = _dashboard_list_app(temporal_client)
+
+    with TestClient(app) as test_client:
+        response = test_client.get(
+            "/api/executions", params={**source_params, "pageSize": 4}
+        )
+
+    assert response.status_code == 200, response.text
+    assert len(response.json()["items"]) == 4
+    temporal_client.list_workflows.assert_called_once()
+    temporal_client.handle.describe.assert_not_awaited()
+    # Only running UserWorkflows get a live progress query; no row is described.
+    queried = {call.args[0] for call in temporal_client.get_workflow_handle.call_args_list}
+    assert queried == {"mm:no-describe-1", "mm:no-describe-3"}
+    for query_call in temporal_client.handle.query.await_args_list:
+        assert query_call.args[0] == "get_progress"
+    mock_service.list_executions.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    session.add.assert_not_called()
+
+
+def test_list_executions_rejects_unsupported_source() -> None:
+    """An unsupported source is an error, not a silent fallback."""
+    temporal_client = _dashboard_list_temporal_client([])
+    app, mock_service, _session = _dashboard_list_app(temporal_client)
+
+    with TestClient(app) as test_client:
+        response = test_client.get("/api/executions", params={"source": "queue"})
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "invalid_execution_query"
+    temporal_client.list_workflows.assert_not_called()
+    mock_service.list_executions.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source_params", [{}, {"source": "temporal"}])
+def test_list_executions_rejects_malformed_page_token(
+    source_params: dict[str, str],
+) -> None:
+    """A malformed continuation token is a query error, not a server error."""
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _mock_service, _session = _dashboard_list_app(temporal_client)
+
+    with TestClient(app) as test_client:
+        response = test_client.get(
+            "/api/executions",
+            params={**source_params, "nextPageToken": "bad"},
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "invalid_execution_query"
+    temporal_client.list_workflows.assert_not_called()
 
 
 def test_create_task_shaped_execution_keeps_integration_as_metadata(
@@ -4039,25 +4312,15 @@ def test_execution_facets_reject_malformed_next_page_token() -> None:
 def test_list_executions_accepts_owner_type_filter_for_operator() -> None:
     # Single-user (#4351): owner filters are provenance selectors, never
     # 403 gates; the admitted operator lists every instance execution.
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    mock_service.list_executions.return_value = SimpleNamespace(
-        items=[],
-        next_page_token=None,
-        count=0,
-    )
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=False)
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _service, _session = _dashboard_list_app(temporal_client, is_superuser=False)
 
     with TestClient(app) as test_client:
         response = test_client.get("/api/executions", params={"ownerType": "system"})
 
     assert response.status_code == 200
-    kwargs = mock_service.list_executions.await_args.kwargs
-    assert kwargs["owner_type"] == "system"
-    mock_service.list_executions.assert_awaited()
+    query = temporal_client.list_workflows.call_args.kwargs["query"]
+    assert 'mm_owner_type="system"' in query
 
 def test_step_ledger_contract_models_serialize_using_public_aliases() -> None:
     progress = ExecutionProgressModel.model_validate(
@@ -4124,48 +4387,30 @@ def test_step_ledger_contract_models_serialize_using_public_aliases() -> None:
 def test_list_executions_passes_no_implicit_owner_for_operator() -> None:
     # Single-user (#4351): unfiltered lists are instance-wide; the caller's
     # own id is no longer injected as an implicit ownership scope.
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    mock_service.list_executions.return_value = SimpleNamespace(
-        items=[],
-        next_page_token=None,
-        count=0,
-    )
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=False)
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _service, _session = _dashboard_list_app(temporal_client, is_superuser=False)
 
     with TestClient(app) as test_client:
         response = test_client.get("/api/executions")
 
     assert response.status_code == 200
-    kwargs = mock_service.list_executions.await_args.kwargs
-    assert kwargs["owner_id"] is None
-    assert kwargs["owner_type"] is None
+    query = temporal_client.list_workflows.call_args.kwargs["query"]
+    assert "mm_owner_id" not in query
+    assert "mm_owner_type" not in query
 
 def test_list_executions_passes_explicit_owner_filter_for_operator() -> None:
     # Single-user (#4351): an explicit ownerType passes through as a
     # provenance selector without injecting the caller's own id.
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    mock_service.list_executions.return_value = SimpleNamespace(
-        items=[],
-        next_page_token=None,
-        count=0,
-    )
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=False)
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _service, _session = _dashboard_list_app(temporal_client, is_superuser=False)
 
     with TestClient(app) as test_client:
         response = test_client.get("/api/executions", params={"ownerType": "user"})
 
     assert response.status_code == 200
-    kwargs = mock_service.list_executions.await_args.kwargs
-    assert kwargs["owner_id"] is None
-    assert kwargs["owner_type"] == "user"
+    query = temporal_client.list_workflows.call_args.kwargs["query"]
+    assert 'mm_owner_type="user"' in query
+    assert "mm_owner_id" not in query
 
 @pytest.mark.parametrize("capability_location", ["root", "tool", "skill"])
 def test_create_task_shaped_execution_rejects_invalid_required_capabilities(
@@ -13276,22 +13521,19 @@ def test_create_execution_enforces_idempotency(
     called_kwargs = service.create_execution.await_args.kwargs
     assert called_kwargs["idempotency_key"] == "idem-123"
 
-def test_list_executions_allows_cross_owner_queries_for_operator(
-    client: tuple[TestClient, AsyncMock, SimpleNamespace],
-) -> None:
+def test_list_executions_allows_cross_owner_queries_for_operator() -> None:
     # Single-user (#4351): ownerId is a provenance selector; the admitted
     # operator lists every instance execution.
-    test_client, service, _user = client
-    service.list_executions.return_value = SimpleNamespace(
-        items=[],
-        next_page_token=None,
-        count=0,
-    )
+    temporal_client = _dashboard_list_temporal_client([])
+    app, _service, _session = _dashboard_list_app(temporal_client, is_superuser=False)
+    owner_id = str(uuid4())
 
-    response = test_client.get("/api/executions", params={"ownerId": str(uuid4())})
+    with TestClient(app) as test_client:
+        response = test_client.get("/api/executions", params={"ownerId": owner_id})
 
     assert response.status_code == 200
-    service.list_executions.assert_awaited()
+    query = temporal_client.list_workflows.call_args.kwargs["query"]
+    assert f'mm_owner_id="{owner_id}"' in query
 
 def test_describe_execution_shows_foreign_workflow_to_operator(
     client: tuple[TestClient, AsyncMock, SimpleNamespace],
@@ -14665,6 +14907,65 @@ def test_serialize_execution_surfaces_dependency_metadata() -> None:
     assert dumped["dependencyWaitDurationMs"] == 1500
     assert dumped["dependencyResolution"] == "success"
     assert dumped["failedDependencyId"] is None
+
+
+@pytest.mark.parametrize(
+    "state,resolution,expected_live",
+    [
+        (MoonMindWorkflowState.WAITING_ON_DEPENDENCIES, "not_applicable", True),
+        (MoonMindWorkflowState.WAITING_ON_DEPENDENCIES, "satisfied", False),
+        (MoonMindWorkflowState.EXECUTING, "not_applicable", False),
+    ],
+)
+def test_serialize_execution_derives_open_dependency_wait_duration(
+    state, resolution, expected_live
+) -> None:
+    """The workflow republishes waitDurationMs only when the gate changes."""
+    started = datetime.now(UTC) - timedelta(hours=3)
+    record = SimpleNamespace(
+        close_status=None,
+        search_attributes={"mm_entry": "run"},
+        memo={
+            "title": "Dependent task",
+            "summary": "Waiting on 1 prerequisite execution(s).",
+            "dependencies": {
+                "declaredIds": ["mm:dep-1"],
+                "waited": True,
+                "waitDurationMs": 0,
+                "waitStartedAt": started.isoformat().replace("+00:00", "Z"),
+                "resolution": resolution,
+                "failedDependencyId": None,
+                "outcomes": [],
+            },
+        },
+        owner_id="user-1",
+        entry="run",
+        workflow_type=SimpleNamespace(value="MoonMind.UserWorkflow"),
+        state=state,
+        workflow_id="mm:task-deps-live",
+        namespace="moonmind",
+        run_id="temporal-run-1",
+        artifact_refs=[],
+        created_at="2026-03-19T00:00:00Z",
+        started_at="2026-03-19T00:00:00Z",
+        updated_at="2026-03-19T00:00:00Z",
+        closed_at=None,
+        integration_state=None,
+        parameters={"workflow": {"dependsOn": ["mm:dep-1"]}},
+        paused=False,
+        waiting_reason=None,
+        attention_required=False,
+    )
+
+    duration = _serialize_execution(record).model_dump(by_alias=True)[
+        "dependencyWaitDurationMs"
+    ]
+
+    if expected_live:
+        assert 3 * 3600 * 1000 <= duration < 4 * 3600 * 1000
+    else:
+        assert duration == 0
+
 
 def test_serialize_execution_repository_ignores_mapping_values_and_uses_first_scalar() -> None:
     record = SimpleNamespace(
@@ -17786,72 +18087,83 @@ def test_task_editing_update_route_logs_failure_reason() -> None:
         assert events[-1]["reason"] == "validation"
 
 def test_list_executions_preserves_logical_identity_fields() -> None:
-    for test_client, service in _client_with_service():
-        service.list_executions.return_value = SimpleNamespace(
-            items=[_build_execution_record()],
-            next_page_token="cursor-1",
-            count=1,
-        )
+    row = _visibility_row(
+        "mm:wf-1",
+        status=WorkflowExecutionStatus.COMPLETED,
+        mm_state="completed",
+        start_time=datetime(2026, 4, 4, 18, 0, tzinfo=UTC),
+        close_time=datetime(2026, 4, 4, 19, 0, tzinfo=UTC),
+        memo={"continue_as_new_cause": "manual_rerun"},
+    )
+    row.run_id = "run-2"
+    temporal_client = _dashboard_list_temporal_client(
+        [row], next_page_token=b"cursor-1"
+    )
+    app, _service, _session = _dashboard_list_app(temporal_client)
 
+    with TestClient(app) as test_client:
         response = test_client.get("/api/executions")
 
-        assert response.status_code == 200
-        payload = response.json()
-        assert payload["count"] == 1
-        assert payload["nextPageToken"] == "cursor-1"
-        item = payload["items"][0]
-        assert item["workflowId"] == "mm:wf-1"
-        assert "taskId" not in item
-        assert item["runId"] == "run-2"
-        assert "temporalRunId" not in item
-        assert item["latestRunView"] is True
-        assert item["continueAsNewCause"] == "manual_rerun"
-        for detail_only_key in (
-            "memo",
-            "searchAttributes",
-            "inputParameters",
-            "taskInstructions",
-            "artifactRefs",
-            "finishSummary",
-            "debugFields",
-            "runMetrics",
-            "logContext",
-        ):
-            assert detail_only_key not in item
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["nextPageToken"] == base64.b64encode(b"cursor-1").decode()
+    item = payload["items"][0]
+    assert item["workflowId"] == "mm:wf-1"
+    assert "taskId" not in item
+    assert item["runId"] == "run-2"
+    assert "temporalRunId" not in item
+    assert item["latestRunView"] is True
+    assert item["continueAsNewCause"] == "manual_rerun"
+    for detail_only_key in (
+        "memo",
+        "searchAttributes",
+        "inputParameters",
+        "taskInstructions",
+        "artifactRefs",
+        "finishSummary",
+        "debugFields",
+        "runMetrics",
+        "logContext",
+    ):
+        assert detail_only_key not in item
 
 
 def test_list_executions_reads_progress_from_persisted_finish_summary() -> None:
-    for test_client, service in _client_with_service():
-        record = _build_execution_record(state=MoonMindWorkflowState.COMPLETED)
-        record.close_status = TemporalExecutionCloseStatus.COMPLETED
-        record.finish_summary_json = {
-            "progress": {
-                "total": 4,
-                "pending": 0,
-                "ready": 0,
-                "executing": 0,
-                "awaitingExternal": 0,
-                "reviewing": 0,
-                "completed": 4,
-                "failed": 0,
-                "skipped": 0,
-                "canceled": 0,
-                "currentStepTitle": "Verify compact response",
+    row = _visibility_row(
+        "mm:wf-finished",
+        status=WorkflowExecutionStatus.COMPLETED,
+        mm_state="completed",
+        start_time=datetime(2026, 4, 4, 18, 0, tzinfo=UTC),
+        close_time=datetime(2026, 4, 4, 19, 0, tzinfo=UTC),
+        memo={
+            "finishSummary": {
+                "progress": {
+                    "total": 4,
+                    "pending": 0,
+                    "ready": 0,
+                    "executing": 0,
+                    "awaitingExternal": 0,
+                    "reviewing": 0,
+                    "completed": 4,
+                    "failed": 0,
+                    "skipped": 0,
+                    "canceled": 0,
+                    "currentStepTitle": "Verify compact response",
+                }
             }
-        }
-        service.list_executions.return_value = SimpleNamespace(
-            items=[record],
-            next_page_token=None,
-            count=1,
-        )
+        },
+    )
+    temporal_client = _dashboard_list_temporal_client([row])
+    app, _service, _session = _dashboard_list_app(temporal_client)
 
+    with TestClient(app) as test_client:
         response = test_client.get("/api/executions")
 
-        assert response.status_code == 200
-        progress = response.json()["items"][0]["progress"]
-        assert progress["total"] == 4
-        assert progress["completed"] == 4
-        assert progress["currentStepTitle"] == "Verify compact response"
+    assert response.status_code == 200
+    progress = response.json()["items"][0]["progress"]
+    assert progress["total"] == 4
+    assert progress["completed"] == 4
+    assert progress["currentStepTitle"] == "Verify compact response"
 
 
 def test_describe_historical_manifest_execution_exposes_lineage_refs_only() -> None:
@@ -19855,7 +20167,7 @@ async def test_exact_rerun_reuses_source_task_input_snapshot_lineage() -> None:
         memo={},
         artifact_refs=[],
     )
-    session = _SnapshotReuseSession(canonical=canonical)
+    session = _SnapshotReuseSession(canonical=canonical, projection=target)
 
     snapshot_ref = await _reuse_original_task_input_snapshot_from_source(
         session=session,
@@ -19876,12 +20188,9 @@ async def test_exact_rerun_reuses_source_task_input_snapshot_lineage() -> None:
         TemporalExecutionCanonicalRecord,
         "mm:rerun",
     )
-    # Shared mutator repairs the missing projection in-memory for session
-    # doubles (one record add) before the caller records the artifact link.
-    assert len(session.added) == 2
-    link = next(
-        added for added in session.added if isinstance(added, TemporalArtifactLink)
-    )
+    # Both rows exist, so the only new row is the artifact link they share.
+    assert len(session.added) == 1
+    link = session.added[0]
     assert isinstance(link, TemporalArtifactLink)
     assert link.artifact_id == "artifact://snapshot/source"
     assert link.namespace == "moonmind"
@@ -19907,7 +20216,7 @@ async def test_exact_rerun_reuses_snapshot_defaults_invalid_version() -> None:
         memo={},
         artifact_refs=[],
     )
-    session = _SnapshotReuseSession()
+    session = _SnapshotReuseSession(canonical=target)
 
     snapshot_ref = await _reuse_original_task_input_snapshot_from_source(
         session=session,
@@ -19917,7 +20226,12 @@ async def test_exact_rerun_reuses_snapshot_defaults_invalid_version() -> None:
 
     assert snapshot_ref == "artifact://snapshot/source"
     assert target.memo["task_input_snapshot_version"] == 1
-    assert len(session.added) == 1
+    # The mutator repairs the missing projection from the canonical row.
+    repaired, link = session.added
+    assert isinstance(repaired, TemporalExecutionRecord)
+    assert repaired.memo["task_input_snapshot_version"] == 1
+    assert isinstance(link, TemporalArtifactLink)
+    assert link.artifact_id == "artifact://snapshot/source"
 
 
 def test_terminal_task_editing_actions_reject_parameter_fallback_without_snapshot(
@@ -22386,46 +22700,24 @@ def _mm3788_legacy_recovery_parameters() -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------
 # MoonLadderStudios/MoonMind#3835 — a per-step runtime override is new admission
-# in its own right. The top-level ``select_runtime`` gate only covers the
-# workflow runtime, so a legacy ``steps[i].runtime.mode`` under an allowed
-# top-level runtime must not keep creating new legacy work.
+# in its own right. The top-level selection gate only covers the
+# workflow runtime, so a direct ``steps[i].runtime.mode`` under an allowed
+# top-level runtime must not bypass the direct-lane cutoff.
 # ---------------------------------------------------------------------------
 
 
-def _mm3835_reclassify_runtime_strategy(
-    monkeypatch: pytest.MonkeyPatch, runtime_id: str
-) -> None:
-    from moonmind.omnigent import legacy_retirement
-    from moonmind.omnigent.legacy_retirement import (
-        RetirementClass,
-        retirement_record_for_surface,
-    )
-
-    surface = f"runtime-strategy:{runtime_id}"
-    record = retirement_record_for_surface(surface)
-    assert record is not None, surface
-    closed = record.model_copy(
-        update={
-            "retirement_class": RetirementClass.NEW_ADMISSION_DISABLED,
-            "new_admission_source": "",
-        }
-    )
-    monkeypatch.setitem(legacy_retirement._INVENTORY_BY_ID, closed.path_id, closed)
-    monkeypatch.setitem(legacy_retirement._INVENTORY_BY_SURFACE, surface, closed)
-
-
 @pytest.mark.asyncio
-async def test_mm3835_step_runtime_override_is_held_to_the_retirement_class(
+async def test_mm3835_step_runtime_override_is_held_to_the_direct_lane_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _mm3835_reclassify_runtime_strategy(monkeypatch, "claude_code")
+    monkeypatch.setenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", "2026-01-01T00:00:00Z")
     steps = _normalize_task_steps(
         {
             "steps": [
                 {
                     "id": "review",
-                    "instructions": "Override to a retired runtime.",
-                    "runtime": {"mode": "claude_code"},
+                    "instructions": "Override to the retired direct lane.",
+                    "runtime": {"mode": "codex_cli"},
                 }
             ]
         }
@@ -22442,23 +22734,26 @@ async def test_mm3835_step_runtime_override_is_held_to_the_retirement_class(
 
     assert exc_info.value.status_code == 422
     assert exc_info.value.detail["code"] == "invalid_execution_request"
-    assert "runtime_new_admission_disabled:claude_code" in (
+    assert "codex_direct_retired_by_deployment_cutoff:codex_cli" in (
         exc_info.value.detail["message"]
     )
     assert "steps[0].runtime.mode" in exc_info.value.detail["message"]
 
 
 @pytest.mark.asyncio
-async def test_mm3835_step_runtime_override_is_allowed_while_the_class_admits() -> None:
-    """The gate stops admission only when the class says so."""
+async def test_mm3835_step_runtime_override_is_allowed_while_no_cutoff_applies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the deployment cutoff closes a direct step override."""
 
+    monkeypatch.delenv("MOONMIND_CODEX_DIRECT_RETIRED_AT", raising=False)
     steps = _normalize_task_steps(
         {
             "steps": [
                 {
                     "id": "review",
-                    "instructions": "Override to a still-admitted runtime.",
-                    "runtime": {"mode": "claude_code"},
+                    "instructions": "Override to the still-open direct lane.",
+                    "runtime": {"mode": "codex_cli"},
                 }
             ]
         }
@@ -22466,13 +22761,13 @@ async def test_mm3835_step_runtime_override_is_allowed_while_the_class_admits() 
 
     await _resolve_step_runtime_selections(
         steps=steps,
-        task_runtime={"mode": "codex_cli"},
-        task_target_runtime="codex_cli",
+        task_runtime={"mode": "omnigent"},
+        task_target_runtime="omnigent",
         task_profile_id=None,
         session=None,
     )
 
-    assert steps[0]["runtime"]["mode"] == "claude_code"
+    assert steps[0]["runtime"]["mode"] == "codex_cli"
 
 
 @pytest.mark.parametrize(

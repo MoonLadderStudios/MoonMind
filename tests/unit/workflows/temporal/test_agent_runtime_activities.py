@@ -146,6 +146,166 @@ async def test_agent_runtime_launch_rejects_unknown_profile_tier_policy_version(
     launcher.launch.assert_not_awaited()
 
 
+def _restored_launch(
+    tmp_path: Path, *, stored_workflow_id: str | None
+) -> tuple[TemporalAgentRuntimeActivities, SimpleNamespace, dict[str, Any]]:
+    store = _make_store(tmp_path)
+    if stored_workflow_id is not None:
+        store.save(
+            ManagedRunRecord(
+                runId="in-flight-tierless-run",
+                workflowId=stored_workflow_id,
+                agentId="codex_cli",
+                runtimeId="codex_cli",
+                status="failed",
+                startedAt=datetime.now(tz=UTC),
+                workspacePath=str(tmp_path / "workspaces" / "repo"),
+            )
+        )
+    record = SimpleNamespace(
+        model_dump=lambda **_kwargs: {
+            "runId": "in-flight-tierless-run",
+            "status": "launching",
+        }
+    )
+    launcher = SimpleNamespace(launch=AsyncMock(return_value=(record, None, [], [])))
+    activities = TemporalAgentRuntimeActivities(
+        run_launcher=launcher,
+        run_supervisor=object(),
+        run_store=store,
+    )
+    payload = _tier_policy_launch_payload()
+    payload["workspace_path"] = None
+    payload["restored_workspace_workflow_ids"] = ["corr-1", "wf-agent-run-1"]
+    return activities, launcher, payload
+
+
+async def test_agent_runtime_launch_reuses_restored_workspace_from_its_store(
+    tmp_path: Path,
+) -> None:
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id="wf-agent-run-1"
+    )
+
+    await activities.agent_runtime_launch(payload)
+
+    assert launcher.launch.await_args.kwargs["workspace_path"] == str(
+        tmp_path / "workspaces" / "repo"
+    )
+
+
+async def test_agent_runtime_launch_rejects_restored_workspace_of_another_run(
+    tmp_path: Path,
+) -> None:
+    from temporalio.exceptions import ApplicationError
+
+    from moonmind.workflows.adapters.managed_agent_adapter import (
+        MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+    )
+
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id="wf-someone-else"
+    )
+
+    with pytest.raises(ApplicationError) as raised:
+        await activities.agent_runtime_launch(payload)
+
+    assert raised.value.type == MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR
+    assert raised.value.non_retryable is True
+    launcher.launch.assert_not_awaited()
+
+
+async def test_agent_runtime_launch_defaults_restored_workspace_without_record(
+    tmp_path: Path,
+) -> None:
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id=None
+    )
+
+    await activities.agent_runtime_launch(payload)
+
+    assert launcher.launch.await_args.kwargs["workspace_path"] == (
+        "/var/lib/moonmind/managed-runs/in-flight-tierless-run/repo"
+    )
+
+
+async def test_agent_runtime_save_session_run_record_merges_into_stored_record(
+    tmp_path: Path,
+) -> None:
+    store = _make_store(tmp_path)
+    activities = TemporalAgentRuntimeActivities(run_store=store)
+    started_at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+    running = await activities.agent_runtime_save_session_run_record(
+        {
+            "runId": "agent-run-1",
+            "workflowId": "wf-agent-run-1",
+            "ownerRunId": "owner-run-1",
+            "logicalStepId": "step-1",
+            "executionOrdinal": 2,
+            "agentId": "codex",
+            "runtimeId": "codex_cli",
+            "status": "running",
+            "startedAt": started_at.isoformat(),
+            "workspacePath": "/work/agent_jobs/agent-run-1/repo",
+            "stdoutArtifactRef": "art_stdout",
+            "sessionId": "sess-1",
+            "sessionEpoch": 1,
+            "containerId": "container-1",
+            "threadId": "thread-1",
+            "activeTurnId": "turn-1",
+        }
+    )
+    # A later terminal update that lacks the binding and step keeps what the
+    # record already knows and clears per-attempt fields.
+    canceled = await activities.agent_runtime_save_session_run_record(
+        {
+            "runId": "agent-run-1",
+            "workflowId": "wf-agent-run-1",
+            "agentId": "codex",
+            "runtimeId": "codex_cli",
+            "status": "canceled",
+            "startedAt": started_at.isoformat(),
+            "finishedAt": started_at.replace(hour=10).isoformat(),
+            "errorMessage": "Canceled managed session turn.",
+            "failureClass": "user_error",
+        }
+    )
+
+    assert running == {"runId": "agent-run-1", "status": "running"}
+    assert canceled == {"runId": "agent-run-1", "status": "canceled"}
+    record = store.load("agent-run-1")
+    assert record is not None
+    assert record.status == "canceled"
+    assert record.owner_run_id == "owner-run-1"
+    assert record.logical_step_id == "step-1"
+    assert record.execution_ordinal == 2
+    assert record.workspace_path == "/work/agent_jobs/agent-run-1/repo"
+    assert record.live_stream_capable is True
+    assert record.stdout_artifact_ref == "art_stdout"
+    assert record.session_id == "sess-1"
+    assert record.container_id == "container-1"
+    assert record.thread_id == "thread-1"
+    assert record.active_turn_id is None
+    assert record.error_message == "Canceled managed session turn."
+    assert record.failure_class == "user_error"
+    assert record.finished_at == started_at.replace(hour=10)
+
+
+async def test_agent_runtime_save_session_run_record_requires_run_store() -> None:
+    with pytest.raises(TemporalActivityRuntimeError, match="run_store is required"):
+        await TemporalAgentRuntimeActivities().agent_runtime_save_session_run_record(
+            {
+                "runId": "agent-run-1",
+                "workflowId": "wf-agent-run-1",
+                "agentId": "codex",
+                "runtimeId": "codex_cli",
+                "status": "running",
+                "startedAt": datetime.now(tz=UTC).isoformat(),
+            }
+        )
+
+
 class _StaticArtifactService:
     def __init__(self, payloads: dict[str, bytes]) -> None:
         self._payloads = payloads
@@ -3776,6 +3936,106 @@ async def test_agent_runtime_build_launch_context_prefers_proxy_for_supported_se
     assert "ANTHROPIC_BASE_URL" in env_overrides
     assert "proxy/anthropic" in env_overrides["ANTHROPIC_BASE_URL"]
     assert "db://anthropic" not in env_overrides.values()
+
+def _default_compose_moonmind_url() -> tuple[str, set[str]]:
+    """MOONMIND_URL as the agent-runtime worker sees it with no operator override."""
+    import re
+
+    import yaml
+
+    compose_path = Path(__file__).resolve().parents[4] / "docker-compose.yaml"
+    compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    environment = compose["services"]["temporal-worker-agent-runtime"]["environment"]
+    entry = next(item for item in environment if item.startswith("MOONMIND_URL="))
+    value = entry.split("=", 1)[1]
+    resolved = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
+    return resolved, set(compose["services"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "base_url_key", "proxy_suffix"),
+    [
+        ("anthropic", "ANTHROPIC_BASE_URL", "/api/v1/proxy/anthropic"),
+        ("openai", "OPENAI_BASE_URL", "/api/v1/proxy/openai/v1"),
+    ],
+)
+async def test_agent_runtime_build_launch_context_proxy_url_follows_default_compose(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    base_url_key: str,
+    proxy_suffix: str,
+) -> None:
+    from urllib.parse import urlparse
+
+    moonmind_url, compose_services = _default_compose_moonmind_url()
+    monkeypatch.setenv("MOONMIND_URL", moonmind_url)
+    monkeypatch.setenv("MOONMIND_ALLOW_LOCAL_ENCRYPTION_KEY_GENERATION", "1")
+
+    result = await TemporalAgentRuntimeActivities().agent_runtime_build_launch_context(
+        {
+            "profile": {
+                "profile_id": f"{provider}-api",
+                "credential_source": "secret_ref",
+                "runtime_materialization_mode": "api_key_env",
+                "provider_id": provider,
+                "secret_refs": {"provider_api_key": f"db://{provider}"},
+            },
+            "runtime_for_profile": "codex_cli" if provider == "openai" else "claude_code",
+            "workflow_id": f"wf-proxy-compose-{provider}",
+            "default_credential_source": "secret_ref",
+        }
+    )
+
+    base_url = result["delta_env_overrides"][base_url_key]
+    assert base_url == moonmind_url.rstrip("/") + proxy_suffix
+    # The agent reaches the proxy only if Docker DNS resolves this host.
+    assert urlparse(base_url).hostname in compose_services
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile_lease", "expected_lifetime"),
+    [({"max_lease_duration_seconds": 5400}, 5400), ({}, 7200)],
+)
+async def test_agent_runtime_build_launch_context_proxy_token_lives_for_profile_lease(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_lease: dict[str, int],
+    expected_lifetime: int,
+) -> None:
+    import time
+
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key().decode("utf-8")
+    monkeypatch.setattr("api_service.core.encryption.get_encryption_key", lambda: key)
+
+    before = time.time()
+    result = await TemporalAgentRuntimeActivities().agent_runtime_build_launch_context(
+        {
+            "profile": {
+                "profile_id": "claude-anthropic-api",
+                "credential_source": "secret_ref",
+                "runtime_materialization_mode": "api_key_env",
+                "provider_id": "anthropic",
+                "secret_refs": {"provider_api_key": "db://anthropic"},
+                **profile_lease,
+            },
+            "runtime_for_profile": "claude_code",
+            "workflow_id": "wf-proxy-lease",
+            "default_credential_source": "secret_ref",
+        }
+    )
+    after = time.time()
+
+    token = result["delta_env_overrides"]["MOONMIND_PROXY_TOKEN"]
+    payload = json.loads(
+        Fernet(key.encode("utf-8")).decrypt(
+            token.removeprefix("mm-proxy-token:").encode("utf-8")
+        )
+    )
+    assert before + expected_lifetime <= payload["exp"] <= after + expected_lifetime
+
 
 @pytest.mark.asyncio
 async def test_agent_runtime_build_launch_context_keeps_minimax_direct_by_default(

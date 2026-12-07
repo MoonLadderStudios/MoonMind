@@ -50,7 +50,7 @@ function connection(overrides: Partial<ConnectionFixture> = {}): ConnectionFixtu
 type Handler = (url: string, init: RequestInit) => Promise<unknown> | unknown;
 
 function json(body: unknown, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body };
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
 /** Route fetches by "METHOD url"; the list endpoint reads `state.items`. */

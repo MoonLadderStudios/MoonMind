@@ -7,15 +7,11 @@ selection/admission owner
 (:func:`moonmind.workflows.executions.runtime_target_selection.resolve_runtime_target_selection`).
 This helper is the only new-work entrypoint for Workflow Create and
 schedules: it resolves the authored-or-default runtime through that one
-boundary and then enforces the two bounded admission authorities:
-
-* the deployment-owned direct-retirement cutoff
-  (``MOONMIND_CODEX_DIRECT_RETIRED_AT`` via
-  :func:`moonmind.omnigent.codex_cutover_drain.assert_new_admission_allowed`),
-  which closes the retired direct lane to new work while unset preserves it;
-* the code-owned retirement class
-  (:func:`moonmind.omnigent.cutover.assert_runtime_new_admission`), which
-  stops admitting runtimes whose retirement class closed them.
+boundary, whose rollout policy carries the one new-work stop control
+(``MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK``), and then enforces the
+deployment-owned direct-retirement cutoff (``MOONMIND_CODEX_DIRECT_RETIRED_AT``
+via :func:`moonmind.omnigent.codex_cutover_drain.assert_new_admission_allowed`),
+which closes the retired direct lane to new work while unset preserves it.
 
 The retired Codex phase/deployed-phase switches
 (``MOONMIND_CODEX_OMNIGENT_CUTOVER_PHASE`` /
@@ -56,10 +52,7 @@ def resolve_new_work_selection(
     SHA/digest compatibility fingerprint.
     """
 
-    from moonmind.omnigent.codex_cutover_drain import (
-        assert_new_admission_allowed,
-    )
-    from moonmind.omnigent.cutover import assert_runtime_new_admission
+    from moonmind.omnigent.codex_cutover_drain import assert_new_admission_allowed
     from moonmind.workflows.executions.runtime_target_selection import (
         resolve_runtime_target_selection,
     )
@@ -94,7 +87,6 @@ def resolve_new_work_selection(
         )
     try:
         assert_new_admission_allowed(selection.runtime_id, env=env)
-        assert_runtime_new_admission(selection.runtime_id)
     except ValueError as exc:
         raise NewWorkAdmissionRejected(str(exc)) from exc
     return selection

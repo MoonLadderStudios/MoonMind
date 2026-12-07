@@ -577,7 +577,7 @@ Each polling use case should define:
 
 ## 12.4 Mutation Standard
 
-Mutations should use a shared API client and shared error handling rules.
+Every request, queries and mutations alike, goes through `fetchApiResponse` in `frontend/src/lib/api/client.ts`; a lint rule rejects direct `fetch` elsewhere. A failed response throws an `ApiError` that keeps its HTTP status, parsed `detail` and `code`, because the shared query retry policy (`frontend/src/boot/queryClient.ts`) reads a status-less error as a network failure and would retry a permanent 401, 403 or 404 for seconds before the page shows it. Pages word their message through the helper's `message` argument and branch on `ApiError.status` or `code` rather than on the raw response.
 
 Every mutation path should define:
 

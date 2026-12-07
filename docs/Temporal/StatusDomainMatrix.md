@@ -31,4 +31,4 @@ CSS classes use kebab-case, for example `status-awaiting-external` and `status-n
 
 ## Enforcement
 
-Required CI runs `tools/status_domain_audit.py`, which rejects unknown, generic, or archived-authority status tokens in status-domain code. Historical migration files may still contain legacy values such as `no_changes`; active code should route legacy handling through compatibility helpers.
+Required CI runs `tools/status_domain_audit.py`, which rejects generic status vocabularies and tokens outside the `moonmind.statuses` value sets in tracked status-domain code. Historical migration files may still contain legacy values such as `no_changes`; active code should route legacy handling through compatibility helpers.

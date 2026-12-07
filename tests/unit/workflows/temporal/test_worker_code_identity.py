@@ -7,7 +7,7 @@ import time
 import json
 import urllib.error
 import urllib.request
-from typing import Any, Mapping
+from typing import Any
 
 import pytest
 
@@ -19,12 +19,6 @@ from moonmind.schemas.agent_runtime_models import (
 from moonmind.workflows.adapters.base_external_agent_adapter import (
     BaseExternalAgentAdapter,
 )
-from moonmind.workflows.skills.deployment_execution import DeploymentUpdateExecutor
-from moonmind.workflows.skills.deployment_execution import DeploymentUpdateLockManager
-from moonmind.workflows.skills.deployment_execution import InMemoryDesiredStateStore
-from moonmind.workflows.skills.deployment_execution import InMemoryEvidenceWriter
-from moonmind.workflows.skills.deployment_execution import ComposeVerification
-from moonmind.workflows.skills.tool_plan_contracts import ToolFailure
 from moonmind.workflows.temporal import worker_code_identity as wci
 from moonmind.workflows.temporal.worker_code_identity import (
     WorkerCodeAdmissionError,
@@ -35,7 +29,6 @@ from moonmind.workflows.temporal.worker_code_identity import (
     enforce_worker_code_admission,
     evaluate_worker_freshness,
     format_stale_code_message,
-    plan_stale_worker_recovery,
     readiness_urls_from_env,
     resolve_git_revision,
     resolve_worker_code_identity,
@@ -117,18 +110,6 @@ def test_compare_missing_current_identity_is_unknown() -> None:
     startup = WorkerCodeIdentity(revision="abc", digest="sha256:1", source="git")
     current = WorkerCodeIdentity(revision=None, digest=None, source="unknown")
     assert compare_code_identities(startup, current) == "unknown"
-
-
-def test_plan_stale_worker_recovery_splits_idle_and_busy() -> None:
-    plan = plan_stale_worker_recovery(["a", "b", "c"], busy=["b"])
-    assert plan.restart_now == ("a", "c")
-    assert plan.drain_then_restart == ("b",)
-
-
-def test_plan_stale_worker_recovery_never_kills_busy() -> None:
-    plan = plan_stale_worker_recovery(["busy-one"], busy=["busy-one"])
-    assert plan.restart_now == ()
-    assert plan.drain_then_restart == ("busy-one",)
 
 
 def test_admission_blocks_only_when_all_known_workers_stale() -> None:
@@ -399,160 +380,6 @@ def test_base_adapter_builders_stamp_worker_code_revision(
     assert str(result.metadata["workerCodeRevision"]).startswith("worker-rev")
 
 
-class _FakeRunner:
-    def __init__(self) -> None:
-        self.commands: list[tuple[str, tuple[str, ...]]] = []
-
-    async def capture_state(self, *, stack: str, phase: str) -> Mapping[str, Any]:
-        return {"stack": stack, "phase": phase}
-
-    async def pull(
-        self, *, stack: str, command: tuple[str, ...], requested_image: str
-    ) -> Mapping[str, Any]:
-        self.commands.append(("pull", command))
-        return {"exitCode": 0}
-
-    async def up(
-        self, *, stack: str, command: tuple[str, ...], requested_image: str
-    ) -> Mapping[str, Any]:
-        self.commands.append(("up", command))
-        return {"exitCode": 0}
-
-    async def inspect_image(self, requested_image: str) -> Mapping[str, Any]:
-        return {"Id": "sha256:" + "b" * 64, "RepoTags": [requested_image],
-                "RepoDigests": ["ghcr.io/moonladderstudios/moonmind@sha256:" + "c" * 64]}
-
-    async def verify(
-        self, *, stack: str, requested_image: str, resolved_digest: str | None
-    ) -> ComposeVerification:
-        return ComposeVerification(
-            succeeded=True,
-            updated_services=("api",),
-            running_services=({"name": "api", "state": "running"},),
-            details={},
-        )
-
-
-def _update_inputs() -> dict[str, Any]:
-    return {
-        "stack": "moonmind",
-        "image": {
-            "repository": "ghcr.io/moonladderstudios/moonmind",
-            "reference": "20260425.1234",
-        },
-        "mode": "changed_services",
-        "removeOrphans": True,
-        "wait": True,
-        "reason": "stale worker test",
-    }
-
-
-def _update_executor(
-    *,
-    checker=None,
-    restarter=None,
-) -> DeploymentUpdateExecutor:
-    return DeploymentUpdateExecutor(
-        lock_manager=DeploymentUpdateLockManager(),
-        desired_state_store=InMemoryDesiredStateStore(),
-        evidence_writer=InMemoryEvidenceWriter(),
-        runner=_FakeRunner(),  # type: ignore[arg-type]
-        stale_worker_checker=checker,
-        stale_worker_restarter=restarter,
-    )
-
-
-@pytest.mark.asyncio
-async def test_update_restarts_idle_stale_workers_and_succeeds() -> None:
-    seen: list[Sequence[Mapping[str, Any]]] = []
-
-    async def _checker() -> Sequence[Mapping[str, Any]]:
-        if seen:
-            return []
-        seen.append([{"worker": "workflow"}])
-        return [
-            {
-                "worker": "workflow",
-                "startupRevision": "old",
-                "currentRevision": "new",
-                "busy": False,
-            }
-        ]
-
-    restarted: list[str] = []
-
-    async def _restarter(stale: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-        restarted.extend(str(item["worker"]) for item in stale)
-        return {"restarted": list(restarted), "drained": [], "failed": []}
-
-    executor = _update_executor(checker=_checker, restarter=_restarter)
-    result = await executor.execute(_update_inputs())
-    assert result.status == "COMPLETED"
-    assert restarted == ["workflow"]
-
-
-@pytest.mark.asyncio
-async def test_update_drains_busy_stale_worker_rather_than_killing() -> None:
-    received_busy: list[bool] = []
-
-    async def _checker() -> Sequence[Mapping[str, Any]]:
-        if received_busy:
-            return []
-        received_busy.append(True)
-        return [
-            {
-                "worker": "workflow",
-                "startupRevision": "old",
-                "currentRevision": "new",
-                "busy": True,
-            }
-        ]
-
-    from moonmind.workflows.temporal.worker_code_identity import (
-        plan_stale_worker_recovery,
-    )
-
-    drained: list[str] = []
-    killed: list[str] = []
-
-    async def _restarter(stale: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-        plan = plan_stale_worker_recovery(
-            [str(item["worker"]) for item in stale],
-            busy=[
-                str(item["worker"])
-                for item in stale
-                if item.get("busy") is True
-            ],
-        )
-        assert plan.restart_now == ()
-        drained.extend(plan.drain_then_restart)
-        assert killed == []
-        return {"restarted": [], "drained": list(drained), "failed": []}
-
-    executor = _update_executor(checker=_checker, restarter=_restarter)
-    result = await executor.execute(_update_inputs())
-    assert result.status == "COMPLETED"
-    assert drained == ["workflow"]
-
-
-@pytest.mark.asyncio
-async def test_update_fails_loudly_without_restarter() -> None:
-    async def _checker() -> Sequence[Mapping[str, Any]]:
-        return [
-            {
-                "worker": "workflow",
-                "startupRevision": "old",
-                "currentRevision": "new",
-                "busy": False,
-            }
-        ]
-
-    executor = _update_executor(checker=_checker, restarter=None)
-    with pytest.raises(ToolFailure) as exc_info:
-        await executor.execute(_update_inputs())
-    assert exc_info.value.error_code == "DEPLOYMENT_STALE_WORKER_CODE"
-
-
 def test_probe_worker_readiness_parses_503_stale_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -642,80 +469,6 @@ def test_current_worker_code_revision_falls_back_to_digest() -> None:
     assert current_worker_code_revision() == "sha256:abc"
     wci._STARTUP_IDENTITY = WorkerCodeIdentity()
     assert current_worker_code_revision() == "unknown"
-
-
-def test_payload_busy_hint_is_conservative() -> None:
-    from moonmind.workflows.temporal.worker_code_identity import payload_busy_hint
-
-    assert payload_busy_hint({}) is True
-    assert payload_busy_hint({"busy": True}) is True
-    assert payload_busy_hint({"busy": False}) is False
-    assert payload_busy_hint({"busy": False, "activeActivities": 2}) is True
-    assert payload_busy_hint({"children": [{"busy": False}]}) is False
-    assert payload_busy_hint({"children": [{}, {"busy": False}]}) is True
-
-
-def test_compose_service_for_worker_maps_lanes_and_hostnames() -> None:
-    from moonmind.workflows.skills.deployment_execution import (
-        _compose_service_for_worker,
-    )
-
-    assert _compose_service_for_worker("workflow") == "temporal-worker-core"
-    assert (
-        _compose_service_for_worker("workflow/workflow-1")
-        == "temporal-worker-core"
-    )
-    assert (
-        _compose_service_for_worker("temporal-worker-core")
-        == "temporal-worker-core"
-    )
-    assert _compose_service_for_worker("http://w:8080/readyz") is None
-
-
-@pytest.mark.asyncio
-async def test_update_fails_when_restarted_worker_stays_unknown(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Post-restart unknown is not success: bounded recheck then loud failure."""
-
-    async def _no_sleep(delay: float) -> None:
-        return None
-
-    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-
-    calls: list[int] = []
-
-    async def _checker() -> Sequence[Mapping[str, Any]]:
-        calls.append(1)
-        if len(calls) == 1:
-            return [
-                {
-                    "worker": "workflow",
-                    "status": "stale",
-                    "startupRevision": "old",
-                    "currentRevision": "new",
-                    "busy": True,
-                }
-            ]
-        return [
-            {
-                "worker": "workflow",
-                "status": "unknown",
-                "startupRevision": "unknown",
-                "currentRevision": "new",
-                "busy": True,
-            }
-        ]
-
-    async def _restarter(stale: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-        return {"restarted": ["workflow"], "drained": [], "failed": []}
-
-    executor = _update_executor(checker=_checker, restarter=_restarter)
-    with pytest.raises(ToolFailure) as exc_info:
-        await executor.execute(_update_inputs())
-    assert exc_info.value.error_code == "DEPLOYMENT_STALE_WORKER_CODE"
-    assert len(calls) >= 3  # initial check + bounded post-restart rechecks
-    assert "stale_code" in str(exc_info.value.details)
 
 
 # ---------------------------------------------------------------------------

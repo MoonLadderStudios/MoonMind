@@ -592,6 +592,29 @@ async def test_step_successor_keeps_the_recorded_plan_when_intent_would_change(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "control", ["stop_new_generic_codex_admission", "stop_all_new_omnigent_work"]
+)
+async def test_step_successor_keeps_the_recorded_plan_while_new_work_is_stopped(
+    monkeypatch, compiler, control
+) -> None:
+    """Stopping new work leaves an interrupted Step's successor running."""
+
+    _install(monkeypatch, host=_REPO + "7" * 64, server=_SERVER + "6" * 64)
+    artifacts = _ArtifactService()
+    parameters, _recorded_plan = await _schedule_parameters(artifacts)
+
+    monkeypatch.setenv("MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK", control)
+    session = _OccurrenceSession(_provider(), artifacts=artifacts)
+    admitted = await _successor_admission(monkeypatch, artifacts, parameters, session)
+
+    assert admitted["disposition"] == "recorded"
+    assert "disabled for new work" in admitted["reason"]
+    assert "omnigentExecutionPlan" not in admitted
+    assert session.commits == 0
+
+
+@pytest.mark.asyncio
 async def test_occurrence_without_a_snapshot_keeps_its_plan_when_its_task_is_unreadable(
     monkeypatch, compiler
 ) -> None:

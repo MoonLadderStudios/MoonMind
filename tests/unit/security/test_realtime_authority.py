@@ -161,13 +161,17 @@ def test_legacy_message_names_do_not_authorize_named_cases():
         resolved_job_within_scope(job, scope, profiles)
 
 
-@pytest.mark.parametrize("change", ["nonweb", "excluded", "no-get", "no-post"])
+@pytest.mark.parametrize(
+    "change", ["nonweb", "excluded", "excluded-case", "no-get", "no-post"]
+)
 def test_authority_requires_web_and_admitted_routes(change):
     value = target()
     if change == "nonweb":
         value = {"workspacePath": "app", "realtime": realtime()}
     elif change == "excluded":
         value["webExclusions"] = ["/ws"]
+    elif change == "excluded-case":
+        value["webExclusions"] = ["/WS"]
     elif change == "no-get":
         value["webRoutes"][0]["methods"] = ["POST"]
     else:

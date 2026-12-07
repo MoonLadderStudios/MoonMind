@@ -96,6 +96,8 @@ def client() -> Iterator[tuple[TestClient, AsyncMock, OperatorAdmission, MagicMo
         yield mock_session
 
     app.dependency_overrides[get_async_session] = _session_dep
+    # The production app holds the process Temporal adapter on app.state.
+    app.state.temporal_client_adapter = MagicMock()
 
     with TestClient(app) as test_client:
         yield test_client, service, user, mock_session
@@ -107,12 +109,9 @@ def test_list_executions_source_temporal_bypasses_db_and_queries_temporal(
 ) -> None:
     test_client, service, user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -178,12 +177,9 @@ def test_list_executions_source_temporal_bypasses_db_and_queries_temporal(
 def test_list_executions_source_temporal_defaults_to_workflow_scope(client) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -218,12 +214,9 @@ def test_list_executions_source_temporal_default_scope_excludes_legacy_run_entry
 ) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -246,12 +239,9 @@ def test_list_executions_source_temporal_default_scope_uses_workflow_query(
 ) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -282,12 +272,9 @@ def test_list_executions_source_temporal_ignores_retired_scope_values(
 ) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -313,12 +300,9 @@ def test_list_executions_source_temporal_ignores_workflow_kind_filters_for_workf
 ) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -351,12 +335,9 @@ def test_list_executions_source_temporal_ignores_workflow_kind_filters_for_workf
 def test_list_executions_source_temporal_ignores_unknown_scope(client) -> None:
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -446,8 +427,6 @@ def test_list_executions_source_temporal_merges_canonical_parameters(
 
     test_client, service, user, mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     # One canonical row matching the workflow id from Temporal list
     canon = SimpleNamespace()
     canon.workflow_id = "mm:wf-1"
@@ -478,10 +457,9 @@ def test_list_executions_source_temporal_merges_canonical_parameters(
     mock_result.scalars.return_value = mock_scalars
     mock_session.execute = AsyncMock(return_value=mock_result)
 
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -549,18 +527,15 @@ def test_list_executions_source_temporal_uses_memo_runtime_and_skill_for_child_r
 
     test_client, _service, _user, mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     mock_result = MagicMock()
     mock_scalars = MagicMock()
     mock_scalars.all.return_value = []
     mock_result.scalars.return_value = mock_scalars
     mock_session.execute = AsyncMock(return_value=mock_result)
 
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -616,8 +591,6 @@ def test_list_executions_source_temporal_orders_scheduled_runs_by_latest_schedul
 
     test_client, _service, _user, mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     late_schedule = datetime(2026, 4, 15, 18, 0, tzinfo=UTC)
     early_schedule = datetime(2026, 4, 15, 9, 0, tzinfo=UTC)
 
@@ -661,10 +634,9 @@ def test_list_executions_source_temporal_orders_scheduled_runs_by_latest_schedul
             close_time=None,
         )
 
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -700,8 +672,6 @@ def test_list_executions_source_temporal_orders_immediate_runs_by_updated_at(
 
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     older_created = datetime(2026, 4, 15, 9, 0, tzinfo=UTC)
     newer_created = datetime(2026, 4, 15, 10, 0, tzinfo=UTC)
     older_updated = datetime(2026, 4, 15, 11, 0, tzinfo=UTC)
@@ -736,10 +706,9 @@ def test_list_executions_source_temporal_orders_immediate_runs_by_updated_at(
             close_time=None,
         )
 
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -783,8 +752,6 @@ def test_list_executions_source_temporal_issue_2807_buckets_updated_at_then_queu
 
     test_client, _service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     async def _memo():
         return {}
 
@@ -814,10 +781,9 @@ def test_list_executions_source_temporal_issue_2807_buckets_updated_at_then_queu
             close_time=None,
         )
 
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -861,19 +827,16 @@ def test_list_executions_source_temporal_issue_2807_buckets_updated_at_then_queu
 def test_describe_execution_source_temporal_syncs_projection(client) -> None:
     test_client, service, user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     # We patch fetch_workflow_execution and sync_execution_projection
     with (
         patch(
             "moonmind.workflows.temporal.client.fetch_workflow_execution"
         ) as mock_fetch,
         patch("api_service.core.sync.sync_execution_projection") as mock_sync,
-        patch(
-            "api_service.api.routers.executions.TemporalClientAdapter"
-        ) as mock_adapter_cls,
+        patch.object(
+            test_client.app.state, "temporal_client_adapter"
+        ) as mock_adapter,
     ):
-        mock_adapter = mock_adapter_cls.return_value
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 
@@ -920,18 +883,15 @@ def test_describe_execution_source_temporal_keeps_updated_at_stable_while_refres
 ) -> None:
     test_client, service, _user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     with (
         patch(
             "moonmind.workflows.temporal.client.fetch_workflow_execution"
         ) as mock_fetch,
         patch("api_service.core.sync.sync_execution_projection") as mock_sync,
-        patch(
-            "api_service.api.routers.executions.TemporalClientAdapter"
-        ) as mock_adapter_cls,
+        patch.object(
+            test_client.app.state, "temporal_client_adapter"
+        ) as mock_adapter,
     ):
-        mock_adapter = mock_adapter_cls.return_value
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
         mock_fetch.return_value = AsyncMock()
@@ -995,8 +955,6 @@ def test_describe_execution_source_temporal_keeps_updated_at_stable_while_refres
 def test_describe_execution_canonicalizes_mm_prefix(client) -> None:
     test_client, service, user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
@@ -1026,11 +984,10 @@ def test_describe_execution_canonicalizes_mm_prefix(client) -> None:
         patch(
             "api_service.api.routers.executions._canonicalize_execution_identifier"
         ) as mock_canon,
-        patch(
-            "api_service.api.routers.executions.TemporalClientAdapter"
-        ) as mock_adapter_cls,
+        patch.object(
+            test_client.app.state, "temporal_client_adapter"
+        ) as mock_adapter,
     ):
-        mock_adapter = mock_adapter_cls.return_value
         # Stand-in Temporal client: bare AsyncMock creates stray coroutines if touched;
         # this path does not use the client when authoritative read is off.
         mock_client = MagicMock()
@@ -1050,12 +1007,9 @@ def test_describe_execution_canonicalizes_mm_prefix(client) -> None:
 def test_temporal_unavailability_returns_503(client) -> None:
     test_client, service, user, _mock_session = client
 
-    executions_module.get_temporal_client_adapter.cache_clear()
-
-    with patch(
-        "api_service.api.routers.executions.TemporalClientAdapter"
-    ) as mock_adapter_cls:
-        mock_adapter = mock_adapter_cls.return_value
+    with patch.object(
+        test_client.app.state, "temporal_client_adapter"
+    ) as mock_adapter:
         mock_client = AsyncMock()
         mock_adapter.get_client = AsyncMock(return_value=mock_client)
 

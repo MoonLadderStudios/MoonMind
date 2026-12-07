@@ -32,12 +32,11 @@ engine from the resolved active Skill snapshot.
 
 - `jira_project_key` (string, required): Jira project key, for example `MM`.
 - `jira_status` (string, required): Jira status name, for example `In Progress`.
-- `run_ref` (string, required): `skill:jira-verify`, `preset:jira-implement`, or
-  `preset:jira-orchestrate`.
+- `run_ref` (string, required): `skill:jira-verify` or `preset:jira-implement`.
 - `max_workflows` (number, optional): hard cap on queued children; default `25`.
 - `constraints` (string, optional): shared child guidance.
 - `run_verify` (boolean, optional): verification toggle for implement presets;
-  default `true`.
+  default `false`.
 - `additional_jql` (string, optional): JQL AND-clause appended to the fixed
   project/status query.
 - `repository` (string, optional): repository override when workflow context

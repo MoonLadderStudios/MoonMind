@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import json
+import time
+
+import pytest
+
 from moonmind.config.settings import AppSettings, SecuritySettings
 from moonmind.security.outbound_scan import (
     OutboundBundleItem,
@@ -278,3 +283,165 @@ def test_audit_metadata_sanitizes_caller_controlled_locations() -> None:
     )
     assert binary_reason is not None
     assert "is binary and was not inspected" in binary_reason
+
+
+# Assembled at runtime so the test source holds no secret-shaped literal.
+_BODY = "Ab12Cd34Ef56Gh78Ij90"
+_PROVIDER_TOKENS = {
+    "anthropic": "sk-" + "ant-api03-" + _BODY * 4,
+    "openai_project": "sk-" + "proj-" + _BODY * 3,
+    "openai_legacy": "sk-" + _BODY * 2,
+    "openrouter": "sk-" + "or-v1-" + _BODY * 3,
+    "gitlab": "gl" + "pat-" + _BODY,
+    "jwt": "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + _BODY,
+    "github": "gh" + "p_" + _BODY * 2,
+    "google": "AI" + "za" + _BODY * 2,
+    "aws": "AK" + "IA" + "ABCDEFGHIJ234567",
+    "atlassian": "ATA" + "TT" + _BODY * 2,
+    "slack": "xo" + "xb-" + "1234567890-" + _BODY,
+}
+
+
+def _env_line(key: str, value: str, *, export: bool = False) -> str:
+    return ("export " if export else "") + key + "=" + value
+
+
+def _assert_blocked(text: str, location: str = "git.push.diff:.env") -> None:
+    result = scan_outbound_text(text, location=location, high_security_mode=True)
+
+    assert result.decision == "block", text
+    assert result.allowed is False
+    dumped = str(result.model_dump())
+    for token in _PROVIDER_TOKENS.values():
+        assert token not in dumped
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _env_line(
+            "OPENAI_" + "API_KEY", _PROVIDER_TOKENS["openai_project"], export=True
+        ),
+        _env_line("ANTHROPIC_" + "API_KEY", _PROVIDER_TOKENS["anthropic"]),
+        _env_line("DB_" + "PASSWORD", "s3cr3t-db-pass"),
+        _env_line("GITLAB_" + "TOKEN", "plain-gitlab-value-123"),
+    ],
+    ids=["exported-openai-key", "anthropic-key", "db-password", "gitlab-token"],
+)
+def test_env_file_assignments_with_prefixed_keys_block(text: str) -> None:
+    _assert_blocked(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"api_' + 'key": "' + _PROVIDER_TOKENS["anthropic"] + '"}',
+        '{"client_' + 'secret": "opaque-client-value-42"}',
+        '{"OPENAI_' + 'API_KEY":"opaque-value-42"}',
+        json.dumps({"payload": '{"db_' + 'password": "nested-value-42"}'}),
+    ],
+    ids=[
+        "provider-token-value",
+        "client-secret",
+        "env-style-key",
+        "nested-json-string",
+    ],
+)
+def test_json_quoted_secret_keys_block(text: str) -> None:
+    _assert_blocked(text, location="repo.create_pr.body")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "oauth:\n  client_" + "secret: 9f8e7d6c5b4a3210\n",
+        "  gitlab_" + "token: " + _PROVIDER_TOKENS["gitlab"] + "\n",
+        "anthropic_api_" + "key: '" + _PROVIDER_TOKENS["anthropic"] + "'\n",
+    ],
+    ids=["client-secret", "gitlab-token", "quoted-anthropic-key"],
+)
+def test_yaml_secret_keys_block(text: str) -> None:
+    _assert_blocked(text, location="git.push.diff:config.yaml")
+
+
+@pytest.mark.parametrize("name", sorted(_PROVIDER_TOKENS))
+def test_each_bare_provider_token_blocks(name: str) -> None:
+    _assert_blocked(
+        f"Here is the value {_PROVIDER_TOKENS[name]} for later.",
+        location="issue.comment.body",
+    )
+
+
+def test_push_gate_bundle_blocks_committed_env_file() -> None:
+    result = scan_outbound_bundle(
+        [
+            OutboundBundleItem(
+                location="git.push.commit_metadata", content="Add config"
+            ),
+            OutboundBundleItem(
+                location="git.push.diff:.env",
+                content="+"
+                + _env_line("ANTHROPIC_" + "API_KEY", _PROVIDER_TOKENS["anthropic"]),
+            ),
+        ],
+        high_security_mode=True,
+    )
+
+    assert result.decision == "block"
+    assert {finding.location for finding in result.findings} == {"git.push.diff:.env"}
+    assert _PROVIDER_TOKENS["anthropic"] not in str(result.model_dump())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The token is refreshed every hour; pass a token to the API.",
+        "def get_token(self): return self._token",
+        "Set OPENAI_API_KEY in your environment before running the agent.",
+        "secret_name: my-secret\ntoken_url: https://oauth2.example.com/token\n",
+        'password: str\napi_key = os.environ["OPENAI_API_KEY"]\n',
+        "client = Client(api_key=api_key, timeout=5)\n",
+        "env:\n  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
+        "Anthropic keys start with sk-ant- and GitLab ones with glpat-.",
+        "password=[REDACTED] and api_key: [REDACTED]",
+    ],
+    ids=[
+        "prose-mentioning-token",
+        "getter-method",
+        "setup-instructions",
+        "setting-names",
+        "annotation-and-environ-lookup",
+        "keyword-argument-name",
+        "actions-secret-expression",
+        "prefix-only-prose",
+        "redacted-markers",
+    ],
+)
+def test_prose_and_code_without_a_secret_value_stay_allowed(text: str) -> None:
+    result = scan_outbound_text(text, location="comment.body", high_security_mode=True)
+
+    assert result.decision == "allow", result.findings
+
+
+@pytest.mark.parametrize("separator", [" => ", " := ", " == ", "=>", ":="])
+def test_credential_findings_never_retain_the_assigned_value(separator: str) -> None:
+    plaintext = "opaque-pass-value-42"
+    text = "'pass" + "word'" + separator + "'" + plaintext + "'"
+
+    result = scan_outbound_text(text, location="comment.body", high_security_mode=True)
+
+    assert result.decision == "block"
+    assert plaintext not in str(result.model_dump())
+
+
+def test_unterminated_private_key_headers_scan_in_linear_time() -> None:
+    header = "-----BEGIN " + "PRIVATE KEY-----\n"
+    started = time.perf_counter()
+
+    result = scan_outbound_text(
+        header * 20_000, location="comment.body", high_security_mode=True
+    )
+
+    # A lazy BEGIN...END pattern rescans to the end for every header: ~45s.
+    assert time.perf_counter() - started < 5
+    assert result.decision == "allow"

@@ -8,7 +8,7 @@ import { PageHeader } from '../components/dashboard/PageHeader';
 import { DataTable, type Column } from '../components/tables/DataTable';
 import { WorkflowActionsMenu } from '../components/WorkflowActionsMenu';
 import type { WorkflowActionMenuItem } from '../lib/workflowActions';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { useUrlSearchText } from '../lib/urlSearchText';
 
 type InventoryKind = 'agents' | 'policies';
@@ -233,8 +233,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     enabled: enabled && Boolean(endpoint),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async () => {
-      const response = await fetch(endpoint!, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `${label} request failed (${response.status})`);
+      const response = await fetchApiResponse(endpoint!, { credentials: 'same-origin' }, (failure) => `${label} request failed (${failure.status}): ${failure.message}`);
       return compactRows(await response.json());
     },
   });
@@ -242,8 +241,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-agent-profiles'],
     enabled: enabled && kind === 'agents',
     queryFn: async (): Promise<AgentProfile[]> => {
-      const response = await fetch('/api/omnigent/agent-profiles', { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Execution configurations request failed (${response.status})`);
+      const response = await fetchApiResponse('/api/omnigent/agent-profiles', { credentials: 'same-origin' }, (failure) => `Execution configurations request failed (${failure.status}): ${failure.message}`);
       const data: unknown = await response.json();
       return Array.isArray(data) ? data as AgentProfile[] : [];
     },
@@ -255,7 +253,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
         : action === 'activate'
           ? `activate/${profile.versions[0]?.version ?? 1}`
           : action;
-      const response = await fetch(
+      await fetchApiResponse(
         `/api/omnigent/agent-profiles/${encodeURIComponent(profile.profileId)}/${suffix}`,
         {
           method: action === 'delete' ? 'DELETE' : 'POST',
@@ -265,8 +263,8 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
             ? { body: JSON.stringify({ version: profile.versions[0]?.version ?? null }) }
             : {}),
         },
+        (failure) => `${action} failed (${failure.status}): ${failure.message}`,
       );
-      if (!response.ok) throw await responseError(response, `${action} failed (${response.status})`);
     },
     onSuccess: () => void profiles.refetch(),
   });
@@ -309,8 +307,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
         url = `/api/omnigent/agent-profiles/${encodeURIComponent(draft.source!.profileId)}/clone`;
         body = { profileId: draft.id, displayName: draft.name, version: draft.source!.activeVersion || draft.source!.versions[0]?.version };
       }
-      const response = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (!response.ok) throw await responseError(response, `Execution configuration save failed (${response.status})`);
+      const response = await fetchApiResponse(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, (failure) => `Execution configuration save failed (${failure.status}): ${failure.message}`);
       return response.json();
     },
     onSuccess: async () => { setAgentEditor(null); await profiles.refetch(); },
@@ -319,8 +316,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-agent-profile-audit', selectedProfile?.profileId],
     enabled: Boolean(selectedProfile),
     queryFn: async (): Promise<Array<Record<string, unknown>>> => {
-      const response = await fetch(`/api/omnigent/agent-profiles/${encodeURIComponent(selectedProfile!.profileId)}/audit`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Audit request failed (${response.status})`);
+      const response = await fetchApiResponse(`/api/omnigent/agent-profiles/${encodeURIComponent(selectedProfile!.profileId)}/audit`, { credentials: 'same-origin' }, (failure) => `Audit request failed (${failure.status}): ${failure.message}`);
       return response.json();
     },
   });
@@ -328,8 +324,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-agent-profile-usage', selectedProfile?.profileId],
     enabled: Boolean(selectedProfile),
     queryFn: async (): Promise<Array<Record<string, unknown>>> => {
-      const response = await fetch(`/api/omnigent/agent-profiles/${encodeURIComponent(selectedProfile!.profileId)}/usage`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Usage request failed (${response.status})`);
+      const response = await fetchApiResponse(`/api/omnigent/agent-profiles/${encodeURIComponent(selectedProfile!.profileId)}/usage`, { credentials: 'same-origin' }, (failure) => `Usage request failed (${failure.status}): ${failure.message}`);
       return response.json();
     },
   });
@@ -337,8 +332,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-policy-versions', selected?.id],
     enabled: kind === 'policies' && Boolean(endpoint && selected),
     queryFn: async () => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(selected!.id)}/versions`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Version history request failed (${response.status})`);
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(selected!.id)}/versions`, { credentials: 'same-origin' }, (failure) => `Version history request failed (${failure.status}): ${failure.message}`);
       return (await response.json() as { items: PolicyVersion[] }).items;
     },
   });
@@ -346,8 +340,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-policy-audit', selected?.id],
     enabled: kind === 'policies' && Boolean(endpoint && selected),
     queryFn: async () => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(selected!.id)}/audit`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Audit history request failed (${response.status})`);
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(selected!.id)}/audit`, { credentials: 'same-origin' }, (failure) => `Audit history request failed (${failure.status}): ${failure.message}`);
       return (await response.json() as { items: AuditEvent[] }).items;
     },
   });
@@ -356,8 +349,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-policy-usage', selected?.id, visibleVersion?.version],
     enabled: Boolean(endpoint && selected && visibleVersion),
     queryFn: async (): Promise<PolicyUsage> => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(selected!.id)}/versions/${visibleVersion!.version}/usage`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Policy usage request failed (${response.status})`);
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(selected!.id)}/versions/${visibleVersion!.version}/usage`, { credentials: 'same-origin' }, (failure) => `Policy usage request failed (${failure.status}): ${failure.message}`);
       return response.json() as Promise<PolicyUsage>;
     },
   });
@@ -365,8 +357,7 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
     queryKey: ['omnigent-policy-diff', selected?.id, visibleVersion?.version, selected?.version],
     enabled: Boolean(endpoint && selected && visibleVersion && selected.version && visibleVersion.version !== selected.version),
     queryFn: async () => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(selected!.id)}/diff?from_version=${visibleVersion!.version}&to_version=${selected!.version}`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, `Version diff request failed (${response.status})`);
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(selected!.id)}/diff?from_version=${visibleVersion!.version}&to_version=${selected!.version}`, { credentials: 'same-origin' }, (failure) => `Version diff request failed (${failure.status}): ${failure.message}`);
       return response.json() as Promise<{ diff: string }>;
     },
   });
@@ -375,11 +366,10 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
   );
   const transition = useMutation({
     mutationFn: async ({ row, state, makeDefault = false }: { row: InventoryRow; state: string; makeDefault?: boolean }) => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(row.id)}/versions/${row.version}/transition`, {
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(row.id)}/versions/${row.version}/transition`, {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state, makeDefault }),
-      });
-      if (!response.ok) throw await responseError(response, `Policy action failed (${response.status})`);
+      }, (failure) => `Policy action failed (${failure.status}): ${failure.message}`);
       return response.json();
     },
     onSuccess: async (_, variables) => {
@@ -391,10 +381,9 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
   });
   const validate = useMutation({
     mutationFn: async (version: PolicyVersion) => {
-      const response = await fetch(`${endpoint}/${encodeURIComponent(version.policyId)}/versions/${version.version}/validate`, {
+      const response = await fetchApiResponse(`${endpoint}/${encodeURIComponent(version.policyId)}/versions/${version.version}/validate`, {
         method: 'POST', credentials: 'same-origin',
-      });
-      if (!response.ok) throw await responseError(response, `Policy validation failed (${response.status})`);
+      }, (failure) => `Policy validation failed (${failure.status}): ${failure.message}`);
       return response.json() as Promise<PolicyVersion>;
     },
     onSuccess: async (version) => {
@@ -412,9 +401,8 @@ export default function OmnigentInventoryPage({ payload }: { payload: BootPayloa
         : { policyId: draft.id, name: draft.name, visibility: 'deployment',
             cloneSourceRef: draft.mode === 'clone' ? `${selected?.id}@${selected?.version}` : undefined,
             document: JSON.parse(draft.document) };
-      const response = await fetch(url, { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (!response.ok) throw await responseError(response, `Policy save failed (${response.status})`);
+      const response = await fetchApiResponse(url, { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, (failure) => `Policy save failed (${failure.status}): ${failure.message}`);
       return response.json();
     },
     onSuccess: async () => {

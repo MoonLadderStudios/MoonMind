@@ -22,16 +22,16 @@ import {
   ALL_RUNTIMES_FILTER_VALUE,
   fetchProviderProfiles,
   PROVIDER_PROFILE_DRAFT_ID,
-  PROVIDER_PROFILE_QUERY_KEY,
   ProviderProfilesManager,
   type ProviderProfile,
 } from '../components/settings/ProviderProfilesManager';
+import { PROVIDER_PROFILE_QUERY_KEY } from '../lib/sharedQueryKeys';
 import { SourceControlConnections } from '../components/settings/SourceControlConnections';
 import {
   SettingsDraftGuardProvider,
   useSettingsDraftGuard,
 } from '../components/settings/SettingsDraftGuard';
-import { responseError } from '../lib/api/client';
+import { fetchApiResponse } from '../lib/api/client';
 import { filterSettingsQueryForTarget } from '../lib/dashboardRoutes';
 import { resetDashboardPreferences } from '../utils/dashboardPreferences';
 
@@ -132,10 +132,11 @@ function ProvidersSecretsSettingsContent({ payload }: { payload: BootPayload }) 
   const secretsQuery = useQuery<SecretsListResponse>({
     queryKey: ['secrets'],
     queryFn: async () => {
-      const response = await fetch('/api/v1/secrets', {
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) throw await responseError(response, 'Failed to fetch secrets');
+      const response = await fetchApiResponse(
+        '/api/v1/secrets',
+        { headers: { Accept: 'application/json' } },
+        'Failed to fetch secrets',
+      );
       return response.json();
     },
   });

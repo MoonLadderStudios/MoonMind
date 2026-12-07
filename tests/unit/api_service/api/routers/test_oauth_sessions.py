@@ -33,6 +33,7 @@ from api_service.api.routers.oauth_sessions import (
     _make_terminal_output_sender,
     oauth_terminal_websocket,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.temporal.runtime.terminal_bridge import (
     InMemoryPtyAdapter,
     TerminalBridgeConnection,
@@ -67,6 +68,15 @@ def _module_db(tmp_path_factory):
 @pytest.fixture
 def client_app(_module_db) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+
+
+@pytest.fixture(autouse=True)
+def _process_temporal_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the process adapter that application startup would create."""
+
+    monkeypatch.setattr(
+        app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
 
 
 # Fixed explicit test principal for the shared auth boundary (#4125).
@@ -128,7 +138,7 @@ async def test_create_oauth_session_expires_stale_active_before_conflict_check(
         session.add(stale)
         await session.commit()
 
-    async def _noop_start(_session_model):
+    async def _noop_start(_session_model, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -164,7 +174,7 @@ async def test_create_codex_oauth_session_applies_durable_auth_volume_defaults(
 ) -> None:
     captured = {}
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         captured["volume_ref"] = session_model.volume_ref
         captured["volume_mount_path"] = session_model.volume_mount_path
         captured["session_transport"] = session_model.session_transport
@@ -226,7 +236,7 @@ async def test_create_claude_oauth_session_applies_profile_and_transport_default
         )
         await session.commit()
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         captured["profile_id"] = session_model.profile_id
         captured["volume_ref"] = session_model.volume_ref
         captured["volume_mount_path"] = session_model.volume_mount_path
@@ -273,7 +283,7 @@ async def test_create_oauth_session_returns_terminal_transport_refs(
 ) -> None:
     profile_id = "codex-cli-terminal-refs"
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         session_model.terminal_session_id = f"term_{session_model.session_id}"
         session_model.terminal_bridge_id = f"br_{session_model.session_id}"
         session_model.session_transport = "moonmind_pty_ws"
@@ -301,7 +311,7 @@ async def test_create_oauth_session_accepts_explicit_tmate_transport(
 ) -> None:
     captured = {}
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         captured["session_transport"] = session_model.session_transport
         session_model.terminal_session_id = "https://tmate.io/t/oas_tmate"
         session_model.terminal_bridge_id = "ssh tmate.io/t/oas_tmate"
@@ -360,7 +370,7 @@ async def test_reconnect_oauth_session_preserves_terminal_transport(
         )
         await session.commit()
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         captured["session_transport"] = session_model.session_transport
         captured["session_id"] = session_model.session_id
 
@@ -531,7 +541,7 @@ async def test_create_codex_oauth_session_uses_configured_volume_defaults(
     monkeypatch.setenv("CODEX_VOLUME_NAME", "custom_codex_auth")
     monkeypatch.setenv("CODEX_VOLUME_PATH", "/runtime/codex-home")
 
-    async def _capture_start(session_model):
+    async def _capture_start(session_model, *, temporal_client_adapter):
         captured["volume_ref"] = session_model.volume_ref
         captured["volume_mount_path"] = session_model.volume_mount_path
 
@@ -579,7 +589,7 @@ async def test_create_oauth_session_rejects_profile_owned_by_another_user(
         )
         await session.commit()
 
-    async def _capture_start(_session_model):
+    async def _capture_start(_session_model, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -614,7 +624,7 @@ async def test_create_oauth_session_resumes_non_stale_active_for_same_user(
         session.add(active)
         await session.commit()
 
-    async def _unexpected_start(_session_model):
+    async def _unexpected_start(_session_model, *, temporal_client_adapter):
         raise AssertionError("workflow start should not be called when resuming")
 
     monkeypatch.setattr(
@@ -623,7 +633,7 @@ async def test_create_oauth_session_resumes_non_stale_active_for_same_user(
     )
     monkeypatch.setattr(
         "api_service.services.oauth_session_service.get_oauth_session_workflow_status",
-        lambda _session_id: _async_result("RUNNING"),
+        lambda _session_id, *, temporal_client_adapter: _async_result("RUNNING"),
     )
 
     async with client_app as client:
@@ -676,7 +686,7 @@ async def test_create_oauth_session_resumes_newest_active_for_same_user(
 
     inspected_session_ids: list[str] = []
 
-    async def _running_workflow(session_id: str) -> str:
+    async def _running_workflow(session_id: str, *, temporal_client_adapter) -> str:
         inspected_session_ids.append(session_id)
         return "RUNNING"
 
@@ -718,7 +728,7 @@ async def test_create_oauth_session_rejects_duplicate_connected_pty(
 
     monkeypatch.setattr(
         "api_service.services.oauth_session_service.get_oauth_session_workflow_status",
-        lambda _session_id: _async_result("RUNNING"),
+        lambda _session_id, *, temporal_client_adapter: _async_result("RUNNING"),
     )
 
     async with client_app as client:
@@ -750,10 +760,10 @@ async def test_create_oauth_session_returns_503_when_active_status_is_unknown(
         )
         await session.commit()
 
-    async def _status_unavailable(_session_id: str) -> str | None:
+    async def _status_unavailable(_session_id: str, *, temporal_client_adapter) -> str | None:
         raise RuntimeError("Failed to inspect OAuth session workflow")
 
-    async def _unexpected_start(_session_model) -> None:
+    async def _unexpected_start(_session_model, *, temporal_client_adapter) -> None:
         raise AssertionError("workflow start should not be called")
 
     monkeypatch.setattr(
@@ -811,7 +821,7 @@ async def test_create_oauth_session_replaces_active_row_without_running_workflow
 
     started_session_ids: list[str] = []
 
-    async def _capture_start(session_model) -> None:
+    async def _capture_start(session_model, *, temporal_client_adapter) -> None:
         started_session_ids.append(session_model.session_id)
 
     async def _noop_stop(_session_model) -> None:
@@ -819,7 +829,7 @@ async def test_create_oauth_session_replaces_active_row_without_running_workflow
 
     monkeypatch.setattr(
         "api_service.services.oauth_session_service.get_oauth_session_workflow_status",
-        lambda _session_id: _async_result(None),
+        lambda _session_id, *, temporal_client_adapter: _async_result(None),
     )
     monkeypatch.setattr(
         "api_service.services.oauth_session_service.start_oauth_session_workflow",
@@ -869,7 +879,7 @@ async def test_create_oauth_session_returns_conflict_for_another_users_active_se
         )
         await session.commit()
 
-    async def _unexpected_start(_session_model):
+    async def _unexpected_start(_session_model, *, temporal_client_adapter):
         raise AssertionError("workflow start should not be called when resuming")
 
     monkeypatch.setattr(
@@ -878,7 +888,7 @@ async def test_create_oauth_session_returns_conflict_for_another_users_active_se
     )
     monkeypatch.setattr(
         "api_service.services.oauth_session_service.get_oauth_session_workflow_status",
-        lambda _session_id: _async_result("RUNNING"),
+        lambda _session_id, *, temporal_client_adapter: _async_result("RUNNING"),
     )
 
     async with client_app as client:
@@ -895,7 +905,7 @@ async def test_create_oauth_session_marks_failed_when_workflow_start_fails(
 ) -> None:
     profile_id = "codex-cli-start-failure"
 
-    async def _raise_start(_session_model):
+    async def _raise_start(_session_model, *, temporal_client_adapter):
         raise RuntimeError("temporal unavailable")
 
     monkeypatch.setattr(
@@ -1293,11 +1303,11 @@ async def test_finalize_oauth_session_rejects_failed_volume_verification(
         stopped["session_id"] = session_obj.session_id
         stopped["container_name"] = session_obj.container_name
 
-    async def _capture_fail_signal(session_id, reason):
+    async def _capture_fail_signal(session_id, reason, *, temporal_client_adapter):
         failed_signal["session_id"] = session_id
         failed_signal["reason"] = reason
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -1398,7 +1408,7 @@ async def test_finalize_oauth_session_registers_oauth_home_codex_profile(
         stopped["session_id"] = session_obj.session_id
         stopped["container_name"] = session_obj.container_name
 
-    async def _capture_complete_signal(signal_session_id):
+    async def _capture_complete_signal(signal_session_id, *, temporal_client_adapter):
         completed_signal["session_id"] = signal_session_id
 
     monkeypatch.setattr(
@@ -1486,7 +1496,7 @@ async def test_finalize_oauth_session_returns_projection_after_verifying_and_reg
             observed_statuses.append(row.status)
         return {"verified": True}
 
-    async def _capture_sync(*, session: AsyncSession, runtime_id: str):
+    async def _capture_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter):
         row = await session.get(ManagedAgentOAuthSession, session_id)
         assert row is not None
         observed_statuses.append(row.status)
@@ -1495,7 +1505,7 @@ async def test_finalize_oauth_session_returns_projection_after_verifying_and_reg
     async def _noop_stop(_session_obj):
         return None
 
-    async def _noop_complete(_session_id):
+    async def _noop_complete(_session_id, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -1653,7 +1663,7 @@ async def test_finalize_oauth_session_is_idempotent_for_registering_profile_sess
 
     signal_attempts = 0
 
-    async def _complete(_session_id):
+    async def _complete(_session_id, *, temporal_client_adapter):
         nonlocal signal_attempts
         signal_attempts += 1
         if signal_unavailable and signal_attempts == 1:
@@ -1819,13 +1829,13 @@ async def test_finalize_oauth_session_registers_claude_oauth_profile(
             "credentials_missing_count": 1,
         }
 
-    async def _capture_sync(*, session: AsyncSession, runtime_id: str):
+    async def _capture_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter):
         synced_runtimes.append(runtime_id)
 
     async def _noop_stop(_session_obj):
         return None
 
-    async def _noop_complete(_session_id):
+    async def _noop_complete(_session_id, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -1911,7 +1921,7 @@ async def test_finalize_oauth_session_rejects_other_users_claude_session_before_
     async def _failed_verify(**_kwargs):
         return {"verified": False, "reason": "test-verification-failed"}
 
-    async def _noop_fail(_session_id, _reason):
+    async def _noop_fail(_session_id, _reason, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -1959,7 +1969,7 @@ async def test_create_claude_oauth_session_rejects_other_users_profile_id(
         )
         await session.commit()
 
-    async def _capture_start(_session_model):
+    async def _capture_start(_session_model, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -2005,7 +2015,7 @@ async def test_cancel_oauth_session_rejects_other_users_claude_session(
 
     cancelled = {}
 
-    async def _capture_cancel(_session_id: str) -> None:
+    async def _capture_cancel(_session_id: str, *, temporal_client_adapter) -> None:
         cancelled["session_id"] = _session_id
 
     monkeypatch.setattr(
@@ -2049,7 +2059,7 @@ async def test_reconnect_oauth_session_rejects_other_users_claude_session(
         )
         await session.commit()
 
-    async def _capture_start(_session_model) -> None:
+    async def _capture_start(_session_model, *, temporal_client_adapter) -> None:
         return None
 
     monkeypatch.setattr(
@@ -2389,7 +2399,7 @@ async def test_finalize_failed_verification_disables_existing_profile(
     async def _noop_stop(_session_obj):
         return None
 
-    async def _noop_fail(_session_id, _reason):
+    async def _noop_fail(_session_id, _reason, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(
@@ -2465,7 +2475,7 @@ async def test_finalize_success_stamps_oauth_home_overrides_and_readiness(
     async def _noop_stop(_session_obj):
         return None
 
-    async def _noop_complete(_session_id):
+    async def _noop_complete(_session_id, *, temporal_client_adapter):
         return None
 
     monkeypatch.setattr(

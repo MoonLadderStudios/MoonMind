@@ -14,6 +14,11 @@ Shared product routers use `api_service/auth_providers.py`; admission also requi
 certified completion of the guarded data conversion. An incomplete conversion
 returns `503 conversion_required`, and an unreadable completion returns
 `503 unavailable`. Neither falls back to an account or a synthetic administrator.
+FastAPI closes the request database session only after the response ends, so
+the completion probe ends its own read transaction before the route runs, and
+the bridge stream routes close the session once authorization is done.
+Admission therefore leaves no pooled connection held by an open stream or by a
+handler waiting on GitHub or Temporal.
 
 Each admission checks current pending recovery work through an indexed owner
 classification, rather than scanning retained artifact history or caching a

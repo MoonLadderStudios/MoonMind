@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Audit MoonMind status-domain tokens.
+"""Audit MoonMind status-domain tokens in tracked source.
 
-MM-1084: keep workflow, step, and projection statuses tied to their canonical
-domain documents instead of recreating a generic global status vocabulary.
+Keep workflow, step, and projection status literals inside the value sets that
+``moonmind.statuses`` owns instead of recreating a generic global vocabulary.
 """
 
 from __future__ import annotations
@@ -10,31 +10,24 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import fnmatch
-import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Iterable
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW_STATUS_POINTER = Path("docs/Workflows/WorkflowStatus.md")
+# CI runs this file directly with a bare interpreter; the status owners import
+# only the standard library.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-WORKFLOW_STATE_DOC = Path("docs/Temporal/VisibilityAndUiQueryModel.md")
-STEP_STATUS_DOC = Path("docs/Temporal/StepLedgerAndProgressModel.md")
-
-STATUS_DOMAIN_AUDIT_TRACEABILITY = {
-    "jiraIssue": "MM-1084",
-    "sourceIssue": "MM-1073",
-    "sourceDocument": WORKFLOW_STATUS_POINTER.as_posix(),
-    "canonicalClaimIds": ["docs/Workflows/WorkflowStatus.md#archived-pointer-004"],
-    "requirements": [
-        "DESIGN-REQ-008",
-        "DESIGN-REQ-010",
-        "DESIGN-REQ-011",
-        "DESIGN-REQ-012",
-    ],
-}
+from moonmind.statuses import (  # noqa: E402
+    STEP_LEDGER_STATUS_VALUES,
+    TEMPORAL_CLOSE_STATUSES,
+    WORKFLOW_STATE_VALUES,
+)
 
 DOMAIN_PATH_PATTERNS = (
     "api_service/core/",
@@ -44,13 +37,6 @@ DOMAIN_PATH_PATTERNS = (
     "moonmind/workflows/temporal/",
     "frontend/src/utils/executionStatusPillClasses.ts",
     "frontend/src/generated/openapi.ts",
-)
-
-ARCHIVED_POINTER_REFERENCE_ALLOWED_PATHS = frozenset(
-    {
-        WORKFLOW_STATUS_POINTER.as_posix(),
-        "tools/status_domain_audit.py",
-    }
 )
 
 WORKFLOW_ROLLUP_STATUSES = frozenset(
@@ -63,9 +49,6 @@ WORKFLOW_ROLLUP_STATUSES = frozenset(
         "failed",
         "canceled",
     }
-)
-TEMPORAL_CLOSE_STATUSES = frozenset(
-    {"completed", "failed", "canceled", "terminated", "timed_out", "continued_as_new"}
 )
 LEGACY_NO_COMMIT_TOKENS = frozenset({"no_changes"})
 
@@ -231,60 +214,10 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def _relative(path: Path, root: Path = REPO_ROOT) -> Path:
-    try:
-        return path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return path
-
-
-def _extract_text_block_after_heading(text: str, heading: str) -> set[str]:
-    try:
-        marker = text.index(heading)
-    except ValueError as exc:
-        raise RuntimeError(f"Could not find heading {heading!r} in document") from exc
-    try:
-        block_start = text.index("```text", marker)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"Could not find code block start '```text' after heading {heading!r}"
-        ) from exc
-    try:
-        value_start = text.index("\n", block_start) + 1
-        value_end = text.index("```", value_start)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"Could not find code block end '```' after heading {heading!r}"
-        ) from exc
-    return {line.strip() for line in text[value_start:value_end].splitlines() if line.strip()}
-
-
-def canonical_workflow_states(root: Path = REPO_ROOT) -> set[str]:
-    text = _read_text(root / WORKFLOW_STATE_DOC)
-    return _extract_text_block_after_heading(text, "### 5.1 `mm_state` value set")
-
-
-def canonical_step_statuses(root: Path = REPO_ROOT) -> set[str]:
-    text = _read_text(root / STEP_STATUS_DOC)
-    status_table = re.search(
-        r"The canonical v1 step statuses are:\n\n(?P<table>\| Status \| Meaning \|.*?)(?:\n\n|$)",
-        text,
-        flags=re.DOTALL,
-    )
-    if not status_table:
-        raise RuntimeError("Could not locate canonical step status table")
-    statuses: set[str] = set()
-    for match in re.finditer(r"\| `(?P<status>[a-z][a-z0-9_-]*)` \|", status_table.group("table")):
-        statuses.add(match.group("status"))
-    if not statuses:
-        raise RuntimeError("Could not parse canonical step statuses")
-    return statuses
-
-
-def approved_status_tokens(root: Path = REPO_ROOT) -> set[str]:
+def approved_status_tokens() -> set[str]:
     return (
-        canonical_workflow_states(root)
-        | canonical_step_statuses(root)
+        WORKFLOW_STATE_VALUES
+        | STEP_LEDGER_STATUS_VALUES
         | WORKFLOW_ROLLUP_STATUSES
         | TEMPORAL_CLOSE_STATUSES
         | LEGACY_NO_COMMIT_TOKENS
@@ -339,37 +272,18 @@ def _should_audit_status_match(
 
 
 def _iter_candidate_files(root: Path) -> Iterable[Path]:
-    ignored_dirs = {
-        ".git",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".venv",
-        "node_modules",
-        "artifacts",
-        "artifacts-root-owned-context",
-        "var",
-        # Nested checkouts of this same repository. Their sources belong to
-        # their own branch and audit run, not to this working tree's.
-        ".worktrees",
-    }
-    # Deployment-owned runtime state, not source. A live deployment writes it
-    # as root through the state volume, so walking it makes this source audit
-    # (and the test entry point that runs it) fail on every real installation.
-    ignored_paths = {Path("deploy/state")}
-    suffixes = {".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml", ".md"}
-    for dirpath, dirs, filenames in os.walk(root):
-        current = Path(dirpath)
-        dirs[:] = [
-            directory
-            for directory in dirs
-            if directory not in ignored_dirs
-            and _relative(current / directory, root) not in ignored_paths
-        ]
-        for filename in filenames:
-            path = Path(dirpath) / filename
-            if path.suffix in suffixes:
-                yield path
+    # Only tracked source: nested checkouts, caches, deployment state and
+    # submodule contents are never part of this tree's audit.
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"],
+        check=True,
+        capture_output=True,
+    ).stdout.decode("utf-8")
+    suffixes = {".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml"}
+    for name in listed.split("\0"):
+        path = Path(name)
+        if path.suffix in suffixes:
+            yield path
 
 
 def audit_text_for_status_tokens(
@@ -443,46 +357,18 @@ def audit_text_for_status_tokens(
     return findings
 
 
-def audit_archived_workflow_status_refs(root: Path) -> list[AuditFinding]:
-    findings: list[AuditFinding] = []
-    needle = WORKFLOW_STATUS_POINTER.as_posix()
-    for path in _iter_candidate_files(root):
-        rel = _relative(path, root)
-        if rel.as_posix() in ARCHIVED_POINTER_REFERENCE_ALLOWED_PATHS:
-            continue
-        if rel.as_posix().startswith("tests/"):
-            continue
-        text = _read_text(path)
-        for line_number, line in enumerate(text.splitlines(), start=1):
-            if needle in line:
-                findings.append(
-                    AuditFinding(
-                        rel,
-                        line_number,
-                        "archived-workflow-status-authority",
-                        (
-                            "archived WorkflowStatus.md may not be cited as "
-                            "active implementation authority"
-                        ),
-                    )
-                )
-    return findings
-
-
 def audit_repository(root: Path = REPO_ROOT) -> list[AuditFinding]:
-    allowed_tokens = approved_status_tokens(root)
+    allowed_tokens = approved_status_tokens()
     findings: list[AuditFinding] = []
-    for path in _iter_candidate_files(root):
-        rel = _relative(path, root)
+    for rel in _iter_candidate_files(root):
         findings.extend(
             audit_text_for_status_tokens(
-                _read_text(path),
+                _read_text(root / rel),
                 path=rel,
                 allowed_tokens=allowed_tokens,
                 require_domain_path=True,
             )
         )
-    findings.extend(audit_archived_workflow_status_refs(root))
     return findings
 
 

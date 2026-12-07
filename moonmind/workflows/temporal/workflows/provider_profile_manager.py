@@ -125,6 +125,8 @@ SHARED_THROTTLE_OWNERSHIP_PATCH = (
     "provider-profile-manager-shared-throttle-ownership-v1"
 )
 
+PROVIDER_RESET_DEADLINE_PATCH = "provider-profile-manager-provider-reset-deadline-v1"
+
 # MoonLadderStudios/MoonMind#3883: the incremental row write becomes the whole
 # durable ordering contract. A grant is not usable authority until its row
 # commits, an ambiguous write outcome is reconciled against the ledger instead
@@ -2199,11 +2201,15 @@ class MoonMindProviderProfileManagerWorkflow:
             cooldown_seconds = payload.get(
                 "cooldown_seconds", profile.cooldown_after_429_seconds
             )
-            profile.cooldown_until = (now + timedelta(seconds=cooldown_seconds)).isoformat()
+            capacity_failure = failure_class in {"capacity", "provider_capacity"}
+            deadline = (
+                self._reported_provider_deadline(payload, now) if capacity_failure else None
+            )
+            if deadline is None:
+                deadline = now + timedelta(seconds=cooldown_seconds)
+            profile.cooldown_until = deadline.isoformat()
             profile.cooldown_reason = (
-                "capacity_wait"
-                if failure_class in {"capacity", "provider_capacity"}
-                else "observation_unavailable"
+                "capacity_wait" if capacity_failure else "observation_unavailable"
             )
             return
         if self._workflow_patch_enabled(SHARED_THROTTLE_OWNERSHIP_PATCH):
@@ -2232,6 +2238,23 @@ class MoonMindProviderProfileManagerWorkflow:
         )
         profile.effective_limit = max(1, profile.effective_limit // 2) if profile.effective_limit else max(1, profile.max_parallel_runs // 2)
         profile.cooldown_until = (now + timedelta(seconds=max(1, min(3600, int(retry_after_seconds))))).isoformat()
+
+    def _reported_provider_deadline(
+        self, payload: dict[str, Any], now: datetime
+    ) -> datetime | None:
+        """Prefer the provider's retry interval or absolute reset over inferred backoff."""
+        retry_after = payload.get("retry_after_seconds")
+        reset_at = payload.get("reset_at")
+        if retry_after is None and not reset_at:
+            return None
+        if not self._workflow_patch_enabled(PROVIDER_RESET_DEADLINE_PATCH):
+            return None
+        reset_deadline = _snapshot_time(reset_at)
+        try:
+            seconds = int(retry_after)
+            return now + timedelta(seconds=seconds) if seconds > 0 else reset_deadline
+        except (TypeError, ValueError, OverflowError):
+            return reset_deadline
 
     def _report_scope_throttle(
         self,
@@ -2368,6 +2391,7 @@ class MoonMindProviderProfileManagerWorkflow:
         self._apply_scope_rate_limit(
             scope_ref=current_scope_ref,
             retry_after_seconds=retry_after_seconds,
+            provider_deadline=self._reported_provider_deadline(payload, now),
             report_id=None,
             now=now,
         )
@@ -6445,6 +6469,7 @@ class MoonMindProviderProfileManagerWorkflow:
         retry_after_seconds: int | None,
         report_id: str | None,
         now: datetime,
+        provider_deadline: datetime | None = None,
     ) -> None:
         if report_id:
             if report_id in self._seen_rate_limit_reports:
@@ -6452,31 +6477,21 @@ class MoonMindProviderProfileManagerWorkflow:
             self._seen_rate_limit_reports.append(report_id)
             del self._seen_rate_limit_reports[:-500]
         scope = self._ensure_scope(scope_ref)
-        if (
-            self._workflow_patch_enabled(SHARED_THROTTLE_OWNERSHIP_PATCH)
-            and scope.backpressure_state != "disabled"
-            and retry_after_seconds is not None
-            and retry_after_seconds > 0
-        ):
-            try:
-                existing_until = (
-                    datetime.fromisoformat(scope.cooldown_until)
-                    if scope.cooldown_until
-                    else None
-                )
-                if existing_until is not None and existing_until.tzinfo is None:
-                    existing_until = existing_until.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError):
-                existing_until = None
-            if existing_until is not None and now < existing_until:
-                # MoonLadderStudios/MoonMind#3882: halving is edge-triggered
-                # per cooldown episode. A duplicate or conflicting report
-                # inside the active episode cannot halve allowance again; a
-                # valid later provider deadline is still honored via max().
-                bounded = max(1, min(3600, int(retry_after_seconds)))
-                new_until = now + timedelta(seconds=bounded)
-                if new_until > existing_until:
-                    scope.cooldown_until = new_until.isoformat()
+        shared_throttle = self._workflow_patch_enabled(SHARED_THROTTLE_OWNERSHIP_PATCH)
+        deadline = provider_deadline
+        if deadline is None and retry_after_seconds is not None and retry_after_seconds > 0:
+            deadline = now + timedelta(seconds=min(3600, retry_after_seconds))
+        existing_until = _snapshot_time(scope.cooldown_until)
+        if deadline is not None and existing_until is not None:
+            deadline = max(deadline, existing_until)
+            if (
+                existing_until > now
+                and scope.backpressure_state != "disabled"
+                and shared_throttle
+            ):
+                # Extend the current episode without reducing capacity again.
+                if deadline > existing_until:
+                    scope.cooldown_until = deadline.isoformat()
                 return
         scope.effective_limit = max(1, scope.effective_limit // 2)
         scope.last_decrease_at = now.isoformat()
@@ -6484,20 +6499,8 @@ class MoonMindProviderProfileManagerWorkflow:
         scope.backpressure_state = (
             "reduced" if scope.cooldown_until is None else scope.backpressure_state
         )
-        if retry_after_seconds is not None and retry_after_seconds > 0:
-            bounded = max(1, min(3600, int(retry_after_seconds)))
-            new_until = now + timedelta(seconds=bounded)
-            if scope.cooldown_until is not None:
-                try:
-                    existing = datetime.fromisoformat(scope.cooldown_until)
-                    if existing.tzinfo is None:
-                        existing = existing.replace(tzinfo=timezone.utc)
-                    if existing >= new_until:
-                        new_until = existing
-                except (ValueError, TypeError):
-                    # Expected: malformed existing deadline never shortens the new one.
-                    pass
-            scope.cooldown_until = new_until.isoformat()
+        if deadline is not None:
+            scope.cooldown_until = deadline.isoformat()
             scope.backpressure_state = "cooldown"
 
     def _profile_scope_ref(self, profile: ProfileSlotState) -> str:

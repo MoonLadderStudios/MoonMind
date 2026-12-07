@@ -152,7 +152,6 @@ def validate_protected_execution_support_evidence(
     evidence: Mapping[str, Any],
     *,
     now: datetime | None = None,
-    expected_source_commit: str | None = None,
 ) -> ProtectedExecutionSupportEvidence:
     """Validate provenance, freshness, and the closed protected schema."""
 
@@ -170,8 +169,6 @@ def validate_protected_execution_support_evidence(
         or parsed.expires_at <= observed_at
     ):
         raise ValueError("protected support evidence is stale or expired")
-    if expected_source_commit and parsed.source_commit != expected_source_commit:
-        raise ValueError("protected support evidence source commit is mismatched")
     return parsed
 
 
@@ -184,12 +181,10 @@ def assert_protected_evidence_matches_plan(
     support_identity = getattr(plan_payload, "supportIdentity", None)
     if support_identity is None:
         raise ValueError("execution plan lacks exact support identity")
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     admission = getattr(plan_payload, "admissionAuthority", None)
@@ -351,10 +346,7 @@ def load_protected_execution_support_evidence(
     ]
     if len(matching) != 1:
         raise ValueError("exact protected execution support evidence is unavailable")
-    expected_commit = os.getenv("MOONMIND_SOURCE_COMMIT", "").strip() or None
-    parsed = validate_protected_execution_support_evidence(
-        matching[0], now=now, expected_source_commit=expected_commit
-    )
+    parsed = validate_protected_execution_support_evidence(matching[0], now=now)
     assert_protected_evidence_matches_plan(parsed, plan_payload)
     return parsed.model_dump(mode="json", by_alias=True)
 

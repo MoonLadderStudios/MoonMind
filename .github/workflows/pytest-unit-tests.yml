@@ -117,11 +117,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/verify_workflow_terminology.py --mode runtime
-      - name: Check removed capability semantics
-        if: inputs.verification_phase != 'artifact' && inputs.verification_phase != 'recovery'
-        run: |
-          set -euo pipefail
-          python3 tools/check_removed_capability_semantics.py
       - name: Audit status token domains
         if: inputs.verification_phase != 'artifact' && inputs.verification_phase != 'recovery'
         run: |
@@ -613,29 +608,6 @@ jobs:
           echo $((SECONDS - test_start)) > /tmp/backend-temporal-boundary-test-seconds.txt || true
           echo "$status" > /tmp/backend-temporal-boundary-test-status.txt || true
           exit $status
-      - name: Validate reliability duration hints
-        if: startsWith(matrix.suite, 'reliability-') && needs.select-test-suites.outputs.reliability_journey == 'true'
-        run: |
-          set -euo pipefail
-          # Shared warn-and-fallback contract (MoonLadderStudios/MoonMind#4366
-          # R4): all shards use the same checked-out hints, so validation runs
-          # identically on every shard. Missing history is not a failure; an
-          # unusable hint file warns and every shard falls back to the same
-          # deterministic no-history partition instead of skipping tests or
-          # requiring a remote timing service. Keep this small and local.
-          set +e
-          python3 tools/ci/refresh_reliability_durations.py --validate-only
-          validator_status=$?
-          set -e
-          if [[ $validator_status -eq 0 ]]; then
-            echo "DURATIONS_ARGS=--durations-path tests/.reliability-test-durations.json" >> "$GITHUB_ENV"
-          elif [[ $validator_status -eq 3 ]]; then
-            echo "::notice::reliability duration hints missing; using the deterministic no-history partition"
-            echo "DURATIONS_ARGS=" >> "$GITHUB_ENV"
-          else
-            echo "::warning::reliability duration hints unusable (status=$validator_status); using the deterministic no-history partition"
-            echo "DURATIONS_ARGS=" >> "$GITHUB_ENV"
-          fi
       - name: Run hermetic reliability shard
         id: run-reliability
         if: startsWith(matrix.suite, 'reliability-') && needs.select-test-suites.outputs.reliability_journey == 'true'
@@ -650,25 +622,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          # Node-level duration-balanced sharding
-          # (MoonLadderStudios/MoonMind#4366): pytest-split partitions the
-          # eligible reliability universe per test node -- including
-          # parameterized cases -- with least_duration over the committed
-          # advisory hints in tests/.reliability-test-durations.json. Suite
-          # reliability-shard-N runs 1-based --group N. All shards use the
-          # same checked-out source, hints, and deterministic collection
-          # inputs; new tests without history run via the plugin fallback
-          # and are always selected, never skipped. Serial pytest inside
-          # each isolated runner (no -n): each entry boots its own Compose
-          # PostgreSQL/Temporal/Silo stack, never a shared service stack.
-          # DURATIONS_ARGS is the pre-validated flag list from the step
-          # above (empty when hints are missing/unusable); word-splitting
-          # here is intentional. The marker expression is the provider-free
-          # universe shared with the ownership verifier and the duration
-          # import (RELIABILITY_MARKER_EXPR). Loading the evidence hook as a
-          # plugin records each case's exact pytest node ID and JUnit
-          # setup+call+teardown duration semantics for the per-row
-          # observations snapshot (MoonLadderStudios/MoonMind#4629).
+          # Node-level sharding (MoonLadderStudios/MoonMind#4366):
+          # pytest-split partitions the eligible reliability universe per
+          # test node -- including parameterized cases -- and suite
+          # reliability-shard-N runs 1-based --group N. It runs without
+          # duration hints: measured shards finished well before the run's
+          # critical path, so hints could not shorten CI and went stale.
+          # Every shard derives the same deterministic partition from the
+          # same checkout. Serial pytest inside each isolated runner (no -n):
+          # each entry boots its own Compose PostgreSQL/Temporal/Silo stack,
+          # never a shared service stack. The marker expression is the
+          # provider-free universe shared with the ownership verifier
+          # (RELIABILITY_MARKER_EXPR). Loading the evidence hook as a plugin
+          # records each case's exact pytest node ID and JUnit
+          # setup+call+teardown duration for the per-row durations snapshot
+          # (MoonLadderStudios/MoonMind#4629).
           # Short reliability budgets with PR-vs-schedule differentiation
           # (MoonLadderStudios/MoonMind#4369, #4384): PRs fail fast with a 150s
           # per-test timeout and a 10-min step ceiling; schedules keep
@@ -700,7 +668,6 @@ jobs:
             -p tools.ci.write_backend_matrix_summary \
             --splits 4 --group "${{ matrix.shard }}" \
             --splitting-algorithm least_duration \
-            $DURATIONS_ARGS \
             -vv --tb=short --durations=25 --timeout "$pytest_timeout" \
             -o faulthandler_timeout="$dump_timeout" \
             "${maxfail_args[@]}" \
@@ -1041,6 +1008,17 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends skopeo
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Resolve vendor CLI releases
+        id: cli
+        env:
+          # The releases a release build would install, so this archive reuses
+          # the release cache's CLI layer only while it is current.
+          CODEX_REQUEST: ${{ vars.CODEX_CLI_VERSION_HOLD || 'latest' }}
+          CLAUDE_REQUEST: ${{ vars.CLAUDE_CLI_VERSION_HOLD || 'latest' }}
+        run: |
+          set -euo pipefail
+          python3 tools/vendor_cli_releases.py --platform linux-x64 --platform linux-arm64 \
+            "codex=$CODEX_REQUEST" "claude=$CLAUDE_REQUEST" | tee -a "$GITHUB_OUTPUT"
       - name: Build one disposable application archive
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -1052,6 +1030,8 @@ jobs:
           build-args: |
             MOONMIND_BUILD_SHA=${{ github.event.pull_request.head.sha || github.sha }}
             MOONMIND_BUILD_ID=qualification-${{ github.run_id }}-${{ github.run_attempt }}
+            CODEX_CLI_VERSION=${{ steps.cli.outputs.codex_version }}
+            CLAUDE_CLI_VERSION=${{ steps.cli.outputs.claude_version }}
           # Release builds own the reusable platform cache. PR consumers share
           # this archive instead of exporting source-heavy layers per branch.
           cache-from: type=gha,scope=build-linux-amd64

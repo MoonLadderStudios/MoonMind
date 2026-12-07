@@ -388,7 +388,7 @@ def check_required_test_guard_sets(*, root: Path = REPO_ROOT) -> list[Finding]:
             "BANNED_EXECUTION_RESPONSE_KEYS",
         ),
         (
-            root / "tests/contract/test_temporal_execution_api.py",
+            root / "tests/unit/api/contract/test_temporal_execution_api.py",
             "BANNED_EXECUTION_SCHEMA_FIELDS",
         ),
     )

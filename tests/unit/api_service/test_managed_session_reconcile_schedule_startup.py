@@ -445,12 +445,7 @@ async def test_mm870_api_startup_ensures_managed_session_reconcile_schedule(
             calls.append(enabled)
             return "mm-operational:managed-session-reconcile"
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
-
-    await api_main.ensure_managed_session_reconcile_schedule_started()
+    await api_main.ensure_managed_session_reconcile_schedule_started(_Adapter())
 
     assert calls == [True]
 
@@ -469,13 +464,8 @@ async def test_mm870_api_startup_schedule_failure_is_best_effort(
             del enabled
             raise RuntimeError("temporal unavailable")
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
-
     with caplog.at_level(logging.WARNING):
-        await api_main.ensure_managed_session_reconcile_schedule_started()
+        await api_main.ensure_managed_session_reconcile_schedule_started(_Adapter())
 
     assert "Failed to ensure managed session reconcile schedule" in caplog.text
 
@@ -495,12 +485,7 @@ async def test_api_startup_enables_workspace_cleanup_schedule_by_default(
             calls.append(enabled)
             return "mm-operational:managed-runtime-workspace-cleanup"
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
-
-    await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started()
+    await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started(_Adapter())
 
     assert calls == [True]
 
@@ -521,12 +506,8 @@ async def test_api_startup_persistently_disables_workspace_cleanup_schedule(
             return "mm-operational:managed-runtime-workspace-cleanup"
 
     monkeypatch.setenv("MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED", "false")
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
 
-    await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started()
+    await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started(_Adapter())
 
     assert calls == [False]
 
@@ -548,13 +529,9 @@ async def test_api_startup_dry_run_keeps_workspace_cleanup_schedule_enabled(
             return "mm-operational:managed-runtime-workspace-cleanup"
 
     monkeypatch.setenv("MOONMIND_MANAGED_RUNTIME_JANITOR_DRY_RUN", "true")
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
 
     with caplog.at_level(logging.INFO):
-        await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started()
+        await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started(_Adapter())
 
     assert calls == [True]
     assert "schedule_enabled=True dry_run=True" in caplog.text
@@ -574,13 +551,8 @@ async def test_mm948_api_startup_cleanup_schedule_failure_is_best_effort(
             del enabled
             raise RuntimeError("temporal unavailable")
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _Adapter,
-    )
-
     with caplog.at_level(logging.WARNING):
-        await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started()
+        await api_main.ensure_managed_runtime_workspace_cleanup_schedule_started(_Adapter())
 
     assert "Failed to ensure managed runtime workspace cleanup schedule" in caplog.text
 

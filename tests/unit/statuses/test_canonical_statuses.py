@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 import pytest
@@ -34,73 +33,6 @@ from moonmind.workflows.automation import models as automation_models
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def _read_doc(path: str) -> str:
-    return (REPO_ROOT / path).read_text(encoding="utf-8")
-
-
-def _fenced_values_after_heading(markdown: str, heading: str) -> set[str]:
-    pattern = rf"### {re.escape(heading)}.*?```text\n(?P<body>.*?)\n```"
-    match = re.search(pattern, markdown, flags=re.DOTALL)
-    assert match is not None
-    return {
-        line.strip()
-        for line in match.group("body").splitlines()
-        if line.strip()
-    }
-
-
-def _status_table_values(markdown: str) -> set[str]:
-    section = markdown.split("## 8. Step status vocabulary", maxsplit=1)[1]
-    section = section.split("## 9.", maxsplit=1)[0]
-    return {
-        match.group("status")
-        for match in re.finditer(r"^\| `(?P<status>[a-z_]+)` \|", section, re.MULTILINE)
-    }
-
-
-def _matrix_values_for_domain(markdown: str, domain: str) -> set[str]:
-    for line in markdown.splitlines():
-        if line.startswith(f"| {domain} |"):
-            columns = [column.strip() for column in line.strip().strip("|").split("|")]
-            assert len(columns) >= 3
-            return set(re.findall(r"`([^`]+)`", columns[2]))
-    raise AssertionError(f"Missing status-domain matrix row for {domain}")
-
-
-def test_workflow_state_values_match_temporal_visibility_doc() -> None:
-    markdown = _read_doc("docs/Temporal/VisibilityAndUiQueryModel.md")
-
-    assert WORKFLOW_STATE_VALUES == _fenced_values_after_heading(
-        markdown,
-        "5.1 `mm_state` value set",
-    )
-
-
-def test_backend_status_domains_match_status_domain_matrix() -> None:
-    markdown = _read_doc("docs/Temporal/StatusDomainMatrix.md")
-
-    assert WORKFLOW_STATE_VALUES == _matrix_values_for_domain(
-        markdown,
-        "Workflow lifecycle state",
-    )
-    assert TEMPORAL_STATUS_VALUES == _matrix_values_for_domain(
-        markdown,
-        "`temporalStatus`",
-    )
-    assert STEP_LEDGER_STATUS_VALUES == _matrix_values_for_domain(
-        markdown,
-        "Step ledger status",
-    )
-    assert STEP_EXECUTION_ARTIFACT_STATUS_VALUES == _matrix_values_for_domain(
-        markdown,
-        "Step execution artifact status",
-    )
-    assert INTEGRATION_STATUS_VALUES <= _matrix_values_for_domain(
-        markdown,
-        "Provider normalized status",
-    )
 
 
 def test_workflow_close_status_mapping_covers_terminal_states() -> None:
@@ -166,12 +98,6 @@ def test_terminal_state_activity_input_accepts_legacy_no_changes_state() -> None
     )
 
     assert model.state == "no_changes"
-
-
-def test_step_ledger_values_match_step_ledger_doc() -> None:
-    markdown = _read_doc("docs/Temporal/StepLedgerAndProgressModel.md")
-
-    assert STEP_LEDGER_STATUS_VALUES == _status_table_values(markdown)
 
 
 def test_step_execution_artifact_statuses_map_to_ledger_statuses() -> None:

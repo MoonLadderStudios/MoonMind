@@ -40,6 +40,7 @@ from moonmind.security.mcp_tool_capabilities import (
     mint_mcp_tool_capability,
     requires_jira_tools,
 )
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.utils.logging import SecretRedactor, redact_sensitive_text
 from moonmind.utils.workspace_paths import (
     atomic_write_text,
@@ -230,8 +231,7 @@ with lock_file.open("w", encoding="utf-8") as lock_handle:
 """.strip()
 
 _SECRET_LIKE_PATTERN = re.compile(
-    r"(ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AIza[A-Za-z0-9_-]+|ATATT[A-Za-z0-9_-]+|AKIA[A-Za-z0-9]+|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|password)=\S+)",
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern + r"|(?i:(?:token|password)=\S+)"
 )
 
 

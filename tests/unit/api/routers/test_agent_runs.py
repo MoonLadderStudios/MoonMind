@@ -48,6 +48,8 @@ def client(test_user: User) -> Iterator[tuple[TestClient, AsyncMock]]:
         lambda: access_for_test("operator")
     )
     app.dependency_overrides[_get_temporal_artifact_service] = lambda: artifact_service
+    # The production app holds the process Temporal adapter on app.state.
+    app.state.temporal_client_adapter = AsyncMock()
 
     with TestClient(app) as test_client:
         yield test_client, artifact_service
@@ -2070,6 +2072,98 @@ def test_get_agent_run_observability_events_limits_to_oldest_matching_rows_after
     assert body["truncated"] is True
     assert [event["sequence"] for event in body["events"]] == [6, 7]
 
+def test_get_agent_run_observability_events_tail_returns_newest_rows_and_pages_back_with_before(
+    client: tuple[TestClient, AsyncMock],
+    tmp_path,
+) -> None:
+    test_client, _ = client
+    artifacts_root = tmp_path / "artifacts"
+    run_dir = artifacts_root / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "observability.events.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "runId": "run-1",
+                    "sequence": sequence,
+                    "stream": "stdout",
+                    "text": f"event-{sequence}\n",
+                    "timestamp": f"2026-04-08T00:00:0{sequence}Z",
+                    "kind": "stdout_chunk",
+                }
+            )
+            for sequence in range(1, 10)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    mock_record = MagicMock()
+    mock_record.workspace_path = str(tmp_path / "workspace")
+    mock_record.started_at = datetime(2026, 4, 8, 0, 0, tzinfo=UTC)
+    mock_record.observability_events_ref = "run-1/observability.events.jsonl"
+
+    pages = []
+    with patch("api_service.api.routers.agent_runs.ManagedRunStore.load", return_value=mock_record):
+        with patch(
+            "api_service.api.routers.agent_runs._get_agent_runtime_artifacts_root",
+            return_value=str(artifacts_root),
+        ):
+            for query in (
+                "tail=true&limit=3",
+                "tail=true&limit=3&before=7",
+                "tail=true&limit=3&before=4",
+            ):
+                response = test_client.get(
+                    f"/api/agent-runs/{uuid4()}/observability/events?{query}"
+                )
+                assert response.status_code == 200
+                body = response.json()
+                pages.append(
+                    ([event["sequence"] for event in body["events"]], body["truncated"])
+                )
+
+    assert pages == [([7, 8, 9], True), ([4, 5, 6], True), ([1, 2, 3], False)]
+
+def test_get_agent_run_observability_events_flags_artifact_output_dropped_before_kept_chunks(
+    client: tuple[TestClient, AsyncMock],
+    tmp_path,
+) -> None:
+    test_client, _ = client
+    artifacts_root = tmp_path / "artifacts"
+    run_dir = artifacts_root / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "stdout.log").write_text(
+        ("A" * 65536) + ("B" * 65536) + ("C" * 65536),
+        encoding="utf-8",
+    )
+
+    mock_record = MagicMock()
+    mock_record.workspace_path = str(tmp_path / "workspace")
+    mock_record.started_at = datetime(2026, 4, 8, 0, 0, tzinfo=UTC)
+    mock_record.observability_events_ref = None
+    mock_record.diagnostics_ref = None
+    mock_record.stdout_artifact_ref = "run-1/stdout.log"
+    mock_record.stderr_artifact_ref = None
+
+    bodies = {}
+    with patch("api_service.api.routers.agent_runs.ManagedRunStore.load", return_value=mock_record):
+        with patch(
+            "api_service.api.routers.agent_runs._get_agent_runtime_artifacts_root",
+            return_value=str(artifacts_root),
+        ):
+            for limit in (2, 3):
+                response = test_client.get(
+                    f"/api/agent-runs/{uuid4()}/observability/events?tail=true&limit={limit}"
+                )
+                assert response.status_code == 200
+                bodies[limit] = response.json()
+
+    assert [event["text"][0] for event in bodies[2]["events"]] == ["B", "C"]
+    assert bodies[2]["truncated"] is True
+    assert [event["text"][0] for event in bodies[3]["events"]] == ["A", "B", "C"]
+    assert bodies[3]["truncated"] is False
+
 def test_get_agent_run_observability_events_keeps_artifact_fallback_rows_when_since_is_present(
     client: tuple[TestClient, AsyncMock],
     tmp_path,
@@ -3403,7 +3497,7 @@ def test_post_agent_run_artifact_session_control_routes_same_session_continuatio
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3466,7 +3560,7 @@ def test_post_agent_run_artifact_session_control_routes_clear_session_and_return
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3510,7 +3604,7 @@ def test_post_agent_run_artifact_session_control_routes_interrupt_turn(
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3552,7 +3646,7 @@ def test_post_agent_run_artifact_session_control_routes_cancel_session(
     client_adapter.update_workflow.return_value = {"accepted": True}
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={
@@ -3584,7 +3678,7 @@ def test_post_agent_run_artifact_session_control_rejects_false_capability(
     client_adapter = AsyncMock()
 
     with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
-        with patch("api_service.api.routers.agent_runs.get_temporal_client_adapter", return_value=client_adapter):
+        with patch.object(test_client.app.state, "temporal_client_adapter", client_adapter):
             response = test_client.post(
                 "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli/control",
                 json={

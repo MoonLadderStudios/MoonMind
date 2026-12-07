@@ -19,10 +19,6 @@ Write-Host ""
 # Run integration tests
 $test_file = $args[0]
 
-if (!(Test-Path ".env")) {
-    Copy-Item ".env-template" ".env"
-}
-
 if ($test_file) {
     docker-compose --project-name $testComposeProjectName -f docker-compose.test.yaml run --rm -e TEST_TYPE="integration/$test_file" pytest
     $testExitCode = $LASTEXITCODE

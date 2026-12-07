@@ -76,13 +76,14 @@ them as always-on containers.
 ## Optional profile-gated services
 
 These services start only when their Compose profile is selected (via
-`COMPOSE_PROFILES` or `--profile`). They are not defaults.
+`COMPOSE_PROFILES` or `--profile`). They are not defaults. Every update waits
+for each rendered service to run or exit 0, so a profile adds only services
+that stay up.
 
 | Service | Profile | Published ports | Role |
 | --- | --- | --- | --- |
 | `temporal-ui` | `temporal-ui` | `8088:8080` (via `TEMPORAL_UI_HOST_PORT`) | Temporal web UI for operator inspection |
 | `temporal-admin-tools` | `temporal-tools` | none | Long-running admin-tools shell for operator troubleshooting |
-| `temporal-visibility-rehearsal` | `temporal-tools` | none | One-shot visibility-schema rehearsal |
 
 ## Worker-created on-demand containers
 

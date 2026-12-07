@@ -19,7 +19,6 @@ from tools.generate_temporal_catalog import (
     collect_activities,
     collect_search_attributes,
     collect_workflows,
-    document_anchors,
     generate,
     render_reference,
 )
@@ -49,9 +48,6 @@ from moonmind.workflows.temporal.workflow_registry import (
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
 GENERATED_REF = (
     REPO_ROOT / "docs" / "Temporal" / "WorkflowTypeCatalogGenerated.md"
-)
-CANONICAL_DOC = (
-    REPO_ROOT / "docs" / "Temporal" / "WorkflowTypeCatalogAndLifecycle.md"
 )
 
 
@@ -347,18 +343,6 @@ def test_generated_output_marks_itself_and_leaks_no_secrets_or_paths():
     ) == "/"
     for token in ("ghp_", "github_pat_", "AIza", "AKIA", "BEGIN PRIVATE KEY"):
         assert token not in rendered
-
-
-def test_canonical_doc_has_no_duplicate_inventory_or_live_name_row():
-    """The handwritten catalog no longer competes with the generated view."""
-
-    text = CANONICAL_DOC.read_text(encoding="utf-8")
-    assert "- `MoonMind.UserWorkflow`\n- `MoonMind.UserWorkflow`" not in text
-    assert "| `MoonMind.UserWorkflow` | Current live implementation name" not in text
-    assert "Current live implementation name" not in text
-    anchors = document_anchors(CANONICAL_DOC)
-    assert "111-moonminduserworkflow-lifecycle" in anchors
-    assert "119-moonmindmergeautomation-lifecycle" in anchors
 
 
 @pytest.mark.parametrize("provider", ["CODEX_CLOUD", "JULES"])

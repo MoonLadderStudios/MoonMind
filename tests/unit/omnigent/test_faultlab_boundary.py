@@ -109,8 +109,9 @@ def test_runtime_validators_do_not_require_faultlab() -> None:
 def test_catalog_readiness_imports_from_runtime_not_tests() -> None:
     catalog = "api_service/api/routers/omnigent_catalog.py"
     imported = _imports(catalog)
-    assert "moonmind.omnigent.exact_artifact_conformance" in imported
-    assert "moonmind.omnigent.live_verification_health" in imported
+    # The CI-only conformance validators stay off the API import path.
+    assert "moonmind.omnigent.exact_artifact_conformance" not in imported
+    assert "moonmind.omnigent.live_verification_health" not in imported
     for name in imported:
         assert not name.startswith("tests"), (
             f"{catalog} imports test tree via {name}"
@@ -178,33 +179,6 @@ def test_old_faultlab_import_path_has_no_remaining_references() -> None:
         "old moonmind.omnigent.faultlab import path has remaining "
         f"references: {offenders}"
     )
-
-
-def test_image_smoke_workflow_mounts_harness_and_records_provenance() -> None:
-    workflow = (
-        REPO_ROOT / ".github" / "workflows" / "omnigent-fault-image-smoke.yml"
-    ).read_text(encoding="utf-8")
-    assert "tools.omnigent_faultlab.image_smoke" in workflow
-    assert "moonmind.omnigent.faultlab" not in workflow
-    # Mount-based execution: harness from the checkout, prod modules from image.
-    # Only tools/ is mounted (never the whole checkout) so /src/moonmind and
-    # /src/api_service stay off PYTHONPATH; the driver additionally fails unless
-    # production imports resolve under /app.
-    assert "-v \"$PWD/tools:/src/tools:ro\"" in workflow or (
-        '-v "$PWD/tools:/src/tools:ro"' in workflow
-    )
-    assert '"$PWD:/src:ro"' not in workflow and "'$PWD:/src:ro'" not in workflow
-    assert "PYTHONPATH=/app:/src" in workflow
-    assert "--image-ref" in workflow
-    assert "--role" in workflow
-
-
-def test_docs_point_to_relocated_tooling() -> None:
-    suite = (
-        REPO_ROOT / "docs" / "Omnigent" / "OmnigentFaultInjectionSuite.md"
-    ).read_text(encoding="utf-8")
-    assert "tools/omnigent_faultlab" in suite
-    assert "moonmind/omnigent/faultlab" not in suite
 
 
 def test_missing_malformed_evidence_still_fails_closed() -> None:

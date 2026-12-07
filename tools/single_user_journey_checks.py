@@ -1323,7 +1323,7 @@ def list_executions(api: Api) -> dict[str, dict[str, Any]]:
     executions: dict[str, dict[str, Any]] = {}
     token = ""
     for _ in range(50):
-        path = "/api/executions?pageSize=200"
+        path = "/api/executions?source=temporal&pageSize=200"
         if token:
             path += f"&nextPageToken={quote(token)}"
         page = api.json("GET", path)

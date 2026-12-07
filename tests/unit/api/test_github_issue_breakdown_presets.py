@@ -41,11 +41,8 @@ async def _catalog_db(tmp_path):
 def _seed_dir(tmp_path) -> Path:
     seed_dir = tmp_path / "presets"
     seed_dir.mkdir()
-    for filename in (
-        "github-issue-breakdown-implement.yaml",
-        "github-issue-breakdown-orchestrate.yaml",
-    ):
-        shutil.copy(_PRESET_DIR / filename, seed_dir / filename)
+    filename = "github-issue-breakdown-implement.yaml"
+    shutil.copy(_PRESET_DIR / filename, seed_dir / filename)
     return seed_dir
 
 
@@ -67,11 +64,6 @@ async def _load_preset(session, slug: str) -> Preset:
             "github-issue-breakdown-implement",
             "Breakdown and GitHub Issue Implement",
             "story.create_github_issue_implement_workflows",
-        ),
-        (
-            "github-issue-breakdown-orchestrate",
-            "Breakdown and GitHub Issue Orchestrate",
-            "story.create_github_issue_orchestrate_workflows",
         ),
     ],
 )
@@ -132,17 +124,15 @@ async def test_github_issue_breakdown_seed_creates_issues_and_workflows(
     assert downstream_step["githubOrchestration"]["traceability"] == {
         "sourceIssueKey": "{{ inputs.source_issue_key }}"
     }
-    expected_publish = {"mode": "{{ inputs.publish_mode }}"}
-    if slug == "github-issue-breakdown-implement":
-        expected_publish = {
-            "mode": (
-                "{{ 'pr' if inputs.publish_mode == 'pr_with_merge_automation' "
-                "else inputs.publish_mode }}"
-            ),
-            "mergeAutomation": {
-                "enabled": "{{ inputs.publish_mode == 'pr_with_merge_automation' }}"
-            },
-        }
+    expected_publish = {
+        "mode": (
+            "{{ 'pr' if inputs.publish_mode == 'pr_with_merge_automation' "
+            "else inputs.publish_mode }}"
+        ),
+        "mergeAutomation": {
+            "enabled": "{{ inputs.publish_mode == 'pr_with_merge_automation' }}"
+        },
+    }
     assert downstream_step["githubOrchestration"]["task"]["publish"] == expected_publish
     assert downstream_step["githubOrchestration"]["task"]["inputs"] == {
         "run_verify": "{{ inputs.run_verify }}",
@@ -177,8 +167,9 @@ async def test_github_issue_breakdown_implement_expands_downstream_contract(tmp_
         "MoonLadderStudios/MoonMind"
     )
     assert steps[3]["githubOrchestration"]["task"]["runtime"]["mode"] == "codex"
+    # Children inherit the parent's verification choice, off unless requested.
     assert steps[3]["githubOrchestration"]["task"]["inputs"] == {
-        "run_verify": True
+        "run_verify": False
     }
     assert steps[3]["githubOrchestration"]["traceability"] == {
         "sourceIssueKey": "MM-1063"

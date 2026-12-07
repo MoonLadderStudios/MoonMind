@@ -2,9 +2,10 @@ import { Button } from '../Button';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import { formatHarnessLabel } from '../../runtime/runtimeTargets';
-import { fetchProviderProfiles, PROVIDER_PROFILE_QUERY_KEY, type ProviderProfile } from './ProviderProfilesManager';
+import { fetchProviderProfiles, type ProviderProfile } from './ProviderProfilesManager';
+import { invalidateSavedSettings, PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { useSettingsDraftRegistration } from './SettingsDraftGuard';
 
 export interface SettingOption {
@@ -355,23 +356,21 @@ export function canReset(descriptor: SettingDescriptor): boolean {
 }
 
 export async function fetchCatalog(): Promise<SettingsCatalogResponse> {
-  const response = await fetch('/api/v1/settings/catalog?section=user-workspace', {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw await responseError(response, 'Failed to fetch settings catalog');
-  }
+  const response = await fetchApiResponse(
+    '/api/v1/settings/catalog?section=user-workspace',
+    { headers: { Accept: 'application/json' } },
+    'Failed to fetch settings catalog',
+  );
   return response.json();
 }
 
 export async function fetchSettingAudit(key: string): Promise<SettingsAuditResponse> {
   const query = new URLSearchParams({ key });
-  const response = await fetch(`/api/v1/settings/audit?${query.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw await responseError(response, 'Failed to fetch settings audit');
-  }
+  const response = await fetchApiResponse(
+    `/api/v1/settings/audit?${query.toString()}`,
+    { headers: { Accept: 'application/json' } },
+    'Failed to fetch settings audit',
+  );
   return response.json();
 }
 
@@ -579,24 +578,25 @@ export function GeneratedSettingsSection({
       pendingChanges.map((change) => [change.descriptor.key, change.descriptor.value_version]),
     );
     try {
-      const response = await fetch('/api/v1/settings', {
-        method: 'PATCH',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
+      await fetchApiResponse(
+        '/api/v1/settings',
+        {
+          method: 'PATCH',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            changes,
+            expected_versions,
+            reason: 'Updated from Settings.',
+          }),
         },
-        body: JSON.stringify({
-          changes,
-          expected_versions,
-          reason: 'Updated from Settings.',
-        }),
-      });
-      if (!response.ok) {
-        throw new Error(`Settings save failed with status ${response.status}.`);
-      }
+        ({ status }) => `Settings save failed with status ${status}.`,
+      );
       setPending({});
       setNotice('Settings saved.');
-      await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
+      await invalidateSavedSettings(queryClient);
     } catch (error) {
       setNotice(sanitizeError(error));
     }
@@ -604,20 +604,21 @@ export function GeneratedSettingsSection({
 
   const resetOverride = async (descriptor: SettingDescriptor) => {
     try {
-      const response = await fetch(`/api/v1/settings/${encodeURIComponent(descriptor.key)}`, {
-        method: 'DELETE',
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) {
-        throw new Error(`Reset failed with status ${response.status}.`);
-      }
+      await fetchApiResponse(
+        `/api/v1/settings/${encodeURIComponent(descriptor.key)}`,
+        {
+          method: 'DELETE',
+          headers: { Accept: 'application/json' },
+        },
+        ({ status }) => `Reset failed with status ${status}.`,
+      );
       setPending((current) => {
         const updated = { ...current };
         delete updated[descriptor.key];
         return updated;
       });
       setNotice(`${descriptor.title} reset.`);
-      await queryClient.invalidateQueries({ queryKey: ['settings-catalog'] });
+      await invalidateSavedSettings(queryClient);
     } catch (error) {
       setNotice(sanitizeError(error));
     }

@@ -25,8 +25,5 @@ export default defineConfig(({ command, mode }) => ({
     globals: true,
     include: ['frontend/src/**/*.test.{ts,tsx}'],
     exclude: ['frontend/src/browser/**'],
-    css: {
-      include: /dashboard\.css$/,
-    },
   },
 }));

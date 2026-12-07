@@ -10,6 +10,7 @@ from moonmind.schemas.repository_scanner_models import (
     CloudAssessment,
     EndpointAssessment,
     ImageAssessment,
+    NetworkConfigAssessment,
     RepositoryScan,
     WebAssessment,
 )
@@ -20,6 +21,7 @@ ASSESSMENT_INPUT_CONTRACTS = {
     "cloud-assessment": CloudAssessment,
     "web-assessment": WebAssessment,
     "endpoint-assessment": EndpointAssessment,
+    "network-config": NetworkConfigAssessment,
 }
 
 #: Operator next action for each pre-budget readiness diagnostic. The runtime
@@ -46,6 +48,7 @@ def assessment_job_spec(contract: str, value: dict) -> dict:
     from moonmind.security.cloud_assessments import build_cloud_assessment_job
     from moonmind.security.endpoint_assessments import build_endpoint_assessment_job
     from moonmind.security.image_assessments import build_image_assessment_job
+    from moonmind.security.network_configs import build_network_config_job
     from moonmind.security.repository_scanners import build_scanner_job
     from moonmind.security.web_assessments import build_web_assessment_job
 
@@ -55,6 +58,7 @@ def assessment_job_spec(contract: str, value: dict) -> dict:
         "cloud-assessment": build_cloud_assessment_job,
         "web-assessment": build_web_assessment_job,
         "endpoint-assessment": build_endpoint_assessment_job,
+        "network-config": build_network_config_job,
     }
     model = ASSESSMENT_INPUT_CONTRACTS[contract].model_validate(value)
     return builders[contract](model)
@@ -66,6 +70,7 @@ INPUT_HELP = {
     "cloud-assessment": "Select AWS, account, credentialRef, regions and egressPolicyRef, with exactly one nonempty checks or services selection.",
     "web-assessment": "API mode needs apiDefinition; active mode needs activeStrength. Admit all start, authentication and definition endpoint paths in routes, outside exclusions.",
     "endpoint-assessment": "Name the endpoint asset and inputArtifactRef. A rootfs or image target also needs a shipped datastream (ssg-<product>-ds.xml) and its XCCDF profile; imported ARF or XCCDF results need neither. A live host target names host (address, port, account, pinned hostKey, native limits), assessmentRef, credentialRef and egressPolicyRef instead of an artifact. No remediation, fix or command input exists.",
+    "network-config": "Name each export's artifactRef from the saved environment, a fileName, the device, exportedAt with its time zone and the supplier; flows name IP address literals and ports.",
 }
 
 

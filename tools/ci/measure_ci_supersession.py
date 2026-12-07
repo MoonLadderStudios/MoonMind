@@ -41,7 +41,6 @@ PREFLIGHT_JOB = "preflight-policy"
 SELECTION_JOB = "select-test-suites"
 FAST_CHECK_STEPS = (
     "Verify workflow terminology guardrails",
-    "Check removed capability semantics",
     "Audit status token domains",
     "Reject task-specific GitHub workflow names",
 )

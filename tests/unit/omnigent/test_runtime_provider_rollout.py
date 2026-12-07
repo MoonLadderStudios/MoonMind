@@ -5,7 +5,6 @@ Source issue: MoonLadderStudios/MoonMind#3833.
 
 from __future__ import annotations
 
-import inspect
 import json
 
 import pytest
@@ -113,9 +112,32 @@ def test_combination_rejects_blank_and_wildcard_dimensions():
 
 
 def test_resolution_never_routes_by_display_name_or_substring():
-    source = inspect.getsource(rollout.RolloutRule.matches)
-    for forbidden in ("startswith", "endswith", " in expected", "lower()", "label"):
-        assert forbidden not in source
+    combination = _combination()
+
+    def rule_for(host_class_ref: str, *, label: str = "Codex") -> rollout.RolloutRule:
+        return rollout.RolloutRule.model_validate(
+            {
+                "targetId": "probe",
+                "label": label,
+                "selector": {"hostClassRef": host_class_ref},
+                "state": "preferred",
+                "generation": 1,
+            }
+        )
+
+    assert rule_for(combination.host_class_ref).matches(combination)
+    # Prefixes, suffixes, substrings and case variants of a pinned dimension
+    # are different identities, and a label naming the value is not a selector.
+    for near_miss in (
+        "omnigent-codex",
+        "codex@1",
+        "codex",
+        "OMNIGENT-CODEX@1",
+        "omnigent-codex@10",
+    ):
+        assert not rule_for(near_miss, label=combination.host_class_ref).matches(
+            combination
+        ), near_miss
     # A label change cannot move a combination between rules.
     policy = _policy({_CODEX_GATE: "true"})
     renamed = policy.model_copy(
@@ -530,6 +552,57 @@ def test_rollback_controls_are_independent_per_combination():
     )
     assert claude.state is RolloutState.explicit_only
     assert claude.rollback_controls_applied == ()
+
+
+_HARNESS_STOP_CONTROLS = {
+    "codex-native": "stop_new_generic_codex_admission",
+    "claude-native": "stop_new_generic_claude_admission",
+    "opencode-native": "stop_new_opencode_shared_image_admission",
+}
+
+
+@pytest.mark.parametrize("harness_id", sorted(_HARNESS_STOP_CONTROLS))
+@pytest.mark.parametrize("scope", ["harness", "all"])
+def test_the_rollback_control_stops_new_plans_for_each_harness(
+    harness_id: str, scope: str
+) -> None:
+    """The one stop control refuses new plans at plan compilation.
+
+    Recorded plans are never recompiled here, so the work they belong to keeps
+    running; the session admission and successor tests cover that side.
+    """
+
+    from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+    from moonmind.omnigent.harness_platform.planner import (
+        GENERIC_REALIZER_REF,
+        select_execution_realizer,
+    )
+
+    control = (
+        _HARNESS_STOP_CONTROLS[harness_id]
+        if scope == "harness"
+        else "stop_all_new_omnigent_work"
+    )
+    unstopped = load_runtime_provider_rollout_policy(env={})
+    stopped = load_runtime_provider_rollout_policy(
+        env={RUNTIME_PROVIDER_ROLLBACK_ENV: control}
+    )
+
+    assert (
+        select_execution_realizer(harness_id=harness_id, rollout_policy=unstopped)
+        == GENERIC_REALIZER_REF
+    )
+    with pytest.raises(HarnessPlatformError, match="disabled for new work"):
+        select_execution_realizer(harness_id=harness_id, rollout_policy=stopped)
+    for other in sorted(set(_HARNESS_STOP_CONTROLS) - {harness_id}):
+        if scope == "harness":
+            assert (
+                select_execution_realizer(harness_id=other, rollout_policy=stopped)
+                == GENERIC_REALIZER_REF
+            ), other
+        else:
+            with pytest.raises(HarnessPlatformError, match="disabled for new work"):
+                select_execution_realizer(harness_id=other, rollout_policy=stopped)
 
 
 def test_stop_all_new_omnigent_work_never_substitutes_a_direct_runtime():

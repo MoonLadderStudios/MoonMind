@@ -7,7 +7,6 @@ from moonmind.workflows.skills.approval_policy import (
 Pure unit tests — no Temporal test server needed.
 """
 
-import inspect
 import unittest
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -599,101 +598,170 @@ class TestAgentKindForId(unittest.TestCase):
             )
 
 class TestSlotContinuityMetadata(unittest.TestCase):
-    def test_profile_runtime_mismatch_guard_is_replay_only(self) -> None:
-        inherited_source = inspect.getsource(
-            MoonMindRunWorkflow._inherited_execution_profile_ref
-        )
-        validated_source = inspect.getsource(
-            MoonMindRunWorkflow._validated_execution_profile_ref
-        )
+    def test_recorded_patch_ids_are_unchanged(self) -> None:
+        """Histories record these ids; renaming one strands in-flight runs."""
 
-        self.assertIn("self._workflow_is_replaying()", inherited_source)
-        self.assertIn("self._workflow_is_replaying()", validated_source)
-        self.assertIn("raise ValueError", inherited_source)
-        self.assertIn("raise ValueError", validated_source)
-
-    def test_step_execution_naming_marker_precedes_manifest_marker(self) -> None:
-        source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
         self.assertEqual(
-            RUN_STEP_EXECUTION_NAMING_PATCH,
-            "run-step-execution-naming-v1",
+            RUN_STEP_EXECUTION_NAMING_PATCH, "run-step-execution-naming-v1"
         )
-
-        naming_index = source.index(
-            "step_execution_naming_enabled = workflow.patched("
-        )
-        manifest_index = source.index(
-            "step_execution_manifest_enabled = workflow.patched(",
-            naming_index,
-        )
-
-        self.assertLess(naming_index, manifest_index)
-
-    def test_json_artifact_write_complete_is_replay_patch_guarded(self) -> None:
-        source = inspect.getsource(MoonMindRunWorkflow._write_json_artifact)
         self.assertEqual(
             RUN_JSON_ARTIFACT_WRITE_COMPLETE_PATCH,
             "run-json-artifact-write-complete-v1",
         )
-
-        guard_index = source.index(
-            "workflow.patched(RUN_JSON_ARTIFACT_WRITE_COMPLETE_PATCH)"
-        )
-        write_complete_index = source.index(
-            '"artifact.write_complete"',
-            guard_index,
-        )
-
-        self.assertLess(guard_index, write_complete_index)
-
-    def test_assessment_parameter_injection_is_replay_patch_guarded(self) -> None:
-        source = inspect.getsource(MoonMindRunWorkflow._build_agent_execution_request)
         self.assertEqual(
             RUN_ASSESSMENT_PARAMETER_INJECTION_PATCH,
             "run-assessment-parameter-injection-v1",
         )
-
-        guard_index = source.index(
-            "workflow.patched(RUN_ASSESSMENT_PARAMETER_INJECTION_PATCH)"
-        )
-        injection_index = source.index(
-            "self._ensure_assessment_parameters(",
-            guard_index,
-        )
-
-        self.assertLess(guard_index, injection_index)
-
-    def test_omnigent_checkpoint_branch_turn_request_shape_is_replay_patch_guarded(
-        self,
-    ) -> None:
-        source = inspect.getsource(MoonMindRunWorkflow._build_agent_execution_request)
         self.assertEqual(
             RUN_OMNIGENT_CHECKPOINT_BRANCH_TURN_REQUEST_PATCH,
             "run-omnigent-checkpoint-branch-turn-request-v1",
         )
-
-        guard_index = source.index(
-            "RUN_OMNIGENT_CHECKPOINT_BRANCH_TURN_REQUEST_PATCH"
-        )
-        prompt_index = source.index(
-            "_apply_omnigent_checkpoint_branch_turn_prompt",
-            guard_index,
-        )
-
-        self.assertLess(guard_index, prompt_index)
-
-    def test_slot_continuity_patch_marker_precedes_launch_block_short_circuit(self) -> None:
-        source = inspect.getsource(MoonMindRunWorkflow._run_execution_stage)
         self.assertEqual(RUN_SLOT_CONTINUITY_PATCH, "run-slot-continuity-v1")
-        marker_index = source.index(
-            "slot_continuity_enabled = workflow.patched("
-        )
-        launch_block_index = source.index(
-            "if self._is_step_execution_launch_blocked(",
-            marker_index,
-        )
 
-        self.assertLess(marker_index, launch_block_index)
+    def test_profile_runtime_mismatch_is_refused_only_outside_replay(self) -> None:
+        """New launches refuse a cross-runtime profile; recorded launches replay."""
+
+        for replaying in (False, True):
+            wf = MoonMindRunWorkflow()
+            wf._profile_snapshots = {
+                "codex_default": {
+                    "profile_id": "codex_default",
+                    "runtime_id": "codex_cli",
+                }
+            }
+            wf._workflow_is_replaying = lambda replaying=replaying: replaying
+
+            def inherited() -> str | None:
+                return wf._inherited_execution_profile_ref(
+                    {
+                        "task": {
+                            "runtime": {
+                                "mode": "codex",
+                                "executionProfileRef": "codex_default",
+                            }
+                        }
+                    },
+                    agent_id="claude_code",
+                )
+
+            def validated() -> str | None:
+                return wf._validated_execution_profile_ref(
+                    "codex_default",
+                    agent_id="claude_code",
+                    source_label="Plan node",
+                )
+
+            with self.subTest(replaying=replaying):
+                if replaying:
+                    self.assertEqual(inherited(), "codex_default")
+                    self.assertEqual(validated(), "codex_default")
+                else:
+                    with self.assertRaisesRegex(ValueError, "targets runtime"):
+                        inherited()
+                    with self.assertRaisesRegex(ValueError, "belongs to runtime"):
+                        validated()
+
+    def test_json_artifact_payload_is_written_only_for_patched_histories(
+        self,
+    ) -> None:
+        import asyncio
+
+        info = SimpleNamespace(
+            namespace="default", workflow_id="wf-1", run_id="run-1", parent=None
+        )
+        for patched_history in (True, False):
+            calls: list[tuple[str, Any]] = []
+
+            async def execute_activity(
+                activity_type: str, payload: Any, **_kwargs: Any
+            ) -> Any:
+                calls.append((activity_type, payload))
+                if activity_type == "artifact.create":
+                    return ({"artifact_id": "art_1"}, {"upload_url": "unused"})
+                return {"ok": True}
+
+            wf = MoonMindRunWorkflow()
+            wf._owner_id = "owner-1"
+            wf._owner_type = "user"
+            with (
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.workflow.info",
+                    return_value=info,
+                ),
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.workflow.patched",
+                    side_effect=lambda patch_id, enabled=patched_history: (
+                        enabled and patch_id == RUN_JSON_ARTIFACT_WRITE_COMPLETE_PATCH
+                    ),
+                ),
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.workflow.execute_activity",
+                    side_effect=execute_activity,
+                ),
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.execute_typed_activity",
+                    side_effect=execute_activity,
+                ),
+            ):
+                artifact_id = asyncio.run(
+                    wf._write_json_artifact(
+                        name="reports/result.json", payload={"verdict": "ok"}
+                    )
+                )
+
+            with self.subTest(patched_history=patched_history):
+                self.assertEqual(artifact_id, "art_1")
+                if patched_history:
+                    self.assertEqual(
+                        [activity for activity, _ in calls],
+                        ["artifact.create", "artifact.write_complete"],
+                    )
+                    written = calls[1][1]
+                    self.assertEqual(written.artifact_id, "art_1")
+                    self.assertEqual(written.payload, b'{"verdict": "ok"}')
+                else:
+                    # Older histories recorded only the create command.
+                    self.assertEqual(
+                        [activity for activity, _ in calls], ["artifact.create"]
+                    )
+
+    def test_assessment_path_reaches_agent_parameters_only_in_patched_histories(
+        self,
+    ) -> None:
+        info = SimpleNamespace(
+            namespace="default", workflow_id="wf-1", run_id="run-1", parent=None
+        )
+        for patched_history in (True, False):
+            with (
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.workflow.info",
+                    return_value=info,
+                ),
+                patch(
+                    "moonmind.workflows.temporal.workflows.run.workflow.patched",
+                    side_effect=lambda patch_id, enabled=patched_history: (
+                        enabled and patch_id == RUN_ASSESSMENT_PARAMETER_INJECTION_PATCH
+                    ),
+                ),
+            ):
+                request = MoonMindRunWorkflow()._build_agent_execution_request(
+                    node_inputs={
+                        "runtime": {"mode": "codex"},
+                        "assessment_artifact_path": "artifacts/assessment.json",
+                    },
+                    node_id="assess",
+                    tool_name="codex_cli",
+                )
+
+            with self.subTest(patched_history=patched_history):
+                if patched_history:
+                    self.assertEqual(
+                        request.parameters["assessment_artifact_path"],
+                        "artifacts/assessment.json",
+                    )
+                else:
+                    # In-flight histories keep their recorded child arguments.
+                    self.assertNotIn("assessment_artifact_path", request.parameters)
 
     def test_marks_request_when_next_step_uses_same_managed_runtime(self) -> None:
         wf = MoonMindRunWorkflow()
@@ -5154,14 +5222,6 @@ class TestCanonicalTurnLineage(unittest.TestCase):
         self.assertEqual(
             RUN_CANONICAL_TURN_LINEAGE_PATCH, "run-canonical-turn-lineage-v1"
         )
-        source = inspect.getsource(
-            MoonMindRunWorkflow._build_agent_execution_request
-        )
-        guard_index = source.index("RUN_CANONICAL_TURN_LINEAGE_PATCH")
-        emit_index = source.index(
-            'step_execution_payload["canonicalTurnLineage"]', guard_index
-        )
-        self.assertLess(guard_index, emit_index)
 
         from moonmind.omnigent.control_plane.turn_sources import TurnSource
         from moonmind.omnigent.realizers.turn_delivery import (
@@ -5176,44 +5236,144 @@ class TestCanonicalTurnLineage(unittest.TestCase):
         self.assertIs(canonical_turn_source(request), TurnSource.INITIAL)
         self.assertIsNone(canonical_turn_base_step_execution_id(request))
 
-    def test_every_request_build_site_attests_its_turn_lineage(self) -> None:
-        """A dispatch site that forgets the attestation is the escaped defect.
+    class _Dispatched(Exception):
+        """Stops a dispatch once its child request has been captured."""
 
-        RW-1 shipped a derivation no production caller ever fed. This asserts
-        structurally that every function which builds an agent execution request
-        also records the controller attestation for that Step Execution.
+    def _dispatch(self, wf, run_dispatch):
+        """Run a production dispatch site and return the child it launched.
+
+        RW-1 shipped a lineage derivation no production caller ever fed, so
+        each site that launches an agent child must attest the lineage itself.
         """
 
-        import ast
-        import importlib
+        import asyncio
 
-        # Resolve the module object without a second import style for a module
-        # this file already imports names from.
-        run_module = importlib.import_module(
-            "moonmind.workflows.temporal.workflows.run"
+        captured: list[AgentExecutionRequest] = []
+        wf._owner_id = "owner-1"
+        wf._owner_type = "user"
+        info = SimpleNamespace(
+            namespace="default",
+            workflow_id=self.WORKFLOW_ID,
+            run_id=self.RUN_ID,
+            task_queue="mm.workflow.user.v2",
+            parent=None,
+            search_attributes={},
         )
 
-        tree = ast.parse(inspect.getsource(run_module))
-        builders: list[str] = []
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            calls = {
-                child.func.attr
-                for child in ast.walk(node)
-                if isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
+        async def launch(_workflow_type, request, **_kwargs):
+            captured.append(request)
+            raise self._Dispatched
+
+        async def nothing(*_args, **_kwargs):
+            return None
+
+        async def same(value):
+            return value
+
+        async def ready(predicate, **_kwargs):
+            assert predicate()
+
+        module = "moonmind.workflows.temporal.workflows.run.workflow"
+        with (
+            patch(f"{module}.info", return_value=info),
+            patch(
+                f"{module}.patched",
+                side_effect=lambda patch_id: patch_id
+                == RUN_CANONICAL_TURN_LINEAGE_PATCH,
+            ),
+            patch(f"{module}.execute_child_workflow", side_effect=launch),
+            patch(
+                f"{module}.now", return_value=datetime(2026, 4, 7, 12, 0, tzinfo=UTC)
+            ),
+            patch(f"{module}.wait_condition", side_effect=ready),
+            patch(f"{module}.upsert_memo"),
+            patch(f"{module}.upsert_search_attributes"),
+            patch.object(wf, "_record_step_execution_manifest", side_effect=nothing),
+            patch.object(wf, "_maybe_bind_workflow_scoped_session", side_effect=same),
+            patch.object(
+                wf, "_resolve_step_resilience_policy_ref", side_effect=nothing
+            ),
+        ):
+            try:
+                asyncio.run(run_dispatch())
+            except self._Dispatched:
+                # Expected: launch() raised it after capturing the child request.
+                pass
+            except Exception as exc:  # the site reports a failed launch
+                if not isinstance(exc.__cause__ or exc.__context__, self._Dispatched):
+                    raise
+        self.assertEqual(len(captured), 1)
+        return captured[0]
+
+    def _assert_attested(self, request: AgentExecutionRequest) -> None:
+        lineage = request.step_execution.canonical_turn_lineage
+        assert lineage is not None
+        self.assertEqual(lineage.source, "remediation")
+        self.assertEqual(lineage.base_step_execution_id, self.BASE_STEP_EXECUTION_ID)
+
+    def test_execution_stage_dispatch_attests_turn_lineage(self) -> None:
+        import json
+
+        node = self._attempt_node()
+        # Compiled plan nodes carry their annotations inside their inputs.
+        node["inputs"]["annotations"] = node.pop("annotations")
+        plan = json.dumps(
+            {
+                "plan_version": "1.0",
+                "metadata": {
+                    "title": "Remediation attempt",
+                    "created_at": "2026-04-07T12:00:00Z",
+                    "registry_snapshot": {
+                        "digest": "reg:sha256:123",
+                        "artifact_ref": "art:sha256:456",
+                    },
+                },
+                "policy": {"failure_mode": "FAIL_FAST", "max_concurrency": 1},
+                "nodes": [node],
+                "edges": [],
             }
-            if "_build_agent_execution_request" not in calls:
-                continue
-            builders.append(node.name)
-            self.assertIn(
-                "_record_canonical_turn_lineage",
-                calls,
-                f"{node.name} builds an agent execution request without "
-                "attesting its canonical turn lineage",
+        ).encode("utf-8")
+        wf = self._workflow()
+
+        async def read_plan(activity_type, _payload, **_kwargs):
+            assert activity_type == "artifact.read"
+            return plan
+
+        with patch(
+            "moonmind.workflows.temporal.workflows.run.workflow.execute_activity",
+            side_effect=read_plan,
+        ):
+            request = self._dispatch(
+                wf,
+                lambda: wf._run_execution_stage(
+                    parameters={"publishMode": "none"}, plan_ref="plan-1"
+                ),
             )
-        self.assertEqual(
-            sorted(builders),
-            ["_reexecute_jira_blocker_agent_runtime", "_run_execution_stage"],
-        )
+
+        self._assert_attested(request)
+
+    def test_jira_blocker_reexecution_dispatch_attests_turn_lineage(self) -> None:
+        node = self._attempt_node()
+        wf = self._workflow()
+
+        async def no_skillset(*_args, **_kwargs):
+            return None
+
+        with patch.object(
+            wf, "_resolve_agent_node_skillset_ref", side_effect=no_skillset
+        ):
+            request = self._dispatch(
+                wf,
+                lambda: wf._reexecute_jira_blocker_agent_runtime(
+                    node=node,
+                    node_inputs=dict(node["inputs"]),
+                    node_id=str(node["id"]),
+                    tool_name="omnigent",
+                    task_skills=None,
+                    workflow_parameters={},
+                    recheck_count=1,
+                    failure_mode="FAIL_FAST",
+                ),
+            )
+
+        self._assert_attested(request)

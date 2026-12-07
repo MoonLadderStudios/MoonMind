@@ -2044,12 +2044,10 @@ def _protected_row(payload, *, status: str, generated_at: datetime) -> dict:
         EXECUTION_SUPPORT_EVIDENCE_ISSUER,
         EXECUTION_SUPPORT_EVIDENCE_VERSION,
     )
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     return {
@@ -2102,7 +2100,6 @@ def test_compiled_plan_demotes_a_recorded_non_pass_support_row(
         encoding="utf-8",
     )
     monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(index))
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abcdef1234567890")
 
     # The row is genuinely resolved, so this is the recorded-outcome path and
     # not an index the probe silently failed to read.

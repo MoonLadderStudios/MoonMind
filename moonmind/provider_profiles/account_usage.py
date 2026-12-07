@@ -27,6 +27,7 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.utils.logging import redact_sensitive_text
 
 ACCOUNT_USAGE_SCHEMA_VERSION = 1
@@ -52,10 +53,7 @@ _KEY_PATTERN = r"^[a-z0-9][a-z0-9_.:-]{0,63}$"
 _SOURCE_PATTERN = r"^[a-z0-9][a-z0-9_.:-]{0,63}$"
 _ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,127}$"
 _EMAIL_PATTERN = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{1,63}$")
-_SECRET_SHAPED = re.compile(
-    r"(?i)(?:\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|\bbearer\s|"
-    r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}|\bsess-[A-Za-z0-9]{8,})"
-)
+_SECRET_SHAPED = re.compile(SECRET_MATERIAL_PATTERN.pattern + r"|(?i:\bbearer\s)")
 _DECIMAL_STRING = re.compile(r"^-?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 

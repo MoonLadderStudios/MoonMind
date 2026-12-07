@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from moonmind.security.secret_shapes import PRIVATE_KEY_HEADER, PROVIDER_TOKEN_PREFIX
+
 PROFILE_VERSION = "moonmind.omnigent.conformance/v4"
 PROFILE_SHA256 = "79d188fffa261eb5f49e97023ce82ae31e7f5640e386d46703a0283de68c58b5"
 REPORT_VERSION = "moonmind.omnigent.conformance-report/v1"
@@ -51,16 +53,11 @@ _SESSION_KEY_ALTERNATION = "|".join(re.escape(key) for key in SESSION_BEARING_KE
 # alternative spans the material that must never be retained, so
 # ``SECRET_PATTERN.sub`` is a complete redaction and not a prefix strip.
 SECRET_PATTERN = re.compile(
-    # Well-known credential prefixes, including their token body.
-    r"ghp_[A-Za-z0-9_]*"
-    r"|github_pat_[A-Za-z0-9_]*"
-    r"|AIza[A-Za-z0-9_\-]*"
-    r"|ATATT[A-Za-z0-9_\-=+/]*"
-    r"|AKIA[A-Z0-9]*"
+    # Provider token prefixes (JWTs included), with their whole token body.
+    PROVIDER_TOKEN_PREFIX
     # Private keys, through the closing armor when it is present.
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)?"
-    # Compact JWTs / session assertions, wherever they appear.
-    r"|eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]*"
+    + f"|{PRIVATE_KEY_HEADER}"
+    + r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
     # A bare scheme credential with no header name (``Bearer <token>``). The
     # lookahead requires token-shaped material so ordinary prose such as
     # "basic authentication" is not mistaken for a credential.

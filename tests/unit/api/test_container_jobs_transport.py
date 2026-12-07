@@ -35,6 +35,7 @@ from moonmind.schemas.container_job_models import (
 )
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.temporal.artifacts import ArtifactTransactionOwnership
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -100,7 +101,7 @@ def _install_fake_service(monkeypatch, module, service) -> None:
     monkeypatch.setattr(
         module,
         "ContainerJobService",
-        lambda session, artifacts=None, capability=None, operator=None: service,
+        lambda session, temporal, artifacts=None, capability=None, operator=None: service,
     )
 
     def artifact_service(session, *, transaction_ownership):
@@ -129,6 +130,7 @@ def _empty_namespace() -> SimpleNamespace:
 @pytest.fixture
 def mcp_app(monkeypatch) -> FastAPI:
     app = FastAPI()
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.include_router(mcp_tools_router.router, prefix="/api")
     app.dependency_overrides[mcp_tools_router.get_mcp_caller] = lambda: (
         OperatorAdmission(via="loopback")
@@ -314,6 +316,7 @@ async def test_authorization_denial_is_permission_denied() -> None:
 @pytest.fixture
 def http_app(monkeypatch) -> FastAPI:
     app = FastAPI()
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.include_router(http_router.router)
     app.dependency_overrides[get_instance_access] = lambda: OperatorAdmission(via="loopback")
     app.dependency_overrides[http_router.get_async_session] = _empty_namespace

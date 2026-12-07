@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import case
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +27,9 @@ from moonmind.workflows.provider_failures import (
     build_provider_failure_event,
     provider_failure_event_from_metadata,
 )
+
+if TYPE_CHECKING:
+    from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -247,8 +252,13 @@ async def sync_provider_profile_manager(
     *,
     session: AsyncSession,
     runtime_id: str,
+    temporal_client_adapter: TemporalClientAdapter | None = None,
 ) -> None:
-    """Ensure runtime manager exists and push the latest enabled profiles."""
+    """Ensure runtime manager exists and push the latest enabled profiles.
+
+    API callers pass the process's Temporal client adapter. Worker-side
+    callers omit it and use their own.
+    """
     stmt = (
         select(ManagedAgentProviderProfile)
         .where(
@@ -290,8 +300,9 @@ async def sync_provider_profile_manager(
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
         workflow_id = workflow_id_for_runtime(runtime_id)
-        temporal_adapter = TemporalClientAdapter()
-        temporal_client = await temporal_adapter.get_client()
+        temporal_client = await (
+            temporal_client_adapter or TemporalClientAdapter()
+        ).get_client()
 
         try:
             await temporal_client.start_workflow(

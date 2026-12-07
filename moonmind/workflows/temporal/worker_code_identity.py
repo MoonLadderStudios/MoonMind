@@ -540,44 +540,6 @@ def _children_freshness(
     return results
 
 
-def payload_busy_hint(payload: Mapping[str, Any]) -> bool:
-    """Return a conservative busy hint for one readiness payload.
-
-    Returns ``True`` (drain, never kill) unless the payload explicitly
-    reports an idle worker: ``busy`` false with no in-flight activity
-    counters. Unknown busyness drains rather than interrupting
-    potentially long-running activities with an immediate restart.
-    """
-
-    def _active_count(value: Any) -> int | None:
-        try:
-            count = int(value)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return None
-        return count if count >= 0 else None
-
-    candidates: list[Mapping[str, Any]] = [payload]
-    children = payload.get("children")
-    if isinstance(children, list):
-        lanes = [child for child in children if isinstance(child, Mapping)]
-        if lanes:
-            # The group envelope itself is an aggregate: busyness is
-            # decided by the per-lane payloads, not the envelope.
-            candidates = lanes
-    for candidate in candidates:
-        if candidate.get("busy") is True:
-            return True
-        for key in ("activeActivities", "inFlightActivities", "pendingActivities"):
-            count = _active_count(candidate.get(key))
-            if count is not None and count > 0:
-                return True
-        if candidate.get("busy") is not False:
-            # No explicit idle signal: conservatively drain rather than
-            # interrupting potentially long-running activities.
-            return True
-    return False
-
-
 def collect_worker_code_freshness(
     urls: Sequence[tuple[str, str]] | None = None,
     *,
@@ -629,43 +591,6 @@ def stale_workers_only(
     if stale and len(stale) == len(known):
         return True, stale
     return False, stale
-
-
-@dataclass(frozen=True, slots=True)
-class StaleWorkerRecoveryPlan:
-    """Which stale workers restart now and which must drain first."""
-
-    restart_now: tuple[str, ...] = ()
-    drain_then_restart: tuple[str, ...] = ()
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "restartNow": list(self.restart_now),
-            "drainThenRestart": list(self.drain_then_restart),
-        }
-
-
-def plan_stale_worker_recovery(
-    stale: Sequence[str | WorkerCodeFreshness],
-    busy: Sequence[str] | None = None,
-) -> StaleWorkerRecoveryPlan:
-    """Split stale workers into idle (restart now) and busy (drain, never kill).
-
-    A busy worker is drained — it stops accepting new activities and restarts
-    after in-flight work finishes — rather than killed, so bounded recovery
-    cannot discard running work to fix the deployment skew.
-    """
-
-    names = [
-        item.name if isinstance(item, WorkerCodeFreshness) else str(item)
-        for item in stale
-    ]
-    busy_set = {str(item).strip() for item in (busy or []) if str(item).strip()}
-    restart_now = tuple(name for name in names if name not in busy_set)
-    drain_then_restart = tuple(name for name in names if name in busy_set)
-    return StaleWorkerRecoveryPlan(
-        restart_now=restart_now, drain_then_restart=drain_then_restart
-    )
 
 
 @dataclass(slots=True)

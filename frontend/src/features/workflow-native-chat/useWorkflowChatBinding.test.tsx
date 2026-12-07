@@ -64,6 +64,23 @@ describe('fetchWorkflowChatBinding', () => {
     await assertion;
     await expect(pending).rejects.toBeInstanceOf(ChatBindingRequestError);
   });
+
+  it('carries the status and detail code of a refused request', async () => {
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ detail: { code: 'omnigent_chat_binding_ambiguous' } }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const rejected = await fetchWorkflowChatBinding('/api', 'wf-1').catch((error) => error);
+    expect(rejected).toBeInstanceOf(ChatBindingRequestError);
+    expect(rejected).toMatchObject({
+      status: 409,
+      code: 'omnigent_chat_binding_ambiguous',
+      message: 'Failed to resolve chat binding (409)',
+    });
+  });
 });
 
 describe('useWorkflowChatBinding polling posture', () => {

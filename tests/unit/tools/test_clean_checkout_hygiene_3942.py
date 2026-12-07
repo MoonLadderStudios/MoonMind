@@ -156,26 +156,6 @@ def test_no_tracked_memory_notes_remain() -> None:
         assert list(memory_dir.iterdir()) == []
 
 
-def test_memory_knowledge_promoted_to_existing_owners() -> None:
-    contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-    # Frontend vitest colon workaround + describe_execution env artifact.
-    assert "colon" in contributing
-    assert "IllegalStateChangeError" in contributing
-    assert "cleanup_dev_caches" in contributing
-    # MM-954 rationale already owned by code + Workflow List doc.
-    workflow_list = (
-        REPO_ROOT / "frontend" / "src" / "entrypoints" / "workflow-list.tsx"
-    ).read_text(encoding="utf-8")
-    assert "current-page-only" in workflow_list
-    # Follow-up retrieval retirement already owned by canonical docs.
-    assert "retired" in (
-        REPO_ROOT / "docs" / "Rag" / "WorkflowRag.md"
-    ).read_text(encoding="utf-8").lower()
-
-
-# --- R1/R5: bounded tool behavior ---
-
-
 def test_verify_tool_reports_uninitialized_as_setup_not_defect(
     tmp_path: Path,
 ) -> None:

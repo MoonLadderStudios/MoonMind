@@ -50,7 +50,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integrat
 async def launch_cli_job(job, policy, key):
     """Replay the CLI's exact signed submission, then launch its persisted job."""
     session = Session(job.environment, job.monkeypatch, workspace_id=key)
-    session.service = {"temporal": job.temporal, "backend_settings": job.settings}
+    session.app.state.temporal_client_adapter = job.temporal
+    session.service = {"backend_settings": job.settings}
     raw_spec = policy.model_dump_json(by_alias=True).encode()
     ref = await game_jobs.owned(job.environment, raw_spec)
     await job.environment.service.link_artifact(

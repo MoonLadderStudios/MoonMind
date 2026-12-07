@@ -30,6 +30,7 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformError,
     HarnessPlatformFailure,
 )
+from moonmind.security.secret_shapes import contains_secret_material
 
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _BINDING_REF_RE = re.compile(r"^omnigent-credential-bindings:[a-z0-9._-]+@\d+#sha256:[0-9a-f]{64}$")
@@ -155,15 +156,15 @@ def _slot_unbound(message: str) -> HarnessPlatformError:
     )
 
 
-_SECRET_MATERIAL_PATTERNS = ("ghp_", "ghs_", "github_pat_", "sk-", "-----BEGIN", "token=")
+def _carries_secret_material(value: object) -> bool:
+    text = str(value)
+    return contains_secret_material(text) or "token=" in text
 
 
 def _reject_secret_material(payload: dict[str, Any]) -> None:
     """Fail closed if raw credential material reaches the durable envelope."""
-    blob = json.dumps(payload, default=str)
-    for pattern in _SECRET_MATERIAL_PATTERNS:
-        if pattern in blob:
-            raise ValueError(f"binding payload must not carry secret material ({pattern})")
+    if _carries_secret_material(json.dumps(payload, default=str)):
+        raise ValueError("binding payload must not carry secret material")
 
 
 def _normalize_slot_alias(slot: str) -> str:
@@ -788,11 +789,10 @@ def attenuate_repository_binding_for_child(
             "child snapshot must be demonstrably attenuated from the parent snapshot"
         )
     for ref_value in (child_target_ref, child_attempt_ref, child_snapshot_ref):
-        for pattern in _SECRET_MATERIAL_PATTERNS:
-            if pattern in str(ref_value):
-                raise _binding_conflict(
-                    "child repository refs must not carry raw credential material"
-                )
+        if _carries_secret_material(ref_value):
+            raise _binding_conflict(
+                "child repository refs must not carry raw credential material"
+            )
     binding = RepositoryAuthorityBinding.model_validate(
         {
             "authorityKind": REPOSITORY_AUTHORITY_KIND,
@@ -1042,11 +1042,10 @@ def derive_repository_slot_requirements(
                     raise _slot_unbound(
                         f"credential slot {slot_name} snapshot {snapshot_ref} not admitted"
                     )
-                for pattern in _SECRET_MATERIAL_PATTERNS:
-                    if pattern in str(snapshot_ref):
-                        raise _slot_unbound(
-                            "repository snapshot refs must not carry raw credential material"
-                        )
+                if _carries_secret_material(snapshot_ref):
+                    raise _slot_unbound(
+                        "repository snapshot refs must not carry raw credential material"
+                    )
         expected_connection = decl_map.get("expectedConnectionRef")
         if expected_connection is not None and not str(expected_connection).strip():
             raise _slot_unbound(

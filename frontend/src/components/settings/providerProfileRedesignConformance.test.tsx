@@ -246,6 +246,15 @@ function presetFor(creationClass: CreationClass) {
   };
 }
 
+/** A failed JSON API response; the request helper reads error bodies as text. */
+function jsonErrorResponse(status: number, body: unknown, statusText = ''): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 function tierCapabilitiesResponse(url: string): Response | null {
   if (
     !url.startsWith('/api/v1/provider-profiles/capabilities?') &&
@@ -645,7 +654,7 @@ describe('MoonLadderStudios/MoonMind#3822 Provider Profile standard-creation mat
     let attempts = 0;
     fetchSpy.mockImplementation(async (input, init) => {
       if (String(input).endsWith('/credentials/api-key') && ++attempts === 1) {
-        return { ok: false, json: async () => ({ detail: 'Invalid key: test-secret-first' }) } as Response;
+        return jsonErrorResponse(422, { detail: 'Invalid key: test-secret-first' });
       }
       return baseFetch(input, init);
     });
@@ -682,9 +691,9 @@ describe('MoonLadderStudios/MoonMind#3822 Provider Profile standard-creation mat
     const message = 'Credential setup could not start because the provider credential manager is temporarily unavailable. Your saved credentials have not changed. Try again; if this continues, check the workflow worker diagnostics.';
     fetchSpy.mockImplementation(async (input, init) => {
       if (String(input).endsWith('/credentials/api-key')) {
-        return { ok: false, status: 503, json: async () => ({ detail: {
+        return jsonErrorResponse(503, { detail: {
           code: 'provider_credential_manager_unavailable', message,
-        } }) } as Response;
+        } });
       }
       return baseFetch(input, init);
     });
@@ -711,9 +720,9 @@ describe('MoonLadderStudios/MoonMind#3822 Provider Profile standard-creation mat
       if (String(input).endsWith('/credentials/api-key')) {
         attempts += 1;
         if (attempts === 1) {
-          return { ok: false, status: 503, json: async () => ({ detail: {
+          return jsonErrorResponse(503, { detail: {
             code: 'provider_credential_manager_unavailable', message, retry_idempotency_key: 'retry-op-123',
-          } }) } as Response;
+          } });
         }
       }
       return baseFetch(input, init);
@@ -954,19 +963,18 @@ describe('MoonLadderStudios/MoonMind#3822 progressive disclosure and tier drafts
         return { ok: true, json: async () => preset } as Response;
       }
       if (url === '/api/v1/provider-profiles' && init?.method === 'POST') {
-        return {
-          ok: false,
-          status: 422,
-          statusText: 'Unprocessable Entity',
-          json: async () => ({
+        return jsonErrorResponse(
+          422,
+          {
             detail: {
               code: 'provider_profile_creation_preset_field_locked',
               message: 'cooldown_after_429_seconds is locked by the selected creation preset.',
               field: 'cooldown_after_429_seconds',
               lock_reason: 'Backend launch policy owns this value.',
             },
-          }),
-        } as Response;
+          },
+          'Unprocessable Entity',
+        );
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
@@ -1006,11 +1014,9 @@ describe('MoonLadderStudios/MoonMind#3822 progressive disclosure and tier drafts
         // The real `ProviderProfileCreate` boundary: `cooldown_after_429_seconds`
         // is `Field(ge=0)`, so a negative draft raises FastAPI's standard
         // RequestValidationError payload rather than a custom error object.
-        return {
-          ok: false,
-          status: 422,
-          statusText: 'Unprocessable Entity',
-          json: async () => ({
+        return jsonErrorResponse(
+          422,
+          {
             detail: [
               {
                 type: 'greater_than_equal',
@@ -1020,8 +1026,9 @@ describe('MoonLadderStudios/MoonMind#3822 progressive disclosure and tier drafts
                 ctx: { ge: 0 },
               },
             ],
-          }),
-        } as Response;
+          },
+          'Unprocessable Entity',
+        );
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
@@ -1068,19 +1075,18 @@ describe('MoonLadderStudios/MoonMind#3822 progressive disclosure and tier drafts
         return { ok: true, json: async () => preset } as Response;
       }
       if (url === '/api/v1/provider-profiles' && init?.method === 'POST') {
-        return {
-          ok: false,
-          status: 422,
-          statusText: 'Unprocessable Entity',
-          json: async () => ({
+        return jsonErrorResponse(
+          422,
+          {
             detail: {
               code: 'provider_profile_clear_env_keys_locked',
               message: 'clear_env_keys is backend-owned launch-security metadata.',
               field: 'clear_env_keys',
               source: 'runtime_provider_isolation_policy',
             },
-          }),
-        } as Response;
+          },
+          'Unprocessable Entity',
+        );
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });

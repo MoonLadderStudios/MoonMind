@@ -130,6 +130,7 @@ async def test_explicit_and_search_share_normalized_stage_behavior(tmp_path):
             slug=EXPLICIT,
             inputs={
                 "github_issue": {"repository": REPOSITORY, "number": 4269},
+                "run_verify": True,
             },
             context={"repository": REPOSITORY},
         )
@@ -188,12 +189,7 @@ async def test_explicit_and_search_share_normalized_stage_behavior(tmp_path):
     [
         (SEARCH, {}),
         (EXPLICIT, {"github_issue": {"repository": REPOSITORY, "number": 4010}}),
-        (
-            "github-issue-orchestrate",
-            {"github_issue": {"repository": REPOSITORY, "number": 4010}},
-        ),
         ("jira-implement", {"jira_issue_key": "MM-657"}),
-        ("jira-orchestrate", {"jira_issue_key": "MM-657"}),
     ],
 )
 async def test_original_constraints_reach_trusted_brief_loader(

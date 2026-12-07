@@ -51,6 +51,7 @@ from api_service.services.provider_profile_readiness import (
     provider_profile_launch_ready_from_payload,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 
 CODEX_OPENAI_API_KEY_PRESET_VERSION = get_provider_profile_creation_preset(
@@ -129,6 +130,15 @@ def client_app(_module_db) -> AsyncClient:
         provider_profiles_router._credential_disconnect_guard
     ] = _maintenance_guard_override
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+
+
+@pytest.fixture(autouse=True)
+def _process_temporal_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the process adapter that application startup would create."""
+
+    monkeypatch.setattr(
+        app.state, "temporal_client_adapter", TemporalClientAdapter(), raising=False
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -3212,6 +3222,7 @@ async def test_update_claude_anthropic_can_replace_minimax_runtime_default(
         *,
         session,
         runtime_id: str,
+        temporal_client_adapter,
     ) -> None:
         assert runtime_id == "claude_code"
 
@@ -3711,10 +3722,8 @@ async def test_update_profile_syncs_provider_profile_manager(
         async def get_client(self):
             return _FakeTemporalClient()
 
-    monkeypatch.setattr(
-        "moonmind.workflows.temporal.client.TemporalClientAdapter",
-        _FakeTemporalAdapter,
-    )
+    # The autouse process-adapter fixture removes it afterwards.
+    app.state.temporal_client_adapter = _FakeTemporalAdapter()
 
     payload = {
         "enabled": False,
@@ -3745,7 +3754,7 @@ async def test_claude_manual_auth_commit_stores_secret_ref_only(
     async def _fake_validate(token: str) -> None:
         validated_tokens.append(token)
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -3889,6 +3898,7 @@ def test_claude_manual_auth_secret_slug_is_collision_resistant() -> None:
             "OpenAI API key ready",
         ),
     ],
+    ids=["anthropic", "openai"],
 )
 async def test_provider_api_key_setup_stores_secret_ref_mappings_only(
     client_app: AsyncClient,
@@ -3909,7 +3919,7 @@ async def test_provider_api_key_setup_stores_secret_ref_mappings_only(
     async def _fake_validate(provider: str, key: str) -> None:
         validated.append((provider, key))
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -4343,7 +4353,7 @@ async def test_provider_api_key_setup_failed_validation_updates_state_without_se
             detail="API key validation failed.",
         )
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -4458,7 +4468,7 @@ async def test_provider_api_key_setup_transient_validation_error_preserves_profi
             detail="Provider validation temporarily unavailable.",
         )
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -4534,7 +4544,7 @@ async def test_real_api_key_probe_reasons_reach_api_manager_and_recover(
     owner = manager.MoonMindProviderProfileManagerWorkflow()
     observed = []
 
-    async def sync(*, session, runtime_id):
+    async def sync(*, session, runtime_id, temporal_client_adapter):
         row = await session.get(ManagedAgentProviderProfile, profile_id)
         statuses = await _managed_secret_statuses_for_profiles(session=session, rows=[row])
         # Real producer and payload compiler feed the real manager consumer.
@@ -4957,7 +4967,7 @@ async def test_claude_oauth_lifecycle_actions_validate_and_disconnect(
         assert volume_mount_path == "/home/app/.claude"
         return {"verified": True}
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
     monkeypatch.setattr(
@@ -5409,10 +5419,10 @@ async def test_first_party_oauth_lifecycle_generalized_across_runtimes(
     ) -> dict[str, object]:
         return {"verified": True}
 
-    async def _fake_sync(*, session: AsyncSession, runtime_id: str) -> None:
+    async def _fake_sync(*, session: AsyncSession, runtime_id: str, temporal_client_adapter) -> None:
         synced_runtimes.append(runtime_id)
 
-    async def _fake_host_check(*, profile_id: str, provider_lease_id: str):
+    async def _fake_host_check(*, profile_id: str, provider_lease_id: str, temporal_client_adapter):
         assert provider_lease_id == "test-credential-lease"
         return {
             "profile_id": profile_id,
@@ -5533,7 +5543,7 @@ async def test_codex_oauth_validate_requires_host_login_probe(
     async def _volume_verified(**_kwargs):
         return {"verified": True}
 
-    async def _host_check(*, profile_id: str, provider_lease_id: str):
+    async def _host_check(*, profile_id: str, provider_lease_id: str, temporal_client_adapter):
         checks.append((profile_id, provider_lease_id))
         return {"profile_id": profile_id, "status": host_status}
 

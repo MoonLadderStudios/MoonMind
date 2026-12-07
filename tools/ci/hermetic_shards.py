@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.ci.refresh_reliability_durations import durations_pytest_args  # noqa: E402
 from tools.ci.write_backend_matrix_summary import validate_receipt  # noqa: E402
 
 DURATIONS_PATH = Path("tests/.hermetic-test-durations.json")
@@ -26,6 +26,47 @@ STORAGE = {
     "storage-seed.receipt.json": "tests/integration/temporal/test_storage_restart.py::test_seed_migrated_saved_inputs",
     "storage-verify.receipt.json": "tests/integration/temporal/test_storage_restart.py::test_retrieve_migrated_saved_inputs_after_restart",
 }
+
+
+def _hints_problem(path: Path) -> str | None:
+    """Return why a duration hints file is unusable, or None when usable."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "is missing"
+    except (OSError, ValueError) as exc:
+        return f"is unreadable ({exc})"
+    if not isinstance(payload, dict) or not payload:
+        return "holds no entries"
+    for nodeid, duration in payload.items():
+        if "::" not in nodeid:
+            return f"has a non-node entry {nodeid!r}"
+        # json accepts NaN/Infinity, and bool is an int subtype.
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration < 0
+        ):
+            return f"has an invalid duration {duration!r} for {nodeid!r}"
+    return None
+
+
+def durations_pytest_args(path: Path = DURATIONS_PATH) -> list[str]:
+    """Return ``--durations-path`` for usable advisory hints, else ``[]``.
+
+    Missing or unusable hints warn, and every shard falls back to the same
+    deterministic no-history partition; hints never skip or duplicate a test.
+    """
+    problem = _hints_problem(path)
+    if problem is None:
+        return ["--durations-path", str(path)]
+    print(
+        f"warning: duration hints {path} {problem}; "
+        "using the deterministic no-history partition",
+        file=sys.stderr,
+    )
+    return []
 
 
 def durations_args() -> list[str]:

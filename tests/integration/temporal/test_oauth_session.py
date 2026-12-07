@@ -247,9 +247,7 @@ async def test_oauth_maintenance_lease_uses_acknowledged_activity_boundary() -> 
     ]
 
 
-async def test_saved_oauth_validation_runs_credential_probe_on_runtime_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_saved_oauth_validation_runs_credential_probe_on_runtime_worker() -> None:
     requests: list[dict] = []
 
     @activity.defn(name="oauth_session.revalidate_bound_host")
@@ -262,9 +260,6 @@ async def test_saved_oauth_validation_runs_credential_probe_on_runtime_worker(
             async def get_client(self):
                 return env.client
 
-        monkeypatch.setattr(
-            "moonmind.workflows.temporal.client.TemporalClientAdapter", Adapter
-        )
         async with Worker(
             env.client,
             task_queue=RUNNER_ACTIVITY_TASK_QUEUE,
@@ -278,6 +273,7 @@ async def test_saved_oauth_validation_runs_credential_probe_on_runtime_worker(
             result = await validate_oauth_profile_on_host(
                 profile_id="codex_openai_oauth",
                 provider_lease_id="lease-saved-profile-validation",
+                temporal_client_adapter=Adapter(),
             )
 
     assert result == {

@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.statuses.step_execution import (
     StepExecutionReason,
     StepExecutionStatus,
@@ -32,13 +33,9 @@ _UNSAFE_INLINE_PATTERNS = (
     re.compile(r"provider payload", re.IGNORECASE),
     re.compile(r"verification report", re.IGNORECASE),
     re.compile(r"credential value", re.IGNORECASE),
-    re.compile(r"ghp_[A-Za-z0-9_]+"),
-    re.compile(r"github_pat_[A-Za-z0-9_]+"),
-    re.compile(r"AIza[A-Za-z0-9_-]+"),
-    re.compile(r"AKIA[A-Z0-9]{16}"),
+    SECRET_MATERIAL_PATTERN,
     re.compile(r"(?i)token\s*=\s*[^/\s&]+"),
     re.compile(r"(?i)password\s*=\s*[^/\s&]+"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 )
 
 

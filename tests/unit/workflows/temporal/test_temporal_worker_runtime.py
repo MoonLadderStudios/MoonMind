@@ -28,7 +28,7 @@ from moonmind.workflows.temporal.worker_runtime import (
     OpenTelemetryLoggingFilter,
     _OPENTELEMETRY_LOG_FORMAT,
     _build_agent_runtime_deps,
-    _build_deployment_update_executor,
+    _build_ops_diagnosis_executor,
     _expand_preset_for_child_run,
     _publish_mode_agent_instructions,
     _persist_child_run_task_input_snapshot,
@@ -630,6 +630,25 @@ async def test_child_run_auto_sequences_jira_goal_through_implement_preset(tmp_p
     assert task["steps"][-1]["title"] == "Finalize Jira status"
     assert task["appliedStepTemplates"][0]["slug"] == "jira-implement"
     assert task["authoredPresets"][0]["presetSlug"] == "jira-implement"
+
+
+@pytest.mark.asyncio
+async def test_child_run_general_goal_runs_as_instructions(tmp_path):
+    async with _template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            expanded_parameters = await _expand_preset_for_child_run(
+                session=session,
+                initial_parameters={
+                    "requestType": "task",
+                    "repository": "MoonLadderStudios/MoonMind",
+                    "task": {"goal": "Add a repository dropdown to Create."},
+                },
+            )
+
+    assert expanded_parameters["task"] == {
+        "goal": "Add a repository dropdown to Create.",
+        "instructions": "Add a repository dropdown to Create.",
+    }
 
 
 @pytest.mark.asyncio
@@ -1311,7 +1330,7 @@ def test_runtime_planner_rejects_duplicate_authored_task_plan_node_ids():
         )
 
 
-def test_deployment_update_executor_is_enabled_only_with_project_mount(
+def test_ops_diagnosis_executor_is_enabled_only_with_project_mount(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.delenv("MOONMIND_DEPLOYMENT_PROJECT_DIR", raising=False)
@@ -1327,23 +1346,21 @@ def test_deployment_update_executor_is_enabled_only_with_project_mount(
         "MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR", str(tmp_path / "missing-mount")
     )
 
-    assert _build_deployment_update_executor() is None
+    assert _build_ops_diagnosis_executor() is None
 
     compose_file = tmp_path / "docker-compose.yaml"
     compose_file.write_text("services: {}\n", encoding="utf-8")
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_PROJECT_DIR", str(tmp_path))
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_COMPOSE_FILE", str(compose_file))
     env_file = tmp_path / "deploy" / "state" / ".env.deploy"
-    lock_dir = tmp_path / "deploy" / "state" / "locks"
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_DESIRED_STATE_ENV_FILE", str(env_file))
-    monkeypatch.setenv("MOONMIND_DEPLOYMENT_LOCK_DIR", str(lock_dir))
     monkeypatch.setenv("MOONMIND_DEPLOYMENT_PROJECT_NAME", "moonmind-test")
     monkeypatch.setenv(
         "MOONMIND_DEPLOYMENT_EXCLUDED_SERVICES",
         "temporal-worker-deployment-control",
     )
 
-    executor = _build_deployment_update_executor()
+    executor = _build_ops_diagnosis_executor()
 
     assert executor is not None
     # Explicit project_dir + matching local path collapses to legacy behavior.
@@ -1353,11 +1370,9 @@ def test_deployment_update_executor_is_enabled_only_with_project_mount(
     assert executor.runner.project_name == "moonmind-test"
     assert executor.runner.env_file == str(env_file)
     assert executor.runner.excluded_services == ("temporal-worker-deployment-control",)
-    assert executor.excluded_services == ("temporal-worker-deployment-control",)
-    assert executor.lock_manager.lock_dir == str(lock_dir)
 
 
-def test_deployment_update_executor_auto_detects_host_path(
+def test_ops_diagnosis_executor_auto_detects_host_path(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     """When the local mount exists and the env var is unset, the worker
@@ -1386,7 +1401,7 @@ def test_deployment_update_executor_auto_detects_host_path(
         _fake_detect,
     )
 
-    executor = _build_deployment_update_executor()
+    executor = _build_ops_diagnosis_executor()
 
     assert executor is not None
     assert detected == [str(local_mount)]
@@ -1395,7 +1410,7 @@ def test_deployment_update_executor_auto_detects_host_path(
     assert executor.runner.compose_file is None
 
 
-def test_deployment_update_executor_returns_none_when_detection_fails(
+def test_ops_diagnosis_executor_returns_none_when_detection_fails(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     local_mount = tmp_path / "host_project"
@@ -1408,7 +1423,7 @@ def test_deployment_update_executor_returns_none_when_detection_fails(
         lambda _: None,
     )
 
-    assert _build_deployment_update_executor() is None
+    assert _build_ops_diagnosis_executor() is None
 
 
 def test_detect_host_project_dir_delegates_with_the_bootstrap_retry_budget(
@@ -1861,98 +1876,6 @@ def test_runtime_planner_preserves_authored_branch_for_jira_story_import():
     assert "targetBranch" not in node["inputs"]
     assert "startingBranch" not in node["inputs"]
 
-def test_runtime_planner_routes_jira_orchestrate_task_creator_as_skill_step():
-    planner = _build_runtime_planner()
-    snapshot = SimpleNamespace(
-        digest="reg:sha256:test",
-        artifact_ref="art_registry_123",
-    )
-
-    plan = planner(
-        inputs={
-            "task": {
-                "title": "Breakdown and Jira Orchestrate",
-                "instructions": "Break down docs/Design.md into Jira stories.",
-                "runtime": {"mode": "codex_cli"},
-                "publish": {"mode": "none"},
-                "steps": [
-                    {
-                        "id": "breakdown",
-                        "tool": {"type": "skill", "name": "moonspec-breakdown"},
-                        "instructions": "Extract MoonSpec stories.",
-                    },
-                    {
-                        "id": "reconcile",
-                        "tool": {
-                            "type": "skill",
-                            "name": "story-reconcile-implementation",
-                        },
-                        "instructions": "Reconcile stories with current implementation.",
-                    },
-                    {
-                        "id": "jira",
-                        "tool": {"type": "skill", "name": "story.create_jira_issues"},
-                        "instructions": "Create Jira issues from the generated breakdown.",
-                        "storyOutput": {
-                            "mode": "jira",
-                            "jira": {
-                                "projectKey": "MM",
-                                "issueTypeName": "Story",
-                                "dependencyMode": "linear_blocker_chain",
-                            },
-                        },
-                    },
-                    {
-                        "id": "orchestrate",
-                        "tool": {
-                            "type": "skill",
-                            "name": "story.create_jira_orchestrate_tasks",
-                        },
-                        "instructions": "Create dependent Jira Orchestrate workflow executions.",
-                        "jiraOrchestration": {
-                            "task": {
-                                "repository": "MoonLadderStudios/MoonMind",
-                                "runtime": {"mode": "codex_cli"},
-                                "publish": {"mode": "none"},
-                            },
-                            "traceability": {"sourceIssueKey": "MM-404"},
-                        },
-                    },
-                ],
-            }
-        },
-        parameters={},
-        snapshot=snapshot,
-    )
-
-    breakdown = plan["nodes"][0]
-    reconcile = plan["nodes"][1]
-    jira = plan["nodes"][2]
-    orchestrate = plan["nodes"][3]
-    assert reconcile["tool"] == {
-        "type": "agent_runtime",
-        "name": "codex_cli",
-    }
-    assert reconcile["inputs"]["selectedSkill"] == "story-reconcile-implementation"
-    assert (
-        reconcile["inputs"]["storyBreakdownPath"]
-        == breakdown["inputs"]["storyBreakdownPath"]
-    )
-    assert (
-        jira["inputs"]["storyBreakdownPath"]
-        == breakdown["inputs"]["storyBreakdownPath"]
-    )
-    assert orchestrate["tool"] == {
-        "type": "skill",
-        "name": "story.create_jira_orchestrate_tasks",
-    }
-    assert "selectedSkill" not in orchestrate["inputs"]
-    assert orchestrate["inputs"]["publishMode"] == "none"
-    assert orchestrate["inputs"]["jiraOrchestration"]["traceability"] == {
-        "sourceIssueKey": "MM-404"
-    }
-
-
 def test_runtime_planner_routes_jira_implement_task_creator_as_skill_step():
     planner = _build_runtime_planner()
     snapshot = SimpleNamespace(
@@ -2248,67 +2171,7 @@ def test_runtime_planner_rejects_conflicting_duplicate_step_ids():
         )
 
 @pytest.mark.asyncio
-async def test_child_jira_orchestrate_run_expands_seeded_template_steps(tmp_path):
-    async with _template_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            expanded_parameters = await _expand_preset_for_child_run(
-                session=session,
-                initial_parameters={
-                    "requestType": "task",
-                    "repository": "MoonLadderStudios/MoonMind",
-                    "targetRuntime": "codex_cli",
-                    "publishMode": "pr",
-                    "task": {
-                        "title": "Run Jira Orchestrate for MM-501: First",
-                        "instructions": "Use the existing Jira Orchestrate workflow.",
-                        "inputs": {
-                            "jira_issue_key": "MM-501",
-                            "source_design_path": "",
-                            "constraints": "Preserve source issue MM-404 traceability.",
-                        },
-                        "taskTemplate": {
-                            "slug": "jira-orchestrate",
-                            "version": "1.0.0",
-                        },
-                    },
-                },
-            )
-
-    task = expanded_parameters["task"]
-    assert expanded_parameters["stepCount"] == 14
-    assert len(task["steps"]) == 14
-    assert task["steps"][0]["title"] == "Check Jira blockers before implementation"
-    assert task["steps"][0]["tool"]["id"] == "jira.check_blockers"
-    assert task["steps"][1]["title"] == "Load Jira preset brief"
-    assert task["steps"][1]["tool"]["id"] == "jira.load_preset_brief"
-    assert task["steps"][2]["title"] == "Classify request and resume point"
-    assert task["steps"][3]["title"] == "Move Jira issue to In Progress"
-    assert task["steps"][3]["type"] == "tool"
-    assert task["steps"][3]["tool"]["id"] == "jira.update_issue_status"
-    assert "MM-501" in task["steps"][3]["instructions"]
-    assert task["steps"][6]["skill"]["id"] == "moonspec-plan"
-    assert task["steps"][7]["skill"]["id"] == "moonspec-tasks"
-    assert task["steps"][9]["skill"]["id"] == "moonspec-implement"
-    assert task["steps"][10]["skill"]["id"] == "moonspec-verify"
-    assert task["steps"][10]["skill"]["args"]["verify_artifact_path"] == (
-        "var/artifacts/moonspec-verify/jira-orchestrate.json"
-    )
-    assert task["steps"][11]["title"] == "Remediation loop controller"
-    assert task["steps"][11]["annotations"]["remediationLoop"]["verificationTool"][
-        "inputs"
-    ]["verify_artifact_path"] == "var/artifacts/moonspec-verify/jira-orchestrate.json"
-    assert task["steps"][12]["title"] == "Create pull request"
-    assert task["steps"][13]["title"] == "Move Jira issue to Review"
-    assert task["appliedStepTemplates"][0]["slug"] == "jira-orchestrate"
-    assert len(task["appliedStepTemplates"][0]["stepIds"]) == 14
-    assert task["authoredPresets"][0]["presetSlug"] == "jira-orchestrate"
-    assert "authoredPresets" not in task["appliedStepTemplates"][0]
-    assert task["appliedStepTemplates"][0]["composition"]["slug"] == "jira-orchestrate"
-    assert all(step["type"] != "preset" for step in task["steps"])
-
-
-@pytest.mark.asyncio
-async def test_child_jira_orchestrate_workflow_payload_expands_seeded_template_steps(
+async def test_child_jira_implement_workflow_payload_expands_seeded_template_steps(
     tmp_path,
 ):
     async with _template_db(tmp_path) as session_maker:
@@ -2321,13 +2184,13 @@ async def test_child_jira_orchestrate_workflow_payload_expands_seeded_template_s
                     "targetRuntime": "codex_cli",
                     "publishMode": "pr",
                     "workflow": {
-                        "title": "Run Jira Orchestrate for MM-820: Conformance",
-                        "instructions": "Use the existing Jira Orchestrate workflow.",
+                        "title": "Run Jira Implement for MM-820: Conformance",
+                        "instructions": "Use the existing Jira Implement workflow.",
                         "tool": {
                             "type": "skill",
-                            "name": "jira-orchestrate",
+                            "name": "jira-implement",
                         },
-                        "skill": {"name": "jira-orchestrate"},
+                        "skill": {"name": "jira-implement"},
                         "inputs": {
                             "jira_issue_key": "MM-820",
                             "source_design_path": (
@@ -2337,23 +2200,18 @@ async def test_child_jira_orchestrate_workflow_payload_expands_seeded_template_s
                         },
                         "runtime": {"mode": "codex_cli"},
                         "publish": {"mode": "pr"},
-                        "taskTemplate": {
-                            "slug": "jira-orchestrate",
-                            "version": "1.0.0",
-                        },
+                        "taskTemplate": {"slug": "jira-implement"},
                     },
                 },
             )
 
     task = expanded_parameters["workflow"]
     assert "task" not in expanded_parameters
-    assert expanded_parameters["stepCount"] == 14
-    assert len(task["steps"]) == 14
-    assert task["steps"][0]["tool"]["id"] == "jira.check_blockers"
+    assert expanded_parameters["stepCount"] == len(task["steps"])
+    assert task["steps"][0]["tool"]["id"] == "jira.load_preset_brief"
     assert task["steps"][0]["type"] == "tool"
-    assert task["steps"][3]["tool"]["id"] == "jira.update_issue_status"
-    assert task["appliedStepTemplates"][0]["slug"] == "jira-orchestrate"
-    assert task["authoredPresets"][0]["presetSlug"] == "jira-orchestrate"
+    assert task["appliedStepTemplates"][0]["slug"] == "jira-implement"
+    assert task["authoredPresets"][0]["presetSlug"] == "jira-implement"
 
     planner = _build_runtime_planner()
     plan = planner(
@@ -2366,24 +2224,20 @@ async def test_child_jira_orchestrate_workflow_payload_expands_seeded_template_s
     )
 
     first_node = plan["nodes"][0]
-    assert first_node["id"].startswith("tpl:jira-orchestrate:01")
+    assert first_node["id"].startswith("tpl:jira-implement:01")
     assert first_node["tool"] == {
         "type": "skill",
-        "name": "jira.check_blockers",
-    }
-    assert first_node["inputs"]["targetIssueKey"] == "MM-820"
-    assert first_node["inputs"]["blockerPreflight"] == {
-        "targetIssueKey": "MM-820",
-        "linkType": "Blocks",
+        "name": "jira.load_preset_brief",
     }
     assert "selectedSkill" not in first_node["inputs"]
+    # Verification is opt-in, so the default expansion has no remediation loop.
     loop_nodes = [
         node
         for node in plan["nodes"]
         if "remediationLoop"
         in (node.get("annotations") or node["inputs"].get("annotations") or {})
     ]
-    assert len(loop_nodes) == 1
+    assert loop_nodes == []
 
 
 @pytest.mark.asyncio
@@ -2406,27 +2260,22 @@ async def test_child_preset_expansion_prefers_workflow_payload_over_legacy_task(
                     "targetRuntime": "codex_cli",
                     "task": legacy_task,
                     "workflow": {
-                        "title": "Run Jira Orchestrate for MM-821",
-                        "instructions": "Use the existing Jira Orchestrate workflow.",
+                        "title": "Run Jira Implement for MM-821",
+                        "instructions": "Use the existing Jira Implement workflow.",
                         "inputs": {
                             "jira_issue_key": "MM-821",
-                            "source_design_path": "",
                             "constraints": "Prefer workflow payload.",
                         },
-                        "taskTemplate": {
-                            "slug": "jira-orchestrate",
-                            "version": "1.0.0",
-                        },
+                        "taskTemplate": {"slug": "jira-implement"},
                     },
                 },
             )
 
     assert expanded_parameters["task"] == legacy_task
     task = expanded_parameters["workflow"]
-    assert expanded_parameters["stepCount"] == 14
-    assert task["steps"][0]["tool"]["id"] == "jira.check_blockers"
-    assert task["steps"][3]["tool"]["id"] == "jira.update_issue_status"
-    assert "MM-821" in task["steps"][3]["instructions"]
+    assert expanded_parameters["stepCount"] == len(task["steps"])
+    assert task["steps"][0]["tool"]["id"] == "jira.load_preset_brief"
+    assert task["appliedStepTemplates"][0]["slug"] == "jira-implement"
 
 
 @pytest.mark.asyncio
@@ -2683,13 +2532,57 @@ def test_runtime_planner_uses_branch_handoff_for_jira_output_when_task_publish_n
 def test_github_story_tools_route_as_direct_story_output_tools() -> None:
     assert "story.create_github_issues" in worker_runtime._STORY_OUTPUT_TASK_TOOLS
     assert (
-        "story.create_github_issue_orchestrate_workflows"
-        in worker_runtime._STORY_OUTPUT_TASK_TOOLS
-    )
-    assert (
         "story.create_github_issue_implement_workflows"
         in worker_runtime._STORY_OUTPUT_TASK_TOOLS
     )
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "story.create_jira_orchestrate_tasks",
+        "story.create_github_issue_orchestrate_workflows",
+    ],
+)
+def test_runtime_planner_keeps_retired_orchestrate_child_tools_native(
+    tool_name: str,
+) -> None:
+    """A breakdown submitted before the retirement still creates children natively."""
+
+    from moonmind.workflows.executions.execution_contract import (
+        workflow_step_tool_type,
+    )
+
+    saved_step = {
+        "id": "tpl:breakdown-orchestrate:1.0.0:03:6bfb1360",
+        "title": "Create dependent child workflow executions",
+        "type": "skill",
+        "skill": {"id": tool_name},
+        "instructions": "Create dependent child workflow executions.",
+    }
+    assert workflow_step_tool_type(saved_step) == "skill"
+
+    plan = _build_runtime_planner()(
+        inputs={
+            "task": {
+                "instructions": "Create child workflows.",
+                "repository": "MoonLadderStudios/MoonMind",
+                "runtime": {"mode": "codex_cli"},
+                "publish": {"mode": "none"},
+                "steps": [saved_step],
+            }
+        },
+        parameters={},
+        snapshot=SimpleNamespace(
+            digest="reg:sha256:test",
+            artifact_ref="art_registry_123",
+        ),
+    )
+
+    node = plan["nodes"][0]
+    assert node["tool"] == {"type": "skill", "name": tool_name}
+    assert "selectedSkill" not in node["inputs"]
+    assert node["inputs"]["publishMode"] == "none"
 
 
 def test_runtime_planner_preserves_github_orchestration_for_direct_story_tool() -> None:

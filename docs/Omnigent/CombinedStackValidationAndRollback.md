@@ -1,17 +1,11 @@
 # Combined Stack Validation and Rollback
 
-Release support and default promotion are separate from successful local stack
-startup. The authoritative phase, evidence requirements, support statuses, and
-direct-runtime retirement gates are defined in
-[`CodexSupportAndCutover.md`](./CodexSupportAndCutover.md). Local validation must
-not promote a rollout phase without the protected-live artifact required there.
-Promotion binds every `codex-omnigent-support-matrix/v1` row to independently
-re-validated observed evidence: the mounted
-promotion document names the support-matrix version, covered rows, image
-digests, architecture, and the exact evidence generation and expiry, and the
-launch boundary re-parses each artifact's observed per-row result before it
-authorizes any phase above the deployed one. Rollback to an earlier deployed
-phase stays available without rewriting those immutable per-run snapshots.
+Release support and default selection are separate from successful local stack
+startup. Codex support statuses and direct-runtime retirement are defined in
+[`CodexSupportAndCutover.md`](./CodexSupportAndCutover.md); default selection
+and rollback controls in [`RuntimeProviderRollout.md`](./RuntimeProviderRollout.md).
+Local validation does not mark a row supported without the protected-live
+evidence it requires, and rollback never rewrites immutable per-run snapshots.
 
 **Document Class:** Canonical declarative  
 **Audience:** Local and self-hosted MoonMind operators  
@@ -172,10 +166,9 @@ Before disabling a workflow-requested on-demand host path, drain or terminate ac
 Rolling back to a legacy runtime default changes **future admission only**. It
 never rewrites an active or historical execution, never substitutes a different
 profile, host mode, policy, or session for a request, and never releases Provider
-Profile capacity before credential consumers stop and cleanup completes. The
-supervisor rollback mode is the one control for restoring a prior default; a
-legacy path's retirement class only says whether it still admits new work. See
-`moonmind/omnigent/session_supervisor_rollback.py` and [Omnigent Module Architecture §5](OmnigentModuleArchitecture.md#5-retained-duplicate-architecture-and-its-retirement-owners).
+Profile capacity before credential consumers stop and cleanup completes.
+`MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK` is the one control that stops new
+Omnigent work or restores a prior default; see [Runtime Provider Rollout §5](RuntimeProviderRollout.md#5-canary-cohorts-and-the-stop-control).
 
 The legacy image variables (`OMNIGENT_HOST_IMAGE_REF`, `OMNIGENT_HOST_IMAGE`,
 `OMNIGENT_HOST_IMAGE_TAG`, `OMNIGENT_OPENCODE_HOST_IMAGE_REF`,
@@ -185,8 +178,8 @@ rejected rather than silently ignoring it. A blank value or the default an older
 `.env-template` shipped counts as unset, so a copied `.env` upgrades without an
 edit. The OpenCode variable is deprecated; no Host Class launches it. The three
 `OMNIGENT_HOST_IMAGE*` variables are deprecated too: `.env-template` no longer
-sets them, the API's Compose environment forwards only a value the deployment
-supplies, and they are removed one release after their deprecation.
+sets them, and they are removed once the release controller stops recording the
+`codex` host image it still renders as `OMNIGENT_HOST_IMAGE_REF`.
 
 ## Optional Destructive Cleanup
 
@@ -383,7 +376,9 @@ and replay for every required release row. Published stock-image proxy compatibi
 on-demand lifecycle, and failure-path scenarios can be gated independently in
 provider environments. A passed release matrix records exact images,
 architecture, advertised capabilities, workflow/session/lease identities,
-lifecycle ordering, evidence refs, and cleanup results. The rollout gate accepts
-only a schema-valid release manifest for the deployed commit with immutable image
-digests, all rows and authority fields present, and an unexpired `expiresAt`;
-missing, expired, malformed, or mutable-image evidence fails closed.
+lifecycle ordering, evidence refs, and cleanup results. The publish job
+publishes only when every required report passed and every browser row carries
+its controlling assertions and complete authority chain. It writes the
+`execution-support-evidence.json` that the explicit `protected` evidence policy
+reads; admission accepts an entry only while it is fresh, passing, and matches
+the exact plan.

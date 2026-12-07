@@ -10,10 +10,10 @@ import { profileAction } from './profileActionsTestHelpers';
 import {
   fetchProviderProfiles,
   PROVIDER_PROFILE_CREATION_CHOICES_QUERY_KEY,
-  PROVIDER_PROFILE_QUERY_KEY,
   ProviderProfilesManager,
   type ProviderProfile,
 } from './ProviderProfilesManager';
+import { PROVIDER_PROFILE_QUERY_KEY } from '../../lib/sharedQueryKeys';
 import { ACCOUNT_USAGE_REFRESH_PATH } from './useProviderAccountUsageRefresh';
 
 // Settings → Providers & Secrets account usage (MoonLadderStudios/MoonMind#5366):

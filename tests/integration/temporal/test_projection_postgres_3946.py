@@ -1,13 +1,11 @@
-"""Real-PostgreSQL projection race/failure evidence (#3946 REQ-04).
+"""Real-PostgreSQL projection race evidence (#3946 REQ-04).
 
-Proves concurrent absent-row creation and failure recovery on the supported
-PostgreSQL backend through the shared mutator owner
+Proves concurrent absent-row creation on the supported PostgreSQL backend
+through the shared mutator owner
 (``api_service.core.sync.mutate_execution_projection``): one row per workflow,
-row locking orders concurrent writers, per-item savepoints isolate batch
-failures, and uncertain work reconciles by execution identity without
-restarting the workflow. SQLite suites cannot prove PG locking or
-insert-conflict behavior, so this module runs an ephemeral local cluster with
-no manually managed test service (mirrors
+and row locking orders concurrent writers. SQLite suites cannot prove PG
+locking or insert-conflict behavior, so this module runs an ephemeral local
+cluster with no manually managed test service (mirrors
 ``test_single_user_conversion_postgres_4346.py``).
 """
 
@@ -22,7 +20,6 @@ import subprocess
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -33,7 +30,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from api_service.core import sync as sync_module
 from api_service.core.sync import (
     _locked_get,
     mutate_execution_projection,
@@ -310,60 +306,3 @@ async def test_postgres_row_lock_orders_concurrent_writers(pg_maker) -> None:
             observed = await asyncio.wait_for(pending, timeout=15)
             assert observed is not None
             assert observed.state is MoonMindWorkflowState.AWAITING_EXTERNAL
-
-
-@pytest.mark.asyncio
-async def test_postgres_batch_item_failure_does_not_poison_sibling(
-    pg_maker, monkeypatch
-) -> None:
-    """REQ-04: on PostgreSQL, one item's fetch/database error rolls back only
-    its own savepoint — the sibling repair still commits and the shared
-    session stays usable for the independent recovery path."""
-    stamped = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-    async with pg_maker() as session:
-        await mutate_execution_projection(
-            session,
-            workflow_id="mm:pg-batch-good",
-            payload=_payload("mm:pg-batch-good", stamped),
-            owner="temporal",
-        )
-        await session.commit()
-
-        newer = datetime(2026, 9, 1, 12, 5, tzinfo=UTC)
-
-        async def _fake_fetch(sess, workflow_id, client):
-            if workflow_id == "mm:pg-batch-bad":
-                raise RuntimeError("temporal unavailable")
-            payload = _payload("mm:pg-batch-good", newer)
-            return await mutate_execution_projection(
-                sess, workflow_id="mm:pg-batch-good",
-                payload=payload, owner="temporal",
-            )
-
-        monkeypatch.setattr(
-            sync_module, "fetch_and_sync_execution", _fake_fetch,
-        )
-        items = [
-            SimpleNamespace(workflow_id="mm:pg-batch-bad"),
-            SimpleNamespace(workflow_id="mm:pg-batch-good"),
-        ]
-        results = await sync_module.sync_temporal_executions_safely(
-            session, items, object()
-        )
-
-        assert len(results) == 2
-        assert results[0].workflow_id == "mm:pg-batch-bad"
-        await session.refresh(results[1])
-        assert results[1].sync_state is TemporalExecutionProjectionSyncState.FRESH
-
-        # The session is usable afterwards: uncertain work reconciles by
-        # execution identity instead of restarting the workflow.
-        repaired = await mutate_execution_projection(
-            session,
-            workflow_id="mm:pg-batch-good",
-            payload=_payload("mm:pg-batch-good", newer),
-            owner="temporal",
-        )
-        await session.commit()
-        assert repaired.run_id == "run-1"
-        assert repaired.sync_state is TemporalExecutionProjectionSyncState.FRESH

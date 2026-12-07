@@ -1,6 +1,14 @@
+import type {} from '@vitest/browser-playwright';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { commands, page } from 'vitest/browser';
 
 import '../styles/dashboard.css';
+
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    emulateReducedMotion: (reducedMotion: 'reduce' | 'no-preference' | null) => Promise<void>;
+  }
+}
 
 // Real-browser guardrail for the desktop masthead nav. An overflow-x: auto on
 // .route-nav-primary coerces overflow-y to auto, which surfaces a vertical
@@ -88,5 +96,68 @@ describe('desktop masthead nav layout', () => {
 
     // The underline is painted (accent), not clipped away by a scroll container.
     expect(underline.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+  });
+});
+
+describe('desktop masthead nav selection', () => {
+  it('keeps every link in place when the active route changes', () => {
+    const links = Array.from(container.querySelectorAll<HTMLElement>('.route-nav-primary a'));
+    const boxes = () => links.map((link) => {
+      const box = link.getBoundingClientRect();
+      return [box.left, box.top, box.width, box.height];
+    });
+    const before = boxes();
+    links[0]!.classList.remove('active');
+    links[2]!.classList.add('active');
+    const after = boxes();
+    after.forEach((box, index) => {
+      box.forEach((value, axis) => expect(Math.abs(value - before[index]![axis]!)).toBeLessThan(0.5));
+    });
+  });
+});
+
+describe('compact masthead navigation drawer', () => {
+  afterEach(async () => {
+    await commands.emulateReducedMotion(null);
+    await page.viewport(1280, 800);
+  });
+
+  it('keeps the open drawer above its backdrop and still when reduced motion is requested', async () => {
+    await page.viewport(1000, 800);
+    await commands.emulateReducedMotion('reduce');
+    container.innerHTML = `
+      <header class="masthead">
+        <button type="button" class="dashboard-nav-backdrop" aria-label="Close navigation menu"></button>
+        <div class="masthead-nav">
+          <nav class="route-nav route-nav--open" id="dashboard-nav" aria-label="MoonMind navigation">
+            <div class="route-nav-primary">
+              <a href="/workflows" class="active">Workflows</a>
+              <a href="/workflows/new">Create</a>
+              <a href="/schedules">Recurring</a>
+            </div>
+          </nav>
+        </div>
+      </header>
+    `;
+    const nav = container.querySelector<HTMLElement>('.route-nav')!;
+    const backdrop = container.querySelector<HTMLElement>('.dashboard-nav-backdrop')!;
+    const links = Array.from(nav.querySelectorAll<HTMLElement>('a'));
+
+    // Every drawer link takes the pointer; the backdrop takes it everywhere else.
+    for (const link of links) {
+      const box = link.getBoundingClientRect();
+      expect(box.width).toBeGreaterThan(0);
+      expect(link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))).toBe(true);
+    }
+    const navBox = nav.getBoundingClientRect();
+    expect(navBox.bottom + 8).toBeLessThan(window.innerHeight);
+    expect(document.elementFromPoint(navBox.left + navBox.width / 2, navBox.bottom + 8)).toBe(backdrop);
+
+    for (const element of [nav, backdrop, ...links]) {
+      const style = getComputedStyle(element);
+      expect(style.animationName, element.className || element.tagName).toBe('none');
+      expect(style.transitionDuration, element.className || element.tagName).toBe('0s');
+      expect(style.transform, element.className || element.tagName).toBe('none');
+    }
   });
 });

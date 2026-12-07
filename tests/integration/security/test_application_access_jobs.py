@@ -345,7 +345,8 @@ async def test_cli_submission_reaches_signed_session_mcp_admission(
 
     job = Job(environment, tmp_path, monkeypatch)
     session = Session(environment, monkeypatch, workspace_id="access-cli")
-    session.service = {"temporal": job.temporal, "backend_settings": job.settings}
+    session.app.state.temporal_client_adapter = job.temporal
+    session.service = {"backend_settings": job.settings}
     ref = await game_jobs.owned(
         environment, spec().model_dump_json(by_alias=True).encode()
     )

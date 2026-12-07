@@ -19,6 +19,7 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformError,
     HarnessPlatformFailure,
 )
+from moonmind.security.secret_shapes import contains_secret_material
 
 
 def runtime_binding_execution_scope(idempotency_key: str) -> str:
@@ -70,11 +71,8 @@ class RepositoryIssuanceRecord(BaseModel):
             value = str(getattr(self, field_name) or "")
             if not value.strip():
                 raise ValueError(f"{field_name} is required")
-            for pattern in ("ghp_", "ghs_", "github_pat_", "sk-", "-----BEGIN", "token="):
-                if pattern in value:
-                    raise ValueError(
-                        f"{field_name} must not carry raw credential material"
-                    )
+            if contains_secret_material(value) or "token=" in value:
+                raise ValueError(f"{field_name} must not carry raw credential material")
         return self
 
 

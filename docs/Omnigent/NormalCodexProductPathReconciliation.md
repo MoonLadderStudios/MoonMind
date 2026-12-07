@@ -9,10 +9,8 @@ redefine any owned contract; each stage names the document that owns it.
 This document reconciles the Codex journey across its owners. Ordinary admission is certificate independent; explicitly
 selected strict certification retains the evidence requirements in
 [Conformance and Live Smoke](ConformanceAndLiveSmoke.md#deployed-release-support-evidence).
-New-work selection uses the shared rollout boundary without the retired Codex
-phase inputs, as described in [Runtime Provider Rollout](RuntimeProviderRollout.md#9-configuration).
-The v1 cutover evidence and phase examples below describe the retained diagnostic
-projection and historical interpretation, not ordinary startup instructions.
+New-work selection uses the shared rollout boundary, as described in
+[Runtime Provider Rollout](RuntimeProviderRollout.md#9-configuration).
 Where a detail is owned elsewhere, that owner
 governs it and this reconciliation must stay current.
 
@@ -101,7 +99,7 @@ workspace does not require keeping capacity occupied.
 | 8 | Live + replayable event / resource / artifact projection | Omnigent Bridge | Durable event journal, cursor/page/SSE projection, resource refs | Replay from the durable journal is deterministic; cursors are idempotent | Projection continues from the journal; gaps are reported, never silently filled | Event journal + resource refs | No second-source runtime dashboard; no caller-authored event stream |
 | 9 | Repository candidate, publication, or terminal saved-work handling | Workspace / publication owner | `WorkspaceLocator`, `githubAuthorityRef`, bounded publish mode, publication result ref | Publication is idempotent within the bounded mutation scope; failed publication preserves saved work | `OMNIGENT_REPOSITORY_PUBLICATION_FAILED`; confirmed saves remain recoverable | Publication result + saved-work refs | No broad mutation authority beyond the authored bounded scope |
 | 10 | Terminal harvest, cleanup / janitor reconciliation, Provider Profile release | Artifact owner + Host owner + Provider Profile Manager | Terminal envelope, capture manifest ref, cleanup evidence, lease release status | Harvest and cleanup are idempotent; janitor reconciles only lease-owned resources | `OMNIGENT_CLEANUP_FAILED` / `OMNIGENT_EVIDENCE_PUBLICATION_FAILED` retryable; auxiliary failure never overwrites `primaryStatus` | Terminal envelope + cleanup/janitor evidence | No reconciliation of resources the lease does not own; no release before cleanup |
-| 11 | Optional observations, explicit strict certification, and retained v1 cutover diagnostics/evidence | Existing evidence resolver + conformance/cutover readers | Actual report subject/digests; phase fields still feed the catalog's `cutover` projection and retain historical meaning | Ordinary admission can record an uncertified tier; explicit strict certification validates its required evidence | Invalid required strict evidence fails closed; unavailable optional observations do not veto ordinary admission | Provenance-bound evidence for the scope actually observed | No caller-driven certification downgrade or fabricated support claim |
+| 11 | Optional observations and explicit strict certification | Existing evidence resolver + conformance readers | Actual report subject/digests; recorded `runtimeCutover` phase fields keep their historical meaning | Ordinary admission can record an uncertified tier; explicit strict certification validates its required evidence | Invalid required strict evidence fails closed; unavailable optional observations do not veto ordinary admission | Provenance-bound evidence for the scope actually observed | No caller-driven certification downgrade or fabricated support claim |
 
 Owners: Create owns intent; the API compiler owns immutable input and
 workspace-intent construction while the Temporal workflow compiles the
@@ -110,11 +108,11 @@ Provider Profile Manager owns eligibility,
 credentials, and capacity; the Host owner owns policy realization, readiness, and
 cleanup; the Bridge owns authorization, session, first-message idempotency, and
 events; the artifact owner owns evidence; the conformance/evidence owners own
-certification and retained phase diagnostics; Temporal owns ordering and retries. This
+certification; Temporal owns ordering and retries. This
 reconciles the ownership prose in
 [CodexCreateToHostContract.md §5](./CodexCreateToHostContract.md#5-journey-and-ownership)
-and the cutover authority in
-[CodexSupportAndCutover.md](./CodexSupportAndCutover.md).
+and the direct-Codex retirement authority in
+[CodexSupportAndCutover.md](./CodexSupportAndCutover.md#direct-codex-retirement-and-drain).
 
 ## 4. Wire-example index and the reconciled additions
 
@@ -122,10 +120,9 @@ Versioned, redacted examples for stages 1–8 are owned by
 [CodexCreateToHostContract.md §4](./CodexCreateToHostContract.md#4-versioned-wire-examples)
 (Create input, persisted workflow parameters, `AgentExecutionRequest`, effective
 launch snapshot, Workflow Detail projection). This section adds the reconciled
-examples for the stages that previously carried only prose: host/session/bridge
-authorization, repository/publication result, per-row and combined protected
-evidence, and readiness/cutover status. All refs are opaque safe identifiers; no
-credential body, path, or provider payload appears.
+examples for host/session/bridge authorization and the repository/publication
+result. All refs are opaque safe identifiers; no credential body, path, or
+provider payload appears.
 
 ### 4.1 Host / session / bridge authorization
 
@@ -154,53 +151,17 @@ credential body, path, or provider payload appears.
 }
 ```
 
-### 4.3 Per-row and combined protected evidence
+### 4.3 Readiness
 
-This retained v1 example describes historical protected cutover evidence, not a
-certificate every ordinary workflow must obtain. Its original subject and digest
-semantics remain with the strict/historical readers.
-
-```json
-{
-  "perRow": {
-    "schemaVersion": "moonmind.codex-omnigent-cutover-artifact/v1",
-    "kind": "submissionMatrix",
-    "matrixRows": ["submission.create"],
-    "passed": true,
-    "observations": {"createSubmissionAccepted": true, "firstMessageCommitted": true}
-  },
-  "combined": {
-    "contractVersion": "moonmind.codex-omnigent-cutover/v1",
-    "matrixDigest": "sha256:example-matrix-digest",
-    "requiredRowsCovered": true,
-    "thresholds": {"withinLimits": true}
-  }
-}
-```
-
-### 4.4 Readiness and cutover status
-
-```json
-{
-  "policyVersion": "moonmind.codex-omnigent-cutover/v1",
-  "configuredPhase": "opt_in",
-  "deployedPhase": "opt_in",
-  "phase": "opt_in",
-  "promotionAllowed": false,
-  "directLaunchAllowed": true,
-  "blockers": ["protected_live_matrix_pending"],
-  "evidenceRefs": []
-}
-```
-
-The example above illustrates the retained v1 phase projection. The existing
-`/api/omnigent/codex-catalog-readiness` handler still calls `effective_phase()` and
-exposes its result under `cutover`; the complete response also reports current
-readiness. Its configured/deployed phase inputs and evidence validation remain
-owned by [Codex Support and Cutover](CodexSupportAndCutover.md#versioned-rollout).
-They do not select current Create/schedule defaults; that boundary belongs to
-[Runtime Provider Rollout](RuntimeProviderRollout.md). Do not rewrite old phase
-observations to imply certification or a deployed cutover that did not occur.
+Create readiness is `GET /api/omnigent/codex-catalog-readiness`: operational
+`gateReasons` plus non-gating `admissionReadiness` signals, as owned by
+[Codex Support and Cutover](CodexSupportAndCutover.md#create-catalog-readiness).
+It carries no phase projection and does not select Create/schedule defaults; that
+boundary belongs to [Runtime Provider Rollout](RuntimeProviderRollout.md).
+Recorded `runtimeCutover` start parameters and phase observations with
+`policyVersion: moonmind.codex-omnigent-cutover/v1` keep their historical
+meaning; do not rewrite them to imply certification or a deployed cutover that
+did not occur.
 
 ## 5. Complete failure and evidence matrix
 
@@ -208,7 +169,7 @@ An explicit Omnigent selection never silently runs through direct Codex, another
 failure across the end-to-end path, including the profile busy/stale and
 unsupported-runtime cases named by the owning sequence. The `OMNIGENT_*` codes for the pre-support stages are owned by
 [CodexCreateToHostContract.md §6](./CodexCreateToHostContract.md#6-failure-and-no-fallback-matrix);
-strict certification and historical cutover failures are owned by
+strict certification failures are owned by
 [CodexSupportAndCutover.md](./CodexSupportAndCutover.md).
 
 | Stage | Stable code | Retryable | Remediation | Evidence requirement |
@@ -227,7 +188,6 @@ strict certification and historical cutover failures are owned by
 | Cleanup / janitor | `OMNIGENT_CLEANUP_FAILED` | yes | Reconcile only lease-owned resources | Inventory/attempts |
 | Evidence validation | `OMNIGENT_SUPPORT_EVIDENCE_INVALID` | after action | Regenerate the protected artifact for the exact row/kind | Provenance-bound manifest with matching SHA-256 |
 | Support classification | `OMNIGENT_SUPPORT_ROW_UNPROVEN` | no | Publish the missing protected row before claiming support | Passing per-row artifact for the exact combination |
-| Cutover promotion | `OMNIGENT_CUTOVER_PROMOTION_BLOCKED` | no | Supply fresh, version-matched, complete evidence | One-step promotion document + digest-bound manifest |
 
 A denied or failed explicit Omnigent selection is an error at every stage; it
 never invokes direct Codex or a broader authority.
@@ -256,24 +216,22 @@ only the subject and operations it observed. It does not establish another
 credential protocol, recovery journey, or deployed migration. Current support
 evidence and optional remediation observations remain with
 [CodexSupportAndCutover.md](CodexSupportAndCutover.md) and the conformance owner.
-Preserve strict v1 decoding and evidence-qualified claims without turning the old
-matrix into ordinary admission authority or rebuilding removed native retrieval.
+Preserve evidence-qualified claims without turning the old matrix into ordinary
+admission authority or rebuilding removed native retrieval.
 
 ## 7. Reconciliation and cutover state
 
 Create and schedules use `resolve_new_work_selection` and the shared
-`resolve_runtime_target_selection` boundary. They do not read
-`MOONMIND_CODEX_OMNIGENT_CUTOVER_PHASE` or
-`MOONMIND_CODEX_OMNIGENT_DEPLOYED_PHASE`. Existing enablement/promotion, explicit
-rollback stops, direct-retirement cutoff, and class-based admission checks keep
-their real consumers; see [Runtime Provider Rollout](RuntimeProviderRollout.md).
+`resolve_runtime_target_selection` boundary; no phase setting participates.
+Existing enablement/promotion, explicit rollback stops, direct-retirement cutoff,
+and class-based admission checks keep their real consumers; see
+[Runtime Provider Rollout](RuntimeProviderRollout.md).
 
 Omitted, blank, or `MOONMIND_OMNIGENT_EVIDENCE_POLICY=either` is ordinary admission
 and may record an uncertified tier. Explicit `protected` or `deployment` retains
-strict validation. The retained `opt_in` diagnostic phase and phase-advancement examples
-are not ordinary setup steps. Actual protected-live evidence remains necessary
-for the live certification it claims; this documentation change neither certifies
-a deployment nor closes separately owned live-evidence work.
+strict validation. Actual protected-live evidence remains necessary for the live
+certification it claims; this document neither certifies a deployment nor closes
+separately owned live-evidence work.
 
 ## 8. Acceptance invariants
 

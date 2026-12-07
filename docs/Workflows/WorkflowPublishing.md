@@ -113,18 +113,17 @@ This matrix is the reference for catalog metadata, authoring preview, compiler o
 | Preset or Skill | Auto behavior | Notes |
 | --- | --- | --- |
 | `batch-workflows` + `skill:jira-verify` | Coordinator and children publish nothing | Keeps Jira query, verification, status-update controls. |
-| `batch-workflows` + `preset:jira-implement` / `preset:jira-orchestrate` | Coordinator none; each child creates a PR | Children inherit repository, base, runtime, scope policy. |
+| `batch-workflows` + `preset:jira-implement` | Coordinator none; each child creates a PR | Children inherit repository, base, runtime, scope policy. |
 | `batch-github-workflows` | Coordinator none; each eligible issue child creates a PR | Queries real open issues, not every number in a range. |
-| `github-issue-breakdown-implement` / `-orchestrate` | Parent creates issues/dependent workflows; children create PRs | PR-and-merge requires the child's handoff contract. |
-| `jira-breakdown-implement` / `-orchestrate` | Children use PR with merge automation | Merge default is displayed; alternatives keep predecessor handoffs. |
-| `document-update-orchestrate` | Children use PR with merge automation | Preserves ordering and dependencies. |
+| `github-issue-breakdown-implement` | Parent creates issues/dependent workflows; children create PRs | PR-and-merge requires the child's handoff contract. |
+| `jira-breakdown-implement` | Children use PR with merge automation | Merge default is displayed; alternatives keep predecessor handoffs. |
 | `batch-pr-resolver` | Parent queues existing-PR coordinators; resolver children use Skill-owned Auto | Trusted target tool qualifies each head/base; fork protections kept. |
 | `batch-dependabot-resolver` | Same, for matching Dependabot PRs | Conservative filters, caps, dry run, per-PR/head dedup. |
 | `pr-resolver` | Skill-owned Auto repairs and merges when finish mode is `merge` | `fix_only` pushes, never merges; None is incompatible. |
 | `fix-comments`, `fix-ci`, `fix-merge-conflicts` | Skill-owned Auto for declared PR/branch effects | Exact remote-head evidence. |
 | `pr-review-resolve` (default) | Review/fix existing PR; merge off by default | Merge automation declares the resolution owner before targeting. |
 | `pr-review-resolve`, `review_only: true` | No publication; fresh current-head review, review_complete | Only repository read and review_request; CI does not gate it. |
-| Standalone implementation presets (Jira/GitHub Implement and Orchestrate, document author/update, MoonSpec Orchestrate) | Managed PR | Assessment, verification, tracker steps stay non-publishing. |
+| Standalone implementation presets (Jira/GitHub Implement, document author/update) | Managed PR | Assessment, verification, tracker steps stay non-publishing. |
 | Standalone assessment, verification, tracker work | No publication | Tracker effects and saving have their own contracts. |
 
 Repository and publish passthrough inputs are supplied through context bindings rather than forms. A preset requiring a PR URL, merged prerequisite, or publishing resolver rejects choices that cannot satisfy it.

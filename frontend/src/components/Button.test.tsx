@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Button } from './Button';
-import '../styles/dashboard.css';
 
 afterEach(cleanup);
 
@@ -39,6 +38,5 @@ it('keeps icon button reasons accessible without taking space in the toolbar', (
   const button = screen.getByRole('button', { name: 'Move step up' });
   const reason = document.getElementById(button.getAttribute('aria-describedby') ?? '');
   expect(reason?.textContent).toBe('This is the first step.');
-  expect(getComputedStyle(reason!).position).toBe('absolute');
-  expect(getComputedStyle(reason!).width).toBe('1px');
+  expect(reason?.classList.contains('sr-only')).toBe(true);
 });

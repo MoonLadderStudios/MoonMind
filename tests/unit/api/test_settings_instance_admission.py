@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api_service.api.routers import (
     omnigent_policies,
-    omnigent_runtime_provider_migration,
     omnigent_session_timeline,
     provider_profiles,
     secrets,
@@ -19,6 +18,7 @@ from api_service.api.routers import (
 from api_service.db import base as db_base
 from api_service.db.models import Base
 from api_service.services.single_user_conversion import run_guarded_upgrade
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 
 @pytest_asyncio.fixture
@@ -44,6 +44,8 @@ async def instance(tmp_path, monkeypatch):
             yield session
 
     app = FastAPI()
+    # Application startup installs the process Temporal adapter.
+    app.state.temporal_client_adapter = TemporalClientAdapter()
     app.include_router(workflow_console.router)
     app.include_router(settings.router, prefix="/api/v1")
     app.include_router(provider_profiles.router, prefix="/api/v1")
@@ -52,7 +54,6 @@ async def instance(tmp_path, monkeypatch):
         system_operations,
         omnigent_policies,
         omnigent_session_timeline,
-        omnigent_runtime_provider_migration,
     ):
         app.include_router(module.router)
     app.dependency_overrides[db_base.get_async_session] = sessions
@@ -126,7 +127,6 @@ async def test_real_admission_boot_catalog_save_and_stale_client(instance):
         "/api/system/worker-pause",
         "/api/omnigent/policies",
         "/api/omnigent/sessions/unknown/timeline",
-        "/api/omnigent/runtime-provider-migration",
     ],
 )
 async def test_settings_surfaces_reject_unadmitted_machine_peer(instance, path):

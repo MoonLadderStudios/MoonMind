@@ -3,8 +3,7 @@
 Source issue: MoonLadderStudios/MoonMind#3885.
 
 These cover the derivation the protected live-conformance publish job runs
-(`.github/workflows/omnigent-live-conformance.yml`). Asserting the workflow
-calls this module is a separate contract test; what the module produces is
+(`.github/workflows/omnigent-live-conformance.yml`). What the module produces is
 asserted here, because an index shape checked only as YAML text is not evidence
 that the index is correct.
 """
@@ -26,12 +25,10 @@ from moonmind.omnigent.execution_support_publication import (
     published_statuses,
     write_protected_support_index,
 )
-from moonmind.omnigent.session_supervisor_rollback import (
-    SUPERVISOR_ROLLBACK_POLICY_VERSION,
-)
 from moonmind.schemas.omnigent_session_models import (
     OMNIGENT_SESSION_COMPATIBILITY_VERSION,
     OMNIGENT_SESSION_FEATURE_GENERATION,
+    SUPERVISOR_ROLLBACK_POLICY_VERSION,
 )
 from tests.unit.omnigent.support_evidence_fixtures import (
     concurrency_record,

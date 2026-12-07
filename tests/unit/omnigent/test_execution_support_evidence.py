@@ -45,7 +45,6 @@ def test_loader_selects_one_exact_protected_combination(
         encoding="utf-8",
     )
     monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(path))
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abcdef1234567890")
 
     loaded = load_protected_execution_support_evidence(plan)
 
@@ -56,7 +55,6 @@ def test_loader_selects_one_exact_protected_combination(
     ("mutation", "message"),
     [
         ("stale", "stale or expired"),
-        ("wrong_commit", "source commit"),
         ("wrong_issuer", "evidenceIssuer"),
         ("insufficient", "classification is not admissible"),
     ],
@@ -66,22 +64,35 @@ def test_protected_evidence_fails_closed(
 ) -> None:
     plan = _plan()
     evidence = _evidence(plan)
-    expected_commit = "abcdef1234567890"
     now = datetime.now(UTC)
     if mutation == "stale":
         evidence = _evidence(plan, generated_at=now - timedelta(days=40))
         evidence["expiresAt"] = (now + timedelta(days=1)).isoformat()
-    elif mutation == "wrong_commit":
-        expected_commit = "different123456"
     elif mutation == "wrong_issuer":
         evidence["evidenceIssuer"] = "untrusted-conformance@1"
     else:
         evidence["supportClassification"] = "experimental"
 
     with pytest.raises(ValueError, match=message):
-        validate_protected_execution_support_evidence(
-            evidence, now=now, expected_source_commit=expected_commit
-        )
+        validate_protected_execution_support_evidence(evidence, now=now)
+
+
+def test_protected_evidence_does_not_match_source_revision(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source revision identifies tested code, not runtime compatibility."""
+
+    plan = _plan()
+    evidence = _evidence(plan)
+    evidence["sourceCommit"] = "0123456789abcdef"
+    path = tmp_path / "execution-support-evidence.json"
+    path.write_text(json.dumps({"entries": [evidence]}), encoding="utf-8")
+    monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(path))
+    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "fedcba9876543210")
+
+    loaded = load_protected_execution_support_evidence(plan)
+
+    assert loaded["supportCombinationKey"] == plan.supportCombinationKey
 
 
 def test_protected_evidence_rejects_exact_model_or_policy_drift() -> None:
@@ -336,7 +347,6 @@ def test_a_blocked_row_never_admits_its_own_plan(
     path = tmp_path / "execution-support-evidence.json"
     path.write_text(json.dumps({"entries": [payload]}), encoding="utf-8")
     monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(path))
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abcdef1234567890")
 
     with pytest.raises(ValueError, match="did not pass"):
         load_protected_execution_support_evidence(plan)
@@ -440,7 +450,6 @@ def test_the_rollout_probe_and_admission_agree_on_every_recorded_status(
     path = tmp_path / "execution-support-evidence.json"
     path.write_text(json.dumps({"entries": [payload]}), encoding="utf-8")
     monkeypatch.setenv("MOONMIND_OMNIGENT_EXECUTION_SUPPORT_EVIDENCE", str(path))
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abcdef1234567890")
     monkeypatch.setenv("MOONMIND_OMNIGENT_EVIDENCE_POLICY", "protected")
 
     freshness = resolve_support_evidence_freshness(plan.supportIdentity)

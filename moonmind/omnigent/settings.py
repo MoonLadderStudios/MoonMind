@@ -145,12 +145,13 @@ def opencode_support_enabled(*, env: Mapping[str, Any] | None = None) -> bool:
 
 
 def generic_codex_qualified(*, env: Mapping[str, Any] | None = None) -> bool:
-    """Return whether generic Codex admission is enabled for this deployment.
+    """Return whether this deployment qualifies generic Codex.
 
     Ordinary Codex work uses the shared realizer without a rollout opt-in.
-    Explicit false stops new shared Codex admission; no other Codex realizer
-    remains. Recorded plans keep their owner. Runtime, credential and optional
-    strict evidence checks still apply.
+    Explicit false leaves the built-in policy without generic Codex; no other
+    Codex realizer remains. Recorded plans keep their owner. Runtime,
+    credential and optional strict evidence checks still apply. Incidents stop
+    new work with ``MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`` instead.
     """
 
     source = env if env is not None else os.environ
@@ -160,13 +161,14 @@ def generic_codex_qualified(*, env: Mapping[str, Any] | None = None) -> bool:
 
 
 def generic_claude_qualified(*, env: Mapping[str, Any] | None = None) -> bool:
-    """Return whether generic Claude admission is enabled for this deployment.
+    """Return whether this deployment qualifies generic Claude.
 
     This switch decides whether Claude Code is usable through Omnigent at all.
     Default is enabled: a connected Anthropic OAuth Provider Profile works
     without a manual rollout toggle, while image, policy, inventory, provider
     readiness, and exact-host attestation still gate each launch
-    independently. Explicit false remains an emergency kill switch.
+    independently. Incidents stop new work with
+    ``MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK`` instead.
     """
 
     source = env if env is not None else os.environ

@@ -93,9 +93,12 @@ class _FakeService:
 
     namespace = "default"
 
-    def __init__(self, *, fail_times: int = 0) -> None:
+    def __init__(self, *, fail_times: int = 0, session=None) -> None:  # noqa: ANN001
         self.create_calls: list[dict] = []
         self._fail_times = fail_times
+        # Like the real service, persist the destination in the route's
+        # session when given one, so post-create lineage writes have a row.
+        self.session = session
 
     @staticmethod
     def _full_rerun_parameters(parameters):
@@ -107,10 +110,25 @@ class _FakeService:
             from moonmind.workflows.temporal import TemporalExecutionValidationError
 
             raise TemporalExecutionValidationError("transient create failure")
-        return SimpleNamespace(
+        if self.session is None:
+            return SimpleNamespace(
+                workflow_id=kwargs["_workflow_id"],
+                run_id="dest-run",
+            )
+        record = TemporalExecutionCanonicalRecord(
             workflow_id=kwargs["_workflow_id"],
             run_id="dest-run",
+            workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+            entry="user_workflow",
+            owner_id=kwargs["owner_id"],
+            owner_type=TemporalExecutionOwnerType.USER,
+            state=MoonMindWorkflowState.INITIALIZING,
+            parameters=dict(kwargs["initial_parameters"] or {}),
+            memo={"title": kwargs.get("title")},
         )
+        self.session.add(record)
+        await self.session.flush()
+        return record
 
 
 def _evidence(**overrides) -> ex._SourceCapturedEvidence:
@@ -291,9 +309,9 @@ async def test_continue_creates_linked_workflow_and_pins_source(
         sessions, owner_id=historical_owner, omnigent_plan=plan
     )
     _patch_collaborators(monkeypatch, source_status=source_state)
-    service = _FakeService()
 
     async with sessions() as session:
+        service = _FakeService(session=session)
         result = await ex.continue_in_new_workflow(
             workflow_id="mm:source",
             payload=_payload(
@@ -360,6 +378,15 @@ async def test_continue_creates_linked_workflow_and_pins_source(
         assert outbound[0].bounded_purpose == "ship the follow-up"
         source = await session.get(TemporalExecutionCanonicalRecord, "mm:source")
         assert source.owner_id == historical_owner
+        # The source plan binding is persisted on the destination rows.
+        for model in (TemporalExecutionCanonicalRecord, TemporalExecutionRecord):
+            destination = await session.get(model, result.destination_workflow_id)
+            assert destination.memo["omnigent_execution_plan_ref"] == plan["planRef"]
+            assert destination.memo["omnigent_execution_plan_digest"] == plan["planDigest"]
+            assert (
+                destination.memo["omnigent_execution_plan_artifact_ref"]
+                == plan["planArtifactRef"]
+            )
     await engine.dispose()
 
 

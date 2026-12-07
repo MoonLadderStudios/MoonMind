@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { Button } from '../Button';
-import { responseError } from '../../lib/api/client';
+import { fetchApiResponse } from '../../lib/api/client';
 import type { SecurityFindingSelection } from '../../lib/remediationCreateDraft';
 
 const DecisionSchema = z.object({
@@ -90,8 +90,7 @@ export function SecurityFindingsPanel({ workflowId, runId, apiBase, artifacts, o
     enabled: Boolean(selectedAvailable && runId), retry: false,
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ [isReview ? 'reviewArtifactRef' : 'comparisonArtifactRef']: selected, runId });
-      const response = await fetch(`${apiBase}/executions/${encodeURIComponent(workflowId)}/remediation-security-findings?${params}`, { credentials: 'same-origin', signal });
-      if (!response.ok) throw await responseError(response, 'Security evidence could not be verified.');
+      const response = await fetchApiResponse(`${apiBase}/executions/${encodeURIComponent(workflowId)}/remediation-security-findings?${params}`, { credentials: 'same-origin', signal }, 'Security evidence could not be verified.');
       const result = z.object({ comparisonArtifactRef: z.string().optional(), reviewArtifactRef: z.string().optional(), findings: z.array(SecurityEvidenceSchema) }).parse(await response.json());
       if ((isReview ? result.reviewArtifactRef : result.comparisonArtifactRef) !== selected || result.findings.some((item) => 'reviewArtifactRef' in item ? item.reviewArtifactRef !== selected || item.interpretationId !== item.interpretation.id : item.comparisonArtifactRef !== selected || item.findingId !== item.finding.findingId)) throw new Error('Security evidence selection changed. Reload the comparison.');
       return result;

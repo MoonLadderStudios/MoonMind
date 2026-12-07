@@ -38,13 +38,10 @@ _PUBLISH_NOTHING_PRESETS = frozenset(
     {
         "batch-github-workflows",
         "batch-workflows",
-        "document-update-orchestrate",
         "github-issue-breakdown-implement",
-        "github-issue-breakdown-orchestrate",
         "issue-implement-assessment",
         "jira-breakdown",
         "jira-breakdown-implement",
-        "jira-breakdown-orchestrate",
         "pr-review-resolve",
         "security-code-supply-chain",
         "security-image-sbom",
@@ -71,13 +68,10 @@ _MANAGED_PUBLISH_PRESETS = frozenset(
         "document-author",
         "document-health-update",
         "github-issue-implement",
-        "github-issue-orchestrate",
         "github-issue-search-and-implement",
         "github-project-implement",
         "issue-implement-work-pr",
         "jira-implement",
-        "jira-orchestrate",
-        "moonspec-orchestrate",
     }
 )
 
@@ -181,10 +175,6 @@ async def test_no_seed_preset_declares_auto_publish(tmp_path):
             },
         ),
         (
-            "document-update-orchestrate",
-            {"document_directory": "docs", "publish_mode": "pr"},
-        ),
-        (
             "issue-implement-assessment",
             {
                 "issue_provider": "github",
@@ -213,25 +203,7 @@ async def test_no_seed_preset_declares_auto_publish(tmp_path):
             },
         ),
         (
-            "jira-breakdown-orchestrate",
-            {
-                "feature_request": "Break this down into stories.",
-                "jira_project_key": "MM",
-                "jira_issue_type": "Story",
-                "jira_dependency_mode": "linear_blocker_chain",
-                "publish_mode": "pr",
-            },
-        ),
-        (
             "github-issue-breakdown-implement",
-            {
-                "feature_request": "Break this down into issues.",
-                "github_repository": "MoonLadderStudios/MoonMind",
-                "publish_mode": "pr",
-            },
-        ),
-        (
-            "github-issue-breakdown-orchestrate",
             {
                 "feature_request": "Break this down into issues.",
                 "github_repository": "MoonLadderStudios/MoonMind",

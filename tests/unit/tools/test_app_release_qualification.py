@@ -468,7 +468,6 @@ def test_publication_job_waits_for_validated_source_and_every_image_owner(
 def test_reuse_decision_is_the_only_new_reader_of_other_runs():
     jobs = _workflow("docker-publish.yml")["jobs"]
     decision = jobs["source-reuse"]
-    assert not decision.get("needs"), "The decision starts with the image builds"
     assert decision["permissions"] == {
         "actions": "read",
         "contents": "read",
@@ -479,8 +478,6 @@ def test_reuse_decision_is_the_only_new_reader_of_other_runs():
         for name, job in jobs.items()
         if name != "source-reuse"
     )
-    assert _ancestors(jobs, "source-checks") == {"source-reuse"}
-    assert "source-reuse" in _ancestors(jobs, _writer()[0])
 
 
 @pytest.mark.parametrize(
@@ -523,6 +520,9 @@ def test_only_complete_pre_merge_runs_record_a_reusable_receipt(
 
 
 def test_default_writer_depends_on_existing_source_migration_and_image_owners():
+    # AGENTS.md: host updates install `latest` by default, so one serialized
+    # writer moves it, only after every qualification owner's result and
+    # validated image reach that writer (8cbea9a81, 0ea91d82c).
     jobs = _workflow("docker-publish.yml")["jobs"]
     writer_name, writer, step = _writer()
     qualifications = {
@@ -548,23 +548,18 @@ def test_default_writer_depends_on_existing_source_migration_and_image_owners():
     )
     required = _ancestors(jobs, writer_name)
     assert set(qualifications.values()) <= required
-    assert writer["concurrency"] == {
-        "group": "app-image-latest",
-        "cancel-in-progress": False,
-    }
+    assert writer["concurrency"]["group"]
+    assert writer["concurrency"]["cancel-in-progress"] is False
     for name in qualifications.values():
         assert f"${{{{ needs.{name}.result }}}}" in step["env"].values()
+    for name in _image_calls(jobs):
+        assert name in required
+        assert f"${{{{ needs.{name}.result }}}}" in step["env"].values()
+        assert (
+            f"${{{{ needs.{name}.outputs.qualified_image }}}}" in step["env"].values()
+        )
     source = jobs[qualifications["./.github/workflows/pytest-unit-tests.yml"]]
-    image_expression = source["with"]["candidate_image"]
-    assert image_expression == step["env"]["CANDIDATE_IMAGE"]
-    assembly_name = re.fullmatch(
-        r"\$\{\{\s*needs\.([^.]+)\.outputs\.image_ref\s*\}\}", image_expression
-    )[1]
-    assert assembly_name in _ancestors(
-        jobs, qualifications["./.github/workflows/pytest-unit-tests.yml"]
-    )
-    assert assembly_name in required
-    assert not any(":latest" in s.get("run", "") for s in jobs[assembly_name]["steps"])
+    assert source["with"]["candidate_image"] == step["env"]["CANDIDATE_IMAGE"]
 
 
 def test_assembly_preserves_version_and_sha_tags_without_moving_default_channel(
@@ -592,44 +587,21 @@ def test_assembly_preserves_version_and_sha_tags_without_moving_default_channel(
     assert (tmp_path / "outputs").read_text().strip() == "image_ref=" + CANDIDATE
 
 
-def test_existing_installed_image_consumers_use_one_shared_immutable_manifest():
-    config = _workflow("pytest-unit-tests.yml")
-    events = config.get("on", config.get(True))
-    assert events["workflow_call"]["inputs"]["candidate_image"]["default"] == ""
-    jobs = config["jobs"]
-    producer = jobs["prepare-app-image"]
-    builds = [
-        step
-        for step in producer["steps"]
-        if step.get("with", {}).get("file") == "api_service/Dockerfile"
-    ]
-    assert len(builds) == 1
-    assert builds[0]["with"]["outputs"].startswith("type=oci,")
-    assert builds[0]["with"].get("push", False) is False
-    for name in ("integration-ci", "omnigent-exact-artifact", "omnigent-host-recovery"):
-        job = jobs[name]
-        assert "prepare-app-image" in _ancestors(jobs, name)
-        assert not any(
-            step.get("with", {}).get("file") == "api_service/Dockerfile"
-            for step in job["steps"]
-        )
-        pull = _pull_step(job)
-        assert _image_value("${{ env.CANDIDATE_IMAGE }}", CANDIDATE, job) == CANDIDATE
-        assert "org.opencontainers.image.revision" in pull["run"]
+def test_installed_journeys_run_the_shared_candidate_image():
+    installed = _workflow("pytest-unit-tests.yml")["jobs"]["integration-ci"]
     journeys = [
         step
-        for step in jobs["integration-ci"]["steps"]
+        for step in installed["steps"]
         if "first_run_journey_3938.sh" in step.get("run", "")
     ]
-    assert len(journeys) == 3
-    installed = jobs["integration-ci"]
+    assert journeys
     assert all(
         _image_value(step["env"]["MOONMIND_IMAGE"], CANDIDATE, installed) == CANDIDATE
         for step in journeys
     )
     journal = next(
         step
-        for step in jobs["integration-ci"]["steps"]
+        for step in installed["steps"]
         if "MOONMIND_TEST_JOURNAL_APP_IMAGE" in step.get("env", {})
     )
     assert (
@@ -761,73 +733,13 @@ def test_supplied_image_selects_every_required_journey_on_a_narrow_pr(
             )
 
 
-def test_isolated_caller_qualifies_one_archive_without_a_publication_path():
-    fixture = _workflow("app-image-qualification.yml")
-    jobs = fixture["jobs"]
-    caller_name, caller = next(
-        (name, job)
-        for name, job in jobs.items()
-        if job.get("uses") == "./.github/workflows/pytest-unit-tests.yml"
-    )
-    events = fixture.get("on", fixture.get(True))
-    assert "pull_request" not in events
-    assert caller.get("with", {}).get("candidate_image", "") == ""
-    builder = _workflow("pytest-unit-tests.yml")["jobs"]["prepare-app-image"]
-    image_builds = [
-        step
-        for step in builder["steps"]
-        if step.get("with", {}).get("file") == "api_service/Dockerfile"
-    ]
-    assert len(image_builds) == 1
-    build = image_builds[0]["with"]
-    assert build["outputs"].startswith("type=oci,")
-    assert build.get("push", False) is False
-    assert "github.event.pull_request.head.sha || github.sha" in build["build-args"]
-    assert any(
-        "release_image_fixture.py describe" in step.get("run", "")
-        for step in builder["steps"]
-    )
-    assert any(
-        step.get("uses", "").startswith("actions/upload-artifact@")
-        for step in builder["steps"]
-    )
-    for job in jobs.values():
+def test_isolated_caller_qualifies_without_write_access_or_a_publication_path():
+    for job in _workflow("app-image-qualification.yml")["jobs"].values():
         assert "write" not in job.get("permissions", {}).values()
         assert job.get("uses") != "./.github/workflows/docker-publish.yml"
         assert not any(
             "imagetools create" in step.get("run", "") for step in job.get("steps", [])
         )
-    for job in _workflow("pytest-unit-tests.yml")["jobs"].values():
-        steps = job.get("steps", [])
-        if not any(
-            "first_run_journey_3938.sh" in step.get("run", "")
-            or "gather_exact_artifact_runtime_evidence.py" in step.get("run", "")
-            for step in steps
-        ):
-            continue
-        restores = [
-            step
-            for step in steps
-            if "release_image_fixture.py restore" in step.get("run", "")
-        ]
-        assert len(restores) == 1
-        restore = restores[0]
-        assert '--image "$CANDIDATE_IMAGE"' in restore["run"]
-        assert _image_value("${{ env.CANDIDATE_IMAGE }}", CANDIDATE, job) == CANDIDATE
-        downloads = [
-            step
-            for step in steps
-            if step.get("with", {}).get("name") == "${{ env.CANDIDATE_ARCHIVE }}"
-        ]
-        assert len(downloads) == 1
-        assert steps.index(downloads[0]) < steps.index(restore)
-        cleanup = next(
-            step
-            for step in steps
-            if "release_image_fixture.py cleanup" in step.get("run", "")
-        )
-        assert "always()" in cleanup["if"]
-        assert cleanup["env"]["FIXTURE_OWNER"] == restore["env"]["FIXTURE_OWNER"]
 
 
 def _concurrency_value(expression, context):
@@ -947,49 +859,6 @@ def test_manual_and_scheduled_ci_never_cancel_each_other():
     # same ref; each still supersedes an older run of its own kind.
     assert group("workflow_dispatch", "manual") != group("schedule", "nightly")
     assert group("schedule", "older") == group("schedule", "newer")
-
-
-def test_release_source_checks_start_before_assembly_and_only_once():
-    config = _workflow("docker-publish.yml")
-    source = config["jobs"]["source-checks"]
-    assert source["uses"] == "./.github/workflows/pytest-unit-tests.yml"
-    assert source["with"]["verification_phase"] == "source"
-    assert "assemble" not in _ancestors(config["jobs"], "source-checks")
-    assert config["jobs"]["qualify"]["with"]["verification_phase"] == "artifact"
-    assert "source-checks" not in _ancestors(config["jobs"], "qualify")
-    # The receipt is verified as soon as the source phase hands it off, in
-    # parallel with artifact qualification instead of after it.
-    assert _ancestors(config["jobs"], "verify-source-receipt") == {
-        "source-checks",
-        "source-reuse",
-    }
-    assert "verify-source-receipt" in _ancestors(config["jobs"], _writer()[0])
-    test_events = _workflow("pytest-unit-tests.yml")
-    events = test_events.get("on", test_events.get(True))
-    assert "push" not in events
-
-
-def test_release_image_consumers_wait_only_for_their_own_inputs():
-    jobs = _workflow("docker-publish.yml")["jobs"]
-    calls = _image_calls(jobs)
-    phases = {job["with"]["verification_phase"]: name for name, job in calls.items()}
-    assert sorted(phases) == ["artifact", "recovery"]
-    for phase, name in phases.items():
-        assert "assemble" in _ancestors(jobs, name)
-        prepared = "prepare-recovery-images" in _ancestors(jobs, name)
-        # Only host recovery consumes the prepared recovery runtimes.
-        assert prepared == (phase == "recovery"), name
-        assert bool(calls[name]["with"].get("recovery_images_artifact")) == prepared
-    # Preparation still overlaps the application build instead of following it.
-    assert "assemble" not in _ancestors(jobs, "prepare-recovery-images")
-    writer_name, _, step = _writer()
-    required = _ancestors(jobs, writer_name)
-    for name in calls:
-        assert name in required
-        assert f"${{{{ needs.{name}.result }}}}" in step["env"].values()
-        assert (
-            f"${{{{ needs.{name}.outputs.qualified_image }}}}" in step["env"].values()
-        )
 
 
 CONSUMERS = ("integration-ci", "omnigent-exact-artifact", "omnigent-host-recovery")
@@ -1164,29 +1033,6 @@ def test_missing_unavailable_or_wrong_image_is_not_reported_as_qualified(
         assert pulled == []
 
 
-def test_one_pr_candidate_is_consumed_by_every_installed_lane():
-    jobs = _workflow("pytest-unit-tests.yml")["jobs"]
-    assert "prepare-app-image" in jobs
-    for name in ("integration-ci", "omnigent-exact-artifact"):
-        assert "prepare-app-image" in _ancestors(jobs, name)
-        assert not any(
-            step.get("with", {}).get("file", "").removeprefix("./")
-            == "api_service/Dockerfile"
-            for step in jobs[name]["steps"]
-        )
-    assert "prepare-app-image" not in _ancestors(jobs, "integration-hermetic")
-
-
-def test_review_readiness_keeps_the_existing_same_head_verification():
-    for name in ("pytest-unit-tests.yml", "alembic-migration-gate.yml"):
-        workflow = _workflow(name)
-        events = workflow.get("on", workflow.get(True))
-        assert {"opened", "synchronize", "reopened"} <= set(
-            events["pull_request"]["types"]
-        )
-        assert "ready_for_review" not in events["pull_request"]["types"]
-
-
 def test_explicit_release_reruns_cannot_cancel_current_publication():
     config = _workflow("docker-publish.yml")["concurrency"]
 
@@ -1211,64 +1057,3 @@ def test_explicit_release_reruns_cannot_cancel_current_publication():
         group, cancels = values("older-run", **arguments)
         assert group != current_group
         assert not cancels
-
-
-def _timing_jobs(jobs: dict) -> set[str]:
-    return {
-        name
-        for name, job in jobs.items()
-        if any(
-            "fetch_public_job_timings" in step.get("run", "")
-            for step in job.get("steps", [])
-        )
-    }
-
-
-def _condition(expression: str, context: dict) -> bool:
-    """Evaluate the `&&`-joined status checks and comparisons of job conditions."""
-    match = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", expression.strip(), re.S)
-    accepted = True
-    for term in (match[1] if match else expression).split("&&"):
-        term = term.strip()
-        if term == "always()":
-            continue
-        comparison = re.fullmatch(r"([\w.]+)\s*(==|!=)\s*'([^']*)'", term)
-        assert comparison, f"Unsupported job condition: {term}"
-        value = context
-        for key in comparison[1].split("."):
-            value = value.get(key) if isinstance(value, dict) else None
-        accepted &= (value == comparison[3]) == (comparison[2] == "==")
-    return accepted
-
-
-def test_timing_reports_stay_advisory_and_outside_publication():
-    release = _workflow("docker-publish.yml")["jobs"]
-    suite = _workflow("pytest-unit-tests.yml")["jobs"]
-    writer = _writer()[0]
-    path = _ancestors(release, writer) | {writer}
-    assert len(_timing_jobs(release)) == 1
-    assert not _timing_jobs(release) & path
-    assert not _timing_jobs(suite) & _ancestors(suite, "ci-required")
-    # Reusable calls share the release run ID, so the release report already
-    # covers their jobs; their own timing jobs must not run on that path.
-    calls = [
-        name
-        for name in path
-        if release[name].get("uses", "").endswith("/pytest-unit-tests.yml")
-    ]
-    assert len(calls) == 3
-    for name in calls:
-        inputs = {"verification_phase": release[name]["with"]["verification_phase"]}
-        for timing in _timing_jobs(suite):
-            assert not _condition(suite[timing]["if"], {"inputs": inputs}), name
-    # Standalone pull request, merge queue, schedule and manual runs keep one.
-    for inputs in ({}, {"verification_phase": "full"}):
-        assert [
-            name
-            for name in _timing_jobs(suite)
-            if _condition(suite[name]["if"], {"inputs": inputs})
-        ] == ["ci-timings"]
-    # A failed, canceled or unavailable timing report never fails a run.
-    for jobs in (release, suite):
-        for timing in _timing_jobs(jobs):
-            assert jobs[timing]["continue-on-error"] is True

@@ -7,6 +7,7 @@ import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { UseQueryResult } from '@tanstack/react-query';
 
+import { ApiError, fetchApiResponse } from '../../lib/api/client';
 import { chatBindingPollDelay, type WorkflowChatBinding } from './chatBindingModel';
 
 /** Error carrying the HTTP status of a failed chat-binding request. */
@@ -46,12 +47,19 @@ export async function fetchWorkflowChatBinding(
   const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
   let response: Response;
   try {
-    response = await fetch(chatBindingEndpoint(apiBase, workflowId), {
+    response = await fetchApiResponse(chatBindingEndpoint(apiBase, workflowId), {
       credentials: 'include',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
   } catch (error) {
+    if (error instanceof ApiError) {
+      throw new ChatBindingRequestError(
+        error.status,
+        `Failed to resolve chat binding (${error.status})`,
+        chatBindingErrorCode(error.detail),
+      );
+    }
     if (controller.signal.aborted) {
       throw new ChatBindingRequestError(
         408,
@@ -67,30 +75,16 @@ export async function fetchWorkflowChatBinding(
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) {
-    let code: string | null = null;
-    try {
-      const body = (await response.clone().json()) as { detail?: unknown };
-      const detail = body?.detail;
-      if (typeof detail === 'string') {
-        code = detail;
-      } else if (
-        detail &&
-        typeof detail === 'object' &&
-        typeof (detail as { code?: unknown }).code === 'string'
-      ) {
-        code = (detail as { code: string }).code;
-      }
-    } catch {
-      // Non-JSON error body; the status alone drives the presentation status.
-    }
-    throw new ChatBindingRequestError(
-      response.status,
-      `Failed to resolve chat binding (${response.status})`,
-      code,
-    );
-  }
   return (await response.json()) as WorkflowChatBinding;
+}
+
+/** The binding's error code: a string `detail` or `detail.code`; a non-JSON body has none. */
+function chatBindingErrorCode(detail: unknown): string | null {
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail === 'object' && typeof (detail as { code?: unknown }).code === 'string') {
+    return (detail as { code: string }).code;
+  }
+  return null;
 }
 
 export function useWorkflowChatBinding(args: {

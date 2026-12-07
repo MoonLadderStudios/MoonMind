@@ -5,22 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from moonmind.security.secret_shapes import CREDENTIAL_VALUE_PATTERN
 from moonmind.utils.logging import redact_sensitive_text
 
 _FULL_UUID_PATTERN = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 _MOONMIND_WORD_PATTERN = re.compile(r"\bmoonmind\b", re.IGNORECASE)
 _SECRET_LIKE_METADATA_PATTERN = re.compile(
-    r"""(?ix)
-    (?:
-        gh[pousr]_[A-Za-z0-9]{8,}
-        | github_pat_[A-Za-z0-9_]{10,}
-        | AIza[0-9A-Za-z_-]{10,}
-        | ATATT[A-Za-z0-9_-]{6,}
-        | AKIA[0-9A-Z]{8,}
-        | -----BEGIN [A-Z ]+PRIVATE KEY-----
-        | (?:token|password|secret)\s*[:=]
-    )
-    """
+    CREDENTIAL_VALUE_PATTERN.pattern + r"|(?i:(?:token|password|secret)\s*[:=])"
 )
 _CLOSING_REFERENCE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)"

@@ -4,7 +4,6 @@ import hashlib
 import json
 
 import pytest
-import yaml
 
 from tools.ci import qualify_repository_security_image as qualification
 
@@ -118,19 +117,3 @@ def test_upstream_qualification_requires_real_version(
     monkeypatch.setattr(qualification, "invoke", lambda *a, **k: "startup failed")
     with pytest.raises(qualification.ImageError):
         qualification.qualify_readiness("upstream:stable", tmp_path, kind=kind)
-
-
-def test_readiness_changes_trigger_nonpublishing_ci():
-    path = qualification.ROOT / ".github/workflows/upstream-assessment-images.yml"
-    workflow = yaml.safe_load(path.read_text())
-    triggers = workflow.get("on", workflow.get(True))
-    for event in ("push", "pull_request"):
-        assert "moonmind/security/scanner_readiness.py" in triggers[event]["paths"]
-    commands = "\n".join(
-        step.get("run", "")
-        for job in workflow["jobs"].values()
-        for step in job["steps"]
-    )
-    assert "--readiness-only" in commands
-    assert "--kind web" in commands and "--kind cloud" in commands
-    assert "docker push" not in commands

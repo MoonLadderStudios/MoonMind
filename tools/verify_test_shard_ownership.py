@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exclusive CI ownership for provider-free backend pytest nodes.
+"""Verify that every collected test node under ``tests/`` has one CI owner.
 
 MoonLadderStudios/MoonMind#3324 defines the shard commands mirrored here.
 Pytest remains the classification authority: this tool collects nodes through
@@ -9,8 +9,7 @@ Reliability coverage has two layers (MoonLadderStudios/MoonMind#4366):
 
 - Logical ownership: every reliability journey node is owned by the single
   ``reliability-matrix`` aggregate (the backend-matrix job fans out to four
-  isolated shards). Duration history only balances load; it never moves a
-  case off the corpus or skips it.
+  isolated shards).
 - Physical partitioning: the union of the four pytest-split ``--group``
   collections (the actual plugin CLI, same flags as CI) must equal the
   collected unsharded reliability universe, with pairwise intersections
@@ -22,7 +21,6 @@ from __future__ import annotations
 
 import re
 import argparse
-import ast
 import json
 import os
 import shlex
@@ -39,19 +37,45 @@ if str(REPO_ROOT) not in sys.path:
 import pytest
 import yaml
 
-from tools.ci.refresh_reliability_durations import (
-    RELIABILITY_MARKER_EXPR,
-    RELIABILITY_SHARD_COUNT,
-    RELIABILITY_SUITES,
-    durations_pytest_args,
-)
 from tools.ci.run_credential_free_host_recovery import (
     TEST_FILE, TEST_NAME, SEED_READER_TEST_FILE, SEED_READER_TEST_NAME,
 )
-from tools.select_test_suites import AUDITED_HERMETIC_TEST_PATHS
+from tools.select_test_suites import (
+    AUDITED_HERMETIC_TEST_PATHS,
+    imported_modules,
+    module_name,
+)
 
 PROVIDER_MARKERS = {"provider_verification", "requires_credentials"}
 EXTERNAL_RESOURCE_MARKERS = PROVIDER_MARKERS | {"requires_gpu", "requires_deployment"}
+
+# Nodes that need a live provider, GPU host or operator deployment cannot run
+# in credential-free PR CI. Their files are listed with the gate that runs
+# them, so a new one is a visible decision rather than a silent exemption.
+OPERATOR_RUN_SUITES = {
+    "tests/provider/codex/test_codex_long_command_canary.py": (
+        "codex-conformance-canary.yml schedule or dispatch"
+    ),
+    "tests/provider/omnigent/test_omnigent_smoke.py": (
+        "omnigent-live-conformance.yml via tools/run_omnigent_live_conformance.py"
+    ),
+    "tests/provider/omnigent/test_omnigent_concurrency.py": (
+        "omnigent-concurrency-qualification.yml protected_live dispatch"
+    ),
+    "tests/provider/github/test_github_issue_lifecycle_4186_provider.py": (
+        "operator run with GITHUB_TOKEN or GH_TOKEN and a disposable "
+        "GITHUB_TEST_REPOSITORY"
+    ),
+    "tests/integration/omnigent/test_exact_docker_n_way_concurrency.py": (
+        "omnigent-concurrency-qualification.yml exact-image rows"
+    ),
+    "tests/integration/security/test_restricted_egress_live.py": (
+        "operator run on a deployment with MOONMIND_RUN_EGRESS_CONFORMANCE=1"
+    ),
+    "tests/integration/workloads/test_nvidia_container_qualification_journey.py": (
+        "operator run on a deployment-owned NVIDIA GPU host"
+    ),
+}
 
 
 def controller_journey_paths(workflow_path: Path) -> frozenset[str]:
@@ -115,8 +139,15 @@ EXACT_RECOVERY_NODE = f"tests/integration/omnigent/{TEST_FILE}::{TEST_NAME}"
 # aggregate fans out to the four physical groups below.
 RELIABILITY_MATRIX_OWNER = "reliability-matrix"
 # pytest-split groups are 1-based; suite reliability-shard-N runs --group N.
-RELIABILITY_SHARD_NAMES = RELIABILITY_SUITES
+RELIABILITY_SHARD_COUNT = 4
+RELIABILITY_SHARD_NAMES = tuple(
+    f"reliability-shard-{group}" for group in range(1, RELIABILITY_SHARD_COUNT + 1)
+)
 SPLIT_GROUP_IDS = tuple(range(1, RELIABILITY_SHARD_COUNT + 1))
+# The provider-free reliability universe the CI reliability rows run.
+RELIABILITY_MARKER_EXPR = (
+    "reliability_journey and not provider_verification and not requires_credentials"
+)
 
 RELIABILITY_PREFIX = "tests/integration/reliability/"
 
@@ -164,15 +195,14 @@ class _Collector:
         ]
 
 
+def _external(node: CollectedNode) -> bool:
+    return bool(node.markers & EXTERNAL_RESOURCE_MARKERS)
+
+
 def _eligible(node: CollectedNode) -> bool:
-    if node.markers & EXTERNAL_RESOURCE_MARKERS:
-        return False
-    if node.path.startswith("tests/unit/"):
-        return True
-    if node.path.startswith("tests/component/api/"):
-        return True
-    # Missing ownership markers are precisely what this audit must detect.
-    return node.path.startswith("tests/integration/")
+    # Missing ownership markers are precisely what this audit must detect,
+    # under any root: only listed operator-run nodes are outside PR CI.
+    return not (_external(node) and node.path in OPERATOR_RUN_SUITES)
 
 
 def owners(node: CollectedNode) -> set[str]:
@@ -245,6 +275,12 @@ def verify(nodes: list[CollectedNode]) -> list[str]:
             )
         if not _eligible(node):
             continue
+        if _external(node):
+            errors.append(
+                f"{node.nodeid}: external-resource test is not listed in "
+                "OPERATOR_RUN_SUITES with the gate that runs it"
+            )
+            continue
         node_owners = owners(node)
         if not node_owners:
             errors.append(f"{node.nodeid}: no CI owner")
@@ -255,31 +291,24 @@ def verify(nodes: list[CollectedNode]) -> list[str]:
     return errors
 
 
+def verify_operator_run_suites(nodes: list[CollectedNode]) -> list[str]:
+    """A listed suite must still exist and still need its external resource."""
+    listed = {node.path for node in nodes if not _eligible(node)}
+    return [
+        f"{path}: listed in OPERATOR_RUN_SUITES but collects no "
+        "external-resource test; remove the entry"
+        for path in sorted(set(OPERATOR_RUN_SUITES) - listed)
+    ]
+
+
 def verify_audited_test_domains(
     nodes: list[CollectedNode], *, repo_root: Path = REPO_ROOT
 ) -> list[str]:
     """Shadow the narrow test-only map against real collection and consumers."""
-    domain_modules = {
-        path.removesuffix(".py").replace("/", ".")
-        for path in AUDITED_HERMETIC_TEST_PATHS
-    }
+    domain_modules = {module_name(path) for path in AUDITED_HERMETIC_TEST_PATHS}
     affected = set(AUDITED_HERMETIC_TEST_PATHS)
     for path in {node.path for node in nodes}:
-        tree = ast.parse((repo_root / path).read_text())
-        references = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                references.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                references.add(node.module)
-                references.update(
-                    node.module + "." + alias.name for alias in node.names
-                )
-        if any(
-            ref == module or ref.startswith(module + ".")
-            for ref in references
-            for module in domain_modules
-        ):
+        if domain_modules & imported_modules((repo_root / path).read_text(), path):
             affected.add(path)
     errors = []
     for path in sorted(affected):
@@ -371,9 +400,7 @@ def verify_physical_reliability_partitions(
 
     Returns (errors, skipped): skipped is True only when pytest-split is not
     installed, which warns instead of producing a silently green proof.
-    Shares the warn-and-fallback durations behavior with CI through
-    durations_pytest_args, so an unusable hint file never skips tests here
-    either.
+    Like the CI reliability rows, it splits without duration hints.
     """
     universe = {
         node.nodeid
@@ -384,10 +411,9 @@ def verify_physical_reliability_partitions(
     }
     if not universe:
         return ([], False)
-    durations_args = durations_pytest_args()
     try:
         groups = {
-            group: collect_group_node_ids(group, durations_args=durations_args)
+            group: collect_group_node_ids(group, durations_args=[])
             for group in SPLIT_GROUP_IDS
         }
     except PluginUnavailable as exc:
@@ -433,21 +459,13 @@ def main() -> int:
     parser.add_argument("--slow-paths", type=Path)
     args = parser.parse_args()
     collector = _Collector()
-    result = pytest.main(
-        [
-            "tests/unit",
-            "tests/component/api",
-            "tests/integration",
-            "--collect-only",
-            "-q",
-        ],
-        plugins=[collector],
-    )
+    result = pytest.main(["tests", "--collect-only", "-q"], plugins=[collector])
     if result != pytest.ExitCode.OK:
         print(f"pytest collection failed with exit code {int(result)}")
         return 2
 
     errors = verify(collector.nodes)
+    errors.extend(verify_operator_run_suites(collector.nodes))
     errors.extend(verify_audited_test_domains(collector.nodes))
     if errors:
         print("Backend test shard ownership verification failed:")
@@ -512,7 +530,11 @@ def main() -> int:
             )
             + "\n"
         )
-    print(f"Verified exactly one CI owner for {eligible_count} provider-free nodes.")
+    print(
+        f"Verified exactly one CI owner for {eligible_count} nodes; "
+        f"{len(collector.nodes) - eligible_count} run only in "
+        f"{len(OPERATOR_RUN_SUITES)} listed operator-run suites."
+    )
     if skipped:
         print(
             "Physical reliability partition check skipped (pytest-split unavailable)."

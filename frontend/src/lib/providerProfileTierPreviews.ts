@@ -1,3 +1,4 @@
+import { fetchApiResponse } from "./api/client";
 import type { components } from "../generated/openapi";
 import type { ModelSelection } from "./modelSelection";
 import type { ProviderProfileTierCapabilities } from "../utils/providerProfileTiers";
@@ -27,10 +28,11 @@ function profileEndpoint(providerProfilesEndpoint: string, profileId: string, su
   return `${endpointWithoutQuery.replace(/\/+$/, "")}/${encodeURIComponent(profileId)}/${suffix}`;
 }
 
+const PREVIEW_FAILED = "Failed to preview Provider Profile model tiers.";
+
 export async function fetchProviderProfileTierPreviews(
   providerProfilesEndpoint: string,
   selections: ModelTierPreviewSelection[],
-  responseErrorMessage: (response: Response, fallback: string) => Promise<string>,
 ): Promise<ProviderProfileTierPreviewResult> {
   const clampSelectionsByProfile = new Map<
     string,
@@ -61,7 +63,7 @@ export async function fetchProviderProfileTierPreviews(
       async ({ profileId, selections: profileSelections }) => {
         const errors: Record<string, string> = {};
         try {
-          const response = await fetch(
+          const response = await fetchApiResponse(
             profileEndpoint(providerProfilesEndpoint, profileId, "model-tiers:preview"),
             {
               method: "POST",
@@ -76,26 +78,15 @@ export async function fetchProviderProfileTierPreviews(
                 })),
               }),
             },
+            (failure) => failure.reason ?? PREVIEW_FAILED,
           );
-          if (!response.ok) {
-            const message = await responseErrorMessage(
-              response,
-              "Failed to preview Provider Profile model tiers.",
-            );
-            for (const selection of profileSelections) {
-              errors[selection.id] = message;
-            }
-            return { response: null, errors };
-          }
           return {
             response:
               (await response.json()) as ProviderProfileTierPreviewResponse,
             errors,
           };
         } catch (error) {
-          const message = error instanceof Error
-            ? error.message
-            : "Failed to preview Provider Profile model tiers.";
+          const message = error instanceof Error ? error.message : PREVIEW_FAILED;
           for (const selection of profileSelections) {
             errors[selection.id] = message;
           }
@@ -127,11 +118,10 @@ export async function fetchProviderProfileTierCapabilities(
   signal: AbortSignal,
 ): Promise<{ capabilities?: ProviderProfileTierCapabilities; error?: string }> {
   try {
-    const response = await fetch(
+    const response = await fetchApiResponse(
       profileEndpoint(providerProfilesEndpoint, profileId, "capabilities"),
       { headers: { Accept: "application/json" }, signal },
     );
-    if (!response.ok) throw new Error(CAPABILITIES_UNAVAILABLE);
     const capabilities = await response.json() as ProviderProfileTierCapabilities;
     if (!Array.isArray(capabilities.model?.options) || !Array.isArray(capabilities.effort?.options)) throw new Error("Malformed capability response");
     return { capabilities };

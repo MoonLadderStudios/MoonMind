@@ -95,21 +95,60 @@ DENIED_HOST = "request-denied.moonmind.invalid"
 # ZAP contexts scope URLs only, while the spider, the AJAX spider's browser
 # and active scan rules choose their own methods. Every request ZAP sends,
 # from any component, passes this HTTP sender script first; one to the origin
-# host outside the admitted routes and methods is redirected to DENIED_HOST.
+# host outside the admitted routes and methods, or whose path has no canonical
+# form, is redirected to DENIED_HOST. canonical() and within() mirror
+# canonical_path() and route_within(), so a target cannot spell an excluded
+# route past them.
 _GUARD = """var SCOPE = %s;
 var URI = Java.type("org.apache.commons.httpclient.URI");
 var KNOWN_ISSUE_SENT = {};
-function within(path, prefix) {
+var AMBIGUOUS_ESCAPES = {"2F": true, "5C": true, "3B": true, "00": true};
+function canonical(path) {
+  if (path.charAt(0) !== "/" || path.indexOf("\\\\") >= 0) return null;
+  var pieces = path.split("%%");
+  var text = pieces[0];
+  for (var i = 1; i < pieces.length; i++) {
+    var code = pieces[i].substring(0, 2);
+    if (!/^[0-9A-Fa-f]{2}$/.test(code)) return null;
+    code = code.toUpperCase();
+    if (AMBIGUOUS_ESCAPES[code] === true) return null;
+    var c = String.fromCharCode(parseInt(code, 16));
+    text += (/^[A-Za-z0-9._~-]$/.test(c) ? c : "%%" + code) + pieces[i].substring(2);
+  }
+  var parts = text.split("/");
+  var segments = [];
+  for (var j = 0; j < parts.length; j++) {
+    var segment = parts[j].split(";")[0];
+    if (segment === "..") {
+      if (segments.length === 0) return null;
+      segments.pop();
+    } else if (segment !== "" && segment !== ".") {
+      segments.push(segment);
+    }
+  }
+  return "/" + segments.join("/");
+}
+function lower(path) {
+  return path.replace(/[A-Z]+/g, function (s) { return s.toLowerCase(); });
+}
+function within(path, prefix, ignoreCase) {
+  path = canonical(path);
+  prefix = canonical(prefix);
+  if (path === null || prefix === null) return false;
+  if (ignoreCase) {
+    path = lower(path);
+    prefix = lower(prefix);
+  }
   return prefix === "/" || path === prefix || path.indexOf(prefix + "/") === 0;
 }
 function admitted(path, method) {
   var i;
   for (i = 0; i < SCOPE.exclusions.length; i++) {
-    if (within(path, SCOPE.exclusions[i])) return false;
+    if (within(path, SCOPE.exclusions[i], true)) return false;
   }
   for (i = 0; i < SCOPE.routes.length; i++) {
     var route = SCOPE.routes[i];
-    if (within(path, route.path) && route.methods.indexOf(method) >= 0) return true;
+    if (within(path, route.path, false) && route.methods.indexOf(method) >= 0) return true;
   }
   return false;
 }
@@ -139,7 +178,9 @@ function sendingRequest(msg, initiator, helper) {
   if (host === null || String(host).toLowerCase() !== SCOPE.host) return;
   var raw = uri.getEscapedPath();
   var path = raw === null || String(raw) === "" ? "/" : String(raw);
-  if (!admitted(path, String(header.getMethod()).toUpperCase())) {
+  if (canonical(path) === null) {
+    header.setURI(new URI("http://" + SCOPE.denied + "/", true));
+  } else if (!admitted(path, String(header.getMethod()).toUpperCase())) {
     header.setURI(new URI("http://" + SCOPE.denied + path, true));
   }
 }
@@ -530,7 +571,9 @@ def web_policy_admits(policy, assessment: WebAssessment) -> bool:
 
 def path_admitted(assessment: WebAssessment, path: str, method: str = "GET") -> bool:
     """Whether a request path and method fall inside the admitted routes."""
-    return not any(route_within(path, e) for e in assessment.exclusions) and any(
+    return not any(
+        route_within(path, e, ignore_case=True) for e in assessment.exclusions
+    ) and any(
         route_within(path, r.path) and method in r.methods for r in assessment.routes
     )
 

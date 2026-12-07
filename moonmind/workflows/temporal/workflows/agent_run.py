@@ -52,7 +52,9 @@ with workflow.unsafe.imports_passed_through():
         ExecutionBudgetExhausted,
         ExecutionBudgetVerdict,
         MANAGED_RUNTIME_PROFILE_TIER_POLICY_VERSION,
+        ManagedSessionRunRecordUpdate,
         ProfileSelector,
+        TERMINAL_AGENT_RUN_STATES,
         evaluate_execution_budget,
         resolve_execution_budget,
         _MAX_SUMMARY_CHARS,
@@ -115,7 +117,6 @@ with workflow.unsafe.imports_passed_through():
         child_source_generation,
         coerce_legacy_progress_triple,
     )
-    from moonmind.workflows.temporal.runtime.store import ManagedRunStore
     from moonmind.workflows.temporal.workflows.provider_profile_manager import (
         workflow_id_for_runtime,
     )
@@ -395,6 +396,7 @@ OMNIGENT_MULTI_PROFILE_ADMISSION_REJECTION_PATCH_ID = (
 OMNIGENT_PROVIDER_COOLDOWN_REPORT_PATCH_ID = (
     "agent-run-omnigent-provider-cooldown-report-v1"
 )
+OMNIGENT_COOLDOWN_BEFORE_RELEASE_PATCH_ID = "omnigent-cooldown-before-release-v1"
 MANAGED_STATUS_ACTIVITY_PATCH_ID = "agent-run-managed-status-activity-v1"
 MANAGED_STATUS_ROLLOUT_TOLERANCE_PATCH_ID = (
     "agent-run-managed-status-rollout-tolerance-v1"
@@ -556,6 +558,16 @@ MANAGED_SESSION_BRIDGE_EVENTS_ACTIVITY_PATCH_ID = (
 MANAGED_SESSION_REPLACE_ON_LOCATOR_MISMATCH_PATCH_ID = (
     "agent-run-managed-session-replace-on-locator-mismatch-v1"
 )
+# Managed-session run records are saved by an Activity rather than written from
+# workflow code. Histories recorded before then carry no save Activity, so
+# replay skips it. Terminal saves have their own marker so a run already in
+# flight across the cutover still records its outcome.
+MANAGED_SESSION_RUN_RECORD_ACTIVITY_PATCH_ID = (
+    "agent-run-managed-session-run-record-activity-v1"
+)
+MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID = (
+    "agent-run-managed-session-terminal-run-record-activity-v1"
+)
 
 # Module-level activity catalog — deterministic, safe for Temporal replay.
 # Mirrors the pattern used by MoonMind.UserWorkflow (run.py:50).
@@ -607,7 +619,6 @@ _MAX_PROVIDER_COOLDOWN_RETRY_ATTEMPTS = 3
 _MANAGED_RUNTIME_STORE_ROOT = os.environ.get(
     "MOONMIND_AGENT_RUNTIME_STORE", "/work/agent_jobs"
 )
-_MANAGED_RUN_STORE_ROOT = os.path.join(_MANAGED_RUNTIME_STORE_ROOT, "managed_runs")
 _DEFAULT_SESSION_IMAGE_REF = os.environ.get(
     "WORKFLOW_JOB_IMAGE",
     "ghcr.io/moonladderstudios/moonmind:latest",
@@ -1331,6 +1342,7 @@ class MoonMindAgentRun:
         self._provider_wait_entered_at: str | None = None
         self._provider_wait_cumulative_seconds: float = 0.0
         self._skip_default_profile_pin_once: bool = False
+        self._omnigent_cooldown_reported = False
         self._provider_cooldown_retry_counts: dict[str, int] = {}
         self._provider_cooldown_retry_attempts: int = 0
         self._terminal_result_payload_compacted_for_history: bool = False
@@ -1568,6 +1580,7 @@ class MoonMindAgentRun:
                     "agent_runtime.terminate_session",
                     "agent_runtime.publish_session_artifacts",
                     "agent_runtime.publish_bridge_events",
+                    "agent_runtime.save_session_run_record",
                 } or activity_name.endswith((".cancel", ".fetch_result", ".status"))
                 if finishing and context.remaining_seconds(now) <= 0:
                     # The last status observation can reveal progress hidden by
@@ -1884,7 +1897,7 @@ class MoonMindAgentRun:
         ``_provider_wait_cumulative_seconds`` across grants/requeues; this
         helper creates no store beyond the durable workflow instance
         fields. ``now_iso`` is an explicit timestamp for tests; when
-        omitted the current UTC time is used best-effort.
+        omitted the transition is stamped with ``workflow.now()``.
         """
 
         wait_id = build_provider_wait_identity(
@@ -1911,11 +1924,14 @@ class MoonMindAgentRun:
         previous = self._provider_wait_state
         if now_iso is not None:
             now_label = str(now_iso).strip() or None
+        elif workflow.in_workflow():
+            # Workflow time comes from history, so a replay after a worker
+            # restart reproduces the recorded wait entry instead of re-stamping
+            # it with the restart time.
+            now_label = workflow.now().isoformat()
         else:
-            try:
-                now_label = datetime.now(timezone.utc).isoformat()
-            except Exception:
-                now_label = None
+            # Direct helper calls outside a workflow have no workflow clock.
+            now_label = datetime.now(timezone.utc).isoformat()
         kind = str(transition.get("transition") or "")
         if kind == "wait_entered" and previous is None:
             self._provider_wait_entered_at = now_label
@@ -6095,6 +6111,25 @@ class MoonMindAgentRun:
                     ),
                 )
                 activity_returned = True
+                if (
+                    admit_capacity_before_activity
+                    and self._workflow_patch_enabled(
+                        OMNIGENT_COOLDOWN_BEFORE_RELEASE_PATCH_ID
+                    )
+                    # Retained pool parents retry inside this child. Their
+                    # managed retry loop owns the per-attempt backoff.
+                    and (
+                        self._pool_native_request is None
+                        or self._parent_owns_pool_step_retry(request)
+                    )
+                ):
+                    result = AgentRunResult.model_validate(result_payload)
+                    if self._result_requires_provider_cooldown(result):
+                        # Once release_slot lands, the manager can immediately
+                        # assign this account to another waiting Step.
+                        self._omnigent_cooldown_reported = (
+                            await self._report_omnigent_provider_cooldown(result=result)
+                        )
             except Exception as exc:
                 if codex_handoff_recovery and admitted_at is not None:
                     # The retry owner must not charge durable profile queueing
@@ -6487,8 +6522,9 @@ class MoonMindAgentRun:
     async def _report_omnigent_provider_cooldown(
         self,
         *,
-        cooldown_seconds: int,
+        cooldown_seconds: int | None = None,
         profile_id: str | None = None,
+        result: AgentRunResult | None = None,
     ) -> bool:
         """Report a provider rate limit against workflow-owned Omnigent capacity.
 
@@ -6505,17 +6541,27 @@ class MoonMindAgentRun:
         runtime_id = self._omnigent_capacity_runtime_id
         if not reported_profile_id or not runtime_id:
             return False
-        payload = {
-            "profile_id": reported_profile_id,
-            "cooldown_seconds": max(1, int(cooldown_seconds)),
-        }
+        payload: dict[str, Any] = {"profile_id": reported_profile_id}
+        if cooldown_seconds is not None:
+            payload["cooldown_seconds"] = max(1, int(cooldown_seconds))
+        if result is not None:
+            payload["requester_workflow_id"] = workflow.info().workflow_id
+        observed = result or self.final_result
         if (
-            self.final_result is not None
+            observed is not None
             and workflow.patched("agent-run-provider-disposition-precedence-v1")
         ):
-            event = provider_failure_event_from_metadata(
-                self.final_result.provider_failure
-            )
+            failure = observed.provider_failure
+            if result is not None:
+                failure = failure or result.metadata.get("providerFailure")
+            event = provider_failure_event_from_metadata(failure)
+            if result is not None and event is not None:
+                # With no provider deadline, the manager applies its profile
+                # policy. An absolute reset stays absolute across delivery.
+                if event.retry_after_seconds is not None:
+                    payload["retry_after_seconds"] = event.retry_after_seconds
+                if event.reset_at:
+                    payload["reset_at"] = event.reset_at
             if event is not None and event.provider_error_class:
                 payload["failure_class"] = event.provider_error_class
         try:
@@ -7062,15 +7108,20 @@ class MoonMindAgentRun:
             }
         )
 
+    def _parent_owns_pool_step_retry(self, request: AgentExecutionRequest) -> bool:
+        metadata = request.parameters.get("metadata")
+        hints = metadata.get("moonmind") if isinstance(metadata, Mapping) else None
+        return (
+            self._workflow_patch_enabled(AGENT_RUN_SHARED_POOL_STEP_RETRY_PATCH_ID)
+            and isinstance(hints, Mapping)
+            and hints.get("sharedStepRecovery") is True
+        )
+
     def _shared_pool_step_retry_result(
         self, request: AgentExecutionRequest, result: AgentRunResult
     ) -> AgentRunResult | None:
-        metadata = request.parameters.get("metadata")
-        hints = metadata.get("moonmind") if isinstance(metadata, Mapping) else None
         if (
-            not self._workflow_patch_enabled(AGENT_RUN_SHARED_POOL_STEP_RETRY_PATCH_ID)
-            or not isinstance(hints, Mapping)
-            or hints.get("sharedStepRecovery") is not True
+            not self._parent_owns_pool_step_retry(request)
             or self._pool_native_request is None
             or self._omnigent_capacity_state != "released"
         ):
@@ -8347,6 +8398,7 @@ class MoonMindAgentRun:
 
         try:
             while True:
+                self._omnigent_cooldown_reported = False
                 skip_poll_and_fetch = False
                 sticky_pinned_profile_on_cooldown_retry = workflow.patched(
                     STICKY_PINNED_PROFILE_COOLDOWN_RETRY_PATCH_ID
@@ -8970,8 +9022,6 @@ class MoonMindAgentRun:
                             cancellation_type=ActivityCancellationType.TRY_CANCEL,
                         )
 
-                    run_store = ManagedRunStore(_MANAGED_RUN_STORE_ROOT)
-
                     if uses_codex_session_adapter:
                         use_prepare_turn_instructions_activity = workflow.patched(
                             MANAGED_SESSION_PREPARE_TURN_INSTRUCTIONS_ACTIVITY_PATCH_ID
@@ -9103,6 +9153,21 @@ class MoonMindAgentRun:
                                 cancellation_type=ActivityCancellationType.TRY_CANCEL,
                             )
 
+                        async def _save_session_run_record(
+                            update: ManagedSessionRunRecordUpdate,
+                        ) -> None:
+                            if not workflow.patched(
+                                MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID
+                                if update.status in TERMINAL_AGENT_RUN_STATES
+                                else MANAGED_SESSION_RUN_RECORD_ACTIVITY_PATCH_ID
+                            ):
+                                return
+                            await self._execute_routed_activity(
+                                "agent_runtime.save_session_run_record",
+                                update.model_dump(mode="json", by_alias=True),
+                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
+                            )
+
                         adapter = CodexSessionAdapter(
                             profile_fetcher=_profile_fetcher,
                             slot_requester=_slot_requester,
@@ -9110,7 +9175,6 @@ class MoonMindAgentRun:
                             cooldown_reporter=_cooldown_reporter,
                             workflow_id=wf_id,
                             runtime_id=runtime_id,
-                            run_store=run_store,
                             load_session_snapshot=_load_session_snapshot,
                             launch_session=_launch_session,
                             session_status=_session_status,
@@ -9130,6 +9194,7 @@ class MoonMindAgentRun:
                                 if use_publish_bridge_events_activity
                                 else None
                             ),
+                            save_run_record=_save_session_run_record,
                             attach_runtime_handles=_attach_runtime_handles,
                             apply_session_control_action=_apply_session_control_action,
                             workspace_root=_MANAGED_RUNTIME_STORE_ROOT,
@@ -9154,7 +9219,6 @@ class MoonMindAgentRun:
                             cooldown_reporter=_cooldown_reporter,
                             workflow_id=wf_id,
                             runtime_id=runtime_id,
-                            run_store=run_store,
                             run_launcher=_run_launcher,
                             launch_context_builder=_launch_context_builder,
                         )
@@ -9974,6 +10038,7 @@ class MoonMindAgentRun:
                 if (
                     requires_provider_cooldown
                     and request.agent_kind != "managed"
+                    and not self._omnigent_cooldown_reported
                     and cooldown_profile_id
                     and workflow.patched(
                         OMNIGENT_PROVIDER_COOLDOWN_REPORT_PATCH_ID

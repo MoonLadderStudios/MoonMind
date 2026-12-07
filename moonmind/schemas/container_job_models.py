@@ -25,6 +25,7 @@ from moonmind.schemas.repository_scanner_models import (
     EndpointAssessment,
     FeedRefresh,
     ImageAssessment,
+    NetworkConfigAssessment,
     RepositoryScan,
     TLSAssessment,
     WebAssessment,
@@ -515,6 +516,9 @@ class ContainerJobSpec(ContractModel):
     endpoint_assessment: EndpointAssessment | None = Field(
         None, alias="endpointAssessment"
     )
+    network_config_assessment: NetworkConfigAssessment | None = Field(
+        None, alias="networkConfigAssessment"
+    )
     workload_profile: WorkloadProfileSelection | None = Field(
         None, alias="workloadProfile"
     )
@@ -624,6 +628,7 @@ class ContainerJobSpec(ContractModel):
                 or self.web_assessment is not None
                 or self.cloud_assessment is not None
                 or self.endpoint_assessment is not None
+                or self.network_config_assessment is not None
             ):
                 raise ValueError(
                     "workload profile jobs cannot select an image or scanner"
@@ -662,6 +667,7 @@ class ContainerJobSpec(ContractModel):
             validate_endpoint_assessment_job,
         )
         from moonmind.security.image_assessments import validate_image_assessment_job
+        from moonmind.security.network_configs import validate_network_config_job
         from moonmind.security.repository_scanners import validate_scanner_job
         from moonmind.security.scanner_feeds import validate_feed_refresh_job
         from moonmind.security.tls_assessments import validate_tls_assessment_job
@@ -674,6 +680,7 @@ class ContainerJobSpec(ContractModel):
         validate_web_assessment_job(self)
         validate_cloud_assessment_job(self)
         validate_endpoint_assessment_job(self)
+        validate_network_config_job(self)
         return self
 
     @field_validator("workdir")

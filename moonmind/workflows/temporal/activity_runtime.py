@@ -65,6 +65,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunStatus,
     ManagedRunRecord,
     ManagedRuntimeProfile,
+    ManagedSessionRunRecordUpdate,
     extract_durable_retrieval_metadata,
     resolve_execution_budget,
 )
@@ -150,6 +151,7 @@ from moonmind.utils.workspace_paths import (
     read_regular_file,
 )
 from moonmind.workflows.adapters.managed_agent_adapter import (
+    MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
     ManagedAgentAdapter,
     ManagedProfileLaunchContext,
     build_managed_profile_launch_context,
@@ -267,6 +269,7 @@ from moonmind.workflows.temporal.runtime.managed_api_key_resolve import (
     build_github_credential_descriptor_for_launch,
     resolve_managed_api_key_reference,
 )
+from moonmind.workflows.temporal.runtime.off_loop import run_sync_until_stopped
 from moonmind.workflows.temporal.runtime.paths import managed_runtime_artifact_root
 from moonmind.workflows.temporal.runtime.strategies.codex_cli import (
     append_managed_codex_runtime_note,
@@ -1222,6 +1225,10 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "agent_runtime",
         "agent_runtime_publish_bridge_events",
     ),
+    "agent_runtime.save_session_run_record": (
+        "agent_runtime",
+        "agent_runtime_save_session_run_record",
+    ),
     "agent_runtime.reconcile_managed_sessions": (
         "agent_runtime",
         "agent_runtime_reconcile_managed_sessions",
@@ -1822,6 +1829,20 @@ def _provider_profile_prefers_proxy_first(profile: Mapping[str, Any]) -> bool:
         and materialization_mode in {"api_key_env", "env_bundle"}
     )
 
+def _proxy_token_lifetime_seconds(profile: Mapping[str, Any]) -> int:
+    """A proxy token lasts as long as the profile lease its run holds."""
+
+    raw = profile.get("max_lease_duration_seconds") or profile.get(
+        "maxLeaseDurationSeconds"
+    )
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError):
+        seconds = 0
+    # 7200 is the provider profile's default lease.
+    return seconds if seconds > 0 else 7200
+
+
 def _redacted_webhook_target(webhook_url: str) -> str:
     if not webhook_url:
         return ""
@@ -2077,29 +2098,6 @@ async def _await_with_activity_heartbeats(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-
-
-async def _run_sync_call_until_stopped(
-    call: Callable[[], Any],
-    *,
-    cancellation_requested: threading.Event,
-) -> Any:
-    """Keep ownership of a sync worker until it exits after cancellation."""
-
-    worker = asyncio.get_running_loop().run_in_executor(None, call)
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        cancellation_requested.set()
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                # Repeated Activity cancellation must not orphan the worker.
-                continue
-        with contextlib.suppress(BaseException):
-            worker.result()
-        raise
 
 
 class TemporalPlanActivities:
@@ -2534,9 +2532,9 @@ class TemporalSkillActivities:
             else None
         )
         if heartbeat_timeout:
-            # Cover registry reads and slow pre-launch pulls as well as the
-            # detached-owner wait. Worker replacement must trigger reattachment
-            # without shortening the command or durable release budgets.
+            # Cover registry reads as well as a long tool wait, such as
+            # observing a controller operation. Worker replacement must
+            # trigger reattachment without shortening the durable budget.
             return await _await_with_activity_heartbeats(
                 pending,
                 heartbeat_payload={"phase": "executing_tool"},
@@ -3543,7 +3541,7 @@ class TemporalSandboxActivities:
             if workspace_ref:
                 source = self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
                 if source != target:
-                    self._replace_workspace_tree(source, target)
+                    await self._replace_workspace_tree(source, target)
                 return
             if workspace_payload.get("kind") == "git_commit":
                 await self._checkout_commit_to_workspace(workspace_payload, target)
@@ -3569,7 +3567,7 @@ class TemporalSandboxActivities:
                         "restored as a local sandbox path"
                     )
                 source = self._workspace_ref_source(workspace_payload)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             await self._restore_archive_to_workspace(workspace_payload, target)
             return
@@ -3590,7 +3588,7 @@ class TemporalSandboxActivities:
             ).strip()
             if source_ref:
                 source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             target.mkdir(parents=True, exist_ok=True)
             await _run_command(["git", "init"], cwd=str(target))
@@ -3607,11 +3605,17 @@ class TemporalSandboxActivities:
             raise TemporalActivityRuntimeError("workspace ref evidence is missing")
         return self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
 
-    def _replace_workspace_tree(self, source: Path, target: Path) -> None:
+    async def _replace_workspace_tree(self, source: Path, target: Path) -> None:
         source = self._resolve_checkpoint_workspace(source, must_exist=True)
         target = self._resolve_checkpoint_workspace(target, must_exist=False)
         if source == target:
             return
+        await run_sync_until_stopped(
+            functools.partial(self._copy_workspace_tree, source, target)
+        )
+
+    @staticmethod
+    def _copy_workspace_tree(source: Path, target: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -3626,6 +3630,12 @@ class TemporalSandboxActivities:
         if not archive_ref:
             raise TemporalActivityRuntimeError("workspace archive evidence is missing")
         archive_payload = await self._read_checkpoint_bytes(archive_ref)
+        await run_sync_until_stopped(
+            functools.partial(self._extract_workspace_archive, archive_payload, target)
+        )
+
+    @staticmethod
+    def _extract_workspace_archive(archive_payload: bytes, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         staging = target.parent / f".{target.name}.restore"
         if staging.exists():
@@ -3674,7 +3684,7 @@ class TemporalSandboxActivities:
         ).strip()
         if source_ref:
             source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-            self._replace_workspace_tree(source, target)
+            await self._replace_workspace_tree(source, target)
         else:
             if not (target / ".git").exists():
                 raise TemporalActivityRuntimeError(
@@ -7820,17 +7830,19 @@ class TemporalAgentRuntimeActivities:
                     "provider": provider,
                     "workflow_id": workflow_id,
                     "secret_refs": profile.get("secret_refs", {}),
-                    "exp": time.time() + 3600,
+                    "exp": time.time() + _proxy_token_lifetime_seconds(profile),
                 }
             ).encode("utf-8")
             fernet = Fernet(get_encryption_key().encode("utf-8"))
             proxy_token = "mm-proxy-token:" + fernet.encrypt(payload_bytes).decode(
                 "utf-8"
             )
-            api_url = os.environ.get(
-                "MOONMIND_PROXY_URL",
-                "http://moonmind-api:8000/api/v1/proxy",
+            # The runtime reaches the proxy at the same API address as every
+            # other MoonMind call it makes.
+            moonmind_url = (
+                str(os.environ.get("MOONMIND_URL") or "").strip() or "http://api:8000"
             )
+            api_url = f"{moonmind_url.rstrip('/')}/api/v1/proxy"
             delta_env_overrides["MOONMIND_PROXY_TOKEN"] = proxy_token
             if provider in {"anthropic", "minimax"}:
                 delta_env_overrides["ANTHROPIC_BASE_URL"] = f"{api_url}/{provider}"
@@ -7881,6 +7893,10 @@ class TemporalAgentRuntimeActivities:
         - request: dict (AgentExecutionRequest dump)
         - profile: dict (ManagedRuntimeProfile dump)
         - workspace_path: str | None
+
+        A relaunch into a restored workspace instead sends
+        ``restored_workspace_workflow_ids``: the workspace comes from this
+        run's stored record, which one of those workflows must own.
         """
         if self._run_launcher is None or self._run_supervisor is None:
             raise TemporalActivityRuntimeError("launcher and supervisor are required for agent_runtime_launch")
@@ -7913,6 +7929,21 @@ class TemporalAgentRuntimeActivities:
         profile = ManagedRuntimeProfile(**profile_data)
         await self._require_assessment_model_delivery(profile_ref=profile.profile_id)
         workspace_path = payload.get("workspace_path")
+        restored_workspace_workflow_ids = payload.get(
+            "restored_workspace_workflow_ids"
+        )
+        if workspace_path is None and restored_workspace_workflow_ids is not None:
+            if not isinstance(restored_workspace_workflow_ids, list):
+                raise TemporalActivityRuntimeError(
+                    "restored_workspace_workflow_ids must be a list"
+                )
+            workspace_path = await asyncio.to_thread(
+                self._restored_workspace_path,
+                run_id=str(run_id),
+                allowed_workflow_ids=frozenset(
+                    str(workflow_id) for workflow_id in restored_workspace_workflow_ids
+                ),
+            )
         # When the restoration producer supplies verified evidence in the launch
         # payload, verify it here as defense-in-depth before the agent starts.
         restoration_requirement = payload.get("restoration_requirement")
@@ -8022,6 +8053,22 @@ class TemporalAgentRuntimeActivities:
         task.add_done_callback(self._supervision_tasks.discard)
 
         return response
+
+    def _restored_workspace_path(
+        self, *, run_id: str, allowed_workflow_ids: frozenset[str]
+    ) -> str:
+        """Return the workspace a relaunch of a restored managed run reuses."""
+
+        record = self._run_store.load(run_id) if self._run_store is not None else None
+        if record is not None and record.workspace_path:
+            if record.workflow_id and record.workflow_id not in allowed_workflow_ids:
+                raise temporal_exceptions.ApplicationError(
+                    "managed workspace locator belongs to another AgentRun",
+                    type=MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+                    non_retryable=True,
+                )
+            return record.workspace_path
+        return str(Path("/var/lib/moonmind/managed-runs") / run_id / "repo")
 
     async def container_job_assessment_readiness(
         self, payload: Mapping[str, Any], /
@@ -11381,6 +11428,39 @@ class TemporalAgentRuntimeActivities:
             model_type=CodexManagedSessionArtifactsPublication,
         )
 
+    async def agent_runtime_save_session_run_record(
+        self,
+        request: Mapping[str, Any] | ManagedSessionRunRecordUpdate | None = None,
+        /,
+    ) -> dict[str, Any]:
+        """Merge a managed-session AgentRun's observed state into its run record.
+
+        The workflow describes the record; only this Activity reads and writes
+        the store, so replaying the workflow never rewrites the record.
+        """
+        if self._run_store is None:
+            raise TemporalActivityRuntimeError(
+                "run_store is required for agent_runtime.save_session_run_record"
+            )
+        update = (
+            request
+            if isinstance(request, ManagedSessionRunRecordUpdate)
+            else ManagedSessionRunRecordUpdate.model_validate(
+                _coerce_activity_request(
+                    request, activity_type="agent_runtime.save_session_run_record"
+                )
+            )
+        )
+        run_store = self._run_store
+
+        def _merge_and_save() -> ManagedRunRecord:
+            record = update.apply_to(run_store.load(update.run_id))
+            run_store.save(record)
+            return record
+
+        record = await asyncio.to_thread(_merge_and_save)
+        return {"runId": record.run_id, "status": record.status}
+
     async def agent_runtime_publish_bridge_events(
         self,
         payload: Mapping[str, Any] | None = None,
@@ -12631,7 +12711,7 @@ class TemporalAgentRuntimeActivities:
                 raise asyncio.CancelledError
 
         result = await _await_with_activity_heartbeats(
-            _run_sync_call_until_stopped(
+            run_sync_until_stopped(
                 functools.partial(
                     cleanup_managed_runtime_files,
                     run_store=self._run_store,
@@ -13151,7 +13231,10 @@ class TemporalAgentRuntimeActivities:
                     or pr_number is not None
                 )
             ):
-                merged_pr = self._reverify_pr_merged_state(
+                # gh/git block for up to their timeouts; keep them off the
+                # worker's shared event loop.
+                merged_pr = await asyncio.to_thread(
+                    self._reverify_pr_merged_state,
                     run_id=run_id,
                     head_branch=head_branch,
                     base_branch=target_branch,
@@ -13326,7 +13409,8 @@ class TemporalAgentRuntimeActivities:
             # Enrich result with pull_request_url detected from workspace git
             # state (CLI stdout may not always surface PR URLs reliably).
             if result.failure_class is None:
-                pr_url = self._detect_pr_url_from_workspace(
+                pr_url = await asyncio.to_thread(
+                    self._detect_pr_url_from_workspace,
                     run_id,
                     github_token=workspace_github_token,
                 )
@@ -14514,8 +14598,9 @@ class TemporalAgentRuntimeActivities:
             select_github_access_for_launch,
         )
 
-        repo = TemporalAgentRuntimeActivities._detect_repo_from_workspace(
-            record.workspace_path
+        repo = await asyncio.to_thread(
+            TemporalAgentRuntimeActivities._detect_repo_from_workspace,
+            record.workspace_path,
         )
         target = record.resolved_repository_target or {}
         connection_ref = (

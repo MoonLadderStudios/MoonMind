@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  EXECUTING_STATUS_PILL_TRACEABILITY,
-  executionStatusPillProps,
-} from './executionStatusPillClasses';
+import { executionStatusPillProps } from './executionStatusPillClasses';
 
 const CANONICAL_WORKFLOW_STATES = [
   'scheduled',
@@ -127,28 +124,5 @@ describe('executionStatusPillProps', () => {
     for (const status of CANONICAL_STEP_STATUSES) {
       expect(executionStatusPillProps(status).className).toMatch(/^status status-/);
     }
-  });
-
-  it('preserves MM-488 traceability for downstream verification', () => {
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.jiraIssue).toBe('MM-488');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.designRequirements).toEqual([
-      'DESIGN-REQ-001',
-      'DESIGN-REQ-002',
-      'DESIGN-REQ-003',
-      'DESIGN-REQ-004',
-      'DESIGN-REQ-011',
-      'DESIGN-REQ-013',
-      'DESIGN-REQ-016',
-    ]);
-  });
-
-  it('adds MM-489, MM-490, and MM-491 traceability for adjacent shimmer refinement stories', () => {
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-489');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-490');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-491');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-704');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1035');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1036');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1073');
   });
 });

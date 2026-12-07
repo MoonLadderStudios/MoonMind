@@ -127,9 +127,8 @@ def test_merge_group_event_computes_exact_tree_diff(tmp_path) -> None:
 
 
 def test_rename_reports_old_and_new_paths(tmp_path) -> None:
-    # Renaming docs/Guide.md away must surface the removed Markdown target,
-    # not just the destination: downstream selectors (and the link checker's
-    # renamed-away handling) key off the old .md path.
+    # Renaming docs/Guide.md away must surface the removed source path, not
+    # just the destination: downstream selectors key off both endpoints.
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")

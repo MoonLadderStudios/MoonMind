@@ -741,16 +741,17 @@ describe('OperationsSettingsSection deployment update card', () => {
         return Promise.reject(new TypeError('Failed to fetch'));
       }
       if (answer === 'unavailable') {
-        return Promise.resolve({
-          ok: false,
-          status: 503,
-          json: async () => ({
-            detail: {
-              code: 'deployment_controller_unavailable',
-              message: 'The deployment controller is unavailable: controller did not answer.',
-            },
-          }),
-        } as Response);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              detail: {
+                code: 'deployment_controller_unavailable',
+                message: 'The deployment controller is unavailable: controller did not answer.',
+              },
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
       }
       return Promise.resolve({
         ok: true,
@@ -782,6 +783,32 @@ describe('OperationsSettingsSection deployment update card', () => {
     fireEvent.click(submit);
     await waitFor(() => expect(bodies).toHaveLength(4));
     expect(bodies[3]?.requestId).not.toBe(bodies[0]?.requestId);
+  });
+
+  it('starts a new request identity after the controller refuses an update', async () => {
+    const bodies: Array<{ requestId?: string }> = [];
+    mockControllerState({ installed: true, reachable: true }, (url, init) => {
+      if (url !== '/api/v1/operations/deployment/update') {
+        return null;
+      }
+      bodies.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ detail: { code: 'invalid_target', message: 'Target image is not allowed.' } }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    renderOperations();
+
+    const card = await screen.findByRole('region', { name: /moonmind update/i });
+    const submit = await within(card).findByRole('button', { name: /update moonmind/i });
+    fireEvent.click(submit);
+    await within(card).findByText('Target image is not allowed.');
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]?.requestId).not.toBe(bodies[0]?.requestId);
   });
 
   it('shows an unreadable controller status as unknown, never queued', async () => {
@@ -822,17 +849,18 @@ describe('OperationsSettingsSection deployment update card', () => {
   it('reports a busy controller with the operation that owns the stack', async () => {
     mockControllerState({ installed: true, reachable: true }, (url) =>
       url === '/api/v1/operations/deployment/update'
-        ? Promise.resolve({
-            ok: false,
-            status: 409,
-            json: async () => ({
-              detail: {
-                code: 'deployment_controller_busy',
-                message: 'Another deployment operation owns this stack.',
-                activeOperationId: 'host-9',
-              },
-            }),
-          } as Response)
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                detail: {
+                  code: 'deployment_controller_busy',
+                  message: 'Another deployment operation owns this stack.',
+                  activeOperationId: 'host-9',
+                },
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } },
+            ),
+          )
         : null,
     );
     renderOperations();

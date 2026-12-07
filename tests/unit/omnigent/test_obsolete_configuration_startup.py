@@ -1,7 +1,8 @@
 """Obsolete configuration is never silently ignored at startup.
 
 Source issues: MoonLadderStudios/MoonMind#3835 (required work section 10),
-MoonLadderStudios/MoonMind#5342, MoonLadderStudios/MoonMind#5341.
+MoonLadderStudios/MoonMind#5342, MoonLadderStudios/MoonMind#5341,
+MoonLadderStudios/MoonMind#5526.
 
 Before an image or environment alias is removed, a deployment that still supplies
 it must get an actionable failure naming the replacement; after removal the value
@@ -18,9 +19,9 @@ import logging
 
 import pytest
 
+from moonmind.config import obsolete_configuration
 from moonmind.config import paths as config_paths
-from moonmind.omnigent import legacy_retirement
-from moonmind.omnigent.legacy_retirement import (
+from moonmind.config.obsolete_configuration import (
     ObsoleteConfiguration,
     ObsoleteConfigurationError,
 )
@@ -71,7 +72,7 @@ def _deprecated() -> tuple[ObsoleteConfiguration, ...]:
 def test_startup_warns_actionably_during_the_deprecation_window(
     monkeypatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(legacy_retirement, "OBSOLETE_CONFIGURATION", _deprecated())
+    monkeypatch.setattr(obsolete_configuration, "OBSOLETE_CONFIGURATION", _deprecated())
     monkeypatch.setenv(VARIABLE, "ghcr.io/example/host@sha256:" + "a" * 64)
     with caplog.at_level(logging.WARNING):
         _startup_guard()()
@@ -86,7 +87,7 @@ def test_startup_warns_actionably_during_the_deprecation_window(
 
 def test_startup_is_rejected_after_the_variable_is_removed(monkeypatch) -> None:
     removed = (_deprecated()[0].model_copy(update={"removed": True}),)
-    monkeypatch.setattr(legacy_retirement, "OBSOLETE_CONFIGURATION", removed)
+    monkeypatch.setattr(obsolete_configuration, "OBSOLETE_CONFIGURATION", removed)
     monkeypatch.setenv(VARIABLE, "ghcr.io/example/host@sha256:" + "a" * 64)
     with pytest.raises(ObsoleteConfigurationError, match="no longer honored"):
         _startup_guard()()
@@ -94,7 +95,7 @@ def test_startup_is_rejected_after_the_variable_is_removed(monkeypatch) -> None:
 
 def test_startup_ignores_an_unset_obsolete_variable(monkeypatch) -> None:
     removed = (_deprecated()[0].model_copy(update={"removed": True}),)
-    monkeypatch.setattr(legacy_retirement, "OBSOLETE_CONFIGURATION", removed)
+    monkeypatch.setattr(obsolete_configuration, "OBSOLETE_CONFIGURATION", removed)
     monkeypatch.delenv(VARIABLE, raising=False)
     _startup_guard()()
 
@@ -126,7 +127,7 @@ def _startup_warnings(caplog: pytest.LogCaptureFixture) -> dict[str, list[str]]:
         ("api", _startup_guard()),
         (
             "worker",
-            lambda: legacy_retirement.enforce_obsolete_configuration_at_startup(
+            lambda: obsolete_configuration.enforce_obsolete_configuration_at_startup(
                 worker_runtime.logger
             ),
         ),
@@ -157,7 +158,7 @@ def test_untouched_template_defaults_upgrade_without_an_edit(
 
     if stage == "removed":
         monkeypatch.setattr(
-            legacy_retirement,
+            obsolete_configuration,
             "OBSOLETE_CONFIGURATION",
             tuple(
                 (
@@ -165,7 +166,7 @@ def test_untouched_template_defaults_upgrade_without_an_edit(
                     if entry.retirement_path_id == ROW
                     else entry
                 )
-                for entry in legacy_retirement.OBSOLETE_CONFIGURATION
+                for entry in obsolete_configuration.OBSOLETE_CONFIGURATION
             ),
         )
     _with_template_defaults(monkeypatch)
@@ -299,7 +300,7 @@ def test_agent_runtime_worker_startup_enforces_the_same_check(monkeypatch) -> No
     from moonmind.workflows.temporal import worker_runtime
 
     removed = (_deprecated()[0].model_copy(update={"removed": True}),)
-    monkeypatch.setattr(legacy_retirement, "OBSOLETE_CONFIGURATION", removed)
+    monkeypatch.setattr(obsolete_configuration, "OBSOLETE_CONFIGURATION", removed)
     monkeypatch.setenv(VARIABLE, "ghcr.io/example/host@sha256:" + "a" * 64)
 
     called: list[str] = []
@@ -318,10 +319,10 @@ def test_agent_runtime_worker_startup_warns_during_deprecation(
 ) -> None:
     from moonmind.workflows.temporal import worker_runtime
 
-    monkeypatch.setattr(legacy_retirement, "OBSOLETE_CONFIGURATION", _deprecated())
+    monkeypatch.setattr(obsolete_configuration, "OBSOLETE_CONFIGURATION", _deprecated())
     monkeypatch.setenv(VARIABLE, "ghcr.io/example/host@sha256:" + "a" * 64)
     with caplog.at_level(logging.WARNING):
-        legacy_retirement.enforce_obsolete_configuration_at_startup(
+        obsolete_configuration.enforce_obsolete_configuration_at_startup(
             worker_runtime.logger
         )
     messages = [record.getMessage() for record in caplog.records]
@@ -337,61 +338,49 @@ def _unreachable_topology():
     )
 
 
-# ------------------------------------- retired MoonMind environment names
+# ------------------------ the retired Omnigent session supervisor rollback mode
+
+SUPERVISOR_MODE = "OMNIGENT_SESSION_SUPERVISOR_ROLLBACK_MODE"
+ROLLBACK_CONTROL = "MOONMIND_OMNIGENT_RUNTIME_PROVIDER_ROLLBACK"
 
 
 @pytest.mark.parametrize(
-    ("alias", "replacement"),
-    [
-        ("MINIO_ACCESS_KEY", "TEMPORAL_ARTIFACT_S3_ACCESS_KEY_ID"),
-        ("TEMPORAL_ARTIFACTS_ROOT", "TEMPORAL_ARTIFACT_ROOT"),
-        ("TEMPORAL_USER_WORKFLOW_CUTOVER_RECORD_PATH", "remove it"),
-    ],
+    "variable", [SUPERVISOR_MODE, f"FEATURE_FLAGS__{SUPERVISOR_MODE}"]
 )
-def test_retired_name_fails_api_and_worker_startup(
-    monkeypatch, alias: str, replacement: str
+def test_a_set_supervisor_stop_fails_api_and_worker_startup(
+    monkeypatch, variable: str
 ) -> None:
-    """A deployment still using a retired name is told, not defaulted (#5341)."""
+    """A stop the deployment still sets is reported, never silently dropped."""
 
     from moonmind.workflows.temporal import worker_runtime
 
-    monkeypatch.setenv(alias, "deployment-value")
+    monkeypatch.setenv(variable, "complete_stop")
     for check in (
         _startup_guard(),
-        lambda: legacy_retirement.enforce_obsolete_configuration_at_startup(
+        lambda: obsolete_configuration.enforce_obsolete_configuration_at_startup(
             worker_runtime.logger
         ),
     ):
-        with pytest.raises(ObsoleteConfigurationError, match=replacement):
+        with pytest.raises(ObsoleteConfigurationError, match=ROLLBACK_CONTROL):
             check()
 
 
-@pytest.mark.parametrize(
-    ("line", "replacement"),
-    [
-        (
-            "MINIO_ENDPOINT=http://storage.internal:9000",
-            "TEMPORAL_ARTIFACT_S3_ENDPOINT",
-        ),
-        ("MEMORY_LONG_TERM=mem0", "remove it"),
-    ],
-)
-def test_retired_name_only_in_dotenv_fails_api_and_worker_startup(
-    monkeypatch, dotenv_file, line: str, replacement: str
+def test_a_supervisor_stop_only_in_dotenv_fails_api_and_worker_startup(
+    monkeypatch, dotenv_file
 ) -> None:
     """Settings load ``.env`` without exporting it, so the check reads it too."""
 
     from moonmind.workflows.temporal import worker_runtime
 
-    dotenv_file.write_text(line + "\n")
-    monkeypatch.delenv(line.split("=", 1)[0], raising=False)
+    dotenv_file.write_text(f"{SUPERVISOR_MODE}=disable_new_admission\n")
+    monkeypatch.delenv(SUPERVISOR_MODE, raising=False)
     for check in (
         _startup_guard(),
-        lambda: legacy_retirement.enforce_obsolete_configuration_at_startup(
+        lambda: obsolete_configuration.enforce_obsolete_configuration_at_startup(
             worker_runtime.logger
         ),
     ):
-        with pytest.raises(ObsoleteConfigurationError, match=replacement):
+        with pytest.raises(ObsoleteConfigurationError, match=ROLLBACK_CONTROL):
             check()
 
 
@@ -400,15 +389,6 @@ def test_environment_overrides_dotenv_for_retired_names(
 ) -> None:
     """As in settings, the process environment wins over ``.env``."""
 
-    dotenv_file.write_text("memory_long_term=mem0\n")
-    monkeypatch.setenv("MEMORY_LONG_TERM", "off")
-    _startup_guard()()
-
-
-def test_template_values_of_retired_settings_start_cleanly(monkeypatch) -> None:
-    """What ``.env-template`` shipped for these names neither warns nor fails."""
-
-    monkeypatch.setenv("MEMORY_LONG_TERM", "off")
-    monkeypatch.setenv("TEMPORAL_USER_WORKFLOW_CUTOVER_RECORD_PATH", "")
-    monkeypatch.setenv("TEMPORAL_USER_WORKFLOW_RELEASE_NOTES_PATH", "")
+    dotenv_file.write_text(f"{SUPERVISOR_MODE.lower()}=complete_stop\n")
+    monkeypatch.setenv(SUPERVISOR_MODE, "none")
     _startup_guard()()

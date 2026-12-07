@@ -11,26 +11,28 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import quote_plus
 
+from moonmind.security.secret_shapes import (
+    AUTHORIZATION_HEAD,
+    AUTHORIZATION_PATTERN,
+    PRIVATE_KEY_BEGIN_PATTERN,
+    SECRET_ASSIGNMENT_KEY,
+    SECRET_FLAG_PATTERN,
+    redact_provider_tokens,
+)
+
 _SENSITIVE_KEY_PATTERN = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:token|secret|password|key|credential|auth|authorization)(?:$|[^a-z0-9])"
 )
-_GITHUB_TOKEN_PATTERN = re.compile(
-    r"(?:ghp|gho|ghu|ghs|ghr|github_pat)[_-][A-Za-z0-9_-]{20,}",
-    re.IGNORECASE,
-)
-# Provider logs may contain serialized text, where a preceding ``\n`` escape
-# ends in a word character. Token prefixes must not require word boundaries.
-_CLOUD_TOKEN_PATTERN = re.compile(r"(?:AIza[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16})")
-_ATLASSIAN_TOKEN_PATTERN = re.compile(r"ATATT[0-9A-Za-z_-]{20,}")
-_SLACK_TOKEN_PATTERN = re.compile(r"\bxox[baprs]-[A-Za-z0-9-]+\b", re.IGNORECASE)
 _COOKIE_HEADER_PATTERN = re.compile(r"(?im)\b((?:set-)?cookie\s*:)\s*[^\r\n]+")
-_SECRET_ASSIGNMENT_KEY = (
-    r"(?i)(?<![A-Z0-9_.-])(?P<quote>\\*[\"'])?"
-    r"(?P<key>[A-Z0-9_.-]{0,80}(?:token|password|passwd|session|cookie|authorization|secret|(?:api|access|private|secret)[_-]?key|credential)"
-    r"[A-Z0-9_.-]{0,80})(?(quote)(?P=quote))"
+# Every operator the outbound scan accepts (``=>``, ``:=``, ``==``), so a
+# finding's preview never keeps the value. A two-character operator counts only
+# before a space, quote or the end of text: in a dotenv line ``NAME=>value``
+# the ``>`` belongs to the credential and is masked with it.
+_SECRET_ASSIGNMENT_OPERATOR = r"(?:(?:=>|[:=]=)(?=[\s\"'\\]|\Z)|[:=])"
+_SECRET_ASSIGNMENT_HEAD = (
+    SECRET_ASSIGNMENT_KEY + rf"(?P<separator>\s*{_SECRET_ASSIGNMENT_OPERATOR}\s*)"
 )
-_SECRET_ASSIGNMENT_HEAD = _SECRET_ASSIGNMENT_KEY + r"(?P<separator>\s*[:=]\s*)"
-_SECRET_ASSIGNMENT_PREFIX_PATTERN = re.compile(_SECRET_ASSIGNMENT_KEY + r"\s*\Z")
+_SECRET_ASSIGNMENT_PREFIX_PATTERN = re.compile(SECRET_ASSIGNMENT_KEY + r"\s*\Z")
 _SECRET_ASSIGNMENT_HEAD_PATTERN = re.compile(_SECRET_ASSIGNMENT_HEAD)
 _QUOTED_SECRET_VALUE = r"\\*\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?"
 _SECRET_ASSIGNMENT_PATTERN = re.compile(
@@ -55,18 +57,74 @@ _RETRY_RESET_MARKER_PATTERN = re.compile(
     r'(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?)?)"'
 )
 
-_AUTHORIZATION_HEAD = (
-    r"(?i)\b(?:(?:proxy-)?authorization\s*[:=]\s*(?:basic|token|bearer)\s+|bearer\s+)"
-)
-_AUTHORIZATION_PATTERN = re.compile(_AUTHORIZATION_HEAD + r"[A-Za-z0-9._~+/=-]+")
-_AUTHORIZATION_PREFIX_PATTERN = re.compile(_AUTHORIZATION_HEAD + r"\Z")
+_AUTHORIZATION_PREFIX_PATTERN = re.compile(AUTHORIZATION_HEAD + r"\Z")
 _URL_USERINFO_PATTERN = re.compile(
     r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/?#\"'<>`]+@"
 )
-_PRIVATE_KEY_END = "-----END "
-_PRIVATE_KEY_BEGIN_PATTERN = re.compile(
-    r"-----BEGIN (?P<label>(?:[A-Z0-9]+ )*PRIVATE KEY)\b(?:-----)?", re.IGNORECASE
+# Secret constructs of exported network device and cloud network
+# configurations: password hashes, reversible or cleartext passwords, SNMP
+# communities, pre-shared keys and AAA/routing keys. Only the value is replaced,
+# within its line, so a sanitized export keeps every line number and the
+# surrounding syntax an offline analyzer parses.
+_DEVICE_SECRET_VALUE = r'(?:"(?P<qvalue>[^"\r\n]*)"|(?P<value>[^\s"<]+))'
+_DEVICE_STORAGE_TYPE = r"(?:(?:[0-9]|sha512|pbkdf2|md5|scrypt)\s+)?"
+_DEVICE_CONFIG_SECRET_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+    for pattern in (
+        # Cisco IOS, IOS XE, NX-OS, ASA and Arista EOS local credentials.
+        r"\benable\s+(?:secret|password)\s+(?:level\s+\d+\s+)?"
+        + _DEVICE_STORAGE_TYPE
+        + _DEVICE_SECRET_VALUE,
+        r"\busername\s+\S+(?:\s+(?:privilege\s+\d+|role\s+\S+|view\s+\S+))*"
+        r"\s+(?:secret|password)\s+" + _DEVICE_STORAGE_TYPE + _DEVICE_SECRET_VALUE,
+        r"\bpasswd\s+" + _DEVICE_SECRET_VALUE,
+        # Line and AAA-server sub-commands: indented and lowercase, so prose
+        # such as a "Password complexity" title is left alone.
+        r"^[ \t]+(?-i:password)[ \t]+(?:[0-9][ \t]+)?"
+        + _DEVICE_SECRET_VALUE
+        + r"[ \t]*$",
+        # SNMP communities and SNMPv3 user keys.
+        r"\bsnmp-server\s+community\s+" + _DEVICE_SECRET_VALUE,
+        r"\bsnmp-server\s+host\s+\S+(?:\s+(?:informs|traps|vrf\s+\S+))*"
+        r"(?:\s+version\s+(?:1|2c))?\s+(?!(?:version|informs|traps|vrf)\b)"
+        + _DEVICE_SECRET_VALUE,
+        r"\bsnmp-server\s+user\s+\S+\s+\S+(?:\s+remote\s+\S+)?\s+v3(?:\s+encrypted)?"
+        r"\s+auth\s+\S+\s+"
+        + _DEVICE_SECRET_VALUE
+        + r"(?:\s+priv\s+(?:(?:3des|des|aes)\s+)?(?:\d+\s+)?(?P<value2>[^\s\"<]+))?",
+        r"\bset\s+snmp\s+community\s+" + _DEVICE_SECRET_VALUE,
+        r"^[ \t]*community\s+" + _DEVICE_SECRET_VALUE + r"\s*\{",
+        # IKE/IPsec pre-shared keys.
+        r"\bcrypto\s+isakmp\s+key\s+(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"\bpre-shared-key\s+(?:(?:local|remote)\s+)?"
+        r"(?:address\s+\S+(?:\s+\S+)?\s+key\s+)?"
+        r"(?:(?:[0-9]|ascii-text|hexadecimal|hex)\s+)?" + _DEVICE_SECRET_VALUE,
+        # AAA, key chain, NTP, routing-protocol and wireless keys.
+        r"\b(?:tacacs-server|radius-server)\s+(?:host\s+\S+\s+(?:\S+\s+)*?)?key\s+"
+        r"(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"^[ \t]+(?-i:key)[ \t]+(?:[0-9][ \t]+)?" + _DEVICE_SECRET_VALUE + r"[ \t]*$",
+        r"\bserver-private\s+\S+\s+key\s+(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"\bkey-string\s+(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"\bntp\s+authentication-key\s+\d+\s+md5\s+" + _DEVICE_SECRET_VALUE,
+        r"\bip\s+ospf\s+(?:authentication-key|message-digest-key\s+\d+\s+md5)\s+"
+        r"(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"\bneighbor\s+\S+\s+password\s+(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        r"\bwpa-psk\s+(?:ascii|hex)\s+(?:[0-9]\s+)?" + _DEVICE_SECRET_VALUE,
+        # Junos.
+        r"\b(?:encrypted-password|plain-text-password-value)\s+" + _DEVICE_SECRET_VALUE,
+        r'\b(?:authentication-key|secret)\s+"(?P<qvalue>\$9\$[^"\r\n]*)"',
+        # FortiOS.
+        r"\bset\s+(?:password|passwd|psksecret|secret|key|auth-pwd|auth-password"
+        r"|priv-pwd|priv-password|ppk-secret)\s+(?:ENC\s+)?" + _DEVICE_SECRET_VALUE,
+        # PAN-OS and other XML exports.
+        r"<(?P<tag>phash|password|pre-shared-key|pre_shared_key|key|community-string"
+        r"|secret|auth-password|priv-password)>(?P<value>[^<]*)</(?P=tag)>",
+        # Cloud network exports.
+        r'"(?:PreSharedKey|preSharedKey|pre_shared_key|SharedKey|sharedKey|AuthKey'
+        r'|authKey)"\s*:\s*"(?P<qvalue>(?:\\.|[^"\\])*)"',
+    )
 )
+_PRIVATE_KEY_END = "-----END "
 _AUTH_PATH_MARKERS = (
     ".codex",
     ".claude",
@@ -133,18 +191,15 @@ def _secret_variants(secret: str) -> set[str]:
     return variants
 
 def scrub_github_tokens(text: str) -> str:
-    """Scrub common provider token-like values from diagnostic text."""
-
+    """Scrub provider token values from diagnostic text."""
     if not text:
         return ""
-    redacted = _GITHUB_TOKEN_PATTERN.sub("[REDACTED]", text)
-    redacted = _ATLASSIAN_TOKEN_PATTERN.sub("[REDACTED]", redacted)
-    return _CLOUD_TOKEN_PATTERN.sub("[REDACTED]", redacted)
+    return redact_provider_tokens(text)
 
 def _redact_private_key_blocks(text: str) -> str:
     redacted = text
     while True:
-        match = _PRIVATE_KEY_BEGIN_PATTERN.search(redacted)
+        match = PRIVATE_KEY_BEGIN_PATTERN.search(redacted)
         if match is None:
             return redacted
         begin = match.start()
@@ -158,6 +213,26 @@ def _redact_private_key_blocks(text: str) -> str:
             + "[REDACTED_PRIVATE_KEY]"
             + redacted[end:]
         )
+
+def _redact_device_secret(match: re.Match) -> str:
+    text, start = match.group(0), match.start()
+    for name in ("value2", "value", "qvalue"):
+        if name in match.re.groupindex and match.group(name) is not None:
+            begin, end = match.start(name) - start, match.end(name) - start
+            text = text[:begin] + "[REDACTED]" + text[end:]
+    return text
+
+
+def redact_device_config_secrets(text: str) -> str:
+    """Replace device and cloud network configuration secret values in place.
+
+    Lines, line numbers and the surrounding syntax stay intact, so locators
+    into a sanitized export still point at the operator's original lines.
+    """
+    for pattern in _DEVICE_CONFIG_SECRET_PATTERNS:
+        text = pattern.sub(_redact_device_secret, text)
+    return text
+
 
 def _redact_auth_paths(text: str) -> str:
     output: list[str] = []
@@ -358,7 +433,7 @@ def command_secret_continuation(text: str) -> str | None:
     matches that cannot safely be published independently. A newline denotes
     an unfinished prefix; quoted values and private keys return their closer.
     """
-    for match in _PRIVATE_KEY_BEGIN_PATTERN.finditer(text):
+    for match in PRIVATE_KEY_BEGIN_PATTERN.finditer(text):
         footer = _PRIVATE_KEY_END + match.group("label").upper() + "-----"
         if text.upper().find(footer, match.end()) == -1:
             return footer
@@ -399,13 +474,13 @@ def redact_credential_text(text: str | None) -> str:
     if not text:
         return ""
     redacted = scrub_github_tokens(str(text))
-    redacted = _SLACK_TOKEN_PATTERN.sub("[REDACTED]", redacted)
     redacted = _redact_private_key_blocks(redacted)
-    redacted = _AUTHORIZATION_PATTERN.sub("[REDACTED_AUTHORIZATION]", redacted)
+    redacted = AUTHORIZATION_PATTERN.sub("[REDACTED_AUTHORIZATION]", redacted)
     redacted = _COOKIE_HEADER_PATTERN.sub(r"\1 [REDACTED]", redacted)
     redacted = _URL_USERINFO_PATTERN.sub(r"\1[REDACTED_USERINFO]@", redacted)
     redacted = _redact_secret_assignments(redacted)
-    return redacted
+    redacted = SECRET_FLAG_PATTERN.sub(r"\g<flag>\g<gap>[REDACTED]", redacted)
+    return redact_device_config_secrets(redacted)
 
 
 def redact_sensitive_text(text: str | None) -> str:
@@ -725,7 +800,7 @@ def redact_command_output(text: str) -> str:
             records = [(line, decode(line)) for line in lines if line.strip()]
         except json.JSONDecodeError:
             # Do not split private-key bodies at a JSON-looking line.
-            if _PRIVATE_KEY_BEGIN_PATTERN.search(text):
+            if PRIVATE_KEY_BEGIN_PATTERN.search(text):
                 return redact_sensitive_text(text)
             # Decode complete object/array records at line boundaries, even
             # when pretty-printed among progress messages. Plain runs remain

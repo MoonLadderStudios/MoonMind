@@ -470,6 +470,12 @@ describe('Create floating submit bar on a desktop', () => {
       JSON.stringify({ rowCentres, bar: describeBox(bar) }),
     ).toBeLessThanOrEqual(3);
     expectInViewport(start);
+    // The fixed bar is centred on the Create column, not on the whole window.
+    const primary = document.querySelector('.workflow-start-primary')!.getBoundingClientRect();
+    expect(
+      Math.abs((barBox.left + barBox.right) / 2 - (primary.left + primary.right) / 2),
+      JSON.stringify({ bar: describeBox(bar), primary: { left: primary.left, right: primary.right } }),
+    ).toBeLessThanOrEqual(4);
 
     instructions.focus();
     await waitPastFocusSettle();

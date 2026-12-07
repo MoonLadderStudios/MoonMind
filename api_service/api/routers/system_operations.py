@@ -17,8 +17,10 @@ from api_service.services.system_operations import (
     SystemOperationsService,
     WorkerOperationCommand,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.config.settings import settings
 from moonmind.workflows.temporal import TemporalExecutionService
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 
 router = APIRouter(prefix="/api/system", tags=["system-operations"])
@@ -26,9 +28,11 @@ router = APIRouter(prefix="/api/system", tags=["system-operations"])
 
 def _get_temporal_execution_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         integration_task_queue=settings.temporal.activity_integrations_task_queue,
         integration_poll_initial_seconds=(

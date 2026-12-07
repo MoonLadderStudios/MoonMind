@@ -87,6 +87,7 @@ def fanout_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         flush=AsyncMock(),
         commit=AsyncMock(),
         rollback=AsyncMock(),
+        in_transaction=Mock(return_value=False),
     )
     parent = SimpleNamespace(
         workflow_id=_PARENT_ID,

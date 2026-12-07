@@ -44,6 +44,7 @@ from moonmind.runtime_intent import (
     validate_model_selection_authoring,
     validate_runtime_tier_intent,
 )
+from moonmind.security.secret_shapes import SECRET_MATERIAL_PATTERN
 from moonmind.workflows.checkpoint_branches import (
     CheckpointBranchGitBindingError,
     _validate_work_branch,
@@ -87,21 +88,12 @@ _SUPPORTED_INPUT_TYPES = frozenset(
     }
 )
 _JIRA_BREAKDOWN_SLUG = "jira-breakdown"
-_JIRA_BREAKDOWN_ORCHESTRATE_SLUG = "jira-breakdown-orchestrate"
 _JIRA_BREAKDOWN_IMPLEMENT_SLUG = "jira-breakdown-implement"
-_JIRA_BREAKDOWN_COMPOSITE_SLUGS = frozenset(
-    {_JIRA_BREAKDOWN_ORCHESTRATE_SLUG, _JIRA_BREAKDOWN_IMPLEMENT_SLUG}
-)
-_GITHUB_ISSUE_BREAKDOWN_SLUGS = frozenset(
-    {
-        "github-issue-breakdown-implement",
-        "github-issue-breakdown-orchestrate",
-    }
-)
+_JIRA_BREAKDOWN_COMPOSITE_SLUGS = frozenset({_JIRA_BREAKDOWN_IMPLEMENT_SLUG})
+_GITHUB_ISSUE_BREAKDOWN_SLUGS = frozenset({"github-issue-breakdown-implement"})
 _JIRA_BREAKDOWN_PROJECT_DEFAULT_SLUGS = frozenset(
     {
         _JIRA_BREAKDOWN_SLUG,
-        _JIRA_BREAKDOWN_ORCHESTRATE_SLUG,
         _JIRA_BREAKDOWN_IMPLEMENT_SLUG,
     }
 )
@@ -123,11 +115,8 @@ _SECRET_LIKE_KEY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _SECRET_LIKE_VALUE_PATTERN = re.compile(
-    r"(token=|password=|"
-    r"authorization[ \t]*:[ \t]*bearer[ \t]+\S+|"
-    r"ghp_|github_pat_|akia[0-9a-z]{16}|aiza|atatt|"
-    r"-----begin [a-z ]*private key)",
-    re.IGNORECASE,
+    SECRET_MATERIAL_PATTERN.pattern
+    + r"|(?i:token=|password=|authorization[ \t]*:[ \t]*bearer[ \t]+\S+)"
 )
 _STEP_RESERVED_KEYS = frozenset(
     {
@@ -180,8 +169,6 @@ _STEP_KINDS = (_STEP_KIND, _INCLUDE_KIND, _SECURITY_PLAN_RUN_KIND)
 _STEP_TYPE_TOOL = "tool"
 _STEP_TYPE_SKILL = "skill"
 _STEP_TYPE_PRESET = "preset"
-_RUNTIME_ONLY_ORCHESTRATE_SLUGS = {"jira-orchestrate", "moonspec-orchestrate"}
-_ORCHESTRATION_MODE_INPUT = "orchestration_mode"
 _BATCH_WORKFLOWS_SLUG = "batch-workflows"
 _BATCH_GITHUB_WORKFLOWS_SLUG = "batch-github-workflows"
 _REMOVED_BATCH_WORKFLOWS_INPUTS = frozenset({"target_preset_version"})
@@ -846,24 +833,6 @@ def _repository_from_context(context: Mapping[str, Any] | None) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
-
-
-def _normalize_runtime_orchestration_mode(
-    *,
-    slug: str,
-    submitted: Mapping[str, Any],
-    resolved: dict[str, Any],
-) -> dict[str, Any]:
-    if slug not in _RUNTIME_ONLY_ORCHESTRATE_SLUGS:
-        return resolved
-    if (
-        _ORCHESTRATION_MODE_INPUT not in submitted
-        and _ORCHESTRATION_MODE_INPUT not in resolved
-    ):
-        return resolved
-    normalized = dict(resolved)
-    normalized[_ORCHESTRATION_MODE_INPUT] = "runtime"
-    return normalized
 
 
 def _jira_project_default_for_repository(repository: str | None) -> str | None:
@@ -2822,16 +2791,24 @@ class PresetCatalogService:
             ) from None
         except ValueError as exc:
             raise PresetValidationError(f"Security plan run: {exc}") from None
+        kinds = {job.id: job.kind for job in plan.jobs}
+        # Agent-free jobs are their typed container job as a tool step, so
+        # they run even when the evidence-processing policy keeps evidence
+        # from models; others include their technical preset.
         steps: list[dict[str, Any]] = [
-            {
-                "kind": _INCLUDE_KIND,
-                "slug": preset,
-                "alias": f"plan-job-{job_id}",
-                "inputMapping": {
-                    "goal": f"Planned job {job_id} of security plan {identity}.",
-                    "assessment": value,
-                },
-            }
+            (
+                plan_run.tool_job_step(job_id, identity, kinds[job_id], value)
+                if preset == plan_run.CONTAINER_TOOL
+                else {
+                    "kind": _INCLUDE_KIND,
+                    "slug": preset,
+                    "alias": f"plan-job-{job_id}",
+                    "inputMapping": {
+                        "goal": f"Planned job {job_id} of security plan {identity}.",
+                        "assessment": value,
+                    },
+                }
+            )
             for job_id, preset, value in launch
         ]
         steps.append(
@@ -2845,7 +2822,12 @@ class PresetCatalogService:
         )
         step_variables = {**variables, "securityPlanRun": {"steps": steps}}
         overlays = [
-            plan_run.job_step_overlay(job_id, identity) for job_id, _, _ in launch
+            (
+                None
+                if preset == plan_run.CONTAINER_TOOL
+                else plan_run.job_step_overlay(job_id, identity)
+            )
+            for job_id, preset, _ in launch
         ] + [None]
         return [
             (
@@ -3015,11 +2997,6 @@ class PresetCatalogService:
                     child_inputs = self._resolve_inputs(
                         schema=child_schema,
                         submitted=submitted_child_inputs,
-                    )
-                    child_inputs = _normalize_runtime_orchestration_mode(
-                        slug=child_template.slug,
-                        submitted=submitted_child_inputs,
-                        resolved=child_inputs,
                     )
                 except PresetValidationError as exc:
                     message = (
@@ -3217,11 +3194,6 @@ class PresetCatalogService:
         validated_inputs = self._resolve_inputs(
             schema=effective_schema,
             submitted=submitted_inputs,
-        )
-        validated_inputs = _normalize_runtime_orchestration_mode(
-            slug=template.slug,
-            submitted=submitted_inputs,
-            resolved=validated_inputs,
         )
         _validate_breakdown_source_inputs(
             slug=template.slug,
@@ -3607,40 +3579,6 @@ class PresetCatalogService:
                 "slug": slug,
             },
         )
-
-    async def deactivate_seed_templates(
-        self,
-        *,
-        slugs: Sequence[str],
-    ) -> int:
-
-        normalized_slugs = [
-            _normalize_slug(slug) for slug in slugs if str(slug or "").strip()
-        ]
-        if not normalized_slugs:
-            return 0
-
-        result = await self._session.execute(
-            select(Preset).where(
-                Preset.slug.in_(normalized_slugs),
-                Preset.scope_type.is_(None),
-                Preset.is_active.is_(True),
-            )
-        )
-        templates = [row for row in result.scalars() if _is_deployment_seed(row)]
-        for template in templates:
-            template.is_active = False
-
-        changed_slugs = [template.slug for template in templates]
-        if templates:
-            await self._session.commit()
-            logger.info(
-                "preset_catalog.deactivate",
-                extra={
-                    "slugs": changed_slugs,
-                },
-            )
-        return len(templates)
 
     async def set_release_status(
         self,

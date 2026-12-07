@@ -394,6 +394,9 @@ class OmnigentBridgeSession(Base):
         Index("ix_omnigent_bridge_sessions_session", "omnigent_session_id"),
         Index("ix_omnigent_bridge_sessions_workflow", "moonmind_workflow_id"),
         Index("ix_omnigent_bridge_sessions_status", "status"),
+        # Create readiness reads the newest sessions for the deployment's
+        # attested build manifest without walking session history.
+        Index("ix_omnigent_bridge_sessions_updated", "updated_at"),
         # MoonLadderStudios/MoonMind#3633: opaque, unguessable browser-safe
         # Workflow Chat binding handle. Unique so one logical binding maps to one
         # id; nullable so historical rows and not-yet-bound sessions carry NULL
@@ -690,6 +693,8 @@ class OmnigentSession(Base):
         Index("ix_omnigent_sessions_deadline", "next_reconciliation_deadline"),
         Index("ix_omnigent_sessions_execution_plan", "execution_plan_ref"),
         Index("ix_omnigent_sessions_runtime_binding", "runtime_binding_ref"),
+        # Create readiness checks the newest persisted schema with one seek.
+        Index("ix_omnigent_sessions_schema_version", "schema_version"),
     )
 
     session_id: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -927,6 +932,12 @@ class OmnigentObservation(Base):
         ),
         Index("ix_omnigent_observations_session_observed", "session_id", "observed_at"),
         Index("ix_omnigent_observations_type", "session_id", "observation_type"),
+        # Create readiness seeks the newest observation of each type and the
+        # newest persisted schema; without these it scans the whole ledger.
+        Index(
+            "ix_omnigent_observations_type_observed", "observation_type", "observed_at"
+        ),
+        Index("ix_omnigent_observations_schema_version", "schema_version"),
     )
 
     observation_id: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -4455,6 +4466,8 @@ class OmnigentOAuthHostLeaseRecord(Base):
             ),
         ),
         Index("ix_omnigent_oauth_host_lease_profile", "provider_profile_id"),
+        # Create readiness summarizes live hosts only; finished leases pile up.
+        Index("ix_omnigent_oauth_host_lease_status", "status"),
         Index(
             "ux_omnigent_oauth_host_lease_static_scope",
             "static_scope_ref",

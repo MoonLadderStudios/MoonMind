@@ -735,21 +735,6 @@ def compile_execution_plan(
         realizer_authority_kinds(realizer), credential_binding_set
     )
 
-    # Retirement gates new plans, including schedules and presets. Recorded
-    # plans keep their realizer for execution, cancellation, cleanup, and reads.
-    from moonmind.omnigent.legacy_retirement import (
-        LegacyAdmissionRejected,
-        assert_surface_admits_new_work,
-    )
-
-    try:
-        assert_surface_admits_new_work(f"realizer:{realizer}")
-    except LegacyAdmissionRejected as exc:
-        raise HarnessPlatformError(
-            str(exc),
-            code=HarnessPlatformFailure.OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE,
-        ) from exc
-
     required_caps_digest = compute_required_capabilities_digest(
         list(class_decision.requiredSatisfied)
     )

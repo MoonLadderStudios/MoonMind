@@ -4,7 +4,6 @@ import { BrowserRouter, Link } from 'react-router-dom';
 
 import { BootPayload } from '../boot/parseBootPayload';
 import { renderWithClient } from '../utils/test-utils';
-import { EXECUTING_STATUS_PILL_TRACEABILITY } from '../utils/executionStatusPillClasses';
 import { markWorkflowListReturnFocusIntent } from '../lib/workflowListContext';
 import {
   DASHBOARD_PREFERENCES_STORAGE_KEY,
@@ -1081,30 +1080,48 @@ describe('Workflows Entrypoint', () => {
     );
   });
 
-  it('filters the Updated column by the displayed updated timestamp', async () => {
-    renderWithClient(<WorkflowListPage payload={mockPayload} />);
+  it('filters the Updated column by the local day of the displayed updated timestamp', async () => {
+    // Rows show local timestamps, so in UTC-8 the picked day 2026-12-01 runs
+    // from 08:00 UTC that day to 07:59:59.999999 UTC the next.
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    try {
+      renderWithClient(<WorkflowListPage payload={mockPayload} />);
 
-    await screen.findAllByText('Example task');
-    const updatedFilter = screen.getByRole('button', {
-      name: 'Updated filter. No filter applied.',
-    });
-    fireEvent.click(updatedFilter);
+      await screen.findAllByText('Example task');
+      const updatedFilter = screen.getByRole('button', {
+        name: 'Updated filter. No filter applied.',
+      });
+      fireEvent.click(updatedFilter);
 
-    fireEvent.change(screen.getByLabelText('Updated from'), {
-      target: { value: '2026-04-01' },
-    });
-    fireEvent.change(screen.getByLabelText('Updated to'), {
-      target: { value: '2026-04-30' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Updated filter' }));
+      fireEvent.change(screen.getByLabelText('Updated from'), {
+        target: { value: '2026-12-01' },
+      });
+      fireEvent.change(screen.getByLabelText('Updated to'), {
+        target: { value: '2026-12-01' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Apply Updated filter' }));
 
-    await waitFor(() => {
-      expect(lastExecutionListUrl()).toBe(
-        '/api/executions?source=temporal&pageSize=50&updatedFrom=2026-04-01&updatedTo=2026-04-30',
-      );
-    });
-    expect(screen.getByRole('button', { name: 'Updated filter: from 2026-04-01, to 2026-04-30' })).toBeTruthy();
-    expect(window.location.search).toBe('?updatedFrom=2026-04-01&updatedTo=2026-04-30&limit=50');
+      const localDayBounds =
+        'updatedFrom=2026-12-01T08%3A00%3A00.000Z&updatedTo=2026-12-02T07%3A59%3A59.999999Z';
+      await waitFor(() => {
+        expect(lastExecutionListUrl()).toBe(
+          `/api/executions?source=temporal&pageSize=50&${localDayBounds}`,
+        );
+      });
+      expect(screen.getByRole('button', { name: 'Updated filter: from 2026-12-01, to 2026-12-01' })).toBeTruthy();
+      expect(window.location.search).toBe('?updatedFrom=2026-12-01&updatedTo=2026-12-01&limit=50');
+
+      openFilterDrawer();
+      await waitFor(() => {
+        const facetUrls = fetchSpy.mock.calls
+          .map(([url]) => String(url))
+          .filter((url) => url.startsWith('/api/executions/facets?'));
+        expect(facetUrls.length).toBeGreaterThan(0);
+        for (const url of facetUrls) expect(url).toContain(localDayBounds);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('applies Provider Profile and skill exclude modes from the drawer', async () => {
@@ -1406,11 +1423,6 @@ describe('Workflows Entrypoint', () => {
       expect(pill.querySelector('.status-label')?.textContent).toBe(visibleLabel);
     }
 
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-489');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-490');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-491');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1035');
-    expect(EXECUTING_STATUS_PILL_TRACEABILITY.relatedJiraIssues).toContain('MM-1036');
 
     const waitingPills = screen.getAllByText('Awaiting dependencies');
     expect(waitingPills.length).toBeGreaterThan(0);

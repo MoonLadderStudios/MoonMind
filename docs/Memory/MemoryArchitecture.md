@@ -82,8 +82,7 @@ belong to the artifact authority.
 - The default is 4096 tokens, and the value must be positive.
 
 Long-term memory providers are retired and `MEMORY_LONG_TERM` is no longer
-read. Until its obsolete-configuration row is deleted, API and worker startup
-fail when it selects anything but `off`.
+read.
 
 Optional-context handling stays with the prepared-context caller, and summary
 write failures stay with the terminal artifact owner.

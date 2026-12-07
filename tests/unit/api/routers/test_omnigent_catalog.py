@@ -52,7 +52,7 @@ def _set_ready_opencode_image_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _attested_bridge_session(
+def _attested_bridge_metadata(
     *,
     server_digest: str = "1",
     host_digest: str = "2",
@@ -60,23 +60,19 @@ def _attested_bridge_session(
 ):
     server_sha = server_digest * 64
     host_sha = host_digest * 64
-    return SimpleNamespace(
-        metadata_={
-            catalog.EGRESS_CLEANUP_AUTHORITY_KEY: {
-                "schemaVersion": catalog.EGRESS_CLEANUP_AUTHORITY_VERSION,
-                "phase": "attested",
-                "egressEvidence": {
-                    "serverImageRefObserved": (
-                        "registry.test/server@sha256:" + server_sha
-                    ),
-                    "serverImageDigest": "sha256:" + server_sha,
-                    "workloadImageRef": "registry.test/host@sha256:" + host_sha,
-                    "workloadImageDigest": "sha256:" + host_sha,
-                    "validatedAt": (observed_at or datetime.now(UTC)).isoformat(),
-                },
-            }
+    return {
+        catalog.EGRESS_CLEANUP_AUTHORITY_KEY: {
+            "schemaVersion": catalog.EGRESS_CLEANUP_AUTHORITY_VERSION,
+            "phase": "attested",
+            "egressEvidence": {
+                "serverImageRefObserved": "registry.test/server@sha256:" + server_sha,
+                "serverImageDigest": "sha256:" + server_sha,
+                "workloadImageRef": "registry.test/host@sha256:" + host_sha,
+                "workloadImageDigest": "sha256:" + host_sha,
+                "validatedAt": (observed_at or datetime.now(UTC)).isoformat(),
+            },
         }
-    )
+    }
 
 
 class _Scalars:
@@ -181,7 +177,7 @@ class _Session:
         *,
         configurations=_DEFAULT,
         slots=(),
-        host_leases=(),
+        host_capabilities=(),
         policies=(),
         bridge_sessions=_DEFAULT,
         schema_versions=(1, 1),
@@ -196,7 +192,7 @@ class _Session:
         if event_observed_at is _DEFAULT:
             event_observed_at = latest_observation_at
         if bridge_sessions is _DEFAULT:
-            bridge_sessions = (_attested_bridge_session(),)
+            bridge_sessions = (_attested_bridge_metadata(),)
         if configurations is _DEFAULT:
             configurations = _builtin_configurations()
         self._results = iter(
@@ -204,11 +200,15 @@ class _Session:
                 _Result(profiles),
                 _Result(configurations),
                 _Result(slots),
-                _Result(host_leases),
+                _Result(host_capabilities),
                 _Result(policies),
                 _Result(bridge_sessions),
                 _Result(schema_versions),
-                _Result((snapshot_observed_at, event_observed_at)),
+                # The newest observation of each snapshot type, then each event type.
+                _Result(
+                    (snapshot_observed_at,) * len(catalog._SNAPSHOT_OBSERVATION_TYPES)
+                    + (event_observed_at,) * len(catalog._EVENT_OBSERVATION_TYPES)
+                ),
             )
         )
 
@@ -255,7 +255,7 @@ def _bootstrap_header(
     host_digest: str = "2",
     observed_at: datetime | None = None,
 ) -> str:
-    return catalog.json.dumps(
+    return json.dumps(
         {
             "schemaVersion": catalog._BOOTSTRAP_EVIDENCE_SCHEMA_VERSION,
             "observedAt": (observed_at or datetime.now(UTC)).isoformat(),
@@ -333,26 +333,6 @@ def _app(monkeypatch, *, session, enabled=True, readiness=None, superuser=True):
     )
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
     monkeypatch.setenv("OMNIGENT_SERVER_URL", "http://omnigent:8000")
-    monkeypatch.setenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", "/evidence/matrix.json")
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", "abc123")
-    acceptance_generated_at = datetime.now(UTC).isoformat()
-    monkeypatch.setattr(
-        catalog.Path,
-        "read_text",
-        lambda *_args, **_kwargs: catalog.json.dumps(
-            {
-                "generatedAt": acceptance_generated_at,
-                "sourceCommit": "abc123",
-                "images": {
-                    "serverDigest": "sha256:" + "1" * 64,
-                    "hostDigest": "sha256:" + "2" * 64,
-                },
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        catalog, "validate_acceptance_manifest", lambda *_args, **_kwargs: None
-    )
     app = FastAPI()
     app.include_router(catalog.router)
     app.dependency_overrides[get_instance_access] = lambda: SimpleNamespace(
@@ -757,10 +737,14 @@ def test_codex_first_launch_does_not_require_protected_support_artifacts(monkeyp
             ),
         )
     )
-    monkeypatch.delenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", raising=False)
-    monkeypatch.delenv("MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE", raising=False)
-    monkeypatch.delenv("MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION", raising=False)
-    monkeypatch.delenv("MOONMIND_SOURCE_COMMIT", raising=False)
+    for name in (
+        "MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST",
+        "MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE",
+        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
+        "MOONMIND_SOURCE_COMMIT",
+        "MOONMIND_CODEX_OMNIGENT_CONFORMANCE_EVIDENCE_REF",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     body = client.get("/api/omnigent/codex-catalog-readiness").json()
 
@@ -768,11 +752,10 @@ def test_codex_first_launch_does_not_require_protected_support_artifacts(monkeyp
     assert body["admissionReadiness"]["admitNew"] is True
     assert body["gateReasons"] == []
     assert any(profile["available"] for profile in body["executionProfiles"])
-    assert {
-        "acceptance_evidence_unavailable",
-        "exact_artifact_evidence_unavailable",
-        "live_verification_stale",
-    } <= {reason["code"] for reason in body["supportGateReasons"]}
+    # The release-support projection and the cutover phase are retired; the
+    # response carries only admission readiness.
+    assert "supportGateReasons" not in body
+    assert "cutover" not in body
 
 
 def test_reconciler_readiness_uses_the_actual_static_workflow_registration():
@@ -807,9 +790,6 @@ def test_protected_first_run_canary_uses_normal_catalog_without_published_manife
             ),
         )
     )
-    monkeypatch.delenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", raising=False)
-    monkeypatch.delenv("MOONMIND_SOURCE_COMMIT", raising=False)
-
     response = client.get(
         "/api/omnigent/codex-catalog-readiness",
         headers={
@@ -820,11 +800,18 @@ def test_protected_first_run_canary_uses_normal_catalog_without_published_manife
 
     assert response.status_code == 200
     payload = response.json()
-    assert "acceptance_evidence_unavailable" not in {
-        reason["code"] for reason in payload["gateReasons"]
-    }
+    assert payload["gateReasons"] == []
     assert payload["available"] is True
     assert payload["admissionReadiness"]["admitNew"] is True
+    capabilities = {
+        item["capability"]: item["state"]
+        for item in payload["admissionReadiness"]["capabilities"]
+    }
+    # The authenticated canary's fresh observation is the protected-live
+    # evidence and the build attestation for an empty deployment.
+    assert capabilities["protected_live_evidence"] == "ready"
+    assert capabilities["server_build"] == "ready"
+    assert capabilities["host_build"] == "ready"
 
 
 def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
@@ -839,9 +826,6 @@ def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
             ),
         )
     )
-    monkeypatch.delenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", raising=False)
-    monkeypatch.delenv("MOONMIND_SOURCE_COMMIT", raising=False)
-
     response = client.get(
         "/api/omnigent/codex-catalog-readiness",
         headers={
@@ -851,9 +835,6 @@ def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
     )
 
     body = response.json()
-    assert "acceptance_evidence_unavailable" in {
-        reason["code"] for reason in body["supportGateReasons"]
-    }
     assert body["schemaVersion"] == "moonmind.omnigent-codex-readiness.v2"
     assert body["available"] is True
     assert body["admissionReadiness"]["blocking"] == []
@@ -862,29 +843,6 @@ def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
         for item in body["admissionReadiness"]["capabilities"]
     }
     assert capabilities["protected_live_evidence"] == "unknown"
-    assert body["cutover"] == {
-        "policyVersion": "moonmind.codex-omnigent-cutover/v1",
-        "configuredPhase": "opt_in",
-        "deployedPhase": "opt_in",
-        "phase": "opt_in",
-        "promotionAllowed": True,
-        "evidenceRef": None,
-        "evidenceSha256": None,
-        "generatedAt": None,
-        "expiresAt": None,
-        "profileVersion": None,
-        "profileSha256": None,
-        "launchPolicyVersion": None,
-        "agentProfileVersion": None,
-        "matrixVersion": None,
-        "matrixRows": [],
-        "images": {},
-        "architectures": [],
-        "thresholds": {},
-        "evidenceRefs": [],
-        "blockers": [],
-        "directLaunchAllowed": True,
-    }
     # The retired operator-remediation release matrix no longer projects an
     # advisory field here; TemporalExecutionService alone rejects admin_auto.
     assert "remediationRelease" not in body
@@ -915,12 +873,13 @@ def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
 
 
 def test_catalog_summarizes_persisted_stock_host_harnesses(monkeypatch):
-    lease = SimpleNamespace(
-        provider_profile_id="codex-oauth",
-        host_capabilities_json={"harnesses": ["codex-native"]},
-    )
     client = TestClient(
-        _app(monkeypatch, session=_Session([_profile()], host_leases=[lease]))
+        _app(
+            monkeypatch,
+            session=_Session(
+                [_profile()], host_capabilities=[{"harnesses": ["codex-native"]}]
+            ),
+        )
     )
 
     response = client.get("/api/omnigent/codex-catalog-readiness")
@@ -1295,40 +1254,6 @@ def test_catalog_projects_authoritative_deployment_gates(
 
     assert body["available"] is False
     assert expected in {reason["code"] for reason in body["gateReasons"]}
-
-
-@pytest.mark.parametrize(
-    ("manifest_path", "source_commit"),
-    [
-        ("", "abc123"),
-        ("/missing/matrix.json", "abc123"),
-        ("/evidence/matrix.json", ""),
-    ],
-)
-def test_catalog_reports_missing_protected_acceptance_evidence_without_blocking_launch(
-    monkeypatch, manifest_path, source_commit
-):
-    app = _app(monkeypatch, session=_Session([_profile()]))
-    monkeypatch.setattr(
-        catalog,
-        "validate_acceptance_manifest",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            catalog.ConformanceContractError("invalid")
-        ),
-    )
-    monkeypatch.setenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", manifest_path)
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", source_commit)
-
-    body = TestClient(app).get("/api/omnigent/codex-catalog-readiness").json()
-
-    assert body["available"] is True
-    assert "acceptance_evidence_unavailable" in {
-        reason["code"] for reason in body["supportGateReasons"]
-    }
-    assert body["admissionReadiness"]["blocking"] == []
-    assert "omnigent_admission_readiness_failed" not in {
-        reason["code"] for reason in body["gateReasons"]
-    }
 
 
 @pytest.mark.parametrize(
@@ -2109,20 +2034,16 @@ def test_catalog_blocks_new_admission_when_janitor_activity_is_not_deployed(
     assert body["admissionReadiness"]["allowCleanup"] is True
 
 
-def test_catalog_keeps_stale_build_manifest_out_of_launch_gates(monkeypatch):
-    app = _app(monkeypatch, session=_Session([_profile()]))
-    monkeypatch.setattr(
-        catalog.Path,
-        "read_text",
-        lambda *_args, **_kwargs: catalog.json.dumps(
-            {
-                "generatedAt": (datetime.now(UTC) - timedelta(days=2)).isoformat(),
-                "sourceCommit": "abc123",
-                "images": {
-                    "serverDigest": "sha256:" + "9" * 64,
-                    "hostDigest": "sha256:" + "8" * 64,
-                },
-            }
+def test_catalog_keeps_stale_build_attestation_out_of_launch_gates(monkeypatch):
+    app = _app(
+        monkeypatch,
+        session=_Session(
+            [_profile()],
+            bridge_sessions=[
+                _attested_bridge_metadata(
+                    observed_at=datetime.now(UTC) - timedelta(days=2)
+                )
+            ],
         ),
     )
     body = TestClient(app).get("/api/omnigent/codex-catalog-readiness").json()
@@ -2132,6 +2053,8 @@ def test_catalog_keeps_stale_build_manifest_out_of_launch_gates(monkeypatch):
         item["capability"]: item["state"]
         for item in body["admissionReadiness"]["capabilities"]
     }
+    assert capabilities["server_build"] == "not_ready"
+    assert capabilities["host_build"] == "not_ready"
     assert capabilities["exact_image"] == "not_ready"
     assert body["admissionReadiness"]["allowHistoricalReads"] is True
     assert body["admissionReadiness"]["allowCleanup"] is True
@@ -2170,7 +2093,7 @@ def test_previous_image_observation_does_not_block_new_policy_launch(monkeypatch
                 session=_Session(
                     [_profile()],
                     bridge_sessions=[
-                        _attested_bridge_session(server_digest="9", host_digest="8")
+                        _attested_bridge_metadata(server_digest="9", host_digest="8")
                     ],
                 ),
             )
@@ -2190,7 +2113,7 @@ def test_previous_image_observation_does_not_block_new_policy_launch(monkeypatch
     assert body["admissionReadiness"]["allowCleanup"] is True
 
 
-def test_stale_authenticated_bootstrap_evidence_cannot_qualify_support(monkeypatch):
+def test_stale_authenticated_bootstrap_evidence_is_not_protected_evidence(monkeypatch):
     monkeypatch.setenv("MOONMIND_OMNIGENT_ACCEPTANCE_CANARY_TOKEN", "canary-secret")
     client = TestClient(
         _app(
@@ -2202,9 +2125,6 @@ def test_stale_authenticated_bootstrap_evidence_cannot_qualify_support(monkeypat
             ),
         )
     )
-    monkeypatch.delenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", raising=False)
-    monkeypatch.delenv("MOONMIND_SOURCE_COMMIT", raising=False)
-
     body = client.get(
         "/api/omnigent/codex-catalog-readiness",
         headers={
@@ -2217,9 +2137,11 @@ def test_stale_authenticated_bootstrap_evidence_cannot_qualify_support(monkeypat
 
     assert body["available"] is True
     assert body["admissionReadiness"]["blocking"] == []
-    assert "acceptance_evidence_unavailable" in {
-        reason["code"] for reason in body["supportGateReasons"]
+    capabilities = {
+        item["capability"]: item["state"]
+        for item in body["admissionReadiness"]["capabilities"]
     }
+    assert capabilities["protected_live_evidence"] == "unknown"
 
 
 @pytest.mark.asyncio
@@ -2379,198 +2301,3 @@ def test_catalog_checks_workflow_supervisor_child_registration(
     assert ("reconciler_generation" in body["admissionReadiness"]["blocking"]) is (
         not agent_session_on_workflow_queue
     )
-
-
-# --- Exact-artifact + freshness support gating (MoonLadderStudios/MoonMind#3710 AC10) -
-
-
-_EXACT_COMMIT = "abc123"
-
-
-def _write_exact_artifact_evidence(tmp_path, *, commit=_EXACT_COMMIT, verdict="passed"):
-    from moonmind.omnigent.exact_artifact_conformance import (
-        EXACT_ARTIFACT_CONFORMANCE_VERSION,
-    )
-
-    path = tmp_path / "exact-artifact.json"
-    path.write_text(
-        json.dumps(
-            {
-                "schemaVersion": EXACT_ARTIFACT_CONFORMANCE_VERSION,
-                "sourceCommit": commit,
-                "verdict": verdict,
-                "failures": (
-                    [] if verdict == "passed" else [{"code": "x", "detail": "y"}]
-                ),
-                "images": {
-                    "server": "img@sha256:" + "a" * 64,
-                    "worker": "img@sha256:" + "b" * 64,
-                    "ui": "img@sha256:" + "c" * 64,
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    return path
-
-
-def _write_live_projection(
-    tmp_path,
-    *,
-    commit=_EXACT_COMMIT,
-    ready=True,
-    generated_ago=timedelta(minutes=5),
-    expires_in=timedelta(days=20),
-    schema_version=None,
-    filename="live-projection.json",
-):
-    from moonmind.omnigent.live_verification_health import (
-        LIVE_VERIFICATION_HEALTH_VERSION,
-    )
-
-    now = datetime.now(UTC)
-    path = tmp_path / filename
-    path.write_text(
-        json.dumps(
-            {
-                "schemaVersion": schema_version or LIVE_VERIFICATION_HEALTH_VERSION,
-                "rolloutReady": ready,
-                "deployedCommit": commit,
-                "generatedAt": (now - generated_ago).isoformat(),
-                "acceptanceExpiresAt": (now + expires_in).isoformat(),
-            }
-        ),
-        encoding="utf-8",
-    )
-    return path
-
-
-def _configure_support_evidence(monkeypatch, tmp_path):
-    """Point every support-evidence env var at fresh, passing artifacts."""
-    monkeypatch.setattr(catalog, "validate_acceptance_manifest", lambda *a, **k: None)
-    acceptance = tmp_path / "acceptance.json"
-    acceptance.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("MOONMIND_SOURCE_COMMIT", _EXACT_COMMIT)
-    monkeypatch.setenv("MOONMIND_OMNIGENT_ACCEPTANCE_MANIFEST", str(acceptance))
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE",
-        str(_write_exact_artifact_evidence(tmp_path)),
-    )
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(_write_live_projection(tmp_path)),
-    )
-
-
-def test_support_reasons_clean_with_fresh_exact_artifact_and_live_evidence(
-    monkeypatch, tmp_path
-):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    assert catalog._support_reasons() == []
-
-
-def test_support_reasons_flag_missing_exact_artifact_evidence(monkeypatch, tmp_path):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.delenv("MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE", raising=False)
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "exact_artifact_evidence_unavailable" in codes
-    assert "acceptance_evidence_unavailable" not in codes
-
-
-def test_support_reasons_flag_failed_exact_artifact_verdict(monkeypatch, tmp_path):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE",
-        str(_write_exact_artifact_evidence(tmp_path, verdict="failed")),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "exact_artifact_evidence_unavailable" in codes
-
-
-def test_support_reasons_flag_exact_artifact_commit_mismatch(monkeypatch, tmp_path):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE",
-        str(_write_exact_artifact_evidence(tmp_path, commit="different")),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "exact_artifact_evidence_unavailable" in codes
-
-
-def test_support_reasons_flag_stale_live_verification(monkeypatch, tmp_path):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(_write_live_projection(tmp_path, ready=False)),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "live_verification_stale" in codes
-
-
-def test_support_reasons_flag_live_verification_commit_mismatch(monkeypatch, tmp_path):
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(_write_live_projection(tmp_path, commit="different")),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "live_verification_stale" in codes
-
-
-def test_support_reasons_canary_bypasses_all_support_evidence(monkeypatch, tmp_path):
-    # An in-progress acceptance canary is exempt from support gating so it can
-    # produce the very evidence the gate consumes.
-    monkeypatch.delenv("MOONMIND_OMNIGENT_EXACT_ARTIFACT_EVIDENCE", raising=False)
-    monkeypatch.delenv("MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION", raising=False)
-    assert catalog._support_reasons(acceptance_canary=True) == []
-
-
-def test_support_reasons_flag_expired_acceptance_window(monkeypatch, tmp_path):
-    """A once-ready projection stops being accepted when its manifest expires."""
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(
-            _write_live_projection(
-                tmp_path,
-                expires_in=-timedelta(minutes=1),
-                filename="expired-projection.json",
-            )
-        ),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "live_verification_stale" in codes
-
-
-def test_support_reasons_flag_projection_whose_publisher_stopped(monkeypatch, tmp_path):
-    """Scheduled monitoring stopping must not leave a stale ready verdict."""
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(
-            _write_live_projection(
-                tmp_path,
-                generated_ago=timedelta(days=2),
-                filename="stale-projection.json",
-            )
-        ),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "live_verification_stale" in codes
-
-
-def test_support_reasons_flag_unversioned_projection(monkeypatch, tmp_path):
-    """An unversioned or foreign-schema document is not authoritative."""
-    _configure_support_evidence(monkeypatch, tmp_path)
-    monkeypatch.setenv(
-        "MOONMIND_OMNIGENT_LIVE_HEALTH_PROJECTION",
-        str(
-            _write_live_projection(
-                tmp_path,
-                schema_version="something.else/v9",
-                filename="unversioned-projection.json",
-            )
-        ),
-    )
-    codes = {reason.code for reason in catalog._support_reasons()}
-    assert "live_verification_stale" in codes

@@ -4,7 +4,7 @@
 MoonLadderStudios/MoonMind#4370, #4371: each backend-matrix row streams its pytest
 output through ``tee`` to a text log, keeps its JUnit report, and then calls
 this small reporting hook to derive the slowest-test report, a per-shard
-duration-hints snapshot, and a ``$GITHUB_STEP_SUMMARY`` section from standard
+durations snapshot, and a ``$GITHUB_STEP_SUMMARY`` section from standard
 pytest/JUnit output. No new metrics service is introduced. Verification receipts use separate strict validation; an incomplete receipt fails its owning job.
 
 Contract guarantees (checked by unit tests, not by live Actions runs):
@@ -15,19 +15,18 @@ Contract guarantees (checked by unit tests, not by live Actions runs):
   ``testsuite`` attributes only.
 - An advisory timing parsing problem never fails the job: ``main()`` exits 0 and
   records the error in the summary instead.
-- The committed partition input is never modified: duration hints are
-  written only to the caller-supplied per-shard snapshot path, which must
-  be a separate artifact file.
+- Observed durations are written only to the caller-supplied per-shard
+  snapshot path, which must be a separate artifact file.
 
 MoonLadderStudios/MoonMind#4629: the reliability rows also load this module
 as a pytest plugin (``-p tools.ci.write_backend_matrix_summary``) so each
 JUnit ``<testcase>`` records the actual pytest node ID (path, class and
 parameter components) and the JUnit duration semantics. The per-shard
-snapshot exports those exact IDs with the run/attempt/revision identity
-that ``tools/ci/refresh_reliability_durations.py import`` checks before it
-replaces the committed hints. Without the recorded property the snapshot
-only offers the ``classname::name`` display guess and its ``nodeid`` is
-null; malformed case times stay null instead of becoming a measured zero.
+snapshot exports those exact IDs with the run/attempt/revision identity, so
+shard balance can be re-measured from one run's artifacts. Without the
+recorded property the snapshot only offers the ``classname::name`` display
+guess and its ``nodeid`` is null; malformed case times stay null instead of
+becoming a measured zero.
 """
 
 from __future__ import annotations
@@ -709,12 +708,10 @@ def write_durations_snapshot(
 ) -> None:
     """Write the per-shard duration observations snapshot (separate artifact).
 
-    This file is the #4629 import input for the current shard only. It must
-    never overwrite a shared/committed selection-hints baseline; the import
-    command accepts it only together with the other shards of the same
-    run/attempt/revision. ``nodeid`` is the exact pytest node ID recorded by
-    the plugin hook (null when absent) and ``duration`` is the JUnit total
-    (null when the report's time was malformed).
+    It covers the current shard only, identified by run/attempt/revision.
+    ``nodeid`` is the exact pytest node ID recorded by the plugin hook (null
+    when absent) and ``duration`` is the JUnit total (null when the report's
+    time was malformed).
     """
     semantics = {c.duration_report for c in summary.cases}
     payload = {
@@ -967,11 +964,10 @@ def render_summary(
         lines.append(f"- Slowest-test report: `{slowest_path}` (unavailable).")
     if durations_available:
         lines.append(
-            f"- Duration-hints snapshot: `{durations_path}` (available; per-shard "
-            "artifact, never overwrites the shared selection baseline)."
+            f"- Durations snapshot: `{durations_path}` (available; per-shard artifact)."
         )
     else:
-        lines.append(f"- Duration-hints snapshot: `{durations_path}` (unavailable).")
+        lines.append(f"- Durations snapshot: `{durations_path}` (unavailable).")
     lines += [
         "",
         "> Runner disappearance or a hard job kill may prevent final uploads. "

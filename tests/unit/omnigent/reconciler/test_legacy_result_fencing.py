@@ -19,11 +19,6 @@ from __future__ import annotations
 
 import pytest
 
-from moonmind.omnigent.session_supervisor_rollback import (
-    SessionRollbackContext,
-    resolve_rollback_effect,
-)
-
 
 @pytest.fixture
 def advanced_authority(make_durable):
@@ -100,23 +95,3 @@ def test_reducer_expectations_come_from_durable_state_not_observations(
     for decision in (decision_without, decision_with):
         assert decision.expected_revision == durable.revision
         assert decision.expected_fencing_generation == durable.fencing_generation
-
-
-def test_ownership_transfer_always_requires_a_fenced_handoff() -> None:
-    """No rollback mode may move a live side-effect owner without fencing."""
-
-    for mode in (
-        "none",
-        "disable_new_admission",
-        "disable_new_selection",
-        "chat_read_only",
-        "revert_default_to_legacy",
-        "complete_stop",
-    ):
-        effect = resolve_rollback_effect(
-            mode=mode,  # type: ignore[arg-type]
-            context=SessionRollbackContext(isActive=True),
-        )
-        assert effect.fenced_handoff_required_for_ownership_transfer is True
-        assert effect.mutates_active_session_authority is False
-        assert effect.existing_session_continues_under_recorded_owner is True

@@ -77,7 +77,8 @@ in `telemetry.py` and are not duplicated. The added families cover:
   and failure classes.
 - **Resources and cleanup:** lease acquisition latency, lease renewal/fencing
   conflicts, cleanup lag, orphaned lease count, janitor claim/success/conflict/
-  failure, evidence harvest/publication latency.
+  failure (a generic-host janitor pass with any failure counts as `failure`),
+  evidence harvest/publication latency.
 - **Compatibility and verification:** deployed-build compatibility, runtime
   capability readiness, exact-image conformance, protected-live evidence age,
   provider verification runner health.

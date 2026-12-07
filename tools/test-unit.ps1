@@ -17,10 +17,6 @@ Write-Host "Pre-commit checks passed!" -ForegroundColor Green
 Write-Host ""
 
 # Run unit tests
-if (!(Test-Path ".env")) {
-    Copy-Item ".env-template" ".env"
-}
-
 docker-compose --project-name $testComposeProjectName -f docker-compose.test.yaml build pytest
 docker-compose --project-name $testComposeProjectName -f docker-compose.test.yaml run --rm pytest
 $testExitCode = $LASTEXITCODE

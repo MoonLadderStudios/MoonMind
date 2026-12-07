@@ -249,12 +249,10 @@ def validate_deployment_evidence(
         )
     # Enforce compatibility generations at validation time so stale-generation evidence
     # is rejected even before plan comparison (admission must be generation-aware).
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     if parsed.feature_generation != OMNIGENT_SESSION_FEATURE_GENERATION:
@@ -300,12 +298,10 @@ def assert_deployment_evidence_matches_plan(
     support_identity = getattr(plan_payload, "supportIdentity", None)
     if support_identity is None:
         raise ValueError("execution plan lacks exact support identity")
-    from moonmind.omnigent.session_supervisor_rollback import (
-        SUPERVISOR_ROLLBACK_POLICY_VERSION,
-    )
     from moonmind.schemas.omnigent_session_models import (
         OMNIGENT_SESSION_COMPATIBILITY_VERSION,
         OMNIGENT_SESSION_FEATURE_GENERATION,
+        SUPERVISOR_ROLLBACK_POLICY_VERSION,
     )
 
     # Verify compatibility generations match current deployment

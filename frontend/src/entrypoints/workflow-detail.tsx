@@ -50,9 +50,10 @@ import { LogPanel } from '../components/dashboard/LogPanel';
 import { LoadingPlaceholder } from '../components/dashboard/LoadingPlaceholder';
 import { QueryStaleNotice } from '../components/dashboard/StaleDataNotice';
 import { ApiErrorState } from '../components/DashboardErrorState';
-import { responseError } from '../lib/api/client';
+import { ApiError, fetchApiResponse, getErrorStatus, type ApiErrorMessage } from '../lib/api/client';
 import { isTransientError } from '../boot/queryClient';
 import { useLiveClock } from '../lib/liveClock';
+import { useResumableEventStream } from '../lib/resumableEventStream';
 import { formatBytes, formatDurationMs, formatRuntimeLabel, formatStatusLabel } from '../utils/formatters';
 import {
   recordTemporalTaskEditingClientEvent,
@@ -2452,42 +2453,34 @@ function buildDebugFieldEntries(execution: z.infer<typeof ExecutionDetailSchema>
 
 const TERMINAL_STATES = new Set(['succeeded', 'failed', 'canceled', 'cancelled', 'completed']);
 
-type LogViewerState = 'not_available' | 'starting' | 'live' | 'ended' | 'error';
+type LogViewerState = 'not_available' | 'starting' | 'live' | 'reconnecting' | 'ended' | 'error';
 
-class ObservabilityRequestError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'ObservabilityRequestError';
-    this.status = status;
-  }
-}
-
-function buildObservabilityRequestError(status: number): ObservabilityRequestError {
-  if (status === 403) {
-    return new ObservabilityRequestError(status, 'You do not have permission to view observability for this run.');
-  }
-  return new ObservabilityRequestError(status, `Observability request failed: ${status}`);
-}
+/** Wording for failed observability requests; a 403 says the operator lacks permission. */
+const observabilityRequestMessage: ApiErrorMessage = (failure) =>
+  failure.status === 403
+    ? 'You do not have permission to view observability for this run.'
+    : `Observability request failed: ${failure.status}`;
 
 async function fetchMergedTail(
   apiBase: string,
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/merged`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/logs/merged`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2498,18 +2491,21 @@ async function fetchStream(
   stream: 'stdout' | 'stderr',
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/${stream}`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/logs/${stream}`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2519,18 +2515,21 @@ async function fetchDiagnostics(
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<string> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/diagnostics`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return '';
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/diagnostics`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return '';
+    throw error;
   }
   return resp.text();
 }
@@ -2539,13 +2538,16 @@ async function fetchRunSummaryArtifact(
   apiBase: string,
   artifactId: string,
 ): Promise<z.infer<typeof RunSummaryArtifactSchema> | null> {
-  const resp = await fetch(
-    `${apiBase}/artifacts/${encodeURIComponent(artifactId)}/download`,
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Run summary');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      `${apiBase}/artifacts/${encodeURIComponent(artifactId)}/download`,
+      { credentials: 'include' },
+      'Run summary',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const text = await resp.text();
   if (!text.trim()) return null;
@@ -2558,18 +2560,21 @@ async function fetchArtifactSessionProjection(
   sessionId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ArtifactSessionProjectionSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/artifact-sessions/${encodeURIComponent(sessionId)}`,
-      agentRunRouteParams(agentRunId, { sessionId }),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Session continuity');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/artifact-sessions/${encodeURIComponent(sessionId)}`,
+        agentRunRouteParams(agentRunId, { sessionId }),
+      ),
+      { credentials: 'include' },
+      'Session continuity',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return ArtifactSessionProjectionSchema.parse(await resp.json());
 }
@@ -2580,18 +2585,21 @@ async function fetchSessionResources(
   sessionId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof SessionResourceListSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/sessions/${encodeURIComponent(sessionId)}/resources`,
-      agentRunRouteParams(agentRunId, { sessionId }),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw await responseError(resp, 'Session resources');
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/sessions/${encodeURIComponent(sessionId)}/resources`,
+        agentRunRouteParams(agentRunId, { sessionId }),
+      ),
+      { credentials: 'include' },
+      'Session resources',
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return SessionResourceListSchema.parse(await resp.json());
 }
@@ -2603,7 +2611,7 @@ async function controlArtifactSession(
   body: ArtifactSessionControlRequest,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ArtifactSessionControlResponseSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     agentRunRoute(
       apiBase,
       routeTemplate,
@@ -2617,9 +2625,6 @@ async function controlArtifactSession(
       body: JSON.stringify(body),
     },
   );
-  if (!resp.ok) {
-    throw await responseError(resp);
-  }
   return ArtifactSessionControlResponseSchema.parse(await resp.json());
 }
 
@@ -2642,40 +2647,57 @@ async function fetchObservabilitySummary(
   agentRunId: string,
   routeTemplate?: string | null,
 ): Promise<z.infer<typeof ObservabilitySummarySchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/observability-summary`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      agentRunRoute(
+        apiBase,
+        routeTemplate,
+        `/agent-runs/${encodeURIComponent(agentRunId)}/observability-summary`,
+        agentRunRouteParams(agentRunId),
+      ),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const body = (await resp.json()) as { summary: Record<string, unknown> };
   return ObservabilitySummarySchema.parse(body.summary);
 }
 
+/**
+ * Fetch one page of agent-run events. A page holds the oldest events unless
+ * `tail` asks for the newest; `before` limits it to lower sequences, so
+ * `{ tail: true, before }` is the page that precedes events already shown.
+ */
 async function fetchObservabilityEvents(
   apiBase: string,
   agentRunId: string,
   routeTemplate?: string | null,
+  page: { tail?: boolean; before?: number } = {},
 ): Promise<z.infer<typeof ObservabilityEventsResponseSchema> | null> {
-  const resp = await fetch(
-    agentRunRoute(
-      apiBase,
-      routeTemplate,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
-      agentRunRouteParams(agentRunId),
-    ),
-    { credentials: 'include' },
+  const route = agentRunRoute(
+    apiBase,
+    routeTemplate,
+    `/agent-runs/${encodeURIComponent(agentRunId)}/observability/events`,
+    agentRunRouteParams(agentRunId),
   );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  const query = new URLSearchParams();
+  if (page.tail) query.set('tail', 'true');
+  if (page.before != null) query.set('before', String(page.before));
+  const queryString = query.toString();
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      queryString ? `${route}${route.includes('?') ? '&' : '?'}${queryString}` : route,
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   return ObservabilityEventsResponseSchema.parse(await resp.json());
 }
@@ -2866,8 +2888,11 @@ function GovernanceReportBlock({ workflowId, report }: { workflowId: string; rep
 }
 
 async function fetchBridgeSessionResources(apiBase: string, bridgeSessionId: string): Promise<BridgeResourceProjection> {
-  const resp = await fetch(bridgeSessionRoute(apiBase, bridgeSessionId, 'resources'), { credentials: 'include' });
-  if (!resp.ok) throw buildObservabilityRequestError(resp.status);
+  const resp = await fetchApiResponse(
+    bridgeSessionRoute(apiBase, bridgeSessionId, 'resources'),
+    { credentials: 'include' },
+    observabilityRequestMessage,
+  );
   const body = (await resp.json()) as Partial<BridgeResourceProjection>;
   return {
     completeness: body.completeness || 'pending',
@@ -2892,13 +2917,16 @@ async function resolveBridgeSessionProjection({
   if (idempotencyKey) params.set('idempotencyKey', idempotencyKey);
   if (!params.toString()) return null;
 
-  const resp = await fetch(
-    joinApiBasePath(apiBase, `/omnigent/bridge-sessions/resolve?${params.toString()}`),
-    { credentials: 'include' },
-  );
-  if (!resp.ok) {
-    if (resp.status === 404) return null;
-    throw buildObservabilityRequestError(resp.status);
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      joinApiBasePath(apiBase, `/omnigent/bridge-sessions/resolve?${params.toString()}`),
+      { credentials: 'include' },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
   }
   const body = (await resp.json()) as Record<string, unknown>;
   const bridgeSessionId = typeof body.bridgeSessionId === 'string' ? body.bridgeSessionId.trim() : '';
@@ -2949,10 +2977,12 @@ async function fetchBridgeSessionEvents(
   do {
     const route = bridgeSessionRoute(apiBase, bridgeSessionId, 'events');
     const url = cursor ? `${route}?cursor=${encodeURIComponent(cursor)}` : route;
-    const resp = await fetch(url, { credentials: 'include' });
-    if (!resp.ok) {
-      if (resp.status === 404) return null;
-      throw buildObservabilityRequestError(resp.status);
+    let resp: Response;
+    try {
+      resp = await fetchApiResponse(url, { credentials: 'include' }, observabilityRequestMessage);
+    } catch (error) {
+      if (getErrorStatus(error) === 404) return null;
+      throw error;
     }
     const page = BridgeSessionEventsPageSchema.parse(await resp.json());
     events.push(...page.events);
@@ -2968,10 +2998,7 @@ async function fetchBridgeSessionEvents(
 }
 
 async function fetchStepLedger(stepsHref: string): Promise<z.infer<typeof StepLedgerSnapshotSchema>> {
-  const resp = await fetch(stepsHref, { credentials: 'include' });
-  if (!resp.ok) {
-    throw await responseError(resp, `Steps (${stepsHref})`);
-  }
+  const resp = await fetchApiResponse(stepsHref, { credentials: 'include' }, `Steps (${stepsHref})`);
   return StepLedgerSnapshotSchema.parse(await resp.json());
 }
 
@@ -2979,13 +3006,11 @@ async function fetchCheckpointBranches(
   apiBase: string,
   workflowId: string,
 ): Promise<z.infer<typeof CheckpointBranchListSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     `${apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches`,
     { credentials: 'include' },
+    'Checkpoint branches',
   );
-  if (!resp.ok) {
-    throw await responseError(resp, 'Checkpoint branches');
-  }
   return CheckpointBranchListSchema.parse(await resp.json());
 }
 
@@ -2994,13 +3019,11 @@ async function fetchCheckpointBranchTurns(
   workflowId: string,
   branchId: string,
 ): Promise<z.infer<typeof CheckpointBranchTurnListSchema>> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     `${apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches/${encodeURIComponent(branchId)}/turns`,
     { credentials: 'include' },
+    'Branch turns',
   );
-  if (!resp.ok) {
-    throw await responseError(resp, 'Branch turns');
-  }
   return CheckpointBranchTurnListSchema.parse(await resp.json());
 }
 
@@ -3058,10 +3081,11 @@ export function workflowDetailQueryOptions({
         throw new Error('Workflow ID is required.');
       }
       const suffix = sourceTemporal ? '?source=temporal' : '';
-      const response = await fetch(`${apiBase}/executions/${encodedWorkflowId}${suffix}`);
-      if (!response.ok) {
-        throw await responseError(response, 'Failed to fetch workflow');
-      }
+      const response = await fetchApiResponse(
+        `${apiBase}/executions/${encodedWorkflowId}${suffix}`,
+        undefined,
+        'Failed to fetch workflow',
+      );
       return ExecutionDetailSchema.parse(await response.json());
     },
     refetchInterval: (query: {
@@ -3266,6 +3290,16 @@ export function mapEventsToTimelineRows(
 ): TimelineRow[] {
   if (!payload) return [];
   return payload.events.flatMap((event) => eventToTimelineRows(event));
+}
+
+/**
+ * The `before` cursor for the events page preceding these events, or null when
+ * one has no positive sequence: the API cannot exclude those by sequence (the
+ * artifact fallback numbers every chunk 0), so they would repeat on every page.
+ */
+function earlierEventsCursor(events: readonly ObservabilityEvent[]): number | null {
+  if (events.length === 0 || events.some((event) => !(event.sequence > 0))) return null;
+  return Math.min(...events.map((event) => event.sequence));
 }
 
 // The event index and every live reconnect fold into the visible timeline
@@ -5049,8 +5083,11 @@ function BranchExplorerPanel({
     queryKey: ['checkpoint-branch', 'profiles'],
     enabled: actionsEnabled,
     queryFn: async (): Promise<Array<{ profile_id: string; account_label?: string; enabled?: boolean; launch_ready?: boolean }>> => {
-      const response = await fetch(`${apiBase}/v1/provider-profiles?include_execution=true`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, 'Provider Profiles');
+      const response = await fetchApiResponse(
+        `${apiBase}/v1/provider-profiles?include_execution=true`,
+        { credentials: 'same-origin' },
+        'Provider Profiles',
+      );
       const value: unknown = await response.json();
       return Array.isArray(value) ? value : [];
     },
@@ -5708,15 +5745,13 @@ function StepExecutionHistory({
     queryKey: ['workflow-detail-step-executions', workflowId, logicalStepId, sourceTemporal],
     queryFn: async () => {
       const suffix = sourceTemporal ? '?source=temporal' : '';
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${apiBase}/executions/${encodeURIComponent(workflowId)}/steps/${encodeURIComponent(
           logicalStepId,
         )}/step-executions${suffix}`,
         { credentials: 'include' },
+        'Step executions',
       );
-      if (!response.ok) {
-        throw await responseError(response, 'Step executions');
-      }
       return StepExecutionListSchema.parse(await response.json());
     },
     enabled: enabled && Boolean(workflowId) && Boolean(logicalStepId),
@@ -5930,21 +5965,42 @@ function LiveLogsPanel({
   const [expanded, setExpanded] = useState(!disclosure || autoExpand);
   const isVisible = usePageVisibility();
   const lastSeqRef = useRef<number | null>(null);
-  const esRef = useRef<EventSource | null>(null);
   const isTerminalRef = useRef(isTerminal);
+  const agentRunIdRef = useRef(agentRunId);
   const [sessionSnapshot, setSessionSnapshot] = useState<SessionSnapshot | null>(null);
+  // History loads the newest page. `omitted` says older events exist that are not
+  // shown; `before` is the cursor that loads them, or null when they can only be
+  // read through Download.
+  const [earlierOutput, setEarlierOutput] = useState<{ omitted: boolean; before: number | null }>({
+    omitted: false,
+    before: null,
+  });
 
   // Keep isTerminalRef current so the onerror handler always sees the latest value.
   useEffect(() => {
     isTerminalRef.current = isTerminal;
   }, [isTerminal]);
 
+  const loadEarlierMutation = useMutation({
+    mutationFn: ({ runId, before }: { runId: string; before: number }) =>
+      fetchObservabilityEvents(apiBase, runId, routes.observabilityEvents, { tail: true, before }),
+    onSuccess: (page, { runId }) => {
+      if (!page || runId !== agentRunIdRef.current) return;
+      setLogContent((prev) => mergeObservabilityTimelineRows(prev, mapEventsToTimelineRows(page)));
+      setEarlierOutput({ omitted: page.truncated, before: earlierEventsCursor(page.events) });
+    },
+  });
+  const { reset: resetLoadEarlier } = loadEarlierMutation;
+
   // Reset log state whenever we switch to a different agent run.
   useEffect(() => {
+    agentRunIdRef.current = agentRunId;
     setLogContent([]);
     lastSeqRef.current = null;
     setViewerState('starting');
-  }, [agentRunId]);
+    setEarlierOutput({ omitted: false, before: null });
+    resetLoadEarlier();
+  }, [agentRunId, resetLoadEarlier]);
 
   useEffect(() => {
     if (autoExpand) {
@@ -5962,9 +6018,11 @@ function LiveLogsPanel({
     refetchOnMount: 'always',
   });
 
+  // The newest page, because the end of a finished run's log is where its
+  // failure usually is. The Details tab reads the oldest page under its own key.
   const historyQuery = useQuery({
-    queryKey: ['agent-run-observability-events', agentRunId],
-    queryFn: () => fetchObservabilityEvents(apiBase, agentRunId, routes.observabilityEvents),
+    queryKey: ['agent-run-observability-events', agentRunId, 'tail'],
+    queryFn: () => fetchObservabilityEvents(apiBase, agentRunId, routes.observabilityEvents, { tail: true }),
     enabled: !!agentRunId && expanded && summaryQuery.isSuccess,
     staleTime: Infinity,
     retry: false,
@@ -6039,6 +6097,10 @@ function LiveLogsPanel({
         .filter((sequence) => Number.isFinite(sequence));
       if (lastSeqRef.current === null && historyRows.length > 0) {
         setLogContent(historyRows);
+        setEarlierOutput({
+          omitted: Boolean(historyQuery.data?.truncated),
+          before: earlierEventsCursor(historyQuery.data?.events ?? []),
+        });
       }
       lastSeqRef.current = sequences && sequences.length > 0 ? Math.max(...sequences) : null;
       if (historyQuery.data?.sessionSnapshot) {
@@ -6063,98 +6125,64 @@ function LiveLogsPanel({
     }
   }, [historyEmpty, historyUnavailable, tailQuery.data, tailQuery.isSuccess]);
 
-  // Connect to SSE only after tail succeeds, if streaming is supported and active
-  useEffect(() => {
-    if (!agentRunId || !expanded || !summaryQuery.isSuccess || !isVisible) return;
-    if (!historyQuery.isSuccess && !tailQuery.isSuccess) return;
-
-    const summary = summaryQuery.data;
-    const runIsTerminal =
-      isTerminalRef.current || (summary ? TERMINAL_RUN_STATUSES.has(summary.status) : false);
-    const supportsStreaming = summary?.supportsLiveStreaming ?? false;
-
-    if (runIsTerminal || !supportsStreaming) return;
-
-    let cancelled = false;
-
-    const since = lastSeqRef.current != null ? `?since=${lastSeqRef.current}` : '';
-    const streamUrl = agentRunRoute(
-      apiBase,
-      routes.logsStream,
-      `/agent-runs/${encodeURIComponent(agentRunId)}/logs/stream`,
-      agentRunRouteParams(agentRunId),
-    );
-    const url = `${streamUrl}${since}`;
-    const es = new EventSource(url, { withCredentials: true });
-    esRef.current = es;
-
-    es.onopen = () => {
-      if (!cancelled) setViewerState('live');
-    };
-
-    const handleLogChunk = (event: MessageEvent) => {
-      if (cancelled) return;
-      try {
-        const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
-        lastSeqRef.current = data.sequence;
-
-        setLogContent((prev) => {
-          return [...prev, ...eventToTimelineRows(data)];
-        });
-        setSessionSnapshot((prev) => deriveSessionSnapshotFromEvent(data, prev));
-      } catch {
-        // ignore malformed events
-      }
-    };
-
-    es.onmessage = handleLogChunk;
-    es.addEventListener('log_chunk', handleLogChunk);
-
-    es.onerror = () => {
-      es.close();
-      esRef.current = null;
-      if (cancelled) return;
-      // Degrade gracefully
-      setViewerState(isTerminalRef.current ? 'ended' : 'error');
-    };
-
-    return () => {
-      cancelled = true;
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-    };
-  }, [
-    apiBase,
-    expanded,
-    historyQuery.isSuccess,
-    isVisible,
-    summaryQuery.data,
-    summaryQuery.isSuccess,
-    tailQuery.isSuccess,
-    agentRunId,
-  ]);
-
-  // Close the stream once the task reaches a terminal state.
-  useEffect(() => {
-    if (isTerminal && esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-      setViewerState('ended');
+  const handleLogChunk = (event: MessageEvent) => {
+    try {
+      const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
+      lastSeqRef.current = data.sequence;
+      setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
+      setSessionSnapshot((prev) => deriveSessionSnapshotFromEvent(data, prev));
+    } catch {
+      // ignore malformed events
     }
-  }, [isTerminal]);
+  };
+
+  // Stream after initial content loads, while streaming is supported and the run is active.
+  const streamSummary = summaryQuery.data;
+  const streamReady =
+    expanded &&
+    isVisible &&
+    summaryQuery.isSuccess &&
+    (historyQuery.isSuccess || tailQuery.isSuccess) &&
+    !(streamSummary && TERMINAL_RUN_STATUSES.has(streamSummary.status)) &&
+    (streamSummary?.supportsLiveStreaming ?? false);
+  useResumableEventStream({
+    url: agentRunId
+      ? agentRunRoute(
+          apiBase,
+          routes.logsStream,
+          `/agent-runs/${encodeURIComponent(agentRunId)}/logs/stream`,
+          agentRunRouteParams(agentRunId),
+        )
+      : null,
+    enabled: streamReady && !isTerminal,
+    lastSequence: () => lastSeqRef.current,
+    isFinished: () => isTerminal,
+    listeners: { message: handleLogChunk, log_chunk: handleLogChunk },
+    onOpen: () => setViewerState('live'),
+    onReconnecting: () => setViewerState('reconnecting'),
+    onEnded: () => setViewerState('ended'),
+    onExhausted: () => setViewerState('error'),
+  });
+
+  // The stream ends with the task; a stream that already gave up stays disconnected.
+  useEffect(() => {
+    if (isTerminal && streamReady) {
+      setViewerState((state) => (state === 'error' ? state : 'ended'));
+    }
+  }, [isTerminal, streamReady]);
 
   const statusLabel =
     viewerState === 'live'
       ? 'Connected'
-      : viewerState === 'ended'
-        ? 'Stream ended'
-        : viewerState === 'error'
-          ? 'Disconnected — showing artifact backup'
-          : viewerState === 'not_available'
-            ? 'Not yet available'
-            : 'Loading…';
+      : viewerState === 'reconnecting'
+        ? 'Reconnecting…'
+        : viewerState === 'ended'
+          ? 'Stream ended'
+          : viewerState === 'error'
+            ? 'Disconnected — showing artifact backup'
+            : viewerState === 'not_available'
+              ? 'Not yet available'
+              : 'Loading…';
 
   const emptyLabel =
     viewerState === 'not_available'
@@ -6213,6 +6241,29 @@ function LiveLogsPanel({
               <strong>{label}:</strong> <code className="text-xs break-all">{value}</code>
             </span>
           ))}
+        </div>
+      ) : null}
+      {earlierOutput.omitted && logContent.length > 0 ? (
+        <div className="notice warning live-logs-omitted-notice" role="status" aria-label="Earlier output omitted">
+          <span>Earlier output omitted; showing the end of the log.</span>
+          {earlierOutput.before != null ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loadEarlierMutation.isPending}
+              onClick={() => {
+                if (earlierOutput.before != null) {
+                  loadEarlierMutation.mutate({ runId: agentRunId, before: earlierOutput.before });
+                }
+              }}
+            >
+              {loadEarlierMutation.isPending ? 'Loading earlier output…' : 'Load earlier output'}
+            </Button>
+          ) : null}
+          <a href={downloadUrl} target="_blank" rel="noreferrer">Download full log</a>
+          {loadEarlierMutation.isError ? (
+            <span className="small">{(loadEarlierMutation.error as Error).message}</span>
+          ) : null}
         </div>
       ) : null}
       <div className={`live-logs-viewer-shell ${wrapLines ? 'is-wrapped' : 'is-unwrapped'}`}>
@@ -6282,7 +6333,7 @@ function BridgeSessionLogsPanel({
   const [wrapLines, setWrapLines] = useState(true);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const lastSeqRef = useRef<number | null>(null);
-  const esRef = useRef<EventSource | null>(null);
+  const terminalEventSeenRef = useRef(false);
   const isVisible = usePageVisibility();
   const chatBlocks = useMemo(
     () => reduceTimelineRowsToChatBlocks(logContent, bridgeSessionId, []),
@@ -6368,6 +6419,7 @@ function BridgeSessionLogsPanel({
   useEffect(() => {
     setLogContent([]);
     lastSeqRef.current = null;
+    terminalEventSeenRef.current = false;
     setViewerState('starting');
   }, [bridgeSessionId]);
 
@@ -6380,68 +6432,57 @@ function BridgeSessionLogsPanel({
     if (sequences && sequences.length > 0) {
       lastSeqRef.current = Math.max(lastSeqRef.current ?? 0, ...sequences);
     }
-    setViewerState('live');
+    // The index refetched after the terminal event must not report the stream live again.
+    setViewerState((state) => (state === 'ended' ? state : 'live'));
   }, [eventsQuery.data, eventsQuery.isSuccess, historyRows]);
 
   useEffect(() => {
     if (isTerminal) setViewerState('ended');
   }, [isTerminal]);
 
-  useEffect(() => {
-    if (!bridgeSessionId || !eventsQuery.isSuccess || isTerminal || !isVisible) return;
-    let cancelled = false;
-    const since = lastSeqRef.current != null ? `?since=${lastSeqRef.current}` : '';
-    const es = new EventSource(`${bridgeSessionRoute(apiBase, bridgeSessionId, 'stream')}${since}`, {
-      withCredentials: true,
-    });
-    esRef.current = es;
-
-    const handleBridgeEvent = (event: MessageEvent) => {
-      if (cancelled) return;
-      try {
-        const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
-        lastSeqRef.current = data.sequence;
-        setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
-        if (data.kind !== 'assistant_message_delta') {
-          setLiveAnnouncement('New session activity is available.');
-        }
-      } catch {
-        // Ignore malformed bridge events; the fetched event index remains visible.
+  const handleBridgeEvent = (event: MessageEvent) => {
+    try {
+      const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
+      lastSeqRef.current = data.sequence;
+      setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
+      if (data.kind !== 'assistant_message_delta') {
+        setLiveAnnouncement('New session activity is available.');
       }
-    };
+    } catch {
+      // Ignore malformed bridge events; the fetched event index remains visible.
+    }
+  };
 
-    es.onopen = () => {
-      if (!cancelled) setViewerState('live');
-    };
-    es.onmessage = handleBridgeEvent;
-    es.addEventListener('bridge_event', handleBridgeEvent);
-    es.addEventListener('terminal', () => {
-      if (cancelled) return;
-      setViewerState('ended');
-      void eventsQuery.refetch();
-    });
-    es.onerror = () => {
-      es.close();
-      esRef.current = null;
-      if (!cancelled) setViewerState(isTerminal ? 'ended' : 'error');
-    };
-    return () => {
-      cancelled = true;
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-    };
-  }, [apiBase, bridgeSessionId, eventsQuery.isSuccess, isTerminal, isVisible]);
+  useResumableEventStream({
+    url: bridgeSessionId ? bridgeSessionRoute(apiBase, bridgeSessionId, 'stream') : null,
+    enabled: eventsQuery.isSuccess && !isTerminal && isVisible,
+    lastSequence: () => lastSeqRef.current,
+    isFinished: () => isTerminal || terminalEventSeenRef.current,
+    listeners: {
+      message: handleBridgeEvent,
+      bridge_event: handleBridgeEvent,
+      terminal: () => {
+        terminalEventSeenRef.current = true;
+        setViewerState('ended');
+        void eventsQuery.refetch();
+      },
+    },
+    onOpen: () => setViewerState('live'),
+    onReconnecting: () => setViewerState('reconnecting'),
+    onEnded: () => setViewerState('ended'),
+    onExhausted: () => setViewerState('error'),
+  });
 
   const statusLabel =
     viewerState === 'live'
       ? 'Connected'
-      : viewerState === 'ended'
-        ? 'Stream ended'
-        : viewerState === 'error'
-          ? 'Disconnected - showing bridge event index'
-          : 'Loading...';
+      : viewerState === 'reconnecting'
+        ? 'Reconnecting...'
+        : viewerState === 'ended'
+          ? 'Stream ended'
+          : viewerState === 'error'
+            ? 'Disconnected - showing bridge event index'
+            : 'Loading...';
 
   const handleCopy = () => {
     if (logContent.length === 0) return;
@@ -8670,7 +8711,7 @@ function ExecutionHistoryPanel({
     })),
   ];
   return (
-    <section className="stack td-runs-region td-evidence-region" data-mm-issue="MM-772">
+    <section className="stack td-runs-region td-evidence-region">
       <h3>Execution History</h3>
       <div className="grid-2">
         <Card label="Current Run ID">
@@ -9068,10 +9109,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     queryKey: ['workflow-detail-artifacts', namespace, workflowId, artifactRunId],
     queryFn: async () => {
       const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts`;
-      const response = await fetch(path);
-      if (!response.ok) {
-        throw await responseError(response, 'Artifacts');
-      }
+      const response = await fetchApiResponse(path, undefined, 'Artifacts');
       return ArtifactListSchema.parse(await response.json());
     },
     enabled:
@@ -9087,10 +9125,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     queryKey: ['workflow-detail-latest-report', namespace, workflowId, artifactRunId],
     queryFn: async () => {
       const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts?link_type=report.primary&latest_only=true`;
-      const response = await fetch(path);
-      if (!response.ok) {
-        throw await responseError(response, 'Report');
-      }
+      const response = await fetchApiResponse(path, undefined, 'Report');
       return ArtifactListSchema.parse(await response.json());
     },
     enabled:
@@ -9112,10 +9147,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
   const inboundRemediationsQuery = useQuery({
     queryKey: ['workflow-detail-remediations', workflowId, 'inbound'],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/remediations?direction=inbound`,
+        undefined,
+        'Remediations',
       );
-      if (!response.ok) throw await responseError(response, 'Remediations');
       return RemediationLinksSchema.parse(await response.json());
     },
     enabled: artifactsTabActive && shouldFetchRemediationLinks,
@@ -9124,10 +9160,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
   const outboundRemediationsQuery = useQuery({
     queryKey: ['workflow-detail-remediations', workflowId, 'outbound'],
     queryFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/remediations?direction=outbound`,
+        undefined,
+        'Remediations',
       );
-      if (!response.ok) throw await responseError(response, 'Remediations');
       return RemediationLinksSchema.parse(await response.json());
     },
     enabled: artifactsTabActive && shouldFetchRemediationLinks,
@@ -9228,14 +9265,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
 
   const updateMutation = useMutation({
     mutationFn: async (body: Record<string, unknown>) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -9250,7 +9284,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       signalName: string;
       payload?: Record<string, unknown>;
     }) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/signal`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -9258,9 +9292,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           payload: signalPayload ?? {},
         }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: invalidate,
@@ -9275,7 +9306,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       action?: 'cancel' | 'reject';
       graceful?: boolean;
     }) => {
-      const response = await fetch(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
+      const response = await fetchApiResponse(`${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -9283,9 +9314,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           graceful,
         }),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: (result, { graceful = true }) => {
@@ -9318,7 +9346,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
 
   const retryPublicationMutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/retry-publication`,
         {
           method: 'POST',
@@ -9326,9 +9354,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           headers: { Accept: 'application/json' },
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -9370,7 +9395,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       comment?: string;
     }) => {
       const trimmedComment = (comment || '').trim();
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodeURIComponent(remediationWorkflowId)}/remediation/approvals/${encodeURIComponent(requestId)}`,
         {
           method: 'POST',
@@ -9378,9 +9403,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           body: JSON.stringify(trimmedComment ? { decision, comment: trimmedComment } : { decision }),
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -9400,7 +9422,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     }) => {
       const encodedWorkflowId = encodeURIComponent(remediationWorkflowId);
       const isCancel = action === 'cancel';
-      const response = await fetch(
+      const response = await fetchApiResponse(
         `${payload.apiBase}/executions/${encodedWorkflowId}/${isCancel ? 'cancel' : 'signal'}`,
         {
           method: 'POST',
@@ -9419,9 +9441,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
           ),
         },
       );
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return { action, body: await response.json() };
     },
     onSuccess: ({ action }) => {
@@ -9441,13 +9460,10 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     mutationFn: async (request: BranchMutationRequest) => {
       const branchBase = `${payload.apiBase}/executions/${encodeURIComponent(workflowId)}/checkpoint-branches`;
       if (request.kind === 'compare') {
-        const response = await fetch(
+        const response = await fetchApiResponse(
           `${branchBase}/${encodeURIComponent(request.branch.branchId)}/compare?against=${encodeURIComponent(request.againstBranchId)}`,
           { credentials: 'include' },
         );
-        if (!response.ok) {
-          throw await responseError(response);
-        }
         return { kind: request.kind, body: CheckpointBranchCompareSchema.parse(await response.json()) };
       }
 
@@ -9546,15 +9562,12 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
         };
       }
 
-      const response = await fetch(url, {
+      const response = await fetchApiResponse(url, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) {
-        throw await responseError(response);
-      }
       return { kind: request.kind, body: await response.json() };
     },
     onSuccess: (result) => {
@@ -9890,8 +9903,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     enabled: detailsTabActive && Boolean(historicalProfileId?.trim()),
     staleTime: 60_000,
     queryFn: async (): Promise<Map<string, string>> => {
-      const response = await fetch(`${payload.apiBase}/v1/provider-profiles`, { credentials: 'same-origin' });
-      if (!response.ok) throw await responseError(response, 'Provider Profiles');
+      const response = await fetchApiResponse(
+        `${payload.apiBase}/v1/provider-profiles`,
+        { credentials: 'same-origin' },
+        'Provider Profiles',
+      );
       const value: unknown = await response.json();
       const labels = new Map<string, string>();
       if (!Array.isArray(value)) return labels;
@@ -9913,11 +9929,16 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: async (): Promise<string | null> => {
-      const response = await fetch(
-        `${payload.apiBase}/recurring-workflows/${encodeURIComponent(recurrenceDefinitionId)}`,
-        { credentials: 'same-origin' },
-      );
-      if (!response.ok) return null;
+      let response: Response;
+      try {
+        response = await fetchApiResponse(
+          `${payload.apiBase}/recurring-workflows/${encodeURIComponent(recurrenceDefinitionId)}`,
+          { credentials: 'same-origin' },
+        );
+      } catch (error) {
+        if (error instanceof ApiError) return null;
+        throw error;
+      }
       const value: unknown = await response.json();
       const name = value && typeof value === 'object' ? (value as Record<string, unknown>).name : null;
       return typeof name === 'string' && name.trim() ? name.trim() : null;

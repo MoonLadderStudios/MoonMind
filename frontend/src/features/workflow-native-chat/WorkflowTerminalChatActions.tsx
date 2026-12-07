@@ -11,6 +11,8 @@ import { Button } from '../../components/Button';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 
+import { ApiError, fetchApiResponse } from '../../lib/api/client';
+
 export interface CapturedEvidenceItem {
   label: string;
   kind: string;
@@ -79,16 +81,14 @@ export async function fetchCapturedEvidence(
   apiBase: string,
   workflowId: string,
 ): Promise<CapturedEvidence> {
-  const resp = await fetch(
+  const resp = await fetchApiResponse(
     joinApiPath(
       apiBase,
       `/executions/${encodeURIComponent(workflowId)}/captured-evidence`,
     ),
     { credentials: 'include' },
+    (failure) => `captured evidence request failed (${failure.status})`,
   );
-  if (!resp.ok) {
-    throw new Error(`captured evidence request failed (${resp.status})`);
-  }
   return (await resp.json()) as CapturedEvidence;
 }
 
@@ -107,24 +107,24 @@ export async function continueInNewWorkflow(
   }
   // A transport failure propagates as-is: the continuation may have been
   // admitted, and the same idempotency key returns the same destination.
-  const resp = await fetch(
-    joinApiPath(apiBase, `/executions/${encodeURIComponent(workflowId)}/continue`),
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    },
-  );
-  if (!resp.ok) {
-    const payload = (await resp.json().catch(() => null)) as {
-      detail?: string | { message?: string };
-    } | null;
-    const detail = payload?.detail;
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      joinApiPath(apiBase, `/executions/${encodeURIComponent(workflowId)}/continue`),
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    const detail = error.detail as string | { message?: string } | null;
     const message = typeof detail === 'string' ? detail : detail?.message;
     throw new ContinuationRequestError(
-      message || `continue request failed (${resp.status})`,
-      resp.status,
+      message || `continue request failed (${error.status})`,
+      error.status,
     );
   }
   return (await resp.json()) as ContinueInNewWorkflowResult;

@@ -214,7 +214,7 @@ class TestInjectReviewFeedbackIntoInputs:
 
 
 class TestValueSeamSandboxConstraints:
-    """No helper owns a workflow object, callback surface, or IO imports."""
+    """No helper owns a workflow object or callback surface, or performs IO."""
 
     def test_no_workflow_or_callback_parameters(self):
         for name in (
@@ -230,14 +230,60 @@ class TestValueSeamSandboxConstraints:
             assert "callback" not in params
             assert "callbacks" not in params
 
-    def test_module_has_no_io_or_client_imports(self):
-        source = inspect.getsource(approval_policy)
-        for banned in (
-            "temporalio",
-            "open(",
-            "socket",
-            "requests",
-            "httpx",
-            "os.environ",
-        ):
-            assert banned not in source
+    def test_helpers_return_the_same_values_with_io_unavailable(self, monkeypatch):
+        """Workflow code calls these helpers, so they may not touch the host."""
+        import builtins
+        import os
+        import socket
+        from collections.abc import Mapping
+
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("approval_policy helper performed IO")
+
+        class NoEnvironment(Mapping):
+            def __getitem__(self, key):
+                refuse()
+
+            def __iter__(self):
+                refuse()
+
+            def __len__(self):
+                refuse()
+
+        def evaluate():
+            merged_direct: dict = {"primaryRef": "art_existing"}
+            approval_policy.merge_direct_output_evidence(
+                merged_direct, {"summary_ref": "art_s"}
+            )
+            return (
+                approval_policy.gate_transition_allows_review_retry(
+                    plan_routed_moonspec_remediation_enabled=True,
+                    transition_disposition="retry",
+                ),
+                approval_policy.direct_output_evidence_aliases(
+                    {"primary_report_ref": "art_1"}
+                ),
+                merged_direct,
+                approval_policy.merge_accepted_output_evidence(
+                    execution_outputs={"commitSha": "abc"},
+                    ledger_output_refs={"summaryRef": "art_ledger"},
+                ),
+                approval_policy.inject_review_feedback_into_inputs(
+                    tool_type="agent_runtime",
+                    original_inputs={"instructions": "do work"},
+                    attempt=2,
+                    feedback="fix it",
+                    issues=({"description": "missing tests"},),
+                ),
+            )
+
+        expected = evaluate()
+        with monkeypatch.context() as io_unavailable:
+            io_unavailable.setattr(builtins, "open", refuse)
+            io_unavailable.setattr(socket, "socket", refuse)
+            io_unavailable.setattr(socket, "create_connection", refuse)
+            io_unavailable.setattr(os, "getenv", refuse)
+            io_unavailable.setattr(os, "environ", NoEnvironment())
+            observed = evaluate()
+
+        assert observed == expected

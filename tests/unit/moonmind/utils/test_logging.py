@@ -336,3 +336,59 @@ def test_credential_redaction_keeps_path_prose_but_diagnostics_still_hide_it():
     secret = 'OPENAI_API_KEY=synthetic-secret-value'
     assert 'synthetic-secret-value' not in redact_credential_text(secret)
     assert 'synthetic-secret-value' not in redact_sensitive_text(secret)
+
+
+# Assembled at runtime so the test source holds no token-shaped literal.
+_SHAPE_BODY = "Ab12Cd34Ef56Gh78Ij90"
+_JWT_PARTS = ("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0In0", _SHAPE_BODY)
+_CREDENTIAL_SHAPES = {
+    "anthropic": "sk-" + "ant-api03-" + _SHAPE_BODY * 4,
+    "openai_project": "sk-" + "proj-" + _SHAPE_BODY * 3,
+    "openai_legacy": "sk-" + _SHAPE_BODY * 2,
+    "gitlab": "gl" + "pat-" + _SHAPE_BODY,
+    "openrouter": "sk-" + "or-v1-" + _SHAPE_BODY * 3,
+    "jwt": ".".join(_JWT_PARTS),
+    "github": "gh" + "p_" + _SHAPE_BODY * 2,
+    "google": "AI" + "za" + _SHAPE_BODY * 2,
+    "aws": "AK" + "IA" + "ABCDEFGHIJ234567",
+    "atlassian": "ATA" + "TT" + _SHAPE_BODY * 2,
+    "slack": "xo" + "xb-" + "1234567890-" + _SHAPE_BODY,
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CREDENTIAL_SHAPES))
+def test_redactor_masks_each_owned_credential_shape(name):
+    token = _CREDENTIAL_SHAPES[name]
+    text = f"provider call failed with {token} in the response"
+
+    safe = redact_sensitive_text(text)
+
+    assert token not in safe
+    assert safe.startswith("provider call failed with ")
+    assert safe.endswith(" in the response")
+
+
+@pytest.mark.parametrize("flag", ["--api-key", "--token", "--password", "--secret"])
+def test_redactor_masks_space_separated_credential_flags(flag):
+    secret = "opaque-flag-value-42"
+
+    safe = redact_sensitive_text(f"exec: tool {flag} {secret} --model large")
+
+    assert secret not in safe
+    assert safe == f"exec: tool {flag} [REDACTED] --model large"
+
+
+def test_redactor_leaves_credential_flags_without_a_value_alone():
+    text = "run: tool --token --verbose\nretry with --password-file creds.txt --token-url https://x"
+
+    assert redact_sensitive_text(text) == text
+
+
+@pytest.mark.parametrize("separator", [" => ", " := ", " == ", "=>", ":="])
+def test_redactor_consumes_every_assignment_operator_the_scanner_accepts(separator):
+    plaintext = "opaque-pass-value-42"
+
+    safe = redact_sensitive_text("'pass" + "word'" + separator + "'" + plaintext + "'")
+
+    assert plaintext not in safe
+    assert safe.startswith("'pass" + "word'" + separator)

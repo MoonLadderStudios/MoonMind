@@ -74,8 +74,9 @@ async def test_http_serves_while_bootstrap_waits_and_lifespan_owns_cleanup(
     for name in (
         "_initialize_operator_admission",
         "_sync_preset_seed_catalog",
-        "_auto_seed_provider_profiles",
+        "seed_provider_profiles",
         "_sync_env_managed_secrets",
+        "reconcile_provider_profile_isolation_at_startup",
         "ensure_provider_profile_managers_started",
         "ensure_managed_session_reconcile_schedule_started",
         "ensure_managed_runtime_workspace_cleanup_schedule_started",
@@ -88,7 +89,9 @@ async def test_http_serves_while_bootstrap_waits_and_lifespan_owns_cleanup(
         "_run_guarded_single_user_upgrade",
         AsyncMock(return_value={"published": True}),
     )
-    monkeypatch.setattr(api_main, "_register_settings_change_subscribers", lambda: None)
+    monkeypatch.setattr(
+        api_main, "_register_settings_change_subscribers", lambda *_args: None
+    )
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/health.db")
     sessions = async_sessionmaker(engine)

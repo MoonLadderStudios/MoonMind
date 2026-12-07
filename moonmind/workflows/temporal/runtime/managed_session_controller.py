@@ -104,6 +104,7 @@ from .managed_session_store import (
     ManagedSessionStore,
 )
 from .managed_session_supervisor import ManagedSessionSupervisor
+from .off_loop import run_sync_until_stopped
 from .strategies.codex_cli import append_managed_container_execution_note
 
 _RUNTIME_MODULE = "moonmind.workflows.temporal.runtime.codex_session_runtime"
@@ -1392,12 +1393,15 @@ class DockerCodexManagedSessionController:
         return returncode == 0 and stdout.strip() == "true"
 
     async def _remove_workspace_path(self, *, workspace_path: Path) -> None:
-        if not workspace_path.exists():
-            return
-        if workspace_path.is_dir():
-            shutil.rmtree(workspace_path)
-            return
-        workspace_path.unlink()
+        def _remove() -> None:
+            if not workspace_path.exists():
+                return
+            if workspace_path.is_dir():
+                shutil.rmtree(workspace_path)
+                return
+            workspace_path.unlink()
+
+        await run_sync_until_stopped(_remove)
 
     async def _clone_workspace(
         self,
@@ -1430,7 +1434,7 @@ class DockerCodexManagedSessionController:
             request=request,
             git_env=git_env,
         )
-        self._normalize_container_path_ownership((workspace_path,))
+        await self._normalize_container_path_ownership_off_loop((workspace_path,))
 
     @staticmethod
     def _branch_missing_checkout_failure(detail: str) -> bool:
@@ -1500,7 +1504,9 @@ class DockerCodexManagedSessionController:
             recursively_owned_paths=recursive_support_paths,
         )
         self._normalize_container_path_owners(support_root_paths)
-        self._normalize_container_path_ownership(recursive_support_paths)
+        await self._normalize_container_path_ownership_off_loop(
+            recursive_support_paths
+        )
 
         repository = str(
             request.workspace_spec.get("repository")
@@ -1513,7 +1519,9 @@ class DockerCodexManagedSessionController:
             else None
         )
         if workspace_path.exists():
-            self._normalize_container_path_ownership([workspace_path])
+            await self._normalize_container_path_ownership_off_loop(
+                [workspace_path]
+            )
             if repository:
                 if not await self._workspace_is_git_repository(workspace_path=workspace_path):
                     await self._clone_workspace(
@@ -1543,7 +1551,9 @@ class DockerCodexManagedSessionController:
         if not repository:
             workspace_path.parent.mkdir(parents=True, exist_ok=True)
             workspace_path.mkdir(parents=True, exist_ok=True)
-            self._normalize_container_path_ownership([workspace_path])
+            await self._normalize_container_path_ownership_off_loop(
+                [workspace_path]
+            )
             return
 
         await self._clone_workspace(
@@ -1718,6 +1728,19 @@ class DockerCodexManagedSessionController:
         for path in paths:
             if path.exists():
                 DockerCodexManagedSessionController._chown_path(path)
+
+    @classmethod
+    async def _normalize_container_path_ownership_off_loop(
+        cls, paths: Sequence[Path]
+    ) -> None:
+        """Walk large clones off the worker loop that other Activities share."""
+
+        if not cls._can_normalize_container_path_ownership():
+            return
+        roots = tuple(paths)
+        await run_sync_until_stopped(
+            lambda: cls._normalize_container_path_ownership(roots)
+        )
 
     @staticmethod
     def _normalize_container_path_ownership(paths: Sequence[Path]) -> None:

@@ -39,8 +39,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-from functools import lru_cache
-
 from fastapi import (
     APIRouter,
     Body,
@@ -156,6 +154,7 @@ from api_service.services.remediation_capabilities import (
     project_remediation_action_inputs,
     remediation_link_capabilities,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.config.settings import DEFAULT_ATTACHMENT_CONTENT_TYPES, settings
 from moonmind.omnigent.bridge_store import (
     BridgeChatBindingAmbiguousError,
@@ -163,7 +162,6 @@ from moonmind.omnigent.bridge_store import (
     OmnigentBridgeSessionStore,
     _chat_binding_logical_step_id,
 )
-from moonmind.omnigent.cutover import assert_runtime_new_admission
 from moonmind.omnigent.native_ui import native_ui_unavailable_reason
 from moonmind.omnigent.settings import resolved_native_ui_serving_enabled
 from moonmind.omnigent.workspace_sources import (
@@ -291,6 +289,7 @@ from moonmind.workflows.executions.preset_expansion import (
 from moonmind.workflows.executions.preset_goal_scheduler import (
     GoalPresetSchedule,
     goal_from_payloads,
+    run_goal_as_instructions,
     schedule_preset_from_goal,
     workflow_is_already_authored,
 )
@@ -1091,6 +1090,7 @@ async def _instruction_identity(
     user: OperatorAdmission,
     instructions: Any,
     branch_turn_id: str,
+    client: TemporalClientAdapter,
 ) -> tuple[str, str]:
     instruction_ref = str(getattr(instructions, "instruction_ref", "") or "").strip()
     instruction_digest = str(
@@ -1103,6 +1103,7 @@ async def _instruction_identity(
         session,
         principal=_execution_principal(user),
         access=ArtifactAccessContext.for_operator(user),
+        client=client,
     ).persist_instruction_text(
         text=text,
         branch_turn_id=branch_turn_id,
@@ -2457,11 +2458,6 @@ def _enum_value(value: object | None) -> str | None:
     if value is None:
         return None
     return getattr(value, "value", value)
-
-
-@lru_cache(maxsize=1)
-def get_temporal_client_adapter() -> TemporalClientAdapter:
-    return TemporalClientAdapter()
 
 
 async def get_temporal_client(
@@ -4301,9 +4297,11 @@ def _resolve_execution_entry(record, search_attributes: dict[str, object]) -> st
 
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         integration_task_queue=settings.temporal.activity_integrations_task_queue,
         integration_poll_initial_seconds=(
@@ -4957,6 +4955,27 @@ def _serialize_execution(
         ).strip()
         or None
     )
+    if (
+        state_value == "waiting_on_dependencies"
+        and record.close_status is None
+        and dependency_resolution in {None, "not_applicable"}
+        and isinstance(dependencies_block.get("waitStartedAt"), str)
+    ):
+        # The workflow republishes waitDurationMs only when the gate changes,
+        # so an open gate's live duration comes from its published start.
+        try:
+            wait_started_at = datetime.fromisoformat(
+                dependencies_block["waitStartedAt"].replace("Z", "+00:00")
+            )
+        except ValueError:
+            wait_started_at = None
+        if wait_started_at is not None and wait_started_at.tzinfo is not None:
+            live_wait_ms = int(
+                (datetime.now(UTC) - wait_started_at).total_seconds() * 1000
+            )
+            dependency_wait_duration_ms = max(
+                dependency_wait_duration_ms or 0, live_wait_ms
+            )
     failed_dependency_id = str(
         dependencies_block.get("failedDependencyId")
         if "failedDependencyId" in dependencies_block
@@ -9374,19 +9393,16 @@ async def _resolve_step_runtime_selections(
         if canonical_step_runtime:
             # A step override is new admission in its own right. The top-level
             # new-work selection only covers the workflow's runtime, so
-            # without this check an allowed top-level runtime plus a legacy
-            # ``steps[i].runtime.mode`` would keep creating new legacy work
-            # after the direct strategy's retirement class stopped admitting it.
-            # The deployment-owned direct-retirement cutoff
-            # (MoonLadderStudios/MoonMind#3931) applies here too so a per-step
-            # direct runtime cannot bypass the cutoff after it passes.
+            # without this check an allowed top-level runtime plus a direct
+            # ``steps[i].runtime.mode`` would bypass the deployment-owned
+            # direct-retirement cutoff (MoonLadderStudios/MoonMind#3931) after
+            # it passes.
             try:
                 from moonmind.omnigent.codex_cutover_drain import (
                     assert_new_admission_allowed,
                 )
 
                 assert_new_admission_allowed(canonical_step_runtime)
-                assert_runtime_new_admission(canonical_step_runtime)
             except ValueError as exc:
                 raise _invalid_workflow_request(
                     f"payload.workflow.steps[{index}].runtime.mode: {exc}"
@@ -9581,10 +9597,12 @@ async def _expand_goal_preset_for_workflow_submission(
     if not explicit_template:
         if workflow_is_already_authored(task_payload):
             return
-        schedule = schedule_preset_from_goal(
-            goal_from_payloads(task_payload=task_payload, parameter_payload=request_payload)
+        goal = goal_from_payloads(
+            task_payload=task_payload, parameter_payload=request_payload
         )
+        schedule = schedule_preset_from_goal(goal)
         if schedule is None:
+            run_goal_as_instructions(task_payload, goal)
             return
 
     target_runtime = await _preset_expansion_target_runtime(
@@ -10856,10 +10874,7 @@ async def _apply_canonical_projection_patch_via_mutator(
     immutable-creation rewrites are rejected by the mutator instead of
     merging silently. The caller owns commit/refresh.
     """
-    try:
-        canonical = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
-    except (StopAsyncIteration, StopIteration, TypeError, AttributeError):
-        canonical = None
+    canonical = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
     if not isinstance(canonical, TemporalExecutionCanonicalRecord):
         raise ValueError(f"canonical record not found for {workflow_id}")
     payload = {
@@ -10988,47 +11003,15 @@ async def _persist_original_workflow_input_snapshot(
                     refs.append(ref)
             target_record.artifact_refs = refs
     else:
-        try:
-            await _apply_snapshot_memo_patch_via_mutator(
-                session=session,
-                workflow_id=canonical_record.workflow_id,
-                memo_patch=memo_patch,
-                artifact_refs=new_refs,
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable rows (unit mocks, fake services):
-            # fall back to direct in-memory lineage so callers holding
-            # detached records still observe it. Real sessions persist via the
-            # mutator above; this mirrors that same memo/refs shape.
-            pass
-        for target_record in [canonical_record] if record is canonical_record else [canonical_record, record]:
-            try:
-                memo = dict(getattr(target_record, "memo", None) or {})
-            except Exception:
-                continue
-            memo.update(memo_patch)
-            try:
-                target_record.memo = memo
-            except Exception:
-                # Detached double without attribute-write support; the durable
-                # row was already reconciled through the shared mutator.
-                pass
-            try:
-                refs = list(getattr(target_record, "artifact_refs", None) or [])
-            except Exception:
-                refs = []
-            updated = False
-            for ref in new_refs:
-                if ref not in refs:
-                    refs.append(ref)
-                    updated = True
-            if updated:
-                try:
-                    target_record.artifact_refs = refs
-                except Exception:
-                    # Detached double without attribute-write support; durable
-                    # refs were already reconciled through the shared mutator.
-                    pass
+        # The mutator updates the caller's session rows in place, so its
+        # rejection is the request's failure: nothing writes these fields
+        # directly after it.
+        await _apply_snapshot_memo_patch_via_mutator(
+            session=session,
+            workflow_id=canonical_record.workflow_id,
+            memo_patch=memo_patch,
+            artifact_refs=new_refs,
+        )
     return completed.artifact_id
 
 
@@ -11096,119 +11079,76 @@ async def _reuse_original_task_input_snapshot_from_source(
         snapshot_version = _WORKFLOW_INPUT_SNAPSHOT_VERSION
     records_to_update: list[
         TemporalExecutionRecord | TemporalExecutionCanonicalRecord
-    ] = []
-    if isinstance(
-        target_record,
-        (TemporalExecutionRecord, TemporalExecutionCanonicalRecord),
-    ):
-        records_to_update.append(target_record)
-        if not isinstance(target_record, TemporalExecutionCanonicalRecord):
-            try:
-                canonical_record = await session.get(
-                    TemporalExecutionCanonicalRecord,
-                    target_record.workflow_id,
-                )
-            except (StopAsyncIteration, StopIteration, TypeError, AttributeError):
-                canonical_record = None
-            if isinstance(canonical_record, TemporalExecutionCanonicalRecord):
-                records_to_update.append(canonical_record)
-    linked_execution_keys: set[tuple[str, str, str]] = set()
-    # Snapshot memo/refs go through the shared snapshot-owner mutator (REQ-02)
-    # so field authority and versioning stay cohesive; the artifact-link rows
-    # below remain direct bookkeeping writes (separate linkage table, no
-    # lifecycle/identity/memo content) under the caller's commit contract.
-    # The in-memory records are updated as well so callers holding detached
-    # doubles (unit mocks, fake services without DB rows) still observe the
-    # admitted snapshot lineage; with a real session the mutator already
-    # persisted the same values, making this idempotent.
+    ] = [target_record]
+    if not isinstance(target_record, TemporalExecutionCanonicalRecord):
+        canonical_record = await session.get(
+            TemporalExecutionCanonicalRecord,
+            target_record.workflow_id,
+        )
+        if canonical_record is not None:
+            records_to_update.append(canonical_record)
     memo_patch = {
         "task_input_snapshot_ref": snapshot_ref,
         "task_input_snapshot_version": snapshot_version,
         "task_input_snapshot_source_kind": "rerun",
     }
-    try:
+    stored_refs = {
+        _workflow_input_snapshot_ref_from_memo(dict(target.memo or {}))
+        for target in records_to_update
+    } - {None}
+    if stored_refs == {snapshot_ref}:
+        # Field-scope note (REQ-02, justified direct write): an in-place rerun
+        # (RequestRerun on a running workflow) re-admits the snapshot this
+        # workflow already stores, so only its version and source kind change.
+        # The shared mutator keeps snapshot identity immutable per workflow,
+        # so this API-authorized relabel stays an explicit write like the
+        # replacement in _persist_original_workflow_input_snapshot; it touches
+        # only snapshot memo keys and artifact refs.
+        for target in records_to_update:
+            target.memo = {**dict(target.memo or {}), **memo_patch}
+            refs = list(target.artifact_refs or [])
+            if snapshot_ref not in refs:
+                target.artifact_refs = [*refs, snapshot_ref]
+    else:
+        # First snapshot for the destination: the shared snapshot-owner mutator
+        # (REQ-02) writes it on the caller's session rows. A destination that
+        # already stores another snapshot, or has no durable row, is rejected
+        # there and the rerun fails instead of recording that lineage.
         await _apply_snapshot_memo_patch_via_mutator(
             session=session,
             workflow_id=target_record.workflow_id,
             memo_patch=memo_patch,
             artifact_refs=[snapshot_ref],
         )
-    except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-        # Session double without durable rows (unit mocks, fake services);
-        # in-memory lineage below still carries the evidence for the caller.
-        pass
+    # Artifact-link rows are direct bookkeeping writes (separate linkage table,
+    # no lifecycle/identity/memo content) under the caller's commit contract.
+    linked_execution_keys: set[tuple[str, str, str]] = set()
     for target in records_to_update:
-        try:
-            memo = dict(getattr(target, "memo", None) or {})
-        except Exception:
-            # Detached double without readable memo; nothing to preserve.
-            continue
-        memo.update(memo_patch)
-        try:
-            target.memo = memo
-        except Exception:
-            # Detached double without attribute-write support; the durable
-            # row was already reconciled through the shared mutator.
-            pass
-        try:
-            refs = list(getattr(target, "artifact_refs", None) or [])
-        except Exception:
-            refs = []
-        if snapshot_ref not in refs:
-            refs.append(snapshot_ref)
-            try:
-                target.artifact_refs = refs
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # refs were already reconciled through the shared mutator.
-                pass
-    for target in records_to_update:
-        try:
-            execution_key = (target.namespace, target.workflow_id, target.run_id)
-        except Exception:
-            # Detached double without namespace identity; nothing linkable.
-            continue
+        execution_key = (target.namespace, target.workflow_id, target.run_id)
         if execution_key in linked_execution_keys:
             continue
         linked_execution_keys.add(execution_key)
-        try:
-            exists = await session.execute(
-                select(TemporalArtifactLink.id).where(
-                    TemporalArtifactLink.artifact_id == snapshot_ref,
-                    TemporalArtifactLink.namespace == target.namespace,
-                    TemporalArtifactLink.workflow_id == target.workflow_id,
-                    TemporalArtifactLink.run_id == target.run_id,
-                    TemporalArtifactLink.link_type == _TASK_INPUT_SNAPSHOT_LINK_TYPE,
-                ).limit(1)
-            )
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without execute support (unit mocks): link rows
-            # cannot be persisted here; in-memory memo/refs above already carry
-            # the lineage for the caller.
-            continue
-        except Exception:
-            raise
-        try:
-            needs_link = exists.scalar_one_or_none() is None
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            continue
-        if needs_link:
-            try:
-                session.add(
-                    TemporalArtifactLink(
-                        id=uuid4(),
-                        artifact_id=snapshot_ref,
-                        namespace=target.namespace,
-                        workflow_id=target.workflow_id,
-                        run_id=target.run_id,
-                        link_type=_TASK_INPUT_SNAPSHOT_LINK_TYPE,
-                        label="Original task input snapshot",
-                    )
+        exists = await session.execute(
+            select(TemporalArtifactLink.id).where(
+                TemporalArtifactLink.artifact_id == snapshot_ref,
+                TemporalArtifactLink.namespace == target.namespace,
+                TemporalArtifactLink.workflow_id == target.workflow_id,
+                TemporalArtifactLink.run_id == target.run_id,
+                TemporalArtifactLink.link_type == _TASK_INPUT_SNAPSHOT_LINK_TYPE,
+            ).limit(1)
+        )
+        if exists.scalar_one_or_none() is None:
+            session.add(
+                TemporalArtifactLink(
+                    id=uuid4(),
+                    artifact_id=snapshot_ref,
+                    namespace=target.namespace,
+                    workflow_id=target.workflow_id,
+                    run_id=target.run_id,
+                    link_type=_TASK_INPUT_SNAPSHOT_LINK_TYPE,
+                    label="Original task input snapshot",
                 )
-            except (AttributeError, TypeError):
-                # Session double without add support; in-memory memo/refs
-                # above already carry the lineage for the caller.
-                pass
+            )
     return snapshot_ref
 
 
@@ -11974,6 +11914,7 @@ async def _create_execution_from_workflow_request(
         request_payload=payload,
         user=user,
         session=session,
+        service=service,
         assessment_already_admitted=True,
     )
     if route.recurring_response is not None:
@@ -12332,8 +12273,8 @@ async def _create_execution_from_workflow_request(
     # MoonLadderStudios/MoonMind#3931: ordinary new work uses the one shared
     # runtime-target selection boundary. The retired Codex phase/deployed-phase
     # switches never influence this path; the bounded direct-retirement cutoff
-    # and the code-owned retirement class remain the only admission authorities
-    # besides the shared policy.
+    # is the only admission authority besides the shared policy and its
+    # rollback control.
     agent_profile_selection = payload.get("agentProfile")
     if agent_profile_selection is None and isinstance(runtime_payload, Mapping):
         agent_profile_selection = runtime_payload.get("agentProfile")
@@ -12930,10 +12871,9 @@ async def _create_execution_from_workflow_request(
         snapshot_ref = prelaunch_task_input_snapshot_ref
         # Snapshot memo keys go through the snapshot owner and the plan
         # binding keys through the canonical owner (REQ-02); both route
-        # through the shared mutator instead of direct row writes. Caller
-        # owns the commit below. Detached doubles (unit mocks, fake services
-        # without durable rows) fall back to the same in-memory lineage so the
-        # returned record still carries it.
+        # through the shared mutator, which updates the caller's session rows
+        # in place. A rejection fails the request, so the response never
+        # reports lineage that was not persisted. Caller owns the commit below.
         _snapshot_memo = {
             "task_input_snapshot_ref": snapshot_ref,
             "task_input_snapshot_version": _WORKFLOW_INPUT_SNAPSHOT_VERSION,
@@ -12950,48 +12890,18 @@ async def _create_execution_from_workflow_request(
                 persisted_omnigent_plan.binding.plan_artifact_ref
             ),
         }
-        _plan_refs = list(persisted_omnigent_plan.artifact_refs)
-        try:
-            await _apply_snapshot_memo_patch_via_mutator(
-                session=session,
-                workflow_id=record.workflow_id,
-                memo_patch=_snapshot_memo,
-                artifact_refs=[snapshot_ref],
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable rows; in-memory lineage below
-            # still carries the evidence for the caller.
-            pass
-        try:
-            await _apply_canonical_projection_patch_via_mutator(
-                session=session,
-                workflow_id=record.workflow_id,
-                memo_patch=_plan_memo,
-                artifact_refs=_plan_refs,
-            )
-        except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without durable destination rows; in-memory
-            # lineage below still carries the evidence for the caller.
-            pass
-        try:
-            _rec_memo = dict(getattr(record, "memo", None) or {})
-            _rec_memo.update(_snapshot_memo)
-            _rec_memo.update(_plan_memo)
-            record.memo = _rec_memo
-        except Exception:
-            # Detached double without attribute-write support; durable rows
-            # were already reconciled through the shared mutator above.
-            pass
-        try:
-            _rec_refs = list(getattr(record, "artifact_refs", None) or [])
-            for _ref in [snapshot_ref, *_plan_refs]:
-                if _ref not in _rec_refs:
-                    _rec_refs.append(_ref)
-            record.artifact_refs = _rec_refs
-        except Exception:
-            # Detached double without attribute-write support; durable refs
-            # were already reconciled through the shared mutator above.
-            pass
+        await _apply_snapshot_memo_patch_via_mutator(
+            session=session,
+            workflow_id=record.workflow_id,
+            memo_patch=_snapshot_memo,
+            artifact_refs=[snapshot_ref],
+        )
+        await _apply_canonical_projection_patch_via_mutator(
+            session=session,
+            workflow_id=record.workflow_id,
+            memo_patch=_plan_memo,
+            artifact_refs=list(persisted_omnigent_plan.artifact_refs),
+        )
     elif persisted_omnigent_plan is None:
         snapshot_ref = await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -13004,19 +12914,9 @@ async def _create_execution_from_workflow_request(
             access=access,
         )
     if snapshot_ref:
-        try:
-            await session.commit()
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without commit support; in-memory lineage above
-            # already carries the evidence for the caller.
-            pass
+        await session.commit()
     if isinstance(record, (TemporalExecutionRecord, TemporalExecutionCanonicalRecord)):
-        try:
-            await session.refresh(record)
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without refresh support; the in-memory record
-            # already carries the reconciled lineage.
-            pass
+        await session.refresh(record)
     execution = _serialize_execution(record, user=user)
     return execution
 
@@ -13662,6 +13562,7 @@ async def _handle_recurring_schedule(
     request_payload: dict[str, Any],
     user: OperatorAdmission,
     session: Any,
+    temporal_client_adapter: TemporalClientAdapter,
     assessment_already_admitted: bool = False,
 ) -> ScheduleCreatedResponse:
     """Delegate recurring schedule creation to RecurringWorkflowsService."""
@@ -13674,7 +13575,9 @@ async def _handle_recurring_schedule(
     # authors every scope; scope persists as history-compatible provenance.
     # The shared admission boundary (get_instance_access) owns operator access.
     scope_type = schedule.scope_type or "personal"
-    svc = RecurringWorkflowsService(session)
+    svc = RecurringWorkflowsService(
+        session, temporal_client_adapter=temporal_client_adapter
+    )
     runtime_metadata = await _resolve_recurring_runtime_metadata(
         request_payload,
         session=session,
@@ -13756,6 +13659,7 @@ async def _resolve_schedule_routing(
     request_payload: dict[str, Any],
     user: OperatorAdmission,
     session: Any | None,
+    service: TemporalExecutionService,
     assessment_already_admitted: bool = False,
 ) -> _ScheduleRouteResult:
     """Shared schedule routing for both Temporal and task-shaped requests.
@@ -13782,6 +13686,7 @@ async def _resolve_schedule_routing(
             request_payload=request_payload,
             user=user,
             session=session,
+            temporal_client_adapter=service.client_adapter,
             assessment_already_admitted=assessment_already_admitted,
         )
         return _ScheduleRouteResult(recurring_response=response)
@@ -15289,6 +15194,7 @@ async def create_execution(
             request_payload=payload,
             user=user,
             session=session,
+            service=service,
             assessment_already_admitted=True,
         )
         if route.recurring_response is not None:
@@ -15650,274 +15556,234 @@ async def list_executions(
     page_size: int = Query(50, alias="pageSize", ge=1, le=200),
     next_page_token: Optional[str] = Query(None, alias="nextPageToken"),
     source: Optional[str] = Query(None),
-    service: TemporalExecutionService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
     temporal_client: Client = Depends(get_temporal_client),
 ) -> ExecutionListResponse:
+    # One list implementation: an omitted source reads Temporal visibility
+    # exactly like source=temporal, so every filter and sort applies and the
+    # GET never describes or rewrites rows one at a time.
+    if source not in {None, _TEMPORAL_SOURCE}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "invalid_execution_query",
+                "message": "execution lists support source=temporal only.",
+            },
+        )
     effective_owner_type, effective_owner = _effective_execution_owner_scope(
         user=user,
         owner_type=owner_type,
         owner_id=owner_id,
     )
-    usable_search_attributes: frozenset[str] = frozenset()
-
-    if source == "temporal":
-        try:
-            from api_service.core.sync import (
-                map_temporal_state_to_projection,
-                merged_parameters_for_projection,
-            )
-
-            client = temporal_client
-            usable_search_attributes = await _detect_optional_temporal_search_attributes(client)
-            unavailable_filter_aliases = _requested_unavailable_filter_aliases(
-                request,
-                usable_search_attributes,
-            )
-            if unavailable_filter_aliases:
-                logger.info(
-                    "Skipping Temporal execution list query because filters require "
-                    "unregistered Search Attributes: %s",
-                    ", ".join(sorted(unavailable_filter_aliases)),
-                )
-                return ExecutionListResponse(
-                    items=[],
-                    nextPageToken=None,
-                    count=None,
-                    countMode="estimated_or_unknown",
-                    staleState=False,
-                    degradedCount=True,
-                    refreshedAt=datetime.now(UTC),
-                )
-            count_query, list_query = _build_temporal_execution_query(
-                request=request,
-                workflow_type=workflow_type,
-                state=state,
-                state_in=state_in,
-                state_not_in=state_not_in,
-                entry=entry,
-                repo=repo,
-                repo_exact=repo_exact,
-                repo_in=repo_in,
-                repo_not_in=repo_not_in,
-                integration=integration,
-                target_runtime=target_runtime,
-                target_runtime_in=target_runtime_in,
-                target_runtime_not_in=target_runtime_not_in,
-                target_skill_in=target_skill_in,
-                target_skill_not_in=target_skill_not_in,
-                scheduled_from=scheduled_from,
-                scheduled_to=scheduled_to,
-                scheduled_blank=scheduled_blank,
-                updated_from=updated_from,
-                updated_to=updated_to,
-                created_from=created_from,
-                created_to=created_to,
-                finished_from=finished_from,
-                finished_to=finished_to,
-                finished_blank=finished_blank,
-                scope=scope,
-                owner_type=effective_owner_type,
-                owner_id=effective_owner,
-                sort=sort,
-                sort_dir=sort_dir,
-                include_order=True,
-                usable_search_attributes=usable_search_attributes,
-            )
-
-            import base64
-            token_bytes = base64.b64decode(next_page_token) if next_page_token else None
-
-            iterator = client.list_workflows(
-                query=list_query,
-                page_size=page_size,
-                next_page_token=token_bytes,
-            )
-            await iterator.fetch_next_page()
-
-            # MoonLadderStudios/MoonMind#3947 (R1/R2): the direct-Temporal page
-            # is filtered per row through the registry policy, so an upstream
-            # count over the visibility query is not the product total — an
-            # excluded type may sit entirely on a later page the current fetch
-            # never sees. Report the total as unknown independent of which page
-            # was seen instead of treating the broader-domain count as exact.
-            # The DB-backed list path below keeps its exact product-filtered
-            # count; metrics/facets count over the same product-scoped upstream
-            # query. No count RPC is issued here (bounded single-page work);
-            # callers paginate with the underlying continuation token, which is
-            # preserved even when this page filters down to zero items.
-            count_value: int | None = None
-            count_mode = "estimated_or_unknown"
-            degraded_count = True
-
-            page = iterator.current_page or []
-            canonical_map: dict[str, TemporalExecutionCanonicalRecord] = {}
-            if page:
-                workflow_ids = [wf.id for wf in page]
-                stmt = select(TemporalExecutionCanonicalRecord).where(
-                    TemporalExecutionCanonicalRecord.workflow_id.in_(workflow_ids)
-                )
-                canonical_rows = (await session.execute(stmt)).scalars().all()
-                canonical_map = {row.workflow_id: row for row in canonical_rows}
-
-            items: list[ExecutionModel] = []
-            title_filter = _TitleContainsFilter.from_request(request)
-            if page:
-                live_progress_queries: list[tuple[int, str]] = []
-                for wf in page:
-                    try:
-                        payload = await map_temporal_state_to_projection(wf)
-                    except WorkflowProjectionExcluded as exc:
-                        logger.warning("Product projection excluded: %s", exc)
-                        continue
-                    canonical_record = canonical_map.get(wf.id)
-                    payload["parameters"] = merged_parameters_for_projection(
-                        payload, canonical_record
-                    )
-                    if (
-                        payload.get("scheduled_for") is None
-                        and canonical_record is not None
-                    ):
-                        payload["scheduled_for"] = getattr(
-                            canonical_record, "scheduled_for", None
-                        )
-                    if (
-                        payload.get("state") is MoonMindWorkflowState.SCHEDULED
-                        and payload.get("scheduled_for") is not None
-                    ):
-                        payload["started_at"] = None
-                    # We need a record-like object for serialization
-                    from types import SimpleNamespace
-
-                    record_obj = SimpleNamespace(**payload)
-                    if (
-                        not hasattr(record_obj, "updated_at")
-                        or record_obj.updated_at is None
-                    ):
-                        record_obj.updated_at = (
-                            getattr(record_obj, "started_at", None) or datetime.now(UTC)
-                        )
-                    execution = _serialize_execution_list_item(record_obj)
-                    if title_filter is not None and not title_filter.matches(
-                        execution.title,
-                        (payload.get("search_attributes") or {}).get("mm_title"),
-                    ):
-                        continue
-                    if _execution_uses_live_workflow_queries(execution):
-                        live_progress_queries.append((len(items), wf.id))
-                    items.append(execution)
-
-                if live_progress_queries:
-                    progress_results = await asyncio.gather(
-                        *(
-                            _load_execution_progress(
-                                temporal_client=temporal_client,
-                                workflow_id=workflow_id,
-                            )
-                            for _, workflow_id in live_progress_queries
-                        )
-                    )
-                    for (item_index, _workflow_id), (
-                        progress,
-                        queried_run_id,
-                    ) in zip(live_progress_queries, progress_results, strict=True):
-                        update: dict[str, object] = {"progress": progress}
-                        if queried_run_id:
-                            update["run_id"] = queried_run_id
-                            update["temporal_run_id"] = queried_run_id
-                        items[item_index] = items[item_index].model_copy(update=update)
-
-                if _request_has_progress_filters(request):
-                    items = [
-                        item
-                        for item in items
-                        if _execution_matches_progress_request(item, request)
-                    ]
-
-                if sort in {"progress", "progressPct"}:
-                    items = _sort_executions_by_progress(
-                        items,
-                        direction=str(sort_dir or "desc").strip().lower(),
-                    )
-                else:
-                    items.sort(
-                        key=lambda item: (
-                            (
-                                0
-                                if item.state == MoonMindWorkflowState.SCHEDULED.value
-                                else 1
-                            ),
-                            (
-                                -item.scheduled_for.timestamp()
-                                if item.state == MoonMindWorkflowState.SCHEDULED.value
-                                and item.scheduled_for is not None
-                                else float("inf")
-                            ),
-                            -_execution_updated_sort_bucket(item),
-                            -_execution_queued_sort_timestamp(item),
-                            item.workflow_id,
-                        )
-                    )
-
-            new_token_str = None
-            if iterator.next_page_token:
-                new_token_str = base64.b64encode(iterator.next_page_token).decode("utf-8")
-
-            return ExecutionListResponse(
-                items=items,
-                next_page_token=new_token_str,
-                count=count_value,
-                count_mode=count_mode,
-                degraded_count=degraded_count,
-                refreshed_at=datetime.now(UTC),
-            )
-        except TemporalExecutionValidationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={
-                    "code": "invalid_execution_query",
-                    "message": str(exc),
-                },
-            ) from exc
-        except RPCError as exc:
-            logger.warning(
-                "Failed to list Temporal executions directly: %s", exc, exc_info=True
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail={
-                    "code": "temporal_unavailable",
-                    "message": "Temporal service unavailable.",
-                },
-            ) from exc
 
     try:
-        result = await service.list_executions(
-            workflow_type=workflow_type,
-            state=state,
-            entry=entry,
-            owner_type=effective_owner_type,
-            owner_id=effective_owner,
-            repo=repo,
-            integration=integration,
-            page_size=page_size,
-            next_page_token=next_page_token,
+        from api_service.core.sync import (
+            map_temporal_state_to_projection,
+            merged_parameters_for_projection,
         )
 
-        if result.items:
-            from api_service.core.sync import sync_temporal_executions_safely
+        client = temporal_client
+        usable_search_attributes = await _detect_optional_temporal_search_attributes(client)
+        unavailable_filter_aliases = _requested_unavailable_filter_aliases(
+            request,
+            usable_search_attributes,
+        )
+        if unavailable_filter_aliases:
+            logger.info(
+                "Skipping Temporal execution list query because filters require "
+                "unregistered Search Attributes: %s",
+                ", ".join(sorted(unavailable_filter_aliases)),
+            )
+            return ExecutionListResponse(
+                items=[],
+                nextPageToken=None,
+                count=None,
+                countMode="estimated_or_unknown",
+                staleState=False,
+                degradedCount=True,
+                refreshedAt=datetime.now(UTC),
+            )
+        count_query, list_query = _build_temporal_execution_query(
+            request=request,
+            workflow_type=workflow_type,
+            state=state,
+            state_in=state_in,
+            state_not_in=state_not_in,
+            entry=entry,
+            repo=repo,
+            repo_exact=repo_exact,
+            repo_in=repo_in,
+            repo_not_in=repo_not_in,
+            integration=integration,
+            target_runtime=target_runtime,
+            target_runtime_in=target_runtime_in,
+            target_runtime_not_in=target_runtime_not_in,
+            target_skill_in=target_skill_in,
+            target_skill_not_in=target_skill_not_in,
+            scheduled_from=scheduled_from,
+            scheduled_to=scheduled_to,
+            scheduled_blank=scheduled_blank,
+            updated_from=updated_from,
+            updated_to=updated_to,
+            created_from=created_from,
+            created_to=created_to,
+            finished_from=finished_from,
+            finished_to=finished_to,
+            finished_blank=finished_blank,
+            scope=scope,
+            owner_type=effective_owner_type,
+            owner_id=effective_owner,
+            sort=sort,
+            sort_dir=sort_dir,
+            include_order=True,
+            usable_search_attributes=usable_search_attributes,
+        )
 
-            try:
-                client = temporal_client
-                result.items = await sync_temporal_executions_safely(
-                    session, result.items, client
+        token_bytes = _decode_execution_facet_page_token(next_page_token)
+
+        iterator = client.list_workflows(
+            query=list_query,
+            page_size=page_size,
+            next_page_token=token_bytes,
+        )
+        await iterator.fetch_next_page()
+
+        # MoonLadderStudios/MoonMind#3947 (R1/R2): the direct-Temporal page
+        # is filtered per row through the registry policy, so an upstream
+        # count over the visibility query is not the product total — an
+        # excluded type may sit entirely on a later page the current fetch
+        # never sees. Report the total as unknown independent of which page
+        # was seen instead of treating the broader-domain count as exact.
+        # Metrics/facets count over the same product-scoped upstream
+        # query. No count RPC is issued here (bounded single-page work);
+        # callers paginate with the underlying continuation token, which is
+        # preserved even when this page filters down to zero items.
+        count_value: int | None = None
+        count_mode = "estimated_or_unknown"
+        degraded_count = True
+
+        page = iterator.current_page or []
+        canonical_map: dict[str, TemporalExecutionCanonicalRecord] = {}
+        if page:
+            workflow_ids = [wf.id for wf in page]
+            stmt = select(TemporalExecutionCanonicalRecord).where(
+                TemporalExecutionCanonicalRecord.workflow_id.in_(workflow_ids)
+            )
+            canonical_rows = (await session.execute(stmt)).scalars().all()
+            canonical_map = {row.workflow_id: row for row in canonical_rows}
+
+        items: list[ExecutionModel] = []
+        title_filter = _TitleContainsFilter.from_request(request)
+        if page:
+            live_progress_queries: list[tuple[int, str]] = []
+            for wf in page:
+                try:
+                    payload = await map_temporal_state_to_projection(wf)
+                except WorkflowProjectionExcluded as exc:
+                    logger.warning("Product projection excluded: %s", exc)
+                    continue
+                canonical_record = canonical_map.get(wf.id)
+                payload["parameters"] = merged_parameters_for_projection(
+                    payload, canonical_record
                 )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to sync executions from Temporal: %s", exc, exc_info=True
+                if (
+                    payload.get("scheduled_for") is None
+                    and canonical_record is not None
+                ):
+                    payload["scheduled_for"] = getattr(
+                        canonical_record, "scheduled_for", None
+                    )
+                if (
+                    payload.get("state") is MoonMindWorkflowState.SCHEDULED
+                    and payload.get("scheduled_for") is not None
+                ):
+                    payload["started_at"] = None
+                # We need a record-like object for serialization
+                from types import SimpleNamespace
+
+                record_obj = SimpleNamespace(**payload)
+                if (
+                    not hasattr(record_obj, "updated_at")
+                    or record_obj.updated_at is None
+                ):
+                    record_obj.updated_at = (
+                        getattr(record_obj, "started_at", None) or datetime.now(UTC)
+                    )
+                execution = _serialize_execution_list_item(record_obj)
+                if title_filter is not None and not title_filter.matches(
+                    execution.title,
+                    (payload.get("search_attributes") or {}).get("mm_title"),
+                ):
+                    continue
+                if _execution_uses_live_workflow_queries(execution):
+                    live_progress_queries.append((len(items), wf.id))
+                items.append(execution)
+
+            if live_progress_queries:
+                progress_results = await asyncio.gather(
+                    *(
+                        _load_execution_progress(
+                            temporal_client=temporal_client,
+                            workflow_id=workflow_id,
+                        )
+                        for _, workflow_id in live_progress_queries
+                    )
+                )
+                for (item_index, _workflow_id), (
+                    progress,
+                    queried_run_id,
+                ) in zip(live_progress_queries, progress_results, strict=True):
+                    update: dict[str, object] = {"progress": progress}
+                    if queried_run_id:
+                        update["run_id"] = queried_run_id
+                        update["temporal_run_id"] = queried_run_id
+                    items[item_index] = items[item_index].model_copy(update=update)
+
+            if _request_has_progress_filters(request):
+                items = [
+                    item
+                    for item in items
+                    if _execution_matches_progress_request(item, request)
+                ]
+
+            if sort in {"progress", "progressPct"}:
+                items = _sort_executions_by_progress(
+                    items,
+                    direction=str(sort_dir or "desc").strip().lower(),
+                )
+            else:
+                items.sort(
+                    key=lambda item: (
+                        (
+                            0
+                            if item.state == MoonMindWorkflowState.SCHEDULED.value
+                            else 1
+                        ),
+                        (
+                            -item.scheduled_for.timestamp()
+                            if item.state == MoonMindWorkflowState.SCHEDULED.value
+                            and item.scheduled_for is not None
+                            else float("inf")
+                        ),
+                        -_execution_updated_sort_bucket(item),
+                        -_execution_queued_sort_timestamp(item),
+                        item.workflow_id,
+                    )
                 )
 
+        new_token_str = None
+        if iterator.next_page_token:
+            new_token_str = base64.b64encode(iterator.next_page_token).decode("utf-8")
+
+        return ExecutionListResponse(
+            items=items,
+            next_page_token=new_token_str,
+            count=count_value,
+            count_mode=count_mode,
+            degraded_count=degraded_count,
+            refreshed_at=datetime.now(UTC),
+        )
     except TemporalExecutionValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -15926,22 +15792,17 @@ async def list_executions(
                 "message": str(exc),
             },
         ) from exc
-
-    now = datetime.now(UTC)
-    return ExecutionListResponse(
-        items=[
-            _serialize_execution_list_item(item)
-            for item in result.items
-        ],
-        next_page_token=result.next_page_token,
-        count=result.count,
-        count_mode="exact",
-        degraded_count=False,
-        refreshed_at=max(
-            (_compatibility_refreshed_at(item, now=now) for item in result.items),
-            default=None,
-        ),
-    )
+    except RPCError as exc:
+        logger.warning(
+            "Failed to list Temporal executions directly: %s", exc, exc_info=True
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "temporal_unavailable",
+                "message": "Temporal service unavailable.",
+            },
+        ) from exc
 
 
 @router.get("/facets", response_model=ExecutionFacetResponse)
@@ -16576,6 +16437,7 @@ async def create_checkpoint_branch(
                     session,
                     principal=_execution_principal(user),
                     access=ArtifactAccessContext.for_operator(user),
+                    client=temporal_client_adapter,
                 ).launch(
                     workflow_id=workflow_id,
                     branch_id=branch.branch_id,
@@ -16596,6 +16458,7 @@ async def create_checkpoint_branch(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     agent_profile_snapshot = None
     if payload.agent_profile is not None:
@@ -16699,6 +16562,7 @@ async def create_checkpoint_branch(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=branch_id,
@@ -16820,6 +16684,7 @@ async def _record_branch_turn_operation(
     operation_name: str,
     session: AsyncSession,
     user: OperatorAdmission,
+    temporal_client_adapter: TemporalClientAdapter,
     parent_turn_id: str | None = None,
 ) -> CheckpointBranchTurnModel:
     _validate_branch_policy(
@@ -16864,6 +16729,7 @@ async def _record_branch_turn_operation(
                 session,
                 principal=_execution_principal(user),
                 access=ArtifactAccessContext.for_operator(user),
+                client=temporal_client_adapter,
             ).launch(
                 workflow_id=workflow_id,
                 branch_id=branch.branch_id,
@@ -16883,6 +16749,7 @@ async def _record_branch_turn_operation(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     source_checkpoint_ref, source_checkpoint_digest, accepted_parent_turn_id = (
         await _require_accepted_branch_head(session=session, branch=branch)
@@ -16946,6 +16813,7 @@ async def _record_branch_turn_operation(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=branch.branch_id,
@@ -16972,6 +16840,9 @@ async def continue_checkpoint_branch(
     service: TemporalExecutionService = Depends(_get_service),
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
+    temporal_client_adapter: TemporalClientAdapter = Depends(
+        get_temporal_client_adapter
+    ),
 ) -> CheckpointBranchTurnModel:
     record = await _get_owned_execution(
         service=service, workflow_id=workflow_id, user=user
@@ -16987,6 +16858,7 @@ async def continue_checkpoint_branch(
         operation_name="checkpoint_branch.continue",
         session=session,
         user=user,
+        temporal_client_adapter=temporal_client_adapter,
     )
 
 
@@ -17060,6 +16932,9 @@ async def fork_checkpoint_branch(
     service: TemporalExecutionService = Depends(_get_service),
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
+    temporal_client_adapter: TemporalClientAdapter = Depends(
+        get_temporal_client_adapter
+    ),
 ) -> CheckpointBranchModel:
     record = await _get_owned_execution(
         service=service, workflow_id=workflow_id, user=user
@@ -17153,6 +17028,7 @@ async def fork_checkpoint_branch(
                     session,
                     principal=_execution_principal(user),
                     access=ArtifactAccessContext.for_operator(user),
+                    client=temporal_client_adapter,
                 ).launch(
                     workflow_id=workflow_id,
                     branch_id=branch.branch_id,
@@ -17173,6 +17049,7 @@ async def fork_checkpoint_branch(
         user=user,
         instructions=payload.instructions,
         branch_turn_id=branch_turn_id,
+        client=temporal_client_adapter,
     )
     await _prepare_checkpoint_branch_launch(
         session=session,
@@ -17262,6 +17139,7 @@ async def fork_checkpoint_branch(
             session,
             principal=_execution_principal(user),
             access=ArtifactAccessContext.for_operator(user),
+            client=temporal_client_adapter,
         ).launch(
             workflow_id=workflow_id,
             branch_id=forked_branch_id,
@@ -19097,29 +18975,15 @@ async def continue_in_new_workflow(
             )
             if source_memo.get(key) is not None
         }
-        # Plan binding keys go through the canonical-owner mutator (REQ-02)
-        # instead of a direct row write; caller owns the commit below.
-        # Detached doubles (fake services without durable destination rows)
-        # fall back to the same in-memory lineage.
+        # Plan binding keys go through the canonical-owner mutator (REQ-02),
+        # which updates the caller's session rows in place; a rejection fails
+        # the request. Caller owns the commit below.
         if plan_memo_patch:
-            try:
-                await _apply_canonical_projection_patch_via_mutator(
-                    session=session,
-                    workflow_id=record.workflow_id,
-                    memo_patch=plan_memo_patch,
-                )
-            except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-                # Detached doubles without durable destination rows; in-memory
-                # lineage below still carries the evidence for the caller.
-                pass
-            try:
-                _dest_memo = dict(getattr(record, "memo", None) or {})
-                _dest_memo.update(plan_memo_patch)
-                record.memo = _dest_memo
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # rows were already reconciled when present.
-                pass
+            await _apply_canonical_projection_patch_via_mutator(
+                session=session,
+                workflow_id=record.workflow_id,
+                memo_patch=plan_memo_patch,
+            )
     else:
         await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -19754,28 +19618,15 @@ async def rerun_execution(
             )
             if source_memo.get(key) is not None
         }
-        # Plan binding keys go through the canonical-owner mutator (REQ-02)
-        # instead of a direct row write; caller owns the commit below.
-        # Detached doubles fall back to the same in-memory lineage.
+        # Plan binding keys go through the canonical-owner mutator (REQ-02),
+        # which updates the caller's session rows in place; a rejection fails
+        # the request. Caller owns the commit below.
         if plan_memo_patch:
-            try:
-                await _apply_canonical_projection_patch_via_mutator(
-                    session=session,
-                    workflow_id=record.workflow_id,
-                    memo_patch=plan_memo_patch,
-                )
-            except (ValueError, AttributeError, TypeError, StopAsyncIteration, StopIteration):
-                # Detached doubles without durable destination rows; in-memory
-                # lineage below still carries the evidence for the caller.
-                pass
-            try:
-                _dest_memo = dict(getattr(record, "memo", None) or {})
-                _dest_memo.update(plan_memo_patch)
-                record.memo = _dest_memo
-            except Exception:
-                # Detached double without attribute-write support; durable
-                # rows were already reconciled when present.
-                pass
+            await _apply_canonical_projection_patch_via_mutator(
+                session=session,
+                workflow_id=record.workflow_id,
+                memo_patch=plan_memo_patch,
+            )
     else:
         snapshot_ref = await _persist_original_workflow_input_snapshot_from_parameters(
             session=session,
@@ -19798,18 +19649,8 @@ async def rerun_execution(
         )
 
     if snapshot_ref:
-        try:
-            await session.commit()
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without commit support; in-memory lineage above
-            # already carries the evidence for the caller.
-            pass
-        try:
-            await session.refresh(record)
-        except (AttributeError, TypeError, StopAsyncIteration, StopIteration):
-            # Session double without refresh support; the in-memory record
-            # already carries the reconciled lineage.
-            pass
+        await session.commit()
+        await session.refresh(record)
     execution = _serialize_execution(record, user=user)
     return execution
 

@@ -26,9 +26,11 @@ from api_service.services.deployment_operations import (
     mutable_references,
     resolve_current_deployment_image,
 )
+from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.config.settings import settings
 from moonmind.utils.build_info import resolve_moonmind_build_id
 from moonmind.workflows.temporal import TemporalExecutionService
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 from moonmind.workflows.skills.deployment_tools import DEPLOYMENT_UPDATE_TOOL_NAME
 
 
@@ -215,9 +217,11 @@ def _get_deployment_service() -> DeploymentOperationsService:
 
 def _get_temporal_execution_service(
     session: AsyncSession = Depends(get_async_session),
+    client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> TemporalExecutionService:
     return TemporalExecutionService(
         session,
+        client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
         integration_task_queue=settings.temporal.activity_integrations_task_queue,
         integration_poll_initial_seconds=(

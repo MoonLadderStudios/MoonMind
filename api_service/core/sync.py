@@ -1114,63 +1114,6 @@ async def fetch_and_sync_execution(
     desc = await fetch_workflow_execution(client, workflow_id)
     return await sync_execution_projection(session, desc)
 
-async def sync_temporal_executions_safely(
-    session: AsyncSession,
-    items: list[Any],
-    client: Any,
-) -> list[Any]:
-    """Sync each item with per-item savepoint isolation (REQ-04).
-
-    One shared session commits after the loop, but each item runs inside its
-    own savepoint: a database error rolls back only that item's partial work
-    so it cannot poison unrelated repairs, and the failure stays attached to
-    its item instead of hiding until the final commit. The caller still owns
-    the outer commit/rollback contract.
-    """
-
-    async def fetch_and_sync(item):
-        try:
-            async with session.begin_nested():
-                return await fetch_and_sync_execution(session, item.workflow_id, client)
-        except Exception as exc:
-            logger.warning(
-                "Failed to sync execution %s from Temporal: %s",
-                item.workflow_id,
-                exc,
-            )
-            return item
-
-    updated_items = []
-    for item in items:
-        updated_items.append(await fetch_and_sync(item))
-    try:
-        await session.commit()
-    except Exception as exc:
-        logger.warning("Batch projection sync commit failed: %s", exc, exc_info=True)
-        try:
-            await session.rollback()
-        except Exception:
-            # Best-effort cleanup: the commit already failed, so a rollback
-            # failure must not mask the original error.
-            pass
-        # Rollback expires ORM instances; reload them inside this awaited
-        # context so the caller can serialize the fallback without implicit
-        # I/O outside async scope (MissingGreenlet -> 500).
-        for obj in items:
-            try:
-                await session.refresh(obj)
-            except Exception:
-                # Best-effort reload: fall back to expired attributes rather
-                # than masking the batch recovery with a refresh error.
-                pass
-        return list(items)
-    for obj in updated_items:
-        try:
-            await session.refresh(obj)
-        except Exception:
-            pass  # fallback to potentially stale but accessible attributes
-    return updated_items
-
 async def sync_single_temporal_execution_safely(
     session: AsyncSession,
     workflow_id: str,

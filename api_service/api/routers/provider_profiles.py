@@ -24,6 +24,7 @@ from api_service.api.schemas_provider_account_usage import (
     ProviderAccountUsageRefreshResponse,
 )
 from api_service.auth_providers import get_instance_access
+from api_service.temporal_client import get_temporal_client_adapter
 from api_service.db.models import (
     ManagedAgentProviderProfile,
     ManagedAgentRateLimitPolicy,
@@ -98,6 +99,7 @@ from moonmind.workflows.executions.model_resolver import (
     provider_profile_version,
     resolve_model_effort,
 )
+from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +172,7 @@ async def _credential_maintenance_guard(
     request: Request,
     session: AsyncSession,
     current_user: Any,
+    temporal: TemporalClientAdapter,
 ) -> AsyncIterator[object]:
     """Hold the shared credential lane through an HTTP maintenance action."""
 
@@ -203,6 +206,7 @@ async def _credential_maintenance_guard(
                 "workflowId": f"http:{operation_id}",
                 "ownerIsWorkflow": False,
             },
+            temporal_client_adapter=temporal,
         )
     except (ProviderManagerUnavailableError, RPCError, TimeoutError) as exc:
         # Acquisition failed before credential validation or persistence. Keep
@@ -245,6 +249,7 @@ async def _credential_maintenance_guard(
             await drain_profile_bound_hosts(
                 profile_id=profile.profile_id,
                 operation_id=operation_id,
+                temporal_client_adapter=temporal,
             )
         except TimeoutError as exc:
             # The janitor drain never answered. Rotation is atomic, so the
@@ -1020,6 +1025,7 @@ async def _credential_validation_guard(
     request: Request,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> AsyncIterator[object]:
     async for guard in _credential_maintenance_guard(
         profile_id=profile_id,
@@ -1027,6 +1033,7 @@ async def _credential_validation_guard(
         request=request,
         session=session,
         current_user=current_user,
+        temporal=temporal,
     ):
         yield guard
 
@@ -1036,6 +1043,7 @@ async def _credential_disconnect_guard(
     request: Request,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> AsyncIterator[object]:
     async for guard in _credential_maintenance_guard(
         profile_id=profile_id,
@@ -1043,6 +1051,7 @@ async def _credential_disconnect_guard(
         request=request,
         session=session,
         current_user=current_user,
+        temporal=temporal,
     ):
         yield guard
 
@@ -1503,6 +1512,7 @@ async def create_profile(
     body: ProviderProfileCreate,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     existing = await session.get(ManagedAgentProviderProfile, body.profile_id)
     if existing:
@@ -1710,7 +1720,9 @@ async def create_profile(
     await session.commit()
     await session.refresh(profile)
 
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
 
     secret_ref_results = _secret_ref_results_for_rows([profile])
     secret_statuses = await _managed_secret_statuses_for_rows(
@@ -1731,6 +1743,7 @@ async def update_profile(
     body: ProviderProfileUpdate,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     profile = await session.get(ManagedAgentProviderProfile, profile_id)
     if not profile:
@@ -2398,7 +2411,9 @@ async def update_profile(
     await session.refresh(profile)
     if credential_generation_advanced:
         await _reconcile_credential_generation(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
     secret_ref_results = _secret_ref_results_for_rows([profile])
     secret_statuses = await _managed_secret_statuses_for_rows(
         session,
@@ -2546,6 +2561,7 @@ async def setup_provider_api_key(
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
     maintenance_guard: object = Depends(_credential_validation_guard),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     profile = await session.get(ManagedAgentProviderProfile, profile_id)
     if not profile:
@@ -2560,6 +2576,7 @@ async def setup_provider_api_key(
         if not (is_opencode and rotated):
             await _mark_api_key_validation_failed(
                 session=session,
+                temporal=temporal,
                 profile=profile,
                 reason="API key validation failed.",
             )
@@ -2572,6 +2589,7 @@ async def setup_provider_api_key(
             if exc.status_code in {401, 403, 422}:
                 await _mark_api_key_validation_failed(
                     session=session,
+                    temporal=temporal,
                     profile=profile,
                     reason="API key validation failed.",
                     event=getattr(exc, "provider_failure", None),
@@ -2579,6 +2597,7 @@ async def setup_provider_api_key(
             elif exc.status_code >= 500:
                 await _record_provider_validation_observation(
                     session=session,
+                    temporal=temporal,
                     profile=profile,
                     event=getattr(exc, "provider_failure", None),
                 )
@@ -2620,6 +2639,7 @@ async def setup_provider_api_key(
             if not rotated and is_confirmed_credential_rejection(exc):
                 await _mark_api_key_validation_failed(
                     session=session,
+                    temporal=temporal,
                     profile=profile,
                     reason="OpenCode credential rejected by the provider.",
                 )
@@ -2708,7 +2728,9 @@ async def setup_provider_api_key(
     )
     await session.commit()
     await session.refresh(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
 
     return {
         "status": "ready",
@@ -2736,6 +2758,7 @@ async def commit_claude_manual_auth(
     body: ClaudeManualAuthCommitRequest,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     profile = await session.get(ManagedAgentProviderProfile, profile_id)
     if not profile:
@@ -2835,7 +2858,9 @@ async def commit_claude_manual_auth(
     )
     await session.commit()
     await session.refresh(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
 
     return {
         "status": "ready",
@@ -2858,6 +2883,7 @@ async def validate_claude_oauth_profile(
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
     _maintenance_guard: object = Depends(_credential_validation_guard),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     """Validate an OAuth-backed provider profile against its auth volume.
 
@@ -2884,10 +2910,11 @@ async def validate_claude_oauth_profile(
             host_validation = await validate_oauth_profile_on_host(
                 profile_id=profile.profile_id,
                 provider_lease_id=_maintenance_guard.lease.lease_id,
+                temporal_client_adapter=temporal,
             )
         except Exception as exc:
             await _record_provider_validation_observation(
-                session=session, profile=profile
+                session=session, profile=profile, temporal=temporal
             )
             raise HTTPException(
                 status_code=503,
@@ -2900,7 +2927,7 @@ async def validate_claude_oauth_profile(
         ):
             if host_status != "credential_invalid":
                 await _record_provider_validation_observation(
-                    session=session, profile=profile
+                    session=session, profile=profile, temporal=temporal
                 )
             raise HTTPException(
                 status_code=400 if host_status == "credential_invalid" else 503,
@@ -2923,7 +2950,7 @@ async def validate_claude_oauth_profile(
         )
     except Exception as exc:
         await _record_provider_validation_observation(
-            session=session, profile=profile
+            session=session, profile=profile, temporal=temporal
         )
         raise HTTPException(
             status_code=503,
@@ -2965,7 +2992,9 @@ async def validate_claude_oauth_profile(
     )
     await session.commit()
     await session.refresh(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
     return {
         "status": "ready",
         "status_label": f"{mapping.label_prefix} OAuth ready",
@@ -2984,6 +3013,7 @@ async def disconnect_claude_oauth_profile(
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
     _maintenance_guard: object = Depends(_credential_disconnect_guard),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
     """Disconnect an OAuth-backed provider profile and clear its volume fields.
 
@@ -3021,7 +3051,9 @@ async def disconnect_claude_oauth_profile(
     )
     await session.commit()
     await session.refresh(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
     return {
         "status": "disconnected",
         "status_label": f"{mapping.label_prefix} OAuth disconnected",
@@ -3034,6 +3066,7 @@ async def delete_profile(
     profile_id: str,
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
+    temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> None:
     profile = await session.get(ManagedAgentProviderProfile, profile_id)
     if not profile:
@@ -3044,7 +3077,9 @@ async def delete_profile(
     await session.flush()
     await normalize_runtime_default_profile(session=session, runtime_id=runtime_id)
     await session.commit()
-    await sync_provider_profile_manager(session=session, runtime_id=runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=runtime_id, temporal_client_adapter=temporal
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3317,6 +3352,7 @@ async def _mark_api_key_validation_failed(
     session: AsyncSession,
     profile: ManagedAgentProviderProfile,
     reason: str,
+    temporal: TemporalClientAdapter,
     event: ProviderFailureEvent | None = None,
 ) -> None:
     failed_at = datetime.now(UTC)
@@ -3351,13 +3387,16 @@ async def _mark_api_key_validation_failed(
     )
     await session.commit()
     await session.refresh(profile)
-    await sync_provider_profile_manager(session=session, runtime_id=profile.runtime_id)
+    await sync_provider_profile_manager(
+        session=session, runtime_id=profile.runtime_id, temporal_client_adapter=temporal
+    )
 
 
 async def _record_provider_validation_observation(
     *,
     session: AsyncSession,
     profile: ManagedAgentProviderProfile,
+    temporal: TemporalClientAdapter,
     event: ProviderFailureEvent | None = None,
 ) -> None:
     """A reporting failure must not replace the original probe error."""
@@ -3374,7 +3413,9 @@ async def _record_provider_validation_observation(
         )
         await session.commit()
         await sync_provider_profile_manager(
-            session=session, runtime_id=profile.runtime_id
+            session=session,
+            runtime_id=profile.runtime_id,
+            temporal_client_adapter=temporal,
         )
     except Exception:
         logger.warning("provider_validation_observation_persistence_failed", exc_info=True)

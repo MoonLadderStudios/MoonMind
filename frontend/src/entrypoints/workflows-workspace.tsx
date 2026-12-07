@@ -84,7 +84,6 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
       <section
         className="workflows-workspace-page workflows-workspace-page--create"
         aria-label="Workflows workspace"
-        data-jira-issue="MM-1115"
       >
         <Suspense fallback={<LoadingPlaceholder surface="workflow-start" region="form" variant="form-controls" />}>
           <WorkflowStartPage payload={payload} />
@@ -99,7 +98,6 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
         <section
           className="workflows-workspace-page workflows-workspace-page--selected"
           aria-label="Workflows workspace"
-          data-jira-issue="MM-1061"
         >
           <div
             className="workflow-workspace-shell"
@@ -122,25 +120,28 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
       );
     }
     return (
-      <section className="workflows-workspace-page" aria-label="Workflows workspace" data-jira-issue="MM-1061">
+      <section className="workflows-workspace-page" aria-label="Workflows workspace">
         <WorkflowListPage payload={payload} />
       </section>
     );
   }
 
+  // Keyed by workflow id so notices, errors, open dialogs and selections end
+  // with the workflow they belong to; tab changes keep the same id.
+  const detail = (
+    <Suspense fallback={<DetailLoading />}>
+      <WorkflowDetailPage key={workflowId} payload={payload} />
+    </Suspense>
+  );
+
   if (!isDesktop || !workspaceShellEnabled) {
-    return (
-      <Suspense fallback={<DetailLoading />}>
-        <WorkflowDetailPage payload={payload} />
-      </Suspense>
-    );
+    return detail;
   }
 
   return (
     <section
       className="workflows-workspace-page workflows-workspace-page--selected"
       aria-label="Workflows workspace"
-      data-jira-issue="MM-1061"
     >
       <WorkflowWorkspaceShell
         payload={payload}
@@ -148,9 +149,7 @@ export function WorkflowsWorkspacePage({ payload }: { payload: BootPayload }) {
         search={search}
         displayMode={displayMode}
       >
-        <Suspense fallback={<DetailLoading />}>
-          <WorkflowDetailPage payload={payload} />
-        </Suspense>
+        {detail}
       </WorkflowWorkspaceShell>
     </section>
   );

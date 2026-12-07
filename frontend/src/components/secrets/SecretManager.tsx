@@ -3,6 +3,8 @@ import { FormEvent, useCallback, useEffect, useRef, useState, type KeyboardEvent
 import { QueryClient, useMutation } from '@tanstack/react-query';
 
 import { useSettingsDraftGuard, useSettingsDraftRegistration } from '../settings/SettingsDraftGuard';
+import { fetchApiResponse } from '../../lib/api/client';
+import { PROVIDER_PROFILE_LIST_QUERY_KEYS } from '../../lib/sharedQueryKeys';
 import { trapTabWithin } from '../../lib/focusTrap';
 import { formatStatusLabel } from '../../utils/formatters';
 import type { WorkflowActionMenuItem } from '../../lib/workflowActions';
@@ -211,9 +213,13 @@ export function SecretManager({
   const refreshSecretQueries = async () => {
     void queryClient.invalidateQueries({ queryKey: ['secrets'] });
     // Even the first inventory read can contain pre-mutation secret readiness.
-    const profileInventory = { queryKey: ['provider-profiles'], exact: true };
-    await queryClient.cancelQueries(profileInventory);
-    void queryClient.invalidateQueries(profileInventory);
+    // Every profile list carries that readiness, Create's included; creation
+    // choices do not depend on secrets and keep their cache.
+    await Promise.all(PROVIDER_PROFILE_LIST_QUERY_KEYS.map(async (queryKey) => {
+      const profileList = { queryKey, exact: true };
+      await queryClient.cancelQueries(profileList);
+      void queryClient.invalidateQueries(profileList);
+    }));
   };
 
   const createOp = useMutation({
@@ -224,15 +230,15 @@ export function SecretManager({
       slug: string;
       plaintext: string;
     }) => {
-      const response = await fetch('/api/v1/secrets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slug: nextSlug, plaintext: nextPlaintext, details: {} }),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to create secret');
-      }
+      const response = await fetchApiResponse(
+        '/api/v1/secrets',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug: nextSlug, plaintext: nextPlaintext, details: {} }),
+        },
+        (failure) => failure.reason ?? 'Failed to create secret',
+      );
       return response.json();
     },
     onSuccess: () => {
@@ -251,15 +257,15 @@ export function SecretManager({
       slug: string;
       plaintext: string;
     }) => {
-      const response = await fetch(secretPath(nextSlug), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plaintext: nextPlaintext }),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to update secret');
-      }
+      const response = await fetchApiResponse(
+        secretPath(nextSlug),
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ plaintext: nextPlaintext }),
+        },
+        (failure) => failure.reason ?? 'Failed to update secret',
+      );
       return response.json();
     },
     onSuccess: () => {
@@ -278,15 +284,15 @@ export function SecretManager({
       slug: string;
       plaintext: string;
     }) => {
-      const response = await fetch(`${secretPath(nextSlug)}/rotate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plaintext: nextPlaintext }),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to rotate secret');
-      }
+      const response = await fetchApiResponse(
+        `${secretPath(nextSlug)}/rotate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ plaintext: nextPlaintext }),
+        },
+        (failure) => failure.reason ?? 'Failed to rotate secret',
+      );
       return response.json();
     },
     onSuccess: () => {
@@ -299,11 +305,11 @@ export function SecretManager({
 
   const deleteOp = useMutation({
     mutationFn: async (targetSlug: string) => {
-      const response = await fetch(secretPath(targetSlug), { method: 'DELETE' });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to delete secret');
-      }
+      await fetchApiResponse(
+        secretPath(targetSlug),
+        { method: 'DELETE' },
+        (failure) => failure.reason ?? 'Failed to delete secret',
+      );
     },
     onSuccess: () => {
       onNotice({ level: 'ok', text: 'Secret deleted successfully.' });
@@ -320,15 +326,15 @@ export function SecretManager({
       slug: string;
       status: 'active' | 'disabled';
     }) => {
-      const response = await fetch(`${secretPath(nextSlug)}/status`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to change secret status');
-      }
+      const response = await fetchApiResponse(
+        `${secretPath(nextSlug)}/status`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        },
+        (failure) => failure.reason ?? 'Failed to change secret status',
+      );
       return response.json();
     },
     onSuccess: (_data, variables) => {
@@ -405,11 +411,11 @@ export function SecretManager({
       return next;
     });
     try {
-      const response = await fetch(`${secretPath(targetSlug)}/usage`);
-      if (!response.ok) {
-        const errorPayload = await response.json().catch(() => ({}));
-        throw new Error(errorPayload.detail || 'Failed to load secret usage');
-      }
+      const response = await fetchApiResponse(
+        `${secretPath(targetSlug)}/usage`,
+        undefined,
+        (failure) => failure.reason ?? 'Failed to load secret usage',
+      );
       const usage = (await response.json()) as SecretUsageResponse;
       setUsageBySlug((current) => ({ ...current, [targetSlug]: usage }));
     } catch (error) {
