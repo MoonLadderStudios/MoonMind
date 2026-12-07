@@ -1382,6 +1382,11 @@ async def _reconcile_oauth_hosts(
         return result
 
 
+# Both cleanup owners finish inside the janitor Activity's 300 s start-to-close
+# bound, with room left to report the pass.
+_JANITOR_PASS_SECONDS = 270
+
+
 @activity.defn(name="integration.omnigent.oauth_host_janitor")
 async def omnigent_oauth_host_janitor_activity(
     request: dict[str, object] | None = None,
@@ -1395,6 +1400,8 @@ async def omnigent_oauth_host_janitor_activity(
     # Explicit control actions keep their precise failure contract.
     if (request or {}).get("actionKind"):
         return await _reconcile_oauth_hosts(request)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _JANITOR_PASS_SECONDS
     try:
         async with asyncio.timeout(120):
             result = await _reconcile_oauth_hosts(request)
@@ -1412,23 +1419,36 @@ async def omnigent_oauth_host_janitor_activity(
         )
 
         try:
-            async with asyncio.timeout(120):
-                services = build_generic_omnigent_execution_services(
-                    session_factory=async_session_maker
-                )
-                generic_result = await GenericOmnigentHostJanitor(
-                    host_leases=services.host_lease_repository,
-                    runtime_bindings=services.runtime_binding_store,
-                    realizer=services.generic_realizer,
-                ).run()
+            services = build_generic_omnigent_execution_services(
+                session_factory=async_session_maker
+            )
+            # Each binding has its own budget inside this pass deadline.
+            generic_result = await GenericOmnigentHostJanitor(
+                host_leases=services.host_lease_repository,
+                runtime_bindings=services.runtime_binding_store,
+                realizer=services.generic_realizer,
+                pass_budget_seconds=deadline - loop.time(),
+            ).run()
         except Exception as exc:
+            logger.warning("Generic Omnigent host janitor pass failed", exc_info=exc)
             generic_result = {
                 "failures": [
                     {"reason": str(getattr(exc, "code", "") or type(exc).__name__)}
                 ]
             }
-        if generic_result.get("failures"):
+        degraded = bool(generic_result.get("failures"))
+        if degraded:
             result["status"] = "degraded"
+            logger.warning(
+                "Generic Omnigent host janitor pass degraded: %s",
+                generic_result["failures"],
+            )
+        # The workflow returns this result unread, so the metric is what makes a
+        # degraded pass visible.
+        control_plane_metrics.increment(
+            control_plane_metrics.JANITOR_OPERATIONS,
+            janitor_outcome="failure" if degraded else "success",
+        )
         result["genericHost"] = generic_result
     return result
 
