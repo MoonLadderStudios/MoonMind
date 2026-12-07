@@ -354,8 +354,10 @@ reference that authority; this is established by source inspection and
 in-process tests, not by process confinement.
 
 Effective container rights come from `docker-compose.yaml`. The core loads the
-operator `.env`, mounts `moonmind_secrets` and retains the workflow fleet's
-`agent_workspaces:/work/agent_jobs` for `ManagedRunStore` records. Per-fleet
+operator `.env` and mounts `moonmind_secrets` and
+`agent_workspaces:/work/agent_jobs`. Workflow code does not use that mount:
+`ManagedRunStore` records are read and written only by `agent_runtime`
+Activities, which keeps replay free of file I/O. Per-fleet
 catalog privileges (`artifact_store`, `llm_provider_secrets`, `provider_tokens`)
 remain routing declarations, without container isolation. The former workers
 already loaded the full `.env`; consolidation gives up the option of enforcing

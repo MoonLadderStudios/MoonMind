@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from temporalio.exceptions import ActivityError, ApplicationError
+
 from moonmind.schemas.agent_runtime_models import (
     _ALLOWED_MANAGED_LAUNCH_METADATA_KEYS,
     _contains_sensitive_key,
@@ -62,6 +64,10 @@ from moonmind.workflows.temporal.publish_auto_evidence import (
 from moonmind.workflows.terminal_evidence import pr_resolver_host_repair_retry
 
 logger = logging.getLogger(__name__)
+
+# ApplicationError type raised by ``agent_runtime.launch`` when a restored
+# workspace locator names a run record owned by a different AgentRun.
+MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR = "ManagedWorkspaceOwnershipMismatch"
 
 _RESERVED_MANAGED_LAUNCH_ENV_KEYS: frozenset[str] = frozenset(
     {
@@ -1220,57 +1226,49 @@ class ManagedAgentAdapter:
                 clear_env_keys=profile.get("clear_env_keys") or [],
             )
             
-            # The workspace path is usually managed by the worker, but we can pass it if known
-            workspace_path = None
-            restoration_requirement = None
+            launch_payload: dict[str, Any] = {
+                "run_id": run_id,
+                "workflow_id": self._workflow_id,
+                "request": request.model_dump(mode="json", by_alias=True) if hasattr(request, "model_dump") else request,
+                "profile": profile_obj.model_dump(mode="json", by_alias=True),
+                "workspace_path": None,
+                "restoration_requirement": None,
+            }
             if restored_run_id:
-                restored_record = (
-                    self._run_store.load(restored_run_id)
-                    if self._run_store is not None
-                    else None
-                )
-                if restored_record is not None and restored_record.workspace_path:
-                    allowed_workspace_workflow_ids = {
-                        self._workflow_id,
-                        request.correlation_id,
-                    }
-                    if request.step_execution is not None:
-                        allowed_workspace_workflow_ids.add(
-                            request.step_execution.workflow_id
-                        )
-                    if (
-                        restored_record.workflow_id
-                        and restored_record.workflow_id
-                        not in allowed_workspace_workflow_ids
-                    ):
-                        raise RuntimeError(
-                            "managed workspace locator belongs to another AgentRun"
-                        )
-                    workspace_path = restored_record.workspace_path
-                else:
-                    workspace_path = str(
-                        Path("/var/lib/moonmind/managed-runs")
-                        / restored_run_id
-                        / "repo"
+                # The launch Activity reads the restored run record: workflow
+                # code never touches the run store. It may reuse the record's
+                # workspace only when one of these workflows owns it.
+                allowed_workspace_workflow_ids = {
+                    self._workflow_id,
+                    request.correlation_id,
+                }
+                if request.step_execution is not None:
+                    allowed_workspace_workflow_ids.add(
+                        request.step_execution.workflow_id
                     )
+                launch_payload["restored_workspace_workflow_ids"] = sorted(
+                    workflow_id
+                    for workflow_id in allowed_workspace_workflow_ids
+                    if workflow_id
+                )
                 checkpoint_ref = workspace_spec.get("sourceCheckpointRef")
                 capability_digest = workspace_spec.get("capabilityDigest")
                 if checkpoint_ref or capability_digest:
-                    restoration_requirement = {
+                    launch_payload["restoration_requirement"] = {
                         "checkpointRef": checkpoint_ref,
                         "capabilityDigest": capability_digest,
                     }
-            
-            record_dict = await self._run_launcher(
-                payload={
-                    "run_id": run_id,
-                    "workflow_id": self._workflow_id,
-                    "request": request.model_dump(mode="json", by_alias=True) if hasattr(request, "model_dump") else request,
-                    "profile": profile_obj.model_dump(mode="json", by_alias=True),
-                    "workspace_path": workspace_path,
-                    "restoration_requirement": restoration_requirement,
-                }
-            )
+
+            try:
+                record_dict = await self._run_launcher(payload=launch_payload)
+            except ActivityError as exc:
+                cause = exc.cause
+                if (
+                    isinstance(cause, ApplicationError)
+                    and cause.type == MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR
+                ):
+                    raise RuntimeError(cause.message) from exc
+                raise
             terminal_contract = record_dict.get("terminalContract")
             if isinstance(terminal_contract, Mapping):
                 request.terminal_contract = AgentTerminalContract.model_validate(

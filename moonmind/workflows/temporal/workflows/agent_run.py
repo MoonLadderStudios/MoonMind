@@ -52,7 +52,9 @@ with workflow.unsafe.imports_passed_through():
         ExecutionBudgetExhausted,
         ExecutionBudgetVerdict,
         MANAGED_RUNTIME_PROFILE_TIER_POLICY_VERSION,
+        ManagedSessionRunRecordUpdate,
         ProfileSelector,
+        TERMINAL_AGENT_RUN_STATES,
         evaluate_execution_budget,
         resolve_execution_budget,
         _MAX_SUMMARY_CHARS,
@@ -115,7 +117,6 @@ with workflow.unsafe.imports_passed_through():
         child_source_generation,
         coerce_legacy_progress_triple,
     )
-    from moonmind.workflows.temporal.runtime.store import ManagedRunStore
     from moonmind.workflows.temporal.workflows.provider_profile_manager import (
         workflow_id_for_runtime,
     )
@@ -557,6 +558,16 @@ MANAGED_SESSION_BRIDGE_EVENTS_ACTIVITY_PATCH_ID = (
 MANAGED_SESSION_REPLACE_ON_LOCATOR_MISMATCH_PATCH_ID = (
     "agent-run-managed-session-replace-on-locator-mismatch-v1"
 )
+# Managed-session run records are saved by an Activity rather than written from
+# workflow code. Histories recorded before then carry no save Activity, so
+# replay skips it. Terminal saves have their own marker so a run already in
+# flight across the cutover still records its outcome.
+MANAGED_SESSION_RUN_RECORD_ACTIVITY_PATCH_ID = (
+    "agent-run-managed-session-run-record-activity-v1"
+)
+MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID = (
+    "agent-run-managed-session-terminal-run-record-activity-v1"
+)
 
 # Module-level activity catalog — deterministic, safe for Temporal replay.
 # Mirrors the pattern used by MoonMind.UserWorkflow (run.py:50).
@@ -608,7 +619,6 @@ _MAX_PROVIDER_COOLDOWN_RETRY_ATTEMPTS = 3
 _MANAGED_RUNTIME_STORE_ROOT = os.environ.get(
     "MOONMIND_AGENT_RUNTIME_STORE", "/work/agent_jobs"
 )
-_MANAGED_RUN_STORE_ROOT = os.path.join(_MANAGED_RUNTIME_STORE_ROOT, "managed_runs")
 _DEFAULT_SESSION_IMAGE_REF = os.environ.get(
     "WORKFLOW_JOB_IMAGE",
     "ghcr.io/moonladderstudios/moonmind:latest",
@@ -1570,6 +1580,7 @@ class MoonMindAgentRun:
                     "agent_runtime.terminate_session",
                     "agent_runtime.publish_session_artifacts",
                     "agent_runtime.publish_bridge_events",
+                    "agent_runtime.save_session_run_record",
                 } or activity_name.endswith((".cancel", ".fetch_result", ".status"))
                 if finishing and context.remaining_seconds(now) <= 0:
                     # The last status observation can reveal progress hidden by
@@ -1886,7 +1897,7 @@ class MoonMindAgentRun:
         ``_provider_wait_cumulative_seconds`` across grants/requeues; this
         helper creates no store beyond the durable workflow instance
         fields. ``now_iso`` is an explicit timestamp for tests; when
-        omitted the current UTC time is used best-effort.
+        omitted the transition is stamped with ``workflow.now()``.
         """
 
         wait_id = build_provider_wait_identity(
@@ -1913,11 +1924,14 @@ class MoonMindAgentRun:
         previous = self._provider_wait_state
         if now_iso is not None:
             now_label = str(now_iso).strip() or None
+        elif workflow.in_workflow():
+            # Workflow time comes from history, so a replay after a worker
+            # restart reproduces the recorded wait entry instead of re-stamping
+            # it with the restart time.
+            now_label = workflow.now().isoformat()
         else:
-            try:
-                now_label = datetime.now(timezone.utc).isoformat()
-            except Exception:
-                now_label = None
+            # Direct helper calls outside a workflow have no workflow clock.
+            now_label = datetime.now(timezone.utc).isoformat()
         kind = str(transition.get("transition") or "")
         if kind == "wait_entered" and previous is None:
             self._provider_wait_entered_at = now_label
@@ -9008,8 +9022,6 @@ class MoonMindAgentRun:
                             cancellation_type=ActivityCancellationType.TRY_CANCEL,
                         )
 
-                    run_store = ManagedRunStore(_MANAGED_RUN_STORE_ROOT)
-
                     if uses_codex_session_adapter:
                         use_prepare_turn_instructions_activity = workflow.patched(
                             MANAGED_SESSION_PREPARE_TURN_INSTRUCTIONS_ACTIVITY_PATCH_ID
@@ -9141,6 +9153,21 @@ class MoonMindAgentRun:
                                 cancellation_type=ActivityCancellationType.TRY_CANCEL,
                             )
 
+                        async def _save_session_run_record(
+                            update: ManagedSessionRunRecordUpdate,
+                        ) -> None:
+                            if not workflow.patched(
+                                MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID
+                                if update.status in TERMINAL_AGENT_RUN_STATES
+                                else MANAGED_SESSION_RUN_RECORD_ACTIVITY_PATCH_ID
+                            ):
+                                return
+                            await self._execute_routed_activity(
+                                "agent_runtime.save_session_run_record",
+                                update.model_dump(mode="json", by_alias=True),
+                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
+                            )
+
                         adapter = CodexSessionAdapter(
                             profile_fetcher=_profile_fetcher,
                             slot_requester=_slot_requester,
@@ -9148,7 +9175,6 @@ class MoonMindAgentRun:
                             cooldown_reporter=_cooldown_reporter,
                             workflow_id=wf_id,
                             runtime_id=runtime_id,
-                            run_store=run_store,
                             load_session_snapshot=_load_session_snapshot,
                             launch_session=_launch_session,
                             session_status=_session_status,
@@ -9168,6 +9194,7 @@ class MoonMindAgentRun:
                                 if use_publish_bridge_events_activity
                                 else None
                             ),
+                            save_run_record=_save_session_run_record,
                             attach_runtime_handles=_attach_runtime_handles,
                             apply_session_control_action=_apply_session_control_action,
                             workspace_root=_MANAGED_RUNTIME_STORE_ROOT,
@@ -9192,7 +9219,6 @@ class MoonMindAgentRun:
                             cooldown_reporter=_cooldown_reporter,
                             workflow_id=wf_id,
                             runtime_id=runtime_id,
-                            run_store=run_store,
                             run_launcher=_run_launcher,
                             launch_context_builder=_launch_context_builder,
                         )
