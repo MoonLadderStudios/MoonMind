@@ -43,6 +43,8 @@ from moonmind.omnigent.runtime_bindings import (
     RuntimeBindingSessionAuthoritySink,
     RuntimeBindingState,
     StableRuntimeBinding,
+    cleanup_failure_code,
+    record_cleanup_failure,
     stable_binding_id,
 )
 from moonmind.omnigent.task_cancellation import cancel_and_wait
@@ -1064,6 +1066,7 @@ class GenericOmnigentHostRealizer:
                 )
             except BaseException as exc:
                 cleanup_error = exc
+                binding = await self._record_cleanup_failure(binding, exc)
             storage_result = await self._artifact_storage_result(
                 plan, binding, primary_error
             )
@@ -1085,6 +1088,12 @@ class GenericOmnigentHostRealizer:
                 await self._provider_leases.release_all(acquired)
             except BaseException as exc:
                 cleanup_error = exc
+                logger.warning(
+                    "Releasing provider leases of a generic host execution "
+                    "without a runtime binding failed (%s)",
+                    cleanup_failure_code(exc),
+                    exc_info=exc,
+                )
 
         if (binding is not None or acquired) and not resume_owns_terminal_outcome:
             # An execution that never held a resource has no cleanup outcome to
@@ -1123,9 +1132,9 @@ class GenericOmnigentHostRealizer:
                 "generic Omnigent execution ended without a terminal result",
                 code=HarnessPlatformFailure.OMNIGENT_GENERIC_DISPATCH_FAILED,
             )
-        # Cleanup remains durably cleanup_pending for janitor recovery and does
-        # not overwrite an objectively completed provider turn.
-        _ = cleanup_error
+        # A failed cleanup was logged and recorded on the binding, which stays
+        # cleanup_pending for the janitor; it does not overwrite an objectively
+        # completed provider turn.
         return result
 
     async def _artifact_storage_result(
@@ -1171,6 +1180,32 @@ class GenericOmnigentHostRealizer:
             },
         )
         return binding, result
+
+    async def _record_cleanup_failure(
+        self, binding: StableRuntimeBinding, exc: BaseException
+    ) -> StableRuntimeBinding:
+        """Log a failed cleanup with its original exception and keep its code.
+
+        The binding stays ``cleanup_pending`` for the janitor. Its recorded
+        ``failureCode`` names why the host is still held, for example while
+        the next step waits on generic host capacity.
+        """
+
+        code = cleanup_failure_code(exc)
+        logger.warning(
+            "Cleanup of generic host runtime binding %s failed (%s); "
+            "the janitor keeps it",
+            binding.bindingId,
+            code,
+            exc_info=exc,
+        )
+        recorded = await record_cleanup_failure(
+            self._runtime_bindings,
+            binding.bindingId,
+            code,
+            fencing_generation=binding.fencingGeneration,
+        )
+        return recorded or binding
 
     def _record_cleanup_outcome(
         self,
@@ -1390,6 +1425,7 @@ class GenericOmnigentHostRealizer:
                 cleanup_error = None
             except Exception as exc:
                 cleanup_error = exc
+                binding = await self._record_cleanup_failure(binding, exc)
             binding, host_lease, stopped = await self._predecessor_host_stopped(binding)
         if stopped:
             return result, binding, cleanup_error
@@ -1543,6 +1579,7 @@ class GenericOmnigentHostRealizer:
             # Cleanup authority remains durable for janitor retry. Preserve the
             # primary provider boundary result when one exists.
             cleanup_error = exc
+            current = await self._record_cleanup_failure(current, exc)
         if primary_error is None:
             result, current, cleanup_error = (
                 await self._fence_successor_on_predecessor_stop(
