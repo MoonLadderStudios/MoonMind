@@ -80,7 +80,10 @@ unknown. No capability compares source revisions, and a first ordinary launch
 needs neither prior session observations nor protected evidence. The workflow
 supervisor reports readiness and registration for its child workers; worker
 build identities are recorded independently and do not have to match for new
-admission.
+admission. Create polls this projection every two seconds while it shows a
+recoverable reason, which is when the stack is least healthy, so its reads of the
+append-only Omnigent ledgers use live leases and index seeks and cost the same
+however much history has accumulated.
 
 The canonical Compose path enables the bridge and internal endpoint by default,
 seeds an active portable `codex` agent profile, resolves stock image tags to

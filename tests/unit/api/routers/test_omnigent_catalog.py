@@ -52,7 +52,7 @@ def _set_ready_opencode_image_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _attested_bridge_session(
+def _attested_bridge_metadata(
     *,
     server_digest: str = "1",
     host_digest: str = "2",
@@ -60,23 +60,19 @@ def _attested_bridge_session(
 ):
     server_sha = server_digest * 64
     host_sha = host_digest * 64
-    return SimpleNamespace(
-        metadata_={
-            catalog.EGRESS_CLEANUP_AUTHORITY_KEY: {
-                "schemaVersion": catalog.EGRESS_CLEANUP_AUTHORITY_VERSION,
-                "phase": "attested",
-                "egressEvidence": {
-                    "serverImageRefObserved": (
-                        "registry.test/server@sha256:" + server_sha
-                    ),
-                    "serverImageDigest": "sha256:" + server_sha,
-                    "workloadImageRef": "registry.test/host@sha256:" + host_sha,
-                    "workloadImageDigest": "sha256:" + host_sha,
-                    "validatedAt": (observed_at or datetime.now(UTC)).isoformat(),
-                },
-            }
+    return {
+        catalog.EGRESS_CLEANUP_AUTHORITY_KEY: {
+            "schemaVersion": catalog.EGRESS_CLEANUP_AUTHORITY_VERSION,
+            "phase": "attested",
+            "egressEvidence": {
+                "serverImageRefObserved": "registry.test/server@sha256:" + server_sha,
+                "serverImageDigest": "sha256:" + server_sha,
+                "workloadImageRef": "registry.test/host@sha256:" + host_sha,
+                "workloadImageDigest": "sha256:" + host_sha,
+                "validatedAt": (observed_at or datetime.now(UTC)).isoformat(),
+            },
         }
-    )
+    }
 
 
 class _Scalars:
@@ -181,7 +177,7 @@ class _Session:
         *,
         configurations=_DEFAULT,
         slots=(),
-        host_leases=(),
+        host_capabilities=(),
         policies=(),
         bridge_sessions=_DEFAULT,
         schema_versions=(1, 1),
@@ -196,7 +192,7 @@ class _Session:
         if event_observed_at is _DEFAULT:
             event_observed_at = latest_observation_at
         if bridge_sessions is _DEFAULT:
-            bridge_sessions = (_attested_bridge_session(),)
+            bridge_sessions = (_attested_bridge_metadata(),)
         if configurations is _DEFAULT:
             configurations = _builtin_configurations()
         self._results = iter(
@@ -204,11 +200,15 @@ class _Session:
                 _Result(profiles),
                 _Result(configurations),
                 _Result(slots),
-                _Result(host_leases),
+                _Result(host_capabilities),
                 _Result(policies),
                 _Result(bridge_sessions),
                 _Result(schema_versions),
-                _Result((snapshot_observed_at, event_observed_at)),
+                # The newest observation of each snapshot type, then each event type.
+                _Result(
+                    (snapshot_observed_at,) * len(catalog._SNAPSHOT_OBSERVATION_TYPES)
+                    + (event_observed_at,) * len(catalog._EVENT_OBSERVATION_TYPES)
+                ),
             )
         )
 
@@ -873,12 +873,13 @@ def test_first_run_canary_rejects_an_untrusted_header(monkeypatch):
 
 
 def test_catalog_summarizes_persisted_stock_host_harnesses(monkeypatch):
-    lease = SimpleNamespace(
-        provider_profile_id="codex-oauth",
-        host_capabilities_json={"harnesses": ["codex-native"]},
-    )
     client = TestClient(
-        _app(monkeypatch, session=_Session([_profile()], host_leases=[lease]))
+        _app(
+            monkeypatch,
+            session=_Session(
+                [_profile()], host_capabilities=[{"harnesses": ["codex-native"]}]
+            ),
+        )
     )
 
     response = client.get("/api/omnigent/codex-catalog-readiness")
@@ -2039,7 +2040,7 @@ def test_catalog_keeps_stale_build_attestation_out_of_launch_gates(monkeypatch):
         session=_Session(
             [_profile()],
             bridge_sessions=[
-                _attested_bridge_session(
+                _attested_bridge_metadata(
                     observed_at=datetime.now(UTC) - timedelta(days=2)
                 )
             ],
@@ -2092,7 +2093,7 @@ def test_previous_image_observation_does_not_block_new_policy_launch(monkeypatch
                 session=_Session(
                     [_profile()],
                     bridge_sessions=[
-                        _attested_bridge_session(server_digest="9", host_digest="8")
+                        _attested_bridge_metadata(server_digest="9", host_digest="8")
                     ],
                 ),
             )

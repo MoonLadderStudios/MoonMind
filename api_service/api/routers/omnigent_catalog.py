@@ -59,6 +59,7 @@ from moonmind.omnigent.execution_profiles import (
     resolve_policy_image_refs,
 )
 from moonmind.omnigent.harness_platform.harness_registry import harness_registration
+from moonmind.omnigent.oauth_hosts import ACTIVE_HOST_STATES
 from moonmind.omnigent.settings import (
     build_omnigent_gate,
     generic_host_enabled,
@@ -606,12 +607,11 @@ def _parse_acceptance_bootstrap_evidence(
 
 
 def _observed_deployment_manifest(
-    rows: list[Any],
+    bridge_session_metadata: list[Any],
 ) -> ObservedDeploymentManifest | None:
-    """Read the newest valid runtime-owned build attestation from durable rows."""
+    """Read the newest valid build attestation from newest-first session metadata."""
 
-    for row in rows:
-        metadata = getattr(row, "metadata_", None)
+    for metadata in bridge_session_metadata:
         authority = (
             metadata.get(EGRESS_CLEANUP_AUTHORITY_KEY)
             if isinstance(metadata, dict)
@@ -1034,8 +1034,19 @@ async def get_omnigent_codex_catalog_readiness(
                 )
             )
 
-    host_leases = list(
-        (await session.execute(select(OmnigentOAuthHostLeaseRecord))).scalars().all()
+    # Create polls this projection every two seconds while it shows a
+    # recoverable gate reason, so ledger reads below stay bounded by live state
+    # or an index seek rather than by the history the ledgers accumulate.
+    live_host_capabilities = list(
+        (
+            await session.execute(
+                select(OmnigentOAuthHostLeaseRecord.host_capabilities_json).where(
+                    OmnigentOAuthHostLeaseRecord.status.in_(ACTIVE_HOST_STATES)
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
     try:
         backend_configured = resolve_container_backend_settings().enabled
@@ -1054,10 +1065,10 @@ async def get_omnigent_codex_catalog_readiness(
             )
         ).all()
     )
-    attested_bridge_sessions = list(
+    recent_bridge_session_metadata = list(
         (
             await session.execute(
-                select(OmnigentBridgeSession)
+                select(OmnigentBridgeSession.metadata_)
                 .order_by(OmnigentBridgeSession.updated_at.desc())
                 .limit(100)
             )
@@ -1065,7 +1076,7 @@ async def get_omnigent_codex_catalog_readiness(
         .scalars()
         .all()
     )
-    observed_deployment = _observed_deployment_manifest(attested_bridge_sessions)
+    observed_deployment = _observed_deployment_manifest(recent_bridge_session_metadata)
     if observed_deployment is None:
         observed_deployment = _bootstrap_deployment_manifest(bootstrap_evidence)
     schema_versions = (
@@ -1080,34 +1091,41 @@ async def get_omnigent_codex_catalog_readiness(
         version is None or int(version) in SUPPORTED_SCHEMA_VERSIONS
         for version in schema_versions
     )
-    snapshot_observed_at, event_observed_at = (
-        await session.execute(
-            select(
-                select(func.max(OmnigentObservation.observed_at))
-                .where(
-                    OmnigentObservation.observation_type.in_(
-                        _SNAPSHOT_OBSERVATION_TYPES
+    # One indexed seek per observation type: a single max() over several types
+    # reads every row of those types.
+    freshness_types = (*_SNAPSHOT_OBSERVATION_TYPES, *_EVENT_OBSERVATION_TYPES)
+    latest_observed_at = dict(
+        zip(
+            freshness_types,
+            (
+                await session.execute(
+                    select(
+                        *(
+                            select(func.max(OmnigentObservation.observed_at))
+                            .where(OmnigentObservation.observation_type == kind)
+                            .scalar_subquery()
+                            for kind in freshness_types
+                        )
                     )
                 )
-                .scalar_subquery(),
-                select(func.max(OmnigentObservation.observed_at))
-                .where(
-                    OmnigentObservation.observation_type.in_(_EVENT_OBSERVATION_TYPES)
-                )
-                .scalar_subquery(),
-            )
+            ).one(),
+            strict=True,
         )
-    ).one()
+    )
 
-    def observation_age(value: datetime | None) -> timedelta | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
-        return _evidence_age(value, now=now)
+    def newest_observation_age(kinds: tuple[str, ...]) -> timedelta | None:
+        ages = []
+        for kind in kinds:
+            value = latest_observed_at[kind]
+            if value is None:
+                continue
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=UTC)
+            ages.append(_evidence_age(value, now=now))
+        return min(ages, default=None)
 
-    snapshot_age = observation_age(snapshot_observed_at)
-    event_age = observation_age(event_observed_at)
+    snapshot_age = newest_observation_age(_SNAPSHOT_OBSERVATION_TYPES)
+    event_age = newest_observation_age(_EVENT_OBSERVATION_TYPES)
     if bootstrap_evidence is not None:
         bootstrap_age = _evidence_age(bootstrap_evidence.observed_at, now=now)
         snapshot_age = snapshot_age if snapshot_age is not None else bootstrap_age
@@ -1430,11 +1448,9 @@ async def get_omnigent_codex_catalog_readiness(
     diagnostics["capabilitySummary"] = sorted(
         {
             str(capability)
-            for lease in host_leases
+            for host_capabilities in live_host_capabilities
             for field in ("harnesses", "capabilities")
-            for capability in (
-                (getattr(lease, "host_capabilities_json", None) or {}).get(field, [])
-            )
+            for capability in (host_capabilities or {}).get(field, [])
         }
     )
     return OmnigentCodexCatalogReadiness(
