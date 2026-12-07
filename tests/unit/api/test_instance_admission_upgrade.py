@@ -7,7 +7,8 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from api_service import auth_providers as auth
 from moonmind.security.operator_admission import OperatorAdmission
@@ -264,3 +265,62 @@ async def test_retained_local_operator_keeps_its_real_principal(
         await auth.get_instance_access(incoming, session), OperatorAdmission
     )
     assert auth.get_operator_recovery_principal(incoming) == "operator"
+
+
+async def _savepoint_probe(session, result):
+    # Same shape as completed_guarded_upgrade: reads inside a savepoint.
+    async with session.begin_nested():
+        await session.execute(text("SELECT 1"))
+    return result
+
+
+@pytest.mark.parametrize("completed", [True, False])
+async def test_admission_returns_its_probe_connection_before_the_handler(
+    retained_instance, monkeypatch, tmp_path, completed
+):
+    from api_service.services import single_user_conversion
+
+    monkeypatch.setattr(
+        single_user_conversion,
+        "completed_guarded_upgrade",
+        lambda session: _savepoint_probe(session, object() if completed else None),
+    )
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'admission.db'}")
+    try:
+        async with AsyncSession(engine) as session:
+            if completed:
+                admitted = await auth.get_instance_access(request("127.0.0.1"), session)
+                assert isinstance(admitted, OperatorAdmission)
+            else:
+                with pytest.raises(HTTPException) as exc:
+                    await auth.get_instance_access(request("127.0.0.1"), session)
+                assert exc.value.detail == "conversion_required"
+            # A stream or a handler waiting on Temporal holds no connection.
+            assert not session.in_transaction()
+            assert engine.pool.checkedout() == 0
+    finally:
+        await engine.dispose()
+
+
+async def test_admission_leaves_a_transaction_another_dependency_began(
+    retained_instance, monkeypatch, tmp_path
+):
+    from api_service.services import single_user_conversion
+
+    monkeypatch.setattr(
+        single_user_conversion,
+        "completed_guarded_upgrade",
+        lambda session: _savepoint_probe(session, object()),
+    )
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'admission.db'}")
+    try:
+        async with AsyncSession(engine) as session:
+            await session.execute(text("CREATE TABLE pending (id INTEGER PRIMARY KEY)"))
+            await session.execute(text("INSERT INTO pending (id) VALUES (1)"))
+            await auth.get_instance_access(request("127.0.0.1"), session)
+            assert session.in_transaction()
+            assert (
+                await session.execute(text("SELECT count(*) FROM pending"))
+            ).scalar_one() == 1
+    finally:
+        await engine.dispose()
