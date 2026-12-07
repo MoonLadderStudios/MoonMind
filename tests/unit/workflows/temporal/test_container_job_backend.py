@@ -1719,6 +1719,61 @@ async def test_create_rejects_ownership_collision(tmp_path) -> None:
         await backend.create_container(_request(tmp_path))
 
 
+def _own_container_runner(commands, *, status: bytes):
+    """A daemon that already holds this job's container in ``status``."""
+
+    async def runner(args):
+        args = tuple(args)
+        commands.append(args)
+        if args[:3] == ("inspect", "--format", "{{json .Config.Labels}}"):
+            return 0, json.dumps({LABEL_OWNERSHIP: f"{JOB_ID}:v1"}).encode(), b""
+        if args[:3] == ("inspect", "--format", "{{.State.Status}}"):
+            return 0, status + b"\n", b""
+        if args[0] == "version":
+            return 0, b"27.0.0", b""
+        return 0, b"", b""
+
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_create_retry_replaces_its_own_never_started_container(
+    tmp_path,
+) -> None:
+    """A worker lost after ``docker create`` must not fail the retried create."""
+
+    (tmp_path / "art_workspace").mkdir()
+    commands: list[tuple[str, ...]] = []
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path,
+        command_runner=_own_container_runner(commands, status=b"created"),
+    )
+
+    result = await backend.create_container(_request(tmp_path))
+
+    name = result.container_ref
+    removal = commands.index(("rm", "--force", name))
+    creation = next(i for i, c in enumerate(commands) if c[0] == "create")
+    assert removal < creation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [b"running", b"exited", b"paused"])
+async def test_create_never_replaces_its_own_started_container(
+    tmp_path, status
+) -> None:
+    (tmp_path / "art_workspace").mkdir()
+    commands: list[tuple[str, ...]] = []
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path,
+        command_runner=_own_container_runner(commands, status=status),
+    )
+
+    await backend.create_container(_request(tmp_path))
+
+    assert not [c for c in commands if c[0] == "rm"]
+
+
 @pytest.mark.asyncio
 async def test_reconcile_reattaches_only_matching_ownership(tmp_path) -> None:
     commands: list[tuple[str, ...]] = []

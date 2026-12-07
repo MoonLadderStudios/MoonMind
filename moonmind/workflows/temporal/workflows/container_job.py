@@ -35,6 +35,24 @@ CONTAINER_JOB_TERMINAL_ROOT_CAUSE_MESSAGE_PATCH = (
 )
 CONTAINER_JOB_CAPACITY_WAIT_PATCH = "container-job-shared-capacity-wait-v1"
 CONTAINER_JOB_IMAGE_PULL_BUDGET_PATCH = "container-job-image-pull-budget-v1"
+CONTAINER_JOB_LAUNCH_HEARTBEAT_PATCH = "container-job-launch-heartbeat-v1"
+CONTAINER_JOB_BOUNDED_OBSERVE_HISTORY_PATCH = "container-job-bounded-observe-history-v1"
+_LAUNCH_ACTIVITIES = frozenset(
+    {"container_job.acquire_image", "container_job.create_container"}
+)
+_MAX_OBSERVE_INTERVAL_SECONDS = 300
+
+
+def _observe_interval_seconds(configured: int, running_seconds: int) -> int:
+    """Wait at most 1/60 of the time already running, within contract bounds.
+
+    Noticing completion then costs under 2% of a job's runtime, while a job
+    held for its 24-hour maximum polls about 500 times instead of 8,640 and
+    stays far below Temporal's history limit, which would otherwise
+    terminate it before stop, evidence publication, removal and cleanup.
+    """
+
+    return max(configured, min(_MAX_OBSERVE_INTERVAL_SECONDS, running_seconds // 60))
 
 
 def _workflow_patch_enabled(patch_id: str) -> bool:
@@ -77,42 +95,62 @@ class MoonMindContainerJobWorkflow:
         route = CATALOG.resolve_activity(name)
         start_to_close_seconds = route.timeouts.start_to_close_seconds
         schedule_to_close_seconds = route.timeouts.schedule_to_close_seconds
-        if name == "container_job.acquire_image" and _workflow_patch_enabled(
-            CONTAINER_JOB_IMAGE_PULL_BUDGET_PATCH
+        max_attempts = route.retries.max_attempts
+        heartbeat_timeout = (
+            timedelta(seconds=route.timeouts.heartbeat_timeout_seconds)
+            if route.timeouts.heartbeat_timeout_seconds is not None
+            else None
+        )
+        if name in _LAUNCH_ACTIVITIES and not _workflow_patch_enabled(
+            CONTAINER_JOB_LAUNCH_HEARTBEAT_PATCH
         ):
-            # Cold pulls/builds can take longer than the requested workload.
-            # Acquisition has its own bounded window; retained histories keep
-            # their original command through the patch boundary.
-            start_to_close_seconds = 1800
-            schedule_to_close_seconds = 2100
-        elif (
-            name == "container_job.acquire_image"
-            and request.request.spec.image_source_ref is not None
-        ):
-            # Existing direct-image histories retain the original five-minute
-            # command shape. New deployment-owned local recipes receive a
-            # bounded build budget without changing replay for in-flight jobs.
-            start_to_close_seconds = min(1800, request.request.spec.timeout_seconds)
-            schedule_to_close_seconds = min(
-                2100, request.request.spec.timeout_seconds + 300
-            )
+            # Histories recorded before launch heartbeats keep their commands:
+            # no heartbeat, one create attempt, and the acquisition window
+            # their earlier patches chose.
+            (
+                start_to_close_seconds,
+                schedule_to_close_seconds,
+                max_attempts,
+            ) = self._recorded_launch_policy(name, request)
+            heartbeat_timeout = None
         raw = await workflow.execute_activity(
             name,
             request.model_dump(mode="json", by_alias=True, exclude_none=True),
             task_queue=route.task_queue,
             start_to_close_timeout=timedelta(seconds=start_to_close_seconds),
             schedule_to_close_timeout=timedelta(seconds=schedule_to_close_seconds),
+            heartbeat_timeout=heartbeat_timeout,
             retry_policy=RetryPolicy(
-                maximum_attempts=route.retries.max_attempts,
+                maximum_attempts=max_attempts,
                 maximum_interval=timedelta(seconds=route.retries.max_interval_seconds),
                 non_retryable_error_types=list(route.retries.non_retryable_error_codes),
             ),
         )
         return ContainerJobActivityResult.model_validate(raw)
 
+    @staticmethod
+    def _recorded_launch_policy(
+        name: str, request: ContainerJobActivityRequest
+    ) -> tuple[int, int, int]:
+        """Return the pre-heartbeat (start, schedule, attempts) for ``name``."""
+
+        if name == "container_job.create_container":
+            return 300, 300, 1
+        if _workflow_patch_enabled(CONTAINER_JOB_IMAGE_PULL_BUDGET_PATCH):
+            # Cold pulls/builds can take longer than the requested workload.
+            return 1800, 2100, 3
+        timeout_seconds = request.request.spec.timeout_seconds
+        if request.request.spec.image_source_ref is not None:
+            # Deployment-owned local recipes received a bounded build budget.
+            return min(1800, timeout_seconds), min(2100, timeout_seconds + 300), 3
+        # Direct-image histories retain the original five-minute command.
+        return 300, 300, 3
+
     async def _project(
         self, request: ContainerJobActivityRequest, state: ContainerJobState
-    ) -> None:
+    ) -> bool:
+        """Project ``state``; return whether the durable record accepted it."""
+
         self._state = state
         self._projection_sequence += 1
         request.state = state
@@ -121,6 +159,8 @@ class MoonMindContainerJobWorkflow:
             await self._activity("container_job.project_status", request)
         except Exception:
             self._projection_repair_required = True
+            return False
+        return True
 
     async def _best_effort(
         self,
@@ -238,8 +278,20 @@ class MoonMindContainerJobWorkflow:
                         # workload is running and its endpoint, immutable image,
                         # architecture, and denials can be observed.
                         request.egress_attestation_ref = started.diagnostics_ref
+            # Running state is projected once (again only if the write was
+            # lost): the projection persists nothing an unchanged observation
+            # alters. The live-log cursor and egress denials travel with the
+            # observe request instead.
+            bounded_history = _workflow_patch_enabled(
+                CONTAINER_JOB_BOUNDED_OBSERVE_HISTORY_PATCH
+            )
+            running_projected = False
+            running_seconds = 0
             while not self._cancel_requested and request.container_ref:
-                await self._project(request, ContainerJobState.RUNNING)
+                if not (bounded_history and running_projected):
+                    running_projected = await self._project(
+                        request, ContainerJobState.RUNNING
+                    )
                 observed = await self._activity(
                     "container_job.observe_container", request
                 )
@@ -262,14 +314,22 @@ class MoonMindContainerJobWorkflow:
                         else ContainerJobFailureClass.EXECUTION
                     )
                     break
+                interval_seconds = (
+                    _observe_interval_seconds(
+                        inp.observe_interval_seconds, running_seconds
+                    )
+                    if bounded_history
+                    else inp.observe_interval_seconds
+                )
                 try:
                     await workflow.wait_condition(
                         lambda: self._cancel_requested,
-                        timeout=timedelta(seconds=inp.observe_interval_seconds),
+                        timeout=timedelta(seconds=interval_seconds),
                     )
                 except TimeoutError:
                     # The interval elapsed normally; continue polling the container.
                     pass
+                running_seconds += interval_seconds
             if self._cancel_requested:
                 terminal_state = ContainerJobState.CANCELED
                 failure_class = ContainerJobFailureClass.CANCELED

@@ -855,6 +855,22 @@ class DockerContainerJobBackend:
             )
         return existing
 
+    async def _discard_unstarted_launch(self, name: str) -> None:
+        """Remove this job's never-started container before a create retry.
+
+        The workflow starts a container only after create returns, so an owned
+        container still in ``created`` state was left by a create attempt whose
+        worker was lost and holds no workload. Replacing it lets the retry
+        launch with its own evidence. A container in any other state is kept,
+        and ``docker create`` refuses the name as before.
+        """
+
+        code, stdout, _ = await self._runner(
+            ("inspect", "--format", "{{.State.Status}}", "--type", "container", name)
+        )
+        if not code and stdout.strip() == b"created":
+            await self._runner(("rm", "--force", name))
+
     def _correlation_label(self, request: ContainerJobActivityRequest) -> str:
         source = request.request.source
         for candidate in (
@@ -3224,7 +3240,8 @@ class DockerContainerJobBackend:
                 backend_ref=self._backend_ref,
             )
             network_mode = egress_attestation.network_ref
-        await self._reject_ownership_collision(request, name)
+        if await self._reject_ownership_collision(request, name) is not None:
+            await self._discard_unstarted_launch(name)
         workspace_mount = None
         if spec.workspace_ref is not None:
             volume_name = request.resolved_workspace_volume_name
