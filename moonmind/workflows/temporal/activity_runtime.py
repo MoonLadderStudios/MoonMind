@@ -267,6 +267,7 @@ from moonmind.workflows.temporal.runtime.managed_api_key_resolve import (
     build_github_credential_descriptor_for_launch,
     resolve_managed_api_key_reference,
 )
+from moonmind.workflows.temporal.runtime.off_loop import run_sync_until_stopped
 from moonmind.workflows.temporal.runtime.paths import managed_runtime_artifact_root
 from moonmind.workflows.temporal.runtime.strategies.codex_cli import (
     append_managed_codex_runtime_note,
@@ -2105,29 +2106,6 @@ async def _await_with_activity_heartbeats(
                 await task
 
 
-async def _run_sync_call_until_stopped(
-    call: Callable[[], Any],
-    *,
-    cancellation_requested: threading.Event,
-) -> Any:
-    """Keep ownership of a sync worker until it exits after cancellation."""
-
-    worker = asyncio.get_running_loop().run_in_executor(None, call)
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        cancellation_requested.set()
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                # Repeated Activity cancellation must not orphan the worker.
-                continue
-        with contextlib.suppress(BaseException):
-            worker.result()
-        raise
-
-
 class TemporalPlanActivities:
     """Implementation helpers for ``plan.*`` activities."""
 
@@ -3569,7 +3547,7 @@ class TemporalSandboxActivities:
             if workspace_ref:
                 source = self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
                 if source != target:
-                    self._replace_workspace_tree(source, target)
+                    await self._replace_workspace_tree(source, target)
                 return
             if workspace_payload.get("kind") == "git_commit":
                 await self._checkout_commit_to_workspace(workspace_payload, target)
@@ -3595,7 +3573,7 @@ class TemporalSandboxActivities:
                         "restored as a local sandbox path"
                     )
                 source = self._workspace_ref_source(workspace_payload)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             await self._restore_archive_to_workspace(workspace_payload, target)
             return
@@ -3616,7 +3594,7 @@ class TemporalSandboxActivities:
             ).strip()
             if source_ref:
                 source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             target.mkdir(parents=True, exist_ok=True)
             await _run_command(["git", "init"], cwd=str(target))
@@ -3633,11 +3611,17 @@ class TemporalSandboxActivities:
             raise TemporalActivityRuntimeError("workspace ref evidence is missing")
         return self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
 
-    def _replace_workspace_tree(self, source: Path, target: Path) -> None:
+    async def _replace_workspace_tree(self, source: Path, target: Path) -> None:
         source = self._resolve_checkpoint_workspace(source, must_exist=True)
         target = self._resolve_checkpoint_workspace(target, must_exist=False)
         if source == target:
             return
+        await run_sync_until_stopped(
+            functools.partial(self._copy_workspace_tree, source, target)
+        )
+
+    @staticmethod
+    def _copy_workspace_tree(source: Path, target: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -3652,6 +3636,12 @@ class TemporalSandboxActivities:
         if not archive_ref:
             raise TemporalActivityRuntimeError("workspace archive evidence is missing")
         archive_payload = await self._read_checkpoint_bytes(archive_ref)
+        await run_sync_until_stopped(
+            functools.partial(self._extract_workspace_archive, archive_payload, target)
+        )
+
+    @staticmethod
+    def _extract_workspace_archive(archive_payload: bytes, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         staging = target.parent / f".{target.name}.restore"
         if staging.exists():
@@ -3700,7 +3690,7 @@ class TemporalSandboxActivities:
         ).strip()
         if source_ref:
             source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-            self._replace_workspace_tree(source, target)
+            await self._replace_workspace_tree(source, target)
         else:
             if not (target / ".git").exists():
                 raise TemporalActivityRuntimeError(
@@ -12803,7 +12793,7 @@ class TemporalAgentRuntimeActivities:
                 raise asyncio.CancelledError
 
         result = await _await_with_activity_heartbeats(
-            _run_sync_call_until_stopped(
+            run_sync_until_stopped(
                 functools.partial(
                     cleanup_managed_runtime_files,
                     run_store=self._run_store,
@@ -13323,7 +13313,10 @@ class TemporalAgentRuntimeActivities:
                     or pr_number is not None
                 )
             ):
-                merged_pr = self._reverify_pr_merged_state(
+                # gh/git block for up to their timeouts; keep them off the
+                # worker's shared event loop.
+                merged_pr = await asyncio.to_thread(
+                    self._reverify_pr_merged_state,
                     run_id=run_id,
                     head_branch=head_branch,
                     base_branch=target_branch,
@@ -13498,7 +13491,8 @@ class TemporalAgentRuntimeActivities:
             # Enrich result with pull_request_url detected from workspace git
             # state (CLI stdout may not always surface PR URLs reliably).
             if result.failure_class is None:
-                pr_url = self._detect_pr_url_from_workspace(
+                pr_url = await asyncio.to_thread(
+                    self._detect_pr_url_from_workspace,
                     run_id,
                     github_token=workspace_github_token,
                 )
@@ -14686,8 +14680,9 @@ class TemporalAgentRuntimeActivities:
             select_github_access_for_launch,
         )
 
-        repo = TemporalAgentRuntimeActivities._detect_repo_from_workspace(
-            record.workspace_path
+        repo = await asyncio.to_thread(
+            TemporalAgentRuntimeActivities._detect_repo_from_workspace,
+            record.workspace_path,
         )
         target = record.resolved_repository_target or {}
         connection_ref = (

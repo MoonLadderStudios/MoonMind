@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -126,6 +127,90 @@ def test_parse_git_status_paths_handles_nul_delimited_non_ascii_and_renames() ->
 def test_parse_git_status_paths_rejects_truncated_rename_record() -> None:
     with pytest.raises(ValueError, match="missing original path"):
         TemporalAgentRuntimeActivities._parse_git_status_paths(b"R  renamed path.txt\0")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gh_path", ["pull_request_detection", "pr_resolver_reverify"])
+async def test_fetch_result_does_not_block_the_loop_while_gh_is_held(
+    tmp_path: Path,
+    gh_path: str,
+) -> None:
+    """A slow GitHub call in fetch_result must not stall the shared worker loop."""
+
+    workspace = tmp_path / "run-1" / "repo"
+    workspace.mkdir(parents=True)
+    store = _make_mock_store(workspace_path=str(workspace))
+    activities = TemporalAgentRuntimeActivities(run_store=store)
+    gh_held = threading.Event()
+    gh_released = threading.Event()
+    released_while_loop_ran: list[bool] = []
+    merged_pr = (
+        '[{"number":7,"state":"MERGED","url":"https://github.com/o/r/pull/7",'
+        '"mergedAt":"2026-12-01T00:00:00Z","baseRefName":"main",'
+        '"headRefName":"feature/slow-gh"}]'
+    )
+
+    def _run(args, **_kwargs):
+        if args[0] == "gh":
+            gh_held.set()
+            # Only a coroutine on the activity's event loop releases the
+            # call; a loop blocked on this call waits out the timeout.
+            released_while_loop_ran.append(gh_released.wait(timeout=5))
+            return _make_subprocess_result(stdout=merged_pr)
+        if "rev-parse" in args:
+            return _make_subprocess_result(stdout="feature/slow-gh\n")
+        if "get-url" in args:
+            return _make_subprocess_result(stdout="https://github.com/o/r.git\n")
+        raise AssertionError(f"unexpected command: {args}")
+
+    async def _concurrent_activity() -> None:
+        while not gh_held.is_set():
+            await asyncio.sleep(0.005)
+        gh_released.set()
+
+    if gh_path == "pr_resolver_reverify":
+        adapter_result = AgentRunResult(
+            summary="pr-resolver reported status 'failed'; pr_not_found",
+            failure_class="execution_error",
+        )
+        request = {
+            "run_id": "run-1",
+            "agent_id": "claude",
+            "pr_resolver_expected": True,
+            "target_branch": "main",
+            "head_branch": "feature/slow-gh",
+        }
+    else:
+        adapter_result = AgentRunResult(summary="done", failure_class=None)
+        request = {"run_id": "run-1", "agent_id": "claude"}
+
+    with (
+        patch("subprocess.run", side_effect=_run),
+        patch.object(
+            activities,
+            "_resolve_workspace_push_github_token",
+            new_callable=AsyncMock,
+            return_value="resolved-token",
+        ),
+        patch(
+            "moonmind.workflows.temporal.activity_runtime.ManagedAgentAdapter",
+        ) as MockAdapter,
+    ):
+        MockAdapter.return_value.fetch_result = AsyncMock(return_value=adapter_result)
+        result, _ = await asyncio.wait_for(
+            asyncio.gather(
+                activities.agent_runtime_fetch_result(request),
+                _concurrent_activity(),
+            ),
+            timeout=30,
+        )
+
+    assert released_while_loop_ran
+    assert all(released_while_loop_ran)
+    assert result.failure_class is None
+    assert result.metadata["pull_request_url"] == "https://github.com/o/r/pull/7"
+    if gh_path == "pr_resolver_reverify":
+        assert result.metadata["prResolverReverified"] is True
+
 
 # ---------------------------------------------------------------------------
 # _push_workspace_branch

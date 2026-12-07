@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import tarfile
+import threading
 from functools import partial
 from pathlib import Path
 
@@ -431,6 +432,85 @@ async def test_sandbox_capture_trusts_only_the_resolved_workspace_for_git(
     operations.update(command[6] for command in checkpoint_commands)
     assert {"rev-parse", "status", "ls-files"} <= operations
     assert all(command[: len(expected_prefix)] == expected_prefix for command in commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore_kind", ["workspace_copy", "archive"])
+async def test_sandbox_workspace_restore_keeps_the_worker_loop_serviceable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_kind: str
+) -> None:
+    """Tree copies and archive extraction must not stall the shared worker loop."""
+
+    sandbox = tmp_path / "temporal_sandbox"
+    source = sandbox / "source"
+    source.mkdir(parents=True)
+    (source / "saved-work.txt").write_text("restored")
+    target = sandbox / "target"
+    target.mkdir()
+    (target / "stale.txt").write_text("stale")
+    activities = TemporalSandboxActivities(workspace_root=tmp_path)
+    held = threading.Event()
+    released = threading.Event()
+    released_while_loop_ran: list[bool] = []
+
+    def _hold() -> None:
+        held.set()
+        # Only a coroutine on the activity's event loop releases the work;
+        # a loop blocked on it waits out the timeout.
+        released_while_loop_ran.append(released.wait(timeout=5))
+
+    if restore_kind == "workspace_copy":
+        real_copytree = shutil.copytree
+
+        def _slow_copytree(*args, **kwargs):
+            _hold()
+            return real_copytree(*args, **kwargs)
+
+        monkeypatch.setattr(activity_runtime_module.shutil, "copytree", _slow_copytree)
+        workspace_payload = {
+            "kind": "ephemeral_workspace_ref",
+            "workspaceRef": str(source),
+        }
+    else:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            archive.add(source / "saved-work.txt", arcname="saved-work.txt")
+        archive_bytes = buffer.getvalue()
+
+        async def _read_checkpoint_bytes(_artifact_ref: str) -> bytes:
+            return archive_bytes
+
+        real_extractall = tarfile.TarFile.extractall
+
+        def _slow_extractall(self, *args, **kwargs):
+            _hold()
+            return real_extractall(self, *args, **kwargs)
+
+        monkeypatch.setattr(activities, "_read_checkpoint_bytes", _read_checkpoint_bytes)
+        monkeypatch.setattr(tarfile.TarFile, "extractall", _slow_extractall)
+        workspace_payload = {
+            "kind": "worktree_archive",
+            "archiveRef": "artifact://checkpoint-archive",
+        }
+
+    async def _concurrent_activity() -> None:
+        while not held.is_set():
+            await asyncio.sleep(0.005)
+        released.set()
+
+    await asyncio.wait_for(
+        asyncio.gather(
+            activities._apply_workspace_policy_to_target(
+                "restore_pre_execution", workspace_payload, target
+            ),
+            _concurrent_activity(),
+        ),
+        timeout=30,
+    )
+
+    assert released_while_loop_ran == [True]
+    assert (target / "saved-work.txt").read_text() == "restored"
+    assert not (target / "stale.txt").exists()
 
 
 @pytest.mark.asyncio

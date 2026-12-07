@@ -117,8 +117,9 @@ def test_workspace_policy_cannot_replace_whole_sandbox_store(tmp_path):
     assert (sandbox / "saved-work.txt").read_text() == "preserve"
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_is_root", [False, True])
-def test_workspace_copy_cannot_read_or_replace_whole_sandbox_store(
+async def test_workspace_copy_cannot_read_or_replace_whole_sandbox_store(
     tmp_path, source_is_root
 ):
     sandbox = tmp_path / "temporal_sandbox"
@@ -128,7 +129,7 @@ def test_workspace_copy_cannot_read_or_replace_whole_sandbox_store(
     activities = TemporalSandboxActivities(workspace_root=tmp_path)
     with pytest.raises(TemporalActivityRuntimeError, match="sandbox store"):
         if source_is_root:
-            activities._replace_workspace_tree(sandbox, sandbox / "target")
+            await activities._replace_workspace_tree(sandbox, sandbox / "target")
         else:
-            activities._replace_workspace_tree(source, sandbox)
+            await activities._replace_workspace_tree(source, sandbox)
     assert (source / "saved-work.txt").read_text() == "preserve"
