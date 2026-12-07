@@ -5,8 +5,9 @@ stopped, then drives ordinary cleanup of stopped or orphaned containers, host
 leases, temporary credentials, and run-owned storage. A live container retains
 its lifecycle ownership. Each binding gets its own time budget inside the pass
 deadline, so one slow drain or workspace save cannot stop the rest of the pass.
-A failure is logged with its original exception, and its code is recorded on a
-binding whose owner has closed. It never reconciles whether a calculated
+A failure is logged with its original exception. A binding whose owner has
+closed also gets the failure code, written within a short allowance so a
+stalled store cannot hold up the pass. It never reconciles whether a calculated
 machine resource budget is trustworthy: there is no automatic resource
 accounting, only fixed per-container limits enforced directly by Docker and the
 host-count admission in ``moonmind.omnigent.host_capacity``.
@@ -81,6 +82,7 @@ class GenericOmnigentHostJanitor:
         owner_has_closed: Any = temporal_owner_has_closed,
         binding_budget_seconds: float = 120,
         pass_budget_seconds: float = 150,
+        failure_record_budget_seconds: float = 10,
     ) -> None:
         self._host_leases = host_leases
         self._runtime_bindings = runtime_bindings
@@ -89,6 +91,7 @@ class GenericOmnigentHostJanitor:
         self._owner_has_closed = owner_has_closed
         self._binding_budget = binding_budget_seconds
         self._pass_budget = pass_budget_seconds
+        self._failure_record_budget = failure_record_budget_seconds
 
     async def run(self) -> dict[str, Any]:
         deadline = asyncio.get_running_loop().time() + self._pass_budget
@@ -196,9 +199,36 @@ class GenericOmnigentHostJanitor:
             )
             if owner_closed:
                 # Only a closed owner's binding is the janitor's to write.
-                await record_cleanup_failure(self._runtime_bindings, binding_id, code)
+                await self._record_failure(binding_id, code, deadline=deadline)
             return {**subject, "reason": code}
         return "reconciled"
+
+    async def _record_failure(
+        self, binding_id: str, code: str, *, deadline: float
+    ) -> None:
+        """Record a failure code within its own allowance inside the pass.
+
+        A stalled binding store must not hold up the remaining bindings or the
+        pass result, so an expired allowance leaves the code unrecorded. The
+        failure itself is already logged and reported in the pass result.
+        """
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining > 0:
+            try:
+                async with asyncio.timeout(min(self._failure_record_budget, remaining)):
+                    await record_cleanup_failure(
+                        self._runtime_bindings, binding_id, code
+                    )
+                return
+            except TimeoutError:
+                pass
+        logger.warning(
+            "Generic host janitor could not record cleanup failure %s on "
+            "runtime binding %s within its time budget",
+            code,
+            binding_id,
+        )
 
     async def drain_profile(self, provider_profile_ref: str) -> dict[str, Any]:
         """Release generic hosts still bound to one Provider Profile.

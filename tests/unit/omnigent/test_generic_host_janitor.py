@@ -159,6 +159,54 @@ async def test_failed_reconcile_logs_the_original_exception_and_records_its_code
     assert any(exc is owner_error for exc in logged)
 
 
+class _StalledFailureWrites(_AbandonedBindings):
+    """A binding store that never answers a failure-code write."""
+
+    async def update(self, binding_id, **kwargs):
+        if "failureCode" in (kwargs.get("updates") or {}):
+            await asyncio.Event().wait()
+        return await super().update(binding_id, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_stalled_failure_recording_does_not_hold_up_the_pass(caplog):
+    store = _StalledFailureWrites()
+    failing, following = await _abandoned(store, "failing", "following")
+    reconciled: list[str] = []
+
+    async def reconcile(_plan_ref, binding_id):
+        if binding_id == failing.bindingId:
+            raise HarnessPlatformError(
+                "docker rm timed out", code="OMNIGENT_HOST_CLEANUP_FAILED"
+            )
+        reconciled.append(binding_id)
+
+    janitor = GenericOmnigentHostJanitor(
+        host_leases=_NoLeases(),
+        runtime_bindings=store,
+        realizer=SimpleNamespace(reconcile=reconcile),
+        owner_has_closed=_closed_owner,
+        failure_record_budget_seconds=0.05,
+    )
+    with caplog.at_level("WARNING", logger=_JANITOR_LOGGER):
+        summary = await asyncio.wait_for(janitor.run(), timeout=5)
+
+    assert reconciled == [following.bindingId]
+    assert summary["reconciled"] == 1
+    assert summary["failures"] == [
+        {
+            "runtimeBindingId": failing.bindingId,
+            "reason": "OMNIGENT_HOST_CLEANUP_FAILED",
+        }
+    ]
+    assert (await store.get(failing.bindingId)).failureCode is None
+    assert any(
+        "could not record" in record.getMessage()
+        and failing.bindingId in record.getMessage()
+        for record in caplog.records
+    )
+
+
 @pytest.mark.asyncio
 async def test_stale_attempt_does_not_record_over_a_janitor_owned_binding():
     store = _AbandonedBindings()
