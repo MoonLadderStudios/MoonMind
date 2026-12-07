@@ -97,12 +97,130 @@ def test_workflow_identity_registration_and_activity_routes() -> None:
         "container_job.status",
         "container_job.cancel",
     }
-    assert (
-        build_default_activity_catalog()
-        .resolve_activity("container_job.create_container")
-        .retries.max_attempts
-        == 1
+    for name in ("container_job.acquire_image", "container_job.create_container"):
+        route = build_default_activity_catalog().resolve_activity(name)
+        # A hard-killed worker is noticed within a minute, and the activity
+        # keeps budget for a retry after a late loss.
+        assert route.timeouts.heartbeat_timeout_seconds == 60
+        assert route.heartbeat_required is True
+        assert route.retries.max_attempts == 3
+        assert (
+            route.timeouts.schedule_to_close_seconds
+            >= 2 * route.timeouts.start_to_close_seconds
+        )
+
+
+def _activity_request(inp: ContainerJobWorkflowInput) -> ContainerJobActivityRequest:
+    return ContainerJobActivityRequest(
+        jobId=inp.job_id,
+        ownershipToken=inp.ownership_token,
+        request=inp.request,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled_patches", "activity", "expected"),
+    [
+        # New executions: heartbeat, and room for one full retry.
+        (
+            "all",
+            "container_job.acquire_image",
+            (1800, 3660, 3, timedelta(seconds=60)),
+        ),
+        (
+            "all",
+            "container_job.create_container",
+            (300, 660, 3, timedelta(seconds=60)),
+        ),
+        # Histories recorded before launch heartbeats keep their commands.
+        (
+            {"container-job-image-pull-budget-v1"},
+            "container_job.acquire_image",
+            (1800, 2100, 3, None),
+        ),
+        (
+            {"container-job-image-pull-budget-v1"},
+            "container_job.create_container",
+            (300, 300, 1, None),
+        ),
+        (set(), "container_job.acquire_image", (300, 300, 3, None)),
+    ],
+)
+async def test_launch_activities_heartbeat_with_retry_budget_for_new_histories(
+    monkeypatch, enabled_patches, activity, expected
+) -> None:
+    from moonmind.workflows.temporal.workflows import container_job as module
+
+    monkeypatch.setattr(
+        module,
+        "_workflow_patch_enabled",
+        lambda patch: enabled_patches == "all" or patch in enabled_patches,
+    )
+    execute_activity = AsyncMock(return_value={})
+    monkeypatch.setattr(module.workflow, "execute_activity", execute_activity)
+
+    await MoonMindContainerJobWorkflow()._activity(
+        activity, _activity_request(_input(timeout=3600))
+    )
+
+    options = execute_activity.await_args.kwargs
+    assert (
+        options["start_to_close_timeout"],
+        options["schedule_to_close_timeout"],
+        options["retry_policy"].maximum_attempts,
+        options["heartbeat_timeout"],
+    ) == (
+        timedelta(seconds=expected[0]),
+        timedelta(seconds=expected[1]),
+        expected[2],
+        expected[3],
+    )
+
+
+@pytest.mark.asyncio
+async def test_container_job_call_heartbeats_while_backend_is_pending() -> None:
+    import asyncio
+    import dataclasses
+    from types import SimpleNamespace
+
+    from temporalio.testing import ActivityEnvironment
+
+    release = asyncio.Event()
+
+    async def acquire_image(request):
+        # A cold pull or build: the backend call outlives several heartbeats.
+        await release.wait()
+        return {"resolvedImageRef": "sha256:image"}
+
+    heartbeats: list[tuple] = []
+
+    def on_heartbeat(*details) -> None:
+        heartbeats.append(details)
+        if len(heartbeats) == 2:
+            release.set()
+
+    activities = TemporalAgentRuntimeActivities(
+        container_job_backend=SimpleNamespace(acquire_image=acquire_image)
+    )
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, heartbeat_timeout=timedelta(seconds=0.3))
+    env.on_heartbeat = on_heartbeat
+    inp = _input()
+    result = await asyncio.wait_for(
+        env.run(
+            activities.container_job_acquire_image,
+            {
+                "jobId": JOB_ID,
+                "ownershipToken": inp.ownership_token,
+                "request": inp.request.model_dump(mode="json", by_alias=True),
+            },
+        ),
+        timeout=10,
+    )
+
+    assert result["resolvedImageRef"] == "sha256:image"
+    assert heartbeats == [({"operation": "acquire_image"},)] * 2
 
 
 @pytest.mark.asyncio
@@ -182,7 +300,7 @@ async def test_cold_direct_image_pull_has_acquisition_budget_independent_of_work
     )
     options = execute_activity.await_args.kwargs
     assert options["start_to_close_timeout"] == timedelta(seconds=1800)
-    assert options["schedule_to_close_timeout"] == timedelta(seconds=2100)
+    assert options["schedule_to_close_timeout"] == timedelta(seconds=3660)
     assert request.request.spec.timeout_seconds == 900
 
 
@@ -730,6 +848,144 @@ async def test_workflow_emits_distinct_lifecycle_phases(
     ]
     positions = [states.index(phase) for phase in expected_order]
     assert positions == sorted(positions), states
+
+
+def _observe_running_then_succeed(polls: int):
+    """Report a running container for ``polls`` observations, then success."""
+
+    observed = 0
+
+    def observe() -> ContainerJobActivityResult:
+        nonlocal observed
+        observed += 1
+        if observed <= polls:
+            return ContainerJobActivityResult(
+                running=True, logCursor=f"cursor-{observed}"
+            )
+        return ContainerJobActivityResult(terminalState="succeeded", exitCode=0)
+
+    return observe
+
+
+async def _run_long_observation(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    polls: int,
+    bounded_history: bool = True,
+    failing_projections: int = 0,
+) -> tuple[dict, list[str], list[str], list[float]]:
+    from moonmind.workflows.temporal.workflows import container_job as module
+
+    job = MoonMindContainerJobWorkflow()
+    observe = _observe_running_then_succeed(polls)
+    calls: list[str] = []
+    states: list[str] = []
+    waits: list[float] = []
+    remaining_failures = failing_projections
+
+    async def activity(name, request):
+        nonlocal remaining_failures
+        calls.append(name)
+        if name == "container_job.project_status":
+            states.append(getattr(request.state, "value", request.state))
+            if request.state == "running" and remaining_failures:
+                remaining_failures -= 1
+                raise RuntimeError("projection store unavailable")
+        if name == "container_job.observe_container":
+            return observe()
+        return _result_for(name)
+
+    async def wait(_condition, *, timeout):
+        waits.append(timeout.total_seconds())
+        raise TimeoutError
+
+    if not bounded_history:
+        original = module._workflow_patch_enabled
+        monkeypatch.setattr(
+            module,
+            "_workflow_patch_enabled",
+            lambda patch: (
+                False
+                if patch == module.CONTAINER_JOB_BOUNDED_OBSERVE_HISTORY_PATCH
+                else original(patch)
+            ),
+        )
+    monkeypatch.setattr(job, "_activity", activity)
+    monkeypatch.setattr(module.workflow, "wait_condition", wait)
+    result = await job.run(_input().model_dump(mode="json", by_alias=True))
+    return result, calls, states, waits
+
+
+@pytest.mark.asyncio
+async def test_unchanged_running_observation_issues_no_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls, states, _ = await _run_long_observation(monkeypatch, polls=5)
+
+    assert result["state"] == "succeeded"
+    assert calls.count("container_job.observe_container") == 6
+    # RUNNING is projected when the job enters it; the five unchanged
+    # observations that follow write nothing.
+    assert states.count("running") == 1
+    assert states[-1] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_retained_history_keeps_its_per_poll_running_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls, states, waits = await _run_long_observation(
+        monkeypatch, polls=5, bounded_history=False
+    )
+
+    assert result["state"] == "succeeded"
+    assert states.count("running") == calls.count("container_job.observe_container")
+    assert waits == [1.0] * 5
+
+
+@pytest.mark.asyncio
+async def test_failed_running_projection_is_written_on_the_next_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls, states, _ = await _run_long_observation(
+        monkeypatch, polls=5, failing_projections=1
+    )
+
+    assert result["state"] == "succeeded"
+    assert states.count("running") == 2
+    # The lost write still marks the terminal snapshot for repair.
+    assert "container_job.repair_projection" in calls
+
+
+def test_observe_interval_grows_with_running_time_within_contract_bounds() -> None:
+    from moonmind.workflows.temporal.workflows.container_job import (
+        _observe_interval_seconds,
+    )
+
+    assert _observe_interval_seconds(10, 0) == 10
+    assert _observe_interval_seconds(10, 600) == 10
+    assert _observe_interval_seconds(10, 3600) == 60
+    assert _observe_interval_seconds(10, 86400) == 300
+    assert _observe_interval_seconds(300, 0) == 300
+
+    # A job polled for its maximum 24-hour timeout stays far below
+    # Temporal's 51,200-event history limit (8,640 polls before).
+    running = polls = 0
+    while running < 86400:
+        running += _observe_interval_seconds(10, running)
+        polls += 1
+    assert polls < 600
+
+
+@pytest.mark.asyncio
+async def test_long_job_waits_longer_between_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, _, waits = await _run_long_observation(monkeypatch, polls=400)
+
+    assert waits[:60] == [1.0] * 60
+    assert waits == sorted(waits)
+    assert waits[-1] > 60
 
 
 @pytest.mark.asyncio
