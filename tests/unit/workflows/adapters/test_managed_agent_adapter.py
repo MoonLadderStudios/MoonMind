@@ -878,33 +878,17 @@ async def test_start_does_not_turn_ambient_github_tokens_into_profile_authority(
     assert "OPENAI_API_KEY" not in env_overrides
 
 
-async def test_start_reuses_authoritative_managed_workspace_for_continuation(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "existing-run" / "repo"
-    workspace.mkdir(parents=True)
-    captured_payload: dict[str, Any] = {}
-
+def _continuation_adapter(run_launcher: Any) -> ManagedAgentAdapter:
     class _Store:
-        store_root = tmp_path / "managed_runs"
-
         @staticmethod
         def load(run_id: str):
-            assert run_id == "existing-run"
-            return type(
-                "Record",
-                (),
-                {
-                    "workspace_path": str(workspace),
-                    "workflow_id": "wf-continuation",
-                },
-            )()
+            raise AssertionError("the workflow-side adapter must not read run records")
 
-    async def _run_launcher(**kwargs: Any):
-        captured_payload.update(kwargs["payload"])
-        return {"status": "launching"}
+        @staticmethod
+        def save(record: Any):
+            raise AssertionError("the workflow-side adapter must not write run records")
 
-    adapter = ManagedAgentAdapter(
+    return ManagedAgentAdapter(
         profile_fetcher=_fake_profiles(
             [
                 {
@@ -920,31 +904,77 @@ async def test_start_reuses_authoritative_managed_workspace_for_continuation(
         workflow_id="wf-continuation",
         runtime_id="claude_code",
         run_store=_Store(),
-        run_launcher=_run_launcher,
+        run_launcher=run_launcher,
     )
+
+
+def _continuation_request() -> Any:
     from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 
-    await adapter.start(
-        AgentExecutionRequest(
-            agentKind="managed",
-            agentId="claude_code",
-            executionProfileRef="claude-profile",
-            correlationId="corr-continuation",
-            idempotencyKey="idem-continuation",
-            workspaceSpec={
-                "workspaceLocator": {
-                    "kind": "managed_runtime",
-                    "runtimeId": "claude_code",
-                    "agentRunId": "existing-run",
-                    "relativePath": "repo",
-                }
-            },
-        )
+    return AgentExecutionRequest(
+        agentKind="managed",
+        agentId="claude_code",
+        executionProfileRef="claude-profile",
+        correlationId="corr-continuation",
+        idempotencyKey="idem-continuation",
+        workspaceSpec={
+            "workspaceLocator": {
+                "kind": "managed_runtime",
+                "runtimeId": "claude_code",
+                "agentRunId": "existing-run",
+                "relativePath": "repo",
+            }
+        },
     )
 
+
+async def test_start_hands_restored_workspace_resolution_to_launch_activity() -> None:
+    captured_payload: dict[str, Any] = {}
+
+    async def _run_launcher(**kwargs: Any):
+        captured_payload.update(kwargs["payload"])
+        return {"status": "launching"}
+
+    await _continuation_adapter(_run_launcher).start(_continuation_request())
+
     assert captured_payload["run_id"] == "existing-run"
-    assert captured_payload["workspace_path"] == str(workspace)
+    assert captured_payload["workspace_path"] is None
+    assert captured_payload["restored_workspace_workflow_ids"] == [
+        "corr-continuation",
+        "wf-continuation",
+    ]
     assert captured_payload["restoration_requirement"] is None
+
+
+async def test_start_reports_restored_workspace_owned_by_another_agent_run() -> None:
+    from temporalio.exceptions import ActivityError, ApplicationError
+
+    from moonmind.workflows.adapters.managed_agent_adapter import (
+        MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+    )
+
+    async def _run_launcher(**kwargs: Any):
+        try:
+            raise ApplicationError(
+                "managed workspace locator belongs to another AgentRun",
+                type=MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+                non_retryable=True,
+            )
+        except ApplicationError as cause:
+            raise ActivityError(
+                "activity failed",
+                scheduled_event_id=1,
+                started_event_id=2,
+                identity="test-worker",
+                activity_type="agent_runtime.launch",
+                activity_id="activity-1",
+                retry_state=None,
+            ) from cause
+
+    with pytest.raises(
+        RuntimeError, match="managed workspace locator belongs to another AgentRun"
+    ):
+        await _continuation_adapter(_run_launcher).start(_continuation_request())
 
 async def test_start_applies_runtime_env_overrides_and_key_target() -> None:
     profiles = [

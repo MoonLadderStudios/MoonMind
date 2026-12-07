@@ -2721,8 +2721,77 @@ class ManagedRunRecord(BaseModel):
         if last_log_at is not None:
             if last_log_at.tzinfo is None:
                 self.last_log_at = last_log_at.replace(tzinfo=UTC)
-                
+
         return self
+
+
+# Fields a managed-session run-record update leaves at their stored value when
+# it carries None.
+_SESSION_RUN_RECORD_INHERITED_FIELDS = (
+    "owner_run_id",
+    "logical_step_id",
+    "execution_ordinal",
+    "workspace_path",
+    "stdout_artifact_ref",
+    "stderr_artifact_ref",
+    "diagnostics_ref",
+    "observability_events_ref",
+    "session_id",
+    "session_epoch",
+    "container_id",
+    "thread_id",
+)
+
+
+class ManagedSessionRunRecordUpdate(BaseModel):
+    """Run-record state a managed-session AgentRun observed for one run.
+
+    Workflow code builds this without touching the run store; the
+    ``agent_runtime.save_session_run_record`` Activity merges it into the
+    stored record with :meth:`apply_to`.
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(..., alias="runId", min_length=1)
+    workflow_id: str = Field(..., alias="workflowId", min_length=1)
+    owner_run_id: str | None = Field(None, alias="ownerRunId")
+    logical_step_id: str | None = Field(None, alias="logicalStepId")
+    execution_ordinal: int | None = Field(None, alias="executionOrdinal")
+    agent_id: str = Field(..., alias="agentId", min_length=1)
+    runtime_id: str = Field(..., alias="runtimeId", min_length=1)
+    status: AgentRunState = Field(..., alias="status")
+    started_at: datetime = Field(..., alias="startedAt")
+    finished_at: datetime | None = Field(None, alias="finishedAt")
+    workspace_path: str | None = Field(None, alias="workspacePath")
+    stdout_artifact_ref: str | None = Field(None, alias="stdoutArtifactRef")
+    stderr_artifact_ref: str | None = Field(None, alias="stderrArtifactRef")
+    diagnostics_ref: str | None = Field(None, alias="diagnosticsRef")
+    observability_events_ref: str | None = Field(None, alias="observabilityEventsRef")
+    error_message: str | None = Field(None, alias="errorMessage")
+    failure_class: FailureClass | None = Field(None, alias="failureClass")
+    provider_error_code: str | None = Field(None, alias="providerErrorCode")
+    session_id: str | None = Field(None, alias="sessionId")
+    session_epoch: int | None = Field(None, alias="sessionEpoch")
+    container_id: str | None = Field(None, alias="containerId")
+    thread_id: str | None = Field(None, alias="threadId")
+    active_turn_id: str | None = Field(None, alias="activeTurnId")
+
+    def apply_to(self, existing: ManagedRunRecord | None) -> ManagedRunRecord:
+        """Return the record to store, keeping stored values this update lacks."""
+
+        fields = self.model_dump()
+        if existing is not None:
+            for name in _SESSION_RUN_RECORD_INHERITED_FIELDS:
+                if fields[name] is None:
+                    fields[name] = getattr(existing, name)
+        workspace_path = fields["workspace_path"]
+        fields["live_stream_capable"] = (
+            bool(workspace_path)
+            if workspace_path is not None
+            else (existing.live_stream_capable if existing is not None else None)
+        )
+        return ManagedRunRecord(**fields)
 
 ObservabilityEventKind = Literal[
     "stdout_chunk",

@@ -24,6 +24,7 @@ from moonmind.workflows.temporal.runtime.managed_session_controller import (
 )
 from moonmind.workflows.temporal.runtime.store import ManagedRunStore
 from tests.helpers.codex_session_runtime import (
+    record_saver,
     launch_request,
     write_fake_app_server,
 )
@@ -183,7 +184,7 @@ async def test_runtime_replays_stale_final_answer_with_exact_model_and_effort(
         cooldown_reporter=noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=load_snapshot,
         launch_session=unexpected_launch,
         session_status=controller.session_status,

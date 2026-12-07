@@ -39,3 +39,40 @@ def install_temporal_client_adapter_guard(monkeypatch) -> None:
     monkeypatch.setattr(
         TemporalClientAdapter, "describe_workflow", mock_describe_workflow
     )
+
+
+def forbid_run_store_io_in_workflow_tasks(monkeypatch) -> list[str]:
+    """Make ``ManagedRunStore.load``/``save`` raise when a workflow task calls them.
+
+    Workflow code must read and write managed-run records only through
+    activities; activities and test setup keep the real store behavior. The
+    returned list records every rejected call so a test can assert none
+    happened even when the workflow swallows the error.
+    """
+
+    from temporalio import workflow
+
+    from moonmind.workflows.temporal.runtime.store import ManagedRunStore
+
+    rejected: list[str] = []
+    original_load = ManagedRunStore.load
+    original_save = ManagedRunStore.save
+
+    def _reject_in_workflow(operation: str) -> None:
+        if workflow.in_workflow():
+            rejected.append(operation)
+            raise AssertionError(
+                f"ManagedRunStore.{operation} called from a workflow task"
+            )
+
+    def guarded_load(self, run_id):
+        _reject_in_workflow("load")
+        return original_load(self, run_id)
+
+    def guarded_save(self, record):
+        _reject_in_workflow("save")
+        return original_save(self, record)
+
+    monkeypatch.setattr(ManagedRunStore, "load", guarded_load)
+    monkeypatch.setattr(ManagedRunStore, "save", guarded_save)
+    return rejected

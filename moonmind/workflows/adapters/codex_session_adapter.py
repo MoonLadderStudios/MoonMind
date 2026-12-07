@@ -26,8 +26,8 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunStatus,
     AgentRuntimeStepExecutionLaunch,
     AgentTerminalContract,
-    ManagedRunRecord,
     ManagedRuntimeProfile,
+    ManagedSessionRunRecordUpdate,
     extract_durable_retrieval_metadata,
 )
 from moonmind.schemas.container_job_models import OwnerIdentity
@@ -55,20 +55,14 @@ from moonmind.schemas.temporal_payload_policy import compact_temporal_ref_metada
 from moonmind.workflows.adapters.managed_agent_adapter import (
     ManagedAgentAdapter,
     ManagedProfileLaunchContext,
-    _PR_RESOLVER_HUMAN_APPROVAL_REASON,
-    _PR_RESOLVER_HUMAN_APPROVAL_SUMMARY,
-    _derive_pr_resolver_failure,
     _derive_pr_resolver_metadata,
     _current_time,
     _generate_run_id,
-    _is_generic_process_exit_summary,
-    _normalized_pr_resolver_reason,
     _load_auto_publish_result_payload,
     _load_pr_resolver_terminal_result,
     _pr_resolver_disposition,
     build_managed_profile_launch_context,
     default_credential_source_for_runtime,
-    mark_pr_resolver_verdict_applied,
 )
 from moonmind.workflows.agent_skills.selection import selected_agent_skill
 from moonmind.workflows.codex_session_timeouts import (
@@ -138,6 +132,7 @@ PublishBridgeEventsFunc = Callable[
     [dict[str, Any]],
     Awaitable[Mapping[str, Any] | None],
 ]
+SaveRunRecordFunc = Callable[[ManagedSessionRunRecordUpdate], Awaitable[Any]]
 
 _MAX_AGENT_RUN_RESULT_SUMMARY_CHARS = 4096
 _COMPACT_METADATA_TEXT_CHARS = 1024
@@ -614,6 +609,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
         fetch_remote_summary: FetchSummaryFunc,
         publish_remote_artifacts: PublishArtifactsFunc,
         publish_bridge_events: PublishBridgeEventsFunc | None = None,
+        save_run_record: SaveRunRecordFunc | None = None,
         attach_runtime_handles: SessionHandleSignaler,
         apply_session_control_action: SessionControlSignaler,
         workspace_root: str,
@@ -636,6 +632,9 @@ class CodexSessionAdapter(ManagedAgentAdapter):
         self._fetch_remote_summary = fetch_remote_summary
         self._publish_remote_artifacts = publish_remote_artifacts
         self._publish_bridge_events = publish_bridge_events
+        # Run records are persisted only through this Activity-backed callback;
+        # the adapter itself keeps run state in workflow memory.
+        self._save_run_record = save_run_record
         self._attach_runtime_handles = attach_runtime_handles
         self._apply_session_control_action = apply_session_control_action
         self._workspace_root = Path(workspace_root).resolve()
@@ -792,7 +791,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                 resolved_skillset_ref=original_skillset_ref,
             ),
         )
-        self._save_run_state(
+        await self._save_run_state(
             run_id=run_id,
             agent_id=request.agent_id,
             managed_run_id=binding.agent_run_id,
@@ -865,7 +864,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                     )
                 )
 
-            def _publish_activity_error_result(
+            async def _publish_activity_error_result(
                 turn_error: ApplicationError,
                 metadata: Mapping[str, Any],
                 publication: CodexManagedSessionArtifactsPublication | None,
@@ -875,7 +874,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                     raw_reason,
                     default="Managed session turn failed",
                 )
-                failure_result = self._persist_failed_run_state(
+                failure_result = await self._persist_failed_run_state(
                     run_id=run_id,
                     agent_id=request.agent_id,
                     managed_run_id=binding.agent_run_id,
@@ -935,7 +934,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                             f"({timeout_label}) without producing a completed "
                             "turn; retry or human intervention is required."
                         )
-                        timeout_failure_result = self._persist_failed_run_state(
+                        timeout_failure_result = await self._persist_failed_run_state(
                             run_id=run_id,
                             agent_id=request.agent_id,
                             managed_run_id=binding.agent_run_id,
@@ -1044,7 +1043,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                                 managed_run_id=binding.agent_run_id,
                                 run_id=run_id,
                             )
-                            failure_error = _publish_activity_error_result(
+                            failure_error = await _publish_activity_error_result(
                                 retry_error,
                                 retry_metadata,
                                 publication,
@@ -1057,7 +1056,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                         managed_run_id=binding.agent_run_id,
                         run_id=run_id,
                     )
-                    failure_error = _publish_activity_error_result(
+                    failure_error = await _publish_activity_error_result(
                         turn_error,
                         turn_metadata,
                         publication,
@@ -1116,7 +1115,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                         publication=publication,
                         terminal_status="failed",
                     )
-                failure_result = self._persist_failed_run_state(
+                failure_result = await self._persist_failed_run_state(
                     run_id=run_id,
                     agent_id=request.agent_id,
                     managed_run_id=binding.agent_run_id,
@@ -1243,7 +1242,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                     ),
                 )
             except Exception as exc:
-                failure_result = self._persist_failed_run_state(
+                failure_result = await self._persist_failed_run_state(
                     run_id=run_id,
                     agent_id=request.agent_id,
                     managed_run_id=binding.agent_run_id,
@@ -1273,7 +1272,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                 raise CodexSessionRunFailedError(str(exc), result=failure_result) from exc
 
             if result.failure_class is not None:
-                self._save_run_state(
+                await self._save_run_state(
                     run_id=run_id,
                     agent_id=request.agent_id,
                     managed_run_id=binding.agent_run_id,
@@ -1290,7 +1289,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                 failed_state_persisted = True
                 raise CodexSessionRunFailedError(result.summary, result=result)
 
-            self._save_run_state(
+            await self._save_run_state(
                 run_id=run_id,
                 agent_id=request.agent_id,
                 managed_run_id=binding.agent_run_id,
@@ -1321,7 +1320,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             )
         except Exception as exc:
             if not failed_state_persisted:
-                failure_result = self._persist_failed_run_state(
+                failure_result = await self._persist_failed_run_state(
                     run_id=run_id,
                     agent_id=request.agent_id,
                     managed_run_id=binding.agent_run_id,
@@ -1372,101 +1371,15 @@ class CodexSessionAdapter(ManagedAgentAdapter):
         pr_resolver_expected: bool = False,
         pr_resolver_merge_gate_owned: bool = False,
     ) -> AgentRunResult:
+        """Return the result kept in workflow memory for ``run_id``.
+
+        Workspace evidence such as pr-resolver verdicts is read by the
+        ``agent_runtime.fetch_result`` Activity, never from workflow code.
+        """
+        del pr_resolver_expected, pr_resolver_merge_gate_owned
         state = self._load_run_state(run_id)
         if state is not None:
-            result = state.result
-            if self._run_store is not None and pr_resolver_expected:
-                record = self._run_store.load(run_id)
-                if record is not None:
-                    failure_class = result.failure_class
-                    summary = str(result.summary or "").strip()
-                    metadata = dict(result.metadata)
-                    # Codex sessions reuse a workspace across turns, so an
-                    # earlier turn's terminal artifact is indistinguishable from
-                    # this turn's unless the loader is given the run identity
-                    # and start time to validate freshness against.
-                    metadata.update(
-                        _derive_pr_resolver_metadata(
-                            record.workspace_path,
-                            merge_gate_owned=pr_resolver_merge_gate_owned,
-                            run_id=record.run_id,
-                            workflow_id=record.workflow_id,
-                            not_before=record.started_at,
-                        )
-                    )
-                    derived_failure_class, derived_summary = (
-                        _derive_pr_resolver_failure(
-                            record.workspace_path,
-                            merge_gate_owned=pr_resolver_merge_gate_owned,
-                            run_id=record.run_id,
-                            workflow_id=record.workflow_id,
-                            not_before=record.started_at,
-                        )
-                    )
-                    resolver_disposition = str(
-                        metadata.get("mergeAutomationDisposition") or ""
-                    ).strip().lower()
-                    updated_result = False
-                    if derived_failure_class is not None:
-                        should_apply_derived = False
-                        if record.status == "completed" and failure_class is None:
-                            should_apply_derived = True
-                        elif (
-                            record.status == "failed"
-                            and failure_class in {None, "execution_error"}
-                            and _is_generic_process_exit_summary(summary)
-                        ):
-                            should_apply_derived = True
-                        if should_apply_derived:
-                            mark_pr_resolver_verdict_applied(
-                                metadata, resolver_disposition
-                            )
-                            result = result.model_copy(
-                                update={
-                                    "failure_class": derived_failure_class,
-                                    "summary": derived_summary or summary,
-                                    "metadata": metadata,
-                                }
-                            )
-                            updated_result = True
-                    elif (
-                        resolver_disposition == "reenter_gate"
-                        and record.status == "failed"
-                        and failure_class in {None, "execution_error"}
-                        and _is_generic_process_exit_summary(summary)
-                    ):
-                        result = result.model_copy(
-                            update={
-                                "failure_class": None,
-                                "summary": (
-                                    "pr-resolver requested merge automation re-entry."
-                                ),
-                                "metadata": metadata,
-                            }
-                        )
-                        updated_result = True
-                    elif (
-                        resolver_disposition == "manual_review"
-                        and pr_resolver_merge_gate_owned
-                        and _normalized_pr_resolver_reason(
-                            metadata.get("prResolverFinalReason")
-                        )
-                        == _PR_RESOLVER_HUMAN_APPROVAL_REASON
-                        and record.status == "failed"
-                        and failure_class in {None, "execution_error"}
-                        and _is_generic_process_exit_summary(summary)
-                    ):
-                        result = result.model_copy(
-                            update={
-                                "failure_class": None,
-                                "summary": _PR_RESOLVER_HUMAN_APPROVAL_SUMMARY,
-                                "metadata": metadata,
-                            }
-                        )
-                        updated_result = True
-                    if not updated_result and metadata != result.metadata:
-                        result = result.model_copy(update={"metadata": metadata})
-            return result
+            return state.result
         return AgentRunResult(
             summary="Managed session result not found.",
             failureClass="execution_error",
@@ -1508,7 +1421,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             metadata=state.result.metadata,
         )
         finished_at = _current_time()
-        self._save_run_state(
+        await self._save_run_state(
             run_id=state.run_id,
             agent_id=state.agent_id,
             managed_run_id=state.managed_run_id,
@@ -2261,7 +2174,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
     def _load_run_state(self, run_id: str) -> CodexSessionExecutionState | None:
         return self._run_states.get(run_id)
 
-    def _save_run_state(
+    async def _save_run_state(
         self,
         *,
         run_id: str,
@@ -2292,22 +2205,26 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             profileId=profile_id,
             result=result,
         )
-        self._persist_managed_run_record(
-            run_id=run_id,
-            agent_id=agent_id,
-            managed_run_id=managed_run_id,
-            binding=binding,
-            workspace_path=workspace_path,
-            locator=locator,
-            active_turn_id=active_turn_id,
-            result=result,
-            status=status,
-            started_at=started_at,
-            finished_at=finished_at,
-            step_execution=step_execution,
+        if self._save_run_record is None:
+            return
+        await self._save_run_record(
+            self._run_record_update(
+                run_id=run_id,
+                agent_id=agent_id,
+                managed_run_id=managed_run_id,
+                binding=binding,
+                workspace_path=workspace_path,
+                locator=locator,
+                active_turn_id=active_turn_id,
+                result=result,
+                status=status,
+                started_at=started_at,
+                finished_at=finished_at,
+                step_execution=step_execution,
+            )
         )
 
-    def _persist_managed_run_record(
+    def _run_record_update(
         self,
         *,
         run_id: str,
@@ -2322,12 +2239,13 @@ class CodexSessionAdapter(ManagedAgentAdapter):
         started_at: datetime,
         finished_at: datetime | None,
         step_execution: AgentRuntimeStepExecutionLaunch | None = None,
-    ) -> None:
-        if self._run_store is None:
-            return
+    ) -> ManagedSessionRunRecordUpdate:
+        """Describe the run record from workflow state alone.
 
-        record_key = str(managed_run_id or "").strip() or run_id
-        existing = self._run_store.load(record_key)
+        Values left as None keep the stored record's value when the
+        ``agent_runtime.save_session_run_record`` Activity merges the update.
+        """
+
         session_artifacts = result.get("metadata", {}).get("sessionArtifacts")
         session_artifact_metadata = (
             session_artifacts.get("metadata", {})
@@ -2344,11 +2262,7 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             normalized = str(value or "").strip()
             return normalized or fallback
 
-        def _infer_runtime_artifact_ref(
-            kind: str,
-            *,
-            fallback: str | None = None,
-        ) -> str | None:
+        def _infer_runtime_artifact_ref(kind: str) -> str | None:
             normalized_kind = kind.strip().lower()
             for raw_ref in published_artifact_refs:
                 ref = str(raw_ref or "").strip()
@@ -2366,110 +2280,66 @@ class CodexSessionAdapter(ManagedAgentAdapter):
                     and "observability.events" in lowered
                 ):
                     return ref
-            return fallback
+            return None
 
-        runtime_id = self._runtime_id or "codex_cli"
         summary = str(result.get("summary") or "").strip() or None
-        raw_locator_session_epoch = locator.get("sessionEpoch")
-        locator_session_epoch: int | None
-        try:
-            locator_session_epoch = int(raw_locator_session_epoch)
-        except (TypeError, ValueError):
-            locator_session_epoch = None
-        if locator_session_epoch is not None and locator_session_epoch < 1:
-            locator_session_epoch = None
-        resolved_workspace_path = (
-            (str(workspace_path or "").strip() or None)
-            if binding is not None
-            else (existing.workspace_path if existing is not None else None)
-        )
-        live_stream_capable = (
-            bool(resolved_workspace_path)
-            if resolved_workspace_path is not None
-            else (existing.live_stream_capable if existing is not None else None)
-        )
-        session_id = str(locator.get("sessionId") or "").strip() or None
         session_epoch_value = locator.get("sessionEpoch")
         session_epoch = (
             session_epoch_value if isinstance(session_epoch_value, int) else None
         )
-        container_id = str(locator.get("containerId") or "").strip() or None
-        thread_id = str(locator.get("threadId") or "").strip() or None
-        record = ManagedRunRecord(
-            runId=record_key,
+        return ManagedSessionRunRecordUpdate(
+            runId=str(managed_run_id or "").strip() or run_id,
             workflowId=self._workflow_id,
-            ownerRunId=(
-                step_execution.run_id
-                if step_execution is not None
-                else (existing.owner_run_id if existing is not None else None)
-            ),
+            ownerRunId=step_execution.run_id if step_execution is not None else None,
             logicalStepId=(
-                step_execution.logical_step_id
-                if step_execution is not None
-                else (existing.logical_step_id if existing is not None else None)
+                step_execution.logical_step_id if step_execution is not None else None
             ),
             executionOrdinal=(
                 step_execution.execution_ordinal
                 if step_execution is not None
-                else (existing.execution_ordinal if existing is not None else None)
+                else None
             ),
             agentId=agent_id,
-            runtimeId=runtime_id,
+            runtimeId=self._runtime_id or "codex_cli",
             status=status,
             startedAt=started_at,
             finishedAt=finished_at,
-            workspacePath=resolved_workspace_path,
+            workspacePath=(
+                str(workspace_path or "").strip() or None
+                if binding is not None
+                else None
+            ),
             stdoutArtifactRef=_artifact_ref(
                 session_artifact_metadata.get("stdoutArtifactRef"),
-                fallback=_infer_runtime_artifact_ref(
-                    "stdout",
-                    fallback=existing.stdout_artifact_ref if existing is not None else None,
-                ),
+                fallback=_infer_runtime_artifact_ref("stdout"),
             ),
             stderrArtifactRef=_artifact_ref(
                 session_artifact_metadata.get("stderrArtifactRef"),
-                fallback=_infer_runtime_artifact_ref(
-                    "stderr",
-                    fallback=existing.stderr_artifact_ref if existing is not None else None,
-                ),
+                fallback=_infer_runtime_artifact_ref("stderr"),
             ),
             diagnosticsRef=_artifact_ref(
                 session_artifact_metadata.get("diagnosticsRef"),
-                fallback=_infer_runtime_artifact_ref(
-                    "diagnostics",
-                    fallback=existing.diagnostics_ref if existing is not None else None,
-                ),
+                fallback=_infer_runtime_artifact_ref("diagnostics"),
             ),
             observabilityEventsRef=_artifact_ref(
                 session_artifact_metadata.get("observabilityEventsRef"),
-                fallback=(
-                    _infer_runtime_artifact_ref(
-                        "observability",
-                        fallback=(
-                            existing.observability_events_ref
-                            if existing is not None
-                            else None
-                        ),
-                    )
-                ),
+                fallback=_infer_runtime_artifact_ref("observability"),
             ),
-            errorMessage=summary if status in {"failed", "canceled", "timed_out"} else None,
+            errorMessage=(
+                summary if status in {"failed", "canceled", "timed_out"} else None
+            ),
             failureClass=result.get("failureClass"),
             providerErrorCode=_artifact_ref(result.get("providerErrorCode")),
-            liveStreamCapable=live_stream_capable,
-            sessionId=session_id
-            or (binding.session_id if binding is not None else None)
-            or (existing.session_id if existing is not None else None),
+            sessionId=str(locator.get("sessionId") or "").strip()
+            or (binding.session_id if binding is not None else None),
             sessionEpoch=session_epoch
-            or (binding.session_epoch if binding is not None else None)
-            or (existing.session_epoch if existing is not None else None),
-            containerId=container_id or (existing.container_id if existing is not None else None),
-            threadId=thread_id or (existing.thread_id if existing is not None else None),
+            or (binding.session_epoch if binding is not None else None),
+            containerId=str(locator.get("containerId") or "").strip() or None,
+            threadId=str(locator.get("threadId") or "").strip() or None,
             activeTurnId=active_turn_id,
         )
-        self._run_store.save(record)
 
-    def _persist_failed_run_state(
+    async def _persist_failed_run_state(
         self,
         *,
         run_id: str,
@@ -2562,20 +2432,29 @@ class CodexSessionAdapter(ManagedAgentAdapter):
             ),
             metadata=metadata,
         )
-        self._save_run_state(
-            run_id=run_id,
-            agent_id=agent_id,
-            managed_run_id=managed_run_id,
-            binding=binding,
-            workspace_path=workspace_path,
-            locator=locator,
-            active_turn_id=active_turn_id,
-            result=failure_result.model_dump(mode="json", by_alias=True),
-            status="failed",
-            started_at=started_at,
-            finished_at=finished_at,
-            profile_id=profile_id,
-        )
+        try:
+            await self._save_run_state(
+                run_id=run_id,
+                agent_id=agent_id,
+                managed_run_id=managed_run_id,
+                binding=binding,
+                workspace_path=workspace_path,
+                locator=locator,
+                active_turn_id=active_turn_id,
+                result=failure_result.model_dump(mode="json", by_alias=True),
+                status="failed",
+                started_at=started_at,
+                finished_at=finished_at,
+                profile_id=profile_id,
+            )
+        except ActivityError as exc:
+            # The failure result stays in workflow memory and is returned to
+            # the caller; a record-save failure must not replace it.
+            logger.warning(
+                "Failed to save managed run record for failed run %s: %s",
+                managed_run_id or run_id,
+                exc,
+            )
         return failure_result
 
     async def _publish_failure_artifacts(

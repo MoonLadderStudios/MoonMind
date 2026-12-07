@@ -65,6 +65,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunStatus,
     ManagedRunRecord,
     ManagedRuntimeProfile,
+    ManagedSessionRunRecordUpdate,
     extract_durable_retrieval_metadata,
     resolve_execution_budget,
 )
@@ -150,6 +151,7 @@ from moonmind.utils.workspace_paths import (
     read_regular_file,
 )
 from moonmind.workflows.adapters.managed_agent_adapter import (
+    MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
     ManagedAgentAdapter,
     ManagedProfileLaunchContext,
     build_managed_profile_launch_context,
@@ -1234,6 +1236,10 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
     "agent_runtime.publish_bridge_events": (
         "agent_runtime",
         "agent_runtime_publish_bridge_events",
+    ),
+    "agent_runtime.save_session_run_record": (
+        "agent_runtime",
+        "agent_runtime_save_session_run_record",
     ),
     "agent_runtime.reconcile_managed_sessions": (
         "agent_runtime",
@@ -8043,6 +8049,10 @@ class TemporalAgentRuntimeActivities:
         - request: dict (AgentExecutionRequest dump)
         - profile: dict (ManagedRuntimeProfile dump)
         - workspace_path: str | None
+
+        A relaunch into a restored workspace instead sends
+        ``restored_workspace_workflow_ids``: the workspace comes from this
+        run's stored record, which one of those workflows must own.
         """
         if self._run_launcher is None or self._run_supervisor is None:
             raise TemporalActivityRuntimeError("launcher and supervisor are required for agent_runtime_launch")
@@ -8075,6 +8085,21 @@ class TemporalAgentRuntimeActivities:
         profile = ManagedRuntimeProfile(**profile_data)
         await self._require_assessment_model_delivery(profile_ref=profile.profile_id)
         workspace_path = payload.get("workspace_path")
+        restored_workspace_workflow_ids = payload.get(
+            "restored_workspace_workflow_ids"
+        )
+        if workspace_path is None and restored_workspace_workflow_ids is not None:
+            if not isinstance(restored_workspace_workflow_ids, list):
+                raise TemporalActivityRuntimeError(
+                    "restored_workspace_workflow_ids must be a list"
+                )
+            workspace_path = await asyncio.to_thread(
+                self._restored_workspace_path,
+                run_id=str(run_id),
+                allowed_workflow_ids=frozenset(
+                    str(workflow_id) for workflow_id in restored_workspace_workflow_ids
+                ),
+            )
         # When the restoration producer supplies verified evidence in the launch
         # payload, verify it here as defense-in-depth before the agent starts.
         restoration_requirement = payload.get("restoration_requirement")
@@ -8184,6 +8209,22 @@ class TemporalAgentRuntimeActivities:
         task.add_done_callback(self._supervision_tasks.discard)
 
         return response
+
+    def _restored_workspace_path(
+        self, *, run_id: str, allowed_workflow_ids: frozenset[str]
+    ) -> str:
+        """Return the workspace a relaunch of a restored managed run reuses."""
+
+        record = self._run_store.load(run_id) if self._run_store is not None else None
+        if record is not None and record.workspace_path:
+            if record.workflow_id and record.workflow_id not in allowed_workflow_ids:
+                raise temporal_exceptions.ApplicationError(
+                    "managed workspace locator belongs to another AgentRun",
+                    type=MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+                    non_retryable=True,
+                )
+            return record.workspace_path
+        return str(Path("/var/lib/moonmind/managed-runs") / run_id / "repo")
 
     async def container_job_assessment_readiness(
         self, payload: Mapping[str, Any], /
@@ -11542,6 +11583,39 @@ class TemporalAgentRuntimeActivities:
             activity_type="agent_runtime.publish_session_artifacts",
             model_type=CodexManagedSessionArtifactsPublication,
         )
+
+    async def agent_runtime_save_session_run_record(
+        self,
+        request: Mapping[str, Any] | ManagedSessionRunRecordUpdate | None = None,
+        /,
+    ) -> dict[str, Any]:
+        """Merge a managed-session AgentRun's observed state into its run record.
+
+        The workflow describes the record; only this Activity reads and writes
+        the store, so replaying the workflow never rewrites the record.
+        """
+        if self._run_store is None:
+            raise TemporalActivityRuntimeError(
+                "run_store is required for agent_runtime.save_session_run_record"
+            )
+        update = (
+            request
+            if isinstance(request, ManagedSessionRunRecordUpdate)
+            else ManagedSessionRunRecordUpdate.model_validate(
+                _coerce_activity_request(
+                    request, activity_type="agent_runtime.save_session_run_record"
+                )
+            )
+        )
+        run_store = self._run_store
+
+        def _merge_and_save() -> ManagedRunRecord:
+            record = update.apply_to(run_store.load(update.run_id))
+            run_store.save(record)
+            return record
+
+        record = await asyncio.to_thread(_merge_and_save)
+        return {"runId": record.run_id, "status": record.status}
 
     async def agent_runtime_publish_bridge_events(
         self,

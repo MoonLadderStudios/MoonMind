@@ -18,7 +18,6 @@ from temporalio.exceptions import (
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
     AgentRuntimeStepExecutionLaunch,
-    ManagedRunRecord,
 )
 from moonmind.schemas.managed_session_models import (
     CODEX_TURN_RUNTIME_SELECTION_CONTRACT,
@@ -56,6 +55,7 @@ from moonmind.workflows.temporal.runtime.codex_session_runtime import (
     _CODEX_PROVIDER_USAGE_LIMIT_REACHED_REASON,
 )
 from moonmind.workflows.temporal.runtime.store import ManagedRunStore
+from tests.helpers.codex_session_runtime import record_saver
 
 
 async def test_managed_session_required_capabilities_preserve_omitted_replay_shape() -> None:
@@ -185,7 +185,7 @@ def _terminal_contract_test_adapter(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-terminal-contract",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_async_noop,
@@ -587,7 +587,7 @@ async def test_start_launches_missing_workflow_scoped_session_and_persists_resul
         workflow_id="wf-agent-run-1",
         task_workflow_id="wf-user-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -791,7 +791,7 @@ async def test_start_compacts_session_result_metadata_for_workflow_payload(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -894,7 +894,7 @@ async def test_start_prepares_turn_instructions_after_cold_session_launch(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -978,7 +978,7 @@ async def test_start_can_preserve_pre_launch_instruction_preparation_order(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -1072,7 +1072,7 @@ async def test_start_passes_managed_session_dood_context(
         workflow_id="wf-agent-run-1",
         task_workflow_id="wf-parent-task-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_async_noop,
@@ -1118,7 +1118,7 @@ def _make_adapter_for_environment_test(
         workflow_id="wf-agent-run-1",
         task_workflow_id=task_workflow_id,
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_async_noop,
         launch_session=_async_noop,
         session_status=_async_noop,
@@ -1212,7 +1212,7 @@ async def test_start_omits_large_inline_instruction_from_result_metadata(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -1289,7 +1289,7 @@ async def test_start_preserves_completed_codex_turn_with_usage_limit_summary(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -1393,7 +1393,7 @@ async def test_start_passes_oauth_profile_auth_target_to_launch_session(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -1494,7 +1494,7 @@ async def test_start_persists_running_live_capable_record_before_send_turn_compl
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -1617,7 +1617,7 @@ async def test_start_fails_jira_issue_creator_when_no_issues_created(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -1725,7 +1725,7 @@ async def test_start_fails_jira_pr_verify_when_issue_body_unavailable(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -1918,7 +1918,7 @@ async def test_start_allows_jira_issue_creator_mixed_output_with_created_issue_k
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -2015,7 +2015,7 @@ async def test_start_raises_when_send_turn_returns_failed_status(tmp_path: Path)
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -2060,6 +2060,88 @@ async def test_start_raises_when_send_turn_returns_failed_status(tmp_path: Path)
     assert persisted_record.session_epoch == binding.session_epoch + 1
     assert persisted_record.container_id == "container-2"
     assert persisted_record.thread_id == "thread-2"
+
+async def test_start_keeps_turn_failure_when_failed_run_record_save_fails(
+    tmp_path: Path,
+) -> None:
+    binding = _binding()
+    workspace_path = tmp_path / "agent_jobs" / binding.agent_run_id / "repo"
+    saved_statuses: list[str] = []
+
+    async def _save_run_record(update: Any) -> None:
+        saved_statuses.append(update.status)
+        if update.status == "failed":
+            raise ActivityError(
+                "activity failed",
+                scheduled_event_id=1,
+                started_event_id=2,
+                identity="test-worker",
+                activity_type="agent_runtime.save_session_run_record",
+                activity_id="activity-1",
+                retry_state=None,
+            )
+
+    async def _load_snapshot(_workflow_id: str) -> CodexManagedSessionSnapshot:
+        return _snapshot(binding=binding)
+
+    async def _launch_session(_request: Any) -> CodexManagedSessionHandle:
+        return _session_handle(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    async def _send_turn(_request: Any) -> CodexManagedSessionTurnResponse:
+        return _turn_response(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+            status="failed",
+            assistant_text="",
+        ).model_copy(update={"metadata": {"reason": "turn failed: provider"}})
+
+    async def _publish_artifacts(
+        _request: Any,
+    ) -> CodexManagedSessionArtifactsPublication:
+        return _publication(
+            session_id=binding.session_id,
+            session_epoch=binding.session_epoch,
+            container_id="container-1",
+            thread_id="thread-1",
+        )
+
+    adapter = CodexSessionAdapter(
+        profile_fetcher=_fake_profiles(
+            [{"profile_id": "codex-default", "credential_source": "oauth_volume"}]
+        ),
+        slot_requester=_async_noop,
+        slot_releaser=_async_noop,
+        cooldown_reporter=_async_noop,
+        workflow_id="wf-agent-run-1",
+        runtime_id="codex_cli",
+        save_run_record=_save_run_record,
+        load_session_snapshot=_load_snapshot,
+        launch_session=_launch_session,
+        session_status=_async_noop,
+        prepare_turn_instructions=_prepare_turn_instructions,
+        send_turn=_send_turn,
+        interrupt_turn=_async_noop,
+        clear_remote_session=_async_noop,
+        terminate_remote_session=_async_noop,
+        fetch_remote_summary=_async_noop,
+        publish_remote_artifacts=_publish_artifacts,
+        attach_runtime_handles=_async_noop,
+        apply_session_control_action=_async_noop,
+        workspace_root=str(tmp_path / "agent_jobs"),
+        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
+    )
+
+    with pytest.raises(RuntimeError, match="^turn failed: provider$"):
+        await adapter.start(_request(binding, workspace_path=str(workspace_path)))
+
+    assert saved_statuses == ["running", "failed"]
 
 async def test_start_resets_session_once_after_empty_assistant_activity_failure(
     tmp_path: Path,
@@ -2159,7 +2241,7 @@ async def test_start_resets_session_once_after_empty_assistant_activity_failure(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -2307,7 +2389,7 @@ async def test_start_resets_session_after_prefixed_empty_assistant_activity_fail
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -2411,7 +2493,7 @@ async def test_start_marks_empty_assistant_retry_exhausted(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -2545,7 +2627,7 @@ async def test_start_recovers_after_second_empty_assistant_clear(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -2647,7 +2729,7 @@ async def test_start_does_not_clear_session_for_codex_usage_limit_failure(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -2766,7 +2848,7 @@ async def test_start_classifies_codex_provider_capacity_failure_and_publishes_ar
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -2868,7 +2950,7 @@ async def test_start_classifies_send_turn_timeout_with_actionable_summary(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -2954,7 +3036,7 @@ async def test_start_classifies_codex_auth_failure_as_user_error(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3010,7 +3092,7 @@ async def test_publish_failure_artifacts_logs_best_effort_failure(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=AsyncMock(),
         launch_session=AsyncMock(),
         session_status=AsyncMock(),
@@ -3067,7 +3149,7 @@ async def test_publish_failure_artifacts_preserves_cancellation(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=AsyncMock(),
         launch_session=AsyncMock(),
         session_status=AsyncMock(),
@@ -3174,7 +3256,7 @@ async def test_start_finalizes_failed_record_for_post_save_exceptions(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -3251,7 +3333,7 @@ async def test_start_marks_run_failed_when_post_turn_follow_up_raises(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -3319,7 +3401,7 @@ async def test_start_resolves_workspace_path_once_per_turn(tmp_path: Path) -> No
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3421,7 +3503,7 @@ async def test_start_passes_profile_materialization_payload_to_launch_session(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3502,7 +3584,7 @@ async def test_start_passes_task_timeout_policy_to_launch_session(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3579,7 +3661,7 @@ async def test_start_uses_profile_default_timeout_when_request_timeout_missing(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3650,7 +3732,7 @@ async def test_start_clamps_requested_timeout_to_supported_send_turn_budget(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3730,7 +3812,7 @@ async def test_start_falls_back_to_clamped_profile_default_on_timeout_overflow(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3820,7 +3902,7 @@ async def test_start_delegates_turn_instruction_preparation_before_sending_turn(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3902,7 +3984,7 @@ async def test_start_populates_launch_metadata_from_prepared_turn_request(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=AsyncMock(),
@@ -3979,7 +4061,7 @@ async def test_start_rejects_input_refs_without_materialization(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed-runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed-runs")),
         load_session_snapshot=AsyncMock(),
         launch_session=AsyncMock(),
         session_status=AsyncMock(),
@@ -4083,7 +4165,7 @@ async def test_start_reuses_existing_workflow_scoped_session_without_launching(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -4233,7 +4315,7 @@ async def test_start_replaces_reused_session_without_runtime_selection_contract(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -4372,7 +4454,7 @@ async def test_start_retries_existing_session_status_after_locator_mismatch(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -4492,7 +4574,7 @@ async def test_start_relaunches_session_when_refreshed_locator_still_mismatches(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_session_status,
@@ -4576,7 +4658,7 @@ async def test_clear_session_rotates_epoch_and_signals_session_workflow(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_async_noop,
@@ -4677,7 +4759,7 @@ async def test_clear_session_refreshes_locator_after_epoch_mismatch(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_session_status,
@@ -4750,7 +4832,7 @@ async def test_cancel_interrupts_active_turn_and_marks_run_canceled(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_async_noop,
@@ -4768,7 +4850,7 @@ async def test_cancel_interrupts_active_turn_and_marks_run_canceled(
     )
 
     run_id = "run-cancel-1"
-    adapter._save_run_state(
+    await adapter._save_run_state(
         run_id=run_id,
         agent_id="codex",
         locator={
@@ -4808,7 +4890,7 @@ async def test_save_run_state_persists_blank_workspace_path_as_none(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=AsyncMock(),
         launch_session=AsyncMock(),
         session_status=AsyncMock(),
@@ -4825,7 +4907,7 @@ async def test_save_run_state_persists_blank_workspace_path_as_none(
         session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
     )
 
-    adapter._save_run_state(
+    await adapter._save_run_state(
         run_id=binding.agent_run_id,
         agent_id="codex",
         managed_run_id=binding.agent_run_id,
@@ -4867,7 +4949,7 @@ async def test_save_run_state_clears_active_turn_id_when_explicitly_none(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=AsyncMock(),
         launch_session=AsyncMock(),
         session_status=AsyncMock(),
@@ -4884,7 +4966,7 @@ async def test_save_run_state_clears_active_turn_id_when_explicitly_none(
         session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
     )
 
-    adapter._save_run_state(
+    await adapter._save_run_state(
         run_id=binding.agent_run_id,
         agent_id="codex",
         managed_run_id=binding.agent_run_id,
@@ -4905,7 +4987,7 @@ async def test_save_run_state_clears_active_turn_id_when_explicitly_none(
         started_at=datetime.now(tz=UTC),
     )
 
-    adapter._save_run_state(
+    await adapter._save_run_state(
         run_id=binding.agent_run_id,
         agent_id="codex",
         managed_run_id=binding.agent_run_id,
@@ -4968,7 +5050,7 @@ async def test_terminate_session_uses_remote_session_control_surface(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=ManagedRunStore(tmp_path / "managed_runs"),
+        save_run_record=record_saver(ManagedRunStore(tmp_path / "managed_runs")),
         load_session_snapshot=_load_snapshot,
         launch_session=_async_noop,
         session_status=_async_noop,
@@ -4990,942 +5072,3 @@ async def test_terminate_session_uses_remote_session_control_surface(
     assert terminate_calls[0].container_id == "container-1"
     assert handle.status == "terminated"
     assert control_calls == [{"action": "terminate_session", "reason": "task-complete"}]
-
-async def test_fetch_result_maps_failed_pr_resolver_artifact_for_completed_run(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "failed",\n'
-            '  "final_reason": "pr_not_found",\n'
-            '  "next_step": "done"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-failure"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class == "execution_error"
-    assert result.summary is not None
-    assert "pr-resolver reported status 'failed'" in result.summary
-    assert "pr_not_found" in result.summary
-    assert result.metadata["prResolverTerminalVerdictApplied"] is True
-
-
-async def test_fetch_result_keeps_runtime_failure_beside_a_resolver_verdict(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "blocked",\n'
-            '  "final_reason": "deferred_comments",\n'
-            '  "next_step": "manual_review"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-runtime-failure-beside-verdict"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="failed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Model stream disconnected before completion",
-            "failureClass": "execution_error",
-            "metadata": {},
-        },
-        status="failed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class == "execution_error"
-    assert "reported status 'blocked'" not in (result.summary or "")
-    assert result.metadata["mergeAutomationDisposition"] == "manual_review"
-    assert "prResolverTerminalVerdictApplied" not in result.metadata
-
-async def test_fetch_result_treats_pr_resolver_reenter_gate_as_continuation(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "attempts_exhausted",\n'
-            '  "mergeAutomationDisposition": "reenter_gate",\n'
-            '  "final_reason": "actionable_comments",\n'
-            '  "next_step": "run_fix_comments_skill"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-blocked"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(
-        run_id,
-        pr_resolver_expected=True,
-        pr_resolver_merge_gate_owned=True,
-    )
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "reenter_gate"
-
-async def test_fetch_result_reports_standalone_pr_resolver_reentry_as_failure(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "attempts_exhausted",\n'
-            '  "mergeAutomationDisposition": "reenter_gate",\n'
-            '  "final_reason": "ci_failures",\n'
-            '  "next_step": "run_fix_ci_skill"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-standalone-ci"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class == "execution_error"
-    assert result.summary is not None
-    assert "pr-resolver reported status 'attempts_exhausted'" in result.summary
-    assert "ci_failures" in result.summary
-    assert "next_step=run_fix_ci_skill" in result.summary
-    assert "mergeAutomationDisposition" not in result.metadata
-
-async def test_fetch_result_clears_generic_failed_exit_for_pr_resolver_reentry(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "blocked",\n'
-            '  "final_reason": "ci_running",\n'
-            '  "next_step": "wait_for_ci_and_retry_finalize"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-ci-reenter"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="failed",
-            failureClass="execution_error",
-            errorMessage="Process exited with code 3",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Process exited with code 3",
-            "failureClass": "execution_error",
-            "metadata": {},
-        },
-        status="failed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(
-        run_id,
-        pr_resolver_expected=True,
-        pr_resolver_merge_gate_owned=True,
-    )
-
-    assert result.failure_class is None
-    assert result.summary == "pr-resolver requested merge automation re-entry."
-    assert result.metadata["mergeAutomationDisposition"] == "reenter_gate"
-
-async def test_fetch_result_maps_merged_pr_resolver_artifact_metadata(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "merged",\n'
-            '  "reason": "already_merged",\n'
-            '  "headSha": "abc123"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-merged"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "already_merged"
-    assert result.metadata["headSha"] == "abc123"
-
-
-async def test_fetch_result_maps_final_state_field_pr_resolver_artifact_metadata(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    artifacts_path = workspace_path / "artifacts"
-    artifacts_path.mkdir(parents=True)
-    (artifacts_path / "pr_resolver_result.json").write_text(
-        (
-            "{\n"
-            '  "pr": 1643,\n'
-            '  "url": "https://github.com/MoonLadderStudios/Tactics/pull/1643",\n'
-            '  "final_state": "merged",\n'
-            '  "head_commit": "d00d0200ac76b6425d8ba03cf7859382ad50ce5e"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-final-state-merged"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "merged"
-    assert (
-        result.metadata["headSha"]
-        == "d00d0200ac76b6425d8ba03cf7859382ad50ce5e"
-    )
-
-
-async def test_fetch_result_prefers_explicit_pr_resolver_disposition(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "merged",\n'
-            '  "merge_outcome": "merged",\n'
-            '  "mergeAutomationDisposition": "already_merged",\n'
-            '  "reason": "ci_complete"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-explicit-disposition"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "already_merged"
-
-
-async def test_fetch_result_maps_final_state_merged_pr_resolver_artifact_metadata(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    artifacts_path = workspace_path / "artifacts"
-    artifacts_path.mkdir(parents=True)
-    (artifacts_path / "pr_resolver_result.json").write_text(
-        (
-            "{\n"
-            '  "generatedAt": "2026-04-25T15:34:55.886536Z",\n'
-            '  "headSha": "   ",\n'
-            '  "final": {\n'
-            '    "state": "MERGED",\n'
-            '    "mergedAt": "2026-04-25T15:34:22Z",\n'
-            '    "headRefOid": "49061ed20f6b2260ba9564e71f4f896e3f96d3df"\n'
-            "  }\n"
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-final-merged"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "merged"
-    assert (
-        result.metadata["headSha"]
-        == "49061ed20f6b2260ba9564e71f4f896e3f96d3df"
-    )
-
-
-async def test_fetch_result_maps_outcome_merged_pr_resolver_artifact_metadata(
-    tmp_path: Path,
-) -> None:
-    workspace_path = tmp_path / "workspace"
-    artifacts_path = workspace_path / "artifacts"
-    artifacts_path.mkdir(parents=True)
-    (artifacts_path / "pr_resolver_result.json").write_text(
-        (
-            "{\n"
-            '  "pr": 1640,\n'
-            '  "url": "https://github.com/MoonLadderStudios/Tactics/pull/1640",\n'
-            '  "status": "success",\n'
-            '  "outcome": "merged",\n'
-            '  "merged_at": "2026-04-25T20:58:09Z",\n'
-            '  "head_oid": "1abd16796a984860ca922cd1d6d22c42db34be6b"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-outcome-merged"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="completed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-1",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-1:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Managed session turn completed.",
-            "metadata": {},
-        },
-        status="completed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(run_id, pr_resolver_expected=True)
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "merged"
-    assert (
-        result.metadata["headSha"]
-        == "1abd16796a984860ca922cd1d6d22c42db34be6b"
-    )
-
-
-async def test_fetch_result_treats_merge_gate_human_approval_as_parent_terminal(
-    tmp_path: Path,
-) -> None:
-    """Codex hosts must classify the human-approval gate like managed hosts.
-
-    Same verdict as resolver:pr:831:...:5 — every resolver-owned blocker clear,
-    gate closed only on a required approving review — must not surface as an
-    agent-runtime failure when a merge-gate parent owns the terminal.
-    """
-
-    workspace_path = tmp_path / "workspace"
-    result_dir = workspace_path / "var" / "pr_resolver"
-    result_dir.mkdir(parents=True)
-    (result_dir / "result.json").write_text(
-        (
-            "{\n"
-            '  "status": "blocked",\n'
-            '  "mergeAutomationDisposition": "manual_review",\n'
-            '  "reason": "merge_gate_requires_human_approval",\n'
-            '  "final_reason": "merge_gate_requires_human_approval",\n'
-            '  "next_step": "manual_review",\n'
-            '  "finish_mode": "fix_only"\n'
-            "}\n"
-        ),
-        encoding="utf-8",
-    )
-
-    run_id = "run-result-pr-human-approval"
-    run_store = ManagedRunStore(tmp_path / "managed_runs")
-    run_store.save(
-        ManagedRunRecord(
-            runId=run_id,
-            agentId="codex_cli",
-            runtimeId="codex_cli",
-            status="failed",
-            startedAt=datetime.now(tz=UTC),
-            workspacePath=str(workspace_path),
-            failureClass="execution_error",
-            errorMessage="Process exited with code 3",
-        )
-    )
-
-    adapter = CodexSessionAdapter(
-        profile_fetcher=_fake_profiles(
-            [{"profile_id": "codex-default", "credential_source": "secret_ref"}]
-        ),
-        slot_requester=_async_noop,
-        slot_releaser=_async_noop,
-        cooldown_reporter=_async_noop,
-        workflow_id="wf-agent-run-human-approval",
-        runtime_id="codex_cli",
-        run_store=run_store,
-        load_session_snapshot=_async_noop,
-        launch_session=_async_noop,
-        session_status=_async_noop,
-        prepare_turn_instructions=_prepare_turn_instructions,
-        send_turn=_async_noop,
-        interrupt_turn=_async_noop,
-        clear_remote_session=_async_noop,
-        terminate_remote_session=_async_noop,
-        fetch_remote_summary=_async_noop,
-        publish_remote_artifacts=_async_noop,
-        attach_runtime_handles=_async_noop,
-        apply_session_control_action=_async_noop,
-        workspace_root=str(tmp_path / "agent_jobs"),
-        session_image_ref="ghcr.io/moonladderstudios/moonmind:latest",
-    )
-
-    adapter._save_run_state(
-        run_id=run_id,
-        agent_id="codex_cli",
-        locator={
-            "sessionId": "sess:wf-task-human-approval:codex_cli",
-            "sessionEpoch": 1,
-            "containerId": "container-1",
-            "threadId": "thread-1",
-        },
-        active_turn_id=None,
-        result={
-            "summary": "Process exited with code 3",
-            "metadata": {},
-            "failureClass": "execution_error",
-        },
-        status="failed",
-        started_at=datetime.now(tz=UTC),
-    )
-
-    result = await adapter.fetch_result(
-        run_id,
-        pr_resolver_expected=True,
-        pr_resolver_merge_gate_owned=True,
-    )
-
-    assert result.failure_class is None
-    assert result.metadata["mergeAutomationDisposition"] == "manual_review"
-    assert "merge_gate_requires_human_approval" in result.summary
