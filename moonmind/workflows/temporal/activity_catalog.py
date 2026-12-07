@@ -1592,29 +1592,29 @@ def build_default_activity_catalog(
                 capability_class="docker_workload",
                 task_queue=cfg.activity_agent_runtime_task_queue,
                 fleet=AGENT_RUNTIME_FLEET,
-                timeouts=TemporalActivityTimeouts(
-                    300 if name in {"acquire_image", "create_container"} else 60,
-                    300,
-                ),
+                # Cold pulls/builds and launch preparation heartbeat, so a
+                # hard-killed worker is noticed within a minute, and keep room
+                # for one full retry after a late loss. The workflow keeps
+                # retained histories on their recorded commands.
+                timeouts={
+                    "acquire_image": TemporalActivityTimeouts(1800, 2 * 1800 + 60, 60),
+                    "create_container": TemporalActivityTimeouts(300, 2 * 300 + 60, 60),
+                }.get(name, TemporalActivityTimeouts(60, 300)),
                 retries=_activity_retries(
-                    # Start is retried: under the capacity lock it reconciles
-                    # the daemon's record of its own container first (a live
-                    # container keeps its slot, a finished one is observed,
-                    # never re-executed), so a lost acknowledgment or a worker
-                    # lost during start recovers instead of failing the job.
+                    # Create and start are retried. A create retry replaces
+                    # only a never-started container its lost attempt left.
+                    # Start reconciles the daemon's record of its own container
+                    # under the capacity lock first (a live container keeps its
+                    # slot, a finished one is observed, never re-executed), so
+                    # a lost acknowledgment or a worker lost during start
+                    # recovers instead of failing the job.
                     max_attempts=(
-                        1
-                        if name
-                        in {
-                            "create_container",
-                            "stop_container",
-                            "remove_container",
-                        }
-                        else 3
+                        1 if name in {"stop_container", "remove_container"} else 3
                     ),
                     max_interval_seconds=30,
                     non_retryable=NON_RETRYABLE_ERRORS,
                 ),
+                heartbeat_required=name in {"acquire_image", "create_container"},
             )
             for name in (
                 "submit",
