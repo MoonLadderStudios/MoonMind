@@ -3,9 +3,9 @@
 Covers MoonLadderStudios/MoonMind#4182 acceptance through the real
 policy/Activity call shapes: crash-between-comment-and-labels repair
 without reimplementation, mixed-label blocking with successor
-invalidation, unresponsive/manual-owner surfacing without age-based
-release, two-reconciler retry safety with coalesced reporting and
-targeted label ops, explicit uncertainty across rate limits/outages/
+invalidation, unresponsive-owner surfacing without age-based release,
+one rule for an in-progress label without attempt evidence,
+two-reconciler retry safety with coalesced reporting and targeted label ops, explicit uncertainty across rate limits/outages/
 lost acks/pagination/restart/unknown merges, default-deployment
 scheduling through the production boundary, and local-vs-remote evidence
 distinction preserving the source outcome.
@@ -21,6 +21,11 @@ import pytest
 from moonmind.workflows.temporal import github_issue_reconciliation as recon
 from moonmind.workflows.temporal import github_issue_lifecycle as lifecycle
 from moonmind.workflows.temporal.activities import github_issue_reconciliation_activities as acts
+from moonmind.workflows.temporal.github_issue_attempts import (
+    AttemptHandoff,
+    render_attempt_comment,
+)
+from moonmind.workflows.temporal.github_issue_claim_lease import with_lease
 from tests.support.retained_attempt_comments import retained_attempt_comment
 
 REPO = "o/r"
@@ -147,7 +152,6 @@ def test_crash_reconciled_from_conclusive_evidence_without_reimplementation() ->
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="code_review",
-        trusted_handoff_present=True,
         remote_handoff={"activity": "releasing", "attemptId": ATTEMPT_ID},
     )
     assert decision.action == recon.ACTION_COMPLETE
@@ -175,7 +179,6 @@ def test_inconclusive_crash_evidence_surfaced_not_repaired() -> None:
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="code_review",
-        trusted_handoff_present=True,
         remote_handoff={"activity": "active", "attemptId": ATTEMPT_ID},
     )
     assert decision.action == recon.ACTION_ATTENTION
@@ -191,7 +194,6 @@ def test_mixed_labels_block_until_repaired() -> None:
     # (design section 2.1) and is covered separately below.
     decision = recon.decide_issue_reconciliation(
         issue=_issue("status: in-progress", "status: code-review"),
-        trusted_handoff_present=True,
         remote_handoff={"activity": "active", "attemptId": ATTEMPT_ID},
     )
     assert decision.action == recon.ACTION_ATTENTION
@@ -208,7 +210,6 @@ def test_mixed_labels_repaired_with_conclusive_evidence() -> None:
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="needs_attention",
-        trusted_handoff_present=True,
         remote_handoff={"activity": "releasing", "attemptId": ATTEMPT_ID},
     )
     assert decision.action == recon.ACTION_COMPLETE
@@ -223,7 +224,6 @@ def test_attention_escalation_is_not_reported_as_a_contradiction() -> None:
     """
     decision = recon.decide_issue_reconciliation(
         issue=_issue("status: in-progress", "status: needs-attention"),
-        trusted_handoff_present=True,
         remote_handoff={"activity": "active", "attemptId": ATTEMPT_ID},
     )
     assert decision.action == recon.ACTION_ATTENTION
@@ -241,7 +241,6 @@ def test_newer_attempts_and_holds_invalidate_old_cleanup(successor: str) -> None
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="available",
-        trusted_handoff_present=True,
         successor_observed_settled=successor,
     )
     assert decision.action in {recon.ACTION_ABANDONED, recon.ACTION_ATTENTION}
@@ -256,30 +255,18 @@ def test_operator_hold_abandons_repair() -> None:
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="available",
-        trusted_handoff_present=True,
         operator_hold=True,
     )
     assert decision.action in {recon.ACTION_ABANDONED, recon.ACTION_ATTENTION}
     assert decision.to_target == ""
 
 
-# -- Acceptance: unresponsive owners and manual labels, no age-based release -
-
-
-def test_manual_in_progress_surfaced_without_age_clear() -> None:
-    decision = recon.decide_issue_reconciliation(
-        issue=_issue("status: in-progress"),
-        trusted_handoff_present=False,
-    )
-    assert decision.action == recon.ACTION_ATTENTION
-    assert decision.reason_code == "manual_in_progress_surfaced"
-    assert "status: in-progress" in decision.retain_labels
+# -- Acceptance: unresponsive owners, no age-based release --------------------
 
 
 def test_silent_owner_surfaced_with_old_status_retained() -> None:
     decision = recon.decide_issue_reconciliation(
         issue=_issue("status: in-progress"),
-        trusted_handoff_present=True,
         writer_evidence={"writers_stopped": False},
         remote_handoff={"activity": "active", "attemptId": ATTEMPT_ID},
     )
@@ -294,7 +281,6 @@ def test_silent_owner_surfaced_with_old_status_retained() -> None:
 def test_unrecognized_status_never_silently_admitted() -> None:
     decision = recon.decide_issue_reconciliation(
         issue=_issue("status: claiming"),
-        trusted_handoff_present=False,
     )
     assert decision.action == recon.ACTION_ATTENTION
     assert decision.reason_code == "classification_required"
@@ -312,7 +298,6 @@ def test_unknown_merge_outcome_blocks_takeover() -> None:
         mutation_evidence=_settled_mutations(),
         preservation_evidence=_verified_preservation(),
         proposed_disposition="available",
-        trusted_handoff_present=True,
         pr_state={"mergeRequested": True, "mergeOutcomeKnown": False},
         remote_handoff={"activity": "releasing", "attemptId": ATTEMPT_ID},
     )
@@ -362,27 +347,65 @@ async def test_two_reconciler_runs_produce_one_observation(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_stale_status_label_without_attempt_evidence_is_reclaimed(tmp_path) -> None:
-    """An advisory label alone is bookkeeping, not ownership.
+@pytest.mark.parametrize(
+    ("applied_by", "attempt_comment", "expected_reason"),
+    [
+        ("deployment", False, "stale_status_label"),
+        ("another_actor", False, "stale_status_label"),
+        ("deployment", True, "claim_lease_active"),
+    ],
+    ids=["deployment-label-no-comment", "other-actor-label-no-comment", "live-attempt"],
+)
+async def test_in_progress_label_is_removed_only_without_attempt_evidence(
+    tmp_path, applied_by, attempt_comment, expected_reason
+) -> None:
+    """The one rule for ``status: in-progress`` on an open issue.
 
-    The protocol always announces its attempt comment before applying the
-    label, so a label with no attempt evidence at all is left-over bookkeeping.
-    It returns the issue to assessment instead of demanding an operator.
+    The claim protocol announces its attempt comment before applying the
+    label, so a label with no attempt comment is leftover bookkeeping whoever
+    applied it: reconciliation removes it and returns the issue to assessment
+    without summoning an operator. Operators hold work with ``manual-only`` or
+    ``status: needs-attention``. A live attempt keeps its label.
     """
-    service = FakeGitHubService(
-        issues={11: _issue("status: in-progress")},
-        comments={11: []},
-    )
+    comments = []
+    if attempt_comment:
+        live = with_lease(
+            AttemptHandoff(
+                attempt_id=ATTEMPT_ID,
+                deployment_id="deploy-a",
+                repository=REPO,
+                issue_number=11,
+            )
+        )
+        comments.append(render_attempt_comment(live))
+    service = FakeGitHubService(issues={11: _issue()}, comments={11: comments})
+    if applied_by == "deployment":
+        # Through the deployment's own GitHub write boundary (its claim actor).
+        await service.add_issue_labels(
+            repo=REPO, issue_number=11, labels=["status: in-progress"]
+        )
+        service.added.clear()
+    else:
+        service.issues[11]["labels"].append("status: in-progress")
+
     result = await acts.reconcile_github_issue_handoffs(
         repository=REPO, issue_numbers=[11], state_dir=str(tmp_path), service=service
     )
+
     outcome = result["results"][0]
-    assert outcome["action"] == recon.ACTION_COMPLETE
-    assert outcome["reasonCode"] == "stale_status_label"
-    assert service.removed == [(11, "status: in-progress")]
-    # No operator is summoned and no attempt history is invented.
+    assert outcome["reasonCode"] == expected_reason
+    if attempt_comment:
+        assert outcome["action"] == recon.ACTION_NO_ACTION
+        assert service.removed == []
+        assert service.issues[11]["labels"] == ["status: in-progress"]
+    else:
+        assert outcome["action"] == recon.ACTION_COMPLETE
+        assert service.removed == [(11, "status: in-progress")]
+        assert service.issues[11]["labels"] == []
+    # Neither case summons an operator or invents attempt history.
     assert service.created == []
     assert service.added == []
+    assert result["diagnostics"]["ambiguousOwners"] == []
 
 
 @pytest.mark.asyncio
@@ -596,13 +619,6 @@ def test_missing_local_record_is_not_remote_failure() -> None:
         source["summary"]
         == "No managed attempt evidence or known interrupted transition."
     )
-    # An actual in-progress label still surfaces uncertainty without inventing
-    # a failed execution or assuming the old writer stopped.
-    decision = recon.decide_issue_reconciliation(
-        issue=_issue("status: in-progress"),
-        trusted_handoff_present=False,
-    )
-    assert decision.action == recon.ACTION_ATTENTION
 
 
 def test_diagnostics_expose_last_run_pending_ambiguous_and_failures() -> None:

@@ -52,7 +52,7 @@ The existing configured `status: done` label may accompany verified completed cl
 
 A settled open issue has zero or one canonical status. Other combinations block admission until evidence reconciles them, except intentional `needs-attention` + `in-progress` while stop is unknown. That pair settles as Needs attention; authorized hold resolution clears both labels so the retained in-progress label cannot re-block it.
 
-Unknown status/format requires classification. Superseded labels are not newly emitted or bulk-cleared. A manually applied in-progress label without trusted attempt evidence must be distinguished from confirmed stale managed bookkeeping; it is not age-cleared.
+Unknown status/format requires classification. Superseded labels are not newly emitted or bulk-cleared. An in-progress label with no attempt comment is leftover bookkeeping whoever applied it, because the claim protocol posts its comment first; reconciliation removes it. Operators hold work with `manual-only` or `status: needs-attention`.
 
 ## 3. Transition contract
 
@@ -166,7 +166,7 @@ When a fresh GitHub read proves that a cached attempt's reservation has ended, o
 
 An eligible issue is open, in authorized repository/query/author scope, unblocked by prerequisites, Available or Recovery needed, and free of live or recent unleased reservations, holds, unreadable evidence, unknown prior work, or exhausted restrictions. Expiry permits assessment only: inspect retained attempts and PRs before editing.
 
-Search, explicit loading, continuation, publication checks, and maintenance use one ownership interpreter. Reassess advisory in-progress labels through fresh reads rather than skipping all of them. A confirmed managed label with no supporting attempt can be reconciled as leftover bookkeeping; manual labels are not age-cleared. Review/recovery/attention statuses are never age-cleared.
+Search, explicit loading, continuation, publication checks, and maintenance use one ownership interpreter. Reassess advisory in-progress labels through fresh reads rather than skipping all of them. Reconciliation removes an in-progress label with no attempt comment (section 2.1). Review/recovery/attention statuses are never age-cleared.
 
 Report live deadline, expired/unleased reservation, hold, prerequisite blocker, continuation-required PR, and unavailable evidence distinctly. Recovery stays within requested scope and receives bounded preference. Code review enters PR follow-up only when requested. Reconciliation leaves external review work and existing operator holds unchanged when no interrupted MoonMind transition is known; missing MoonMind metadata does not establish an unresponsive owner. Attention escalation rechecks issue and comment evidence before writing, deferring changed or unreadable observations. Incomplete pagination/read budgets never mean no competitor.
 

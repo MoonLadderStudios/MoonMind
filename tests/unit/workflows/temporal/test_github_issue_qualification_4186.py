@@ -312,7 +312,6 @@ def test_row10_silent_owner_surfaces_attention_without_age_release() -> None:
         intended_from_settled="in_progress",
         intended_to_target="to_available",
         writer_evidence={},
-        trusted_handoff_present=False,
     )
     assert decision.action != recon.ACTION_COMPLETE
     assert decision.action in {
@@ -392,7 +391,6 @@ def test_row15_interrupted_transition_blocks_until_conclusive() -> None:
                                "pr_head_sha": "b" * 40, "pr_base": "main",
                                "revision": "b" * 40, "preservation_verified": True},
         proposed_disposition="code_review",
-        trusted_handoff_present=True,
     )
     assert conclusive.action == recon.ACTION_COMPLETE
     planned = recon.plan_repair_mutation(
