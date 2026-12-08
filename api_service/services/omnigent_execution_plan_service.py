@@ -102,6 +102,8 @@ from moonmind.services.skill_resolution import (
     SkillResolutionContext,
 )
 from moonmind.utils.logging import redact_sensitive_text
+from moonmind.workflows.executions.execution_contract import workflow_step_tool_type
+from moonmind.workflows.skills.tool_definitions import STORY_OUTPUT_TASK_TOOLS
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
     ArtifactTransactionOwnership,
@@ -464,7 +466,14 @@ def selected_skill_names(initial_parameters: Mapping[str, Any]) -> list[str]:
         if isinstance(raw, Mapping):
             raw = raw.get("name") or raw.get("id")
         candidate = str(raw or "").strip().lower()
-        if candidate and candidate != "auto" and candidate not in names:
+        if (
+            candidate
+            and candidate != "auto"
+            # Presets name server-owned story tools in skill blocks; the
+            # planner dispatches them natively, so they are not Skills.
+            and candidate not in STORY_OUTPUT_TASK_TOOLS
+            and candidate not in names
+        ):
             names.append(candidate)
 
     def add_remediation_loop_skills(step: Mapping[str, Any]) -> None:
@@ -495,13 +504,15 @@ def selected_skill_names(initial_parameters: Mapping[str, Any]) -> list[str]:
         if isinstance(step_selectors, Mapping):
             for entry in step_selectors.get("include") or []:
                 add(entry)
-        add(step.get("skill"))
-        step_tool = step.get("tool")
-        if (
-            isinstance(step_tool, Mapping)
-            and str(step_tool.get("type") or "").lower() == "skill"
-        ):
-            add(step_tool)
+        if workflow_step_tool_type(step) == "agent_runtime":
+            # Native tool steps launch no agent, so they carry no Skill.
+            add(step.get("skill"))
+            step_tool = step.get("tool")
+            if (
+                isinstance(step_tool, Mapping)
+                and str(step_tool.get("type") or "").lower() == "skill"
+            ):
+                add(step_tool)
         add_remediation_loop_skills(step)
     return names
 
