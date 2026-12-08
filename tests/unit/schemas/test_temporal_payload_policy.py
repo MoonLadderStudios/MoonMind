@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -11,13 +10,11 @@ from moonmind.schemas.managed_session_models import (
     CodexManagedSessionState,
     CodexManagedSessionTurnResponse,
 )
-from moonmind.schemas.temporal_models import IntegrationCallbackRequest
 from moonmind.schemas.temporal_payload_policy import (
     MAX_TEMPORAL_METADATA_STRING_CHARS,
     compact_temporal_ref_metadata,
     validate_compact_temporal_mapping,
 )
-from moonmind.schemas.temporal_signal_contracts import ExternalEventSignal
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_validate_compact_temporal_mapping_rejects_non_standard_floats(
@@ -102,23 +99,3 @@ def test_managed_session_turn_response_compacts_observability_event_stream() -> 
     assert first_event["kind"] == "assistant_message_delta"
     assert first_event["textLength"] == 9000
     assert "text" not in first_event
-
-def test_integration_provider_summary_rejects_large_provider_body() -> None:
-    with pytest.raises(ValidationError, match="store large payloads in artifacts"):
-        IntegrationCallbackRequest(
-            eventType="provider.update",
-            providerSummary={
-                "body": "x" * (MAX_TEMPORAL_METADATA_STRING_CHARS + 1),
-            },
-            payloadArtifactRef="art-provider-payload",
-        )
-
-def test_external_event_provider_summary_accepts_compact_refs() -> None:
-    signal = ExternalEventSignal(
-        source="openclaw",
-        eventType="completed",
-        observedAt=datetime.now(tz=UTC),
-        providerSummary={"resultRef": "art-result", "status": "done"},
-    )
-
-    assert signal.provider_summary == {"resultRef": "art-result", "status": "done"}

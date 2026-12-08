@@ -6,7 +6,6 @@ from moonmind.schemas.temporal_signal_contracts import (
     CancelSessionSignal,
     ChildStateChangedSignal,
     CompletionSignal,
-    ExternalEventSignal,
     FinalizeSessionSignal,
     ReleaseSlotSignal,
     ReportCooldownSignal,
@@ -15,52 +14,6 @@ from moonmind.schemas.temporal_signal_contracts import (
     SlotAssignedSignal,
     SyncProfilesSignal,
 )
-
-def test_external_event_signal_valid():
-    data = {
-        "source": "github",
-        "eventType": "pull_request",
-        "externalOperationId": "op-123",
-        "providerEventId": "evt-456",
-        "normalizedStatus": "completed",
-        "providerStatus": "merged",
-        "observedAt": "2023-10-27T10:00:00Z",
-        "externalUrl": "https://github.com/pr",
-        "providerSummary": {"foo": "bar"}
-    }
-    model = ExternalEventSignal.model_validate(data)
-    assert model.source == "github"
-    assert model.event_type == "pull_request"
-    assert model.external_operation_id == "op-123"
-    assert model.provider_event_id == "evt-456"
-    assert model.normalized_status == "completed"
-    assert model.provider_status == "merged"
-    assert model.observed_at == datetime(2023, 10, 27, 10, 0, 0, tzinfo=timezone.utc)
-    assert model.external_url == "https://github.com/pr"
-    assert model.provider_summary == {"foo": "bar"}
-
-    dump = model.model_dump(by_alias=True)
-    assert dump["source"] == "github"
-    assert dump["eventType"] == "pull_request"
-    assert dump["externalOperationId"] == "op-123"
-    assert dump["providerEventId"] == "evt-456"
-    assert dump["normalizedStatus"] == "completed"
-    assert dump["providerStatus"] == "merged"
-    assert dump["observedAt"] == datetime(2023, 10, 27, 10, 0, 0, tzinfo=timezone.utc)
-    assert dump["externalUrl"] == "https://github.com/pr"
-    assert dump["providerSummary"] == {"foo": "bar"}
-
-def test_external_event_signal_minimal():
-    data = {
-        "source": "github",
-        "eventType": "pull_request"
-    }
-    model = ExternalEventSignal.model_validate(data)
-    assert model.source == "github"
-    assert model.event_type == "pull_request"
-    assert model.external_operation_id is None
-    assert model.provider_event_id is None
-    assert model.provider_summary == {}
 
 def test_reschedule_signal_valid():
     data = {

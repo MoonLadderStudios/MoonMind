@@ -80,7 +80,6 @@ describe('bridge projection response contract', () => {
 import {
   taskCompareHref,
   taskEditForRerunHref,
-  taskEditHref,
 } from '../lib/temporalTaskEditing';
 import { WORKFLOW_LIST_RETURN_FOCUS_INTENT_KEY } from '../lib/workflowListContext';
 import { navigateTo } from '../lib/navigation';
@@ -4709,7 +4708,6 @@ describe('Workflow Detail Entrypoint', () => {
   });
 
   it('builds canonical Temporal task editing routes', () => {
-    expect(taskEditHref('mm:wf 1')).toBe('/workflows/new?editExecutionId=mm%3Awf%201');
     expect(taskEditForRerunHref('mm:wf 1')).toBe(
       '/workflows/new?rerunExecutionId=mm%3Awf%201&mode=edit',
     );
@@ -4753,7 +4751,7 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
         canSetTitle: true,
-        canUpdateInputs: true,
+        canEditForRerun: true,
         canRerun: true,
       },
     };
@@ -4766,7 +4764,7 @@ describe('Workflow Detail Entrypoint', () => {
 
     const menu = await openWorkflowActionsMenu('Edit');
     expect(within(menu).getByRole('menuitem', { name: 'Edit' }).getAttribute('href')).toBe(
-      '/workflows/new?editExecutionId=test-123',
+      '/workflows/new?rerunExecutionId=test-123&mode=edit',
     );
     const editLink = within(menu).getByRole('menuitem', { name: 'Edit' });
     editLink.addEventListener('click', (event) => event.preventDefault());
@@ -4848,18 +4846,18 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
         canSetTitle: true,
-        canUpdateInputs: true,
         canEditForRerun: true,
         canRerun: true,
         canRetryFromStep: true,
         canPause: true,
         canResume: true,
-        canApprove: true,
         canReject: true,
         canCancel: true,
         canForceCancel: true,
-        canSendMessage: true,
         canBypassDependencies: true,
+        // Retired controls an older API may still report; the menu ignores them.
+        canApprove: true,
+        canSendMessage: true,
       },
       retryFromStep: {
         available: true,
@@ -4906,15 +4904,15 @@ describe('Workflow Detail Entrypoint', () => {
       'Retry from failed step',
       'Pause',
       'Resume',
-      'Approve',
       'Reject',
       'Cancel',
-      'Send Message',
       'Bypass Dependencies',
       'Remediate',
     ]) {
       expect(within(menu).getByRole('menuitem', { name: label })).toBeTruthy();
     }
+    expect(within(menu).queryByRole('menuitem', { name: /Approve/ })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: /Send Message/i })).toBeNull();
   });
 
   it.each(['overview', 'steps', 'artifacts'])('opens an editable remediation draft from %s without submitting', async (tab) => {
@@ -5259,7 +5257,7 @@ describe('Workflow Detail Entrypoint', () => {
   it('shows a one-time Temporal task editing success notice after redirect', async () => {
     window.sessionStorage.setItem(
       'moonmind.temporalTaskEditing.notice',
-      'Changes were saved to this execution.',
+      'Rerun request was accepted.',
     );
     const mockExecution = {
       taskId: 'test-123',
@@ -5286,11 +5284,11 @@ describe('Workflow Detail Entrypoint', () => {
 
     renderWithClient(<WorkflowDetailPage payload={mockPayload} />);
 
-    expect(await screen.findByText('Changes were saved to this execution.')).toBeTruthy();
+    expect(await screen.findByText('Rerun request was accepted.')).toBeTruthy();
     expect(
       screen
         .getAllByRole('status')
-        .some((status) => status.textContent?.includes('Changes were saved to this execution.')),
+        .some((status) => status.textContent?.includes('Rerun request was accepted.')),
     ).toBe(true);
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -5334,7 +5332,7 @@ describe('Workflow Detail Entrypoint', () => {
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
         canSetTitle: true,
-        canUpdateInputs: true,
+        canEditForRerun: true,
         canRerun: true,
       },
     };
@@ -5416,7 +5414,7 @@ describe('Workflow Detail Entrypoint', () => {
     expect(screen.queryByRole('link', { name: 'Rerun' })).toBeNull();
   });
 
-  it('does not show edit unavailable text while another edit path is enabled', async () => {
+  it('offers Edit only from canEditForRerun, never as an in-place edit of a running workflow', async () => {
     const actionPayload: BootPayload = {
       ...mockPayload,
       initialData: {
@@ -5447,6 +5445,7 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-03-28T00:00:00Z',
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
+        // An older API may still report in-place editing; it is ignored.
         canUpdateInputs: true,
         canEditForRerun: false,
         disabledReasons: {
@@ -5461,10 +5460,14 @@ describe('Workflow Detail Entrypoint', () => {
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
-    const menu = await openWorkflowActionsMenu('Edit');
+    const menu = await openWorkflowActionsMenu();
+    fireEvent.click(await within(menu).findByRole('menuitem', { name: /^Unavailable/ }));
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull();
     const editItem = within(menu).getByRole('menuitem', { name: 'Edit' });
-    expect(editItem.getAttribute('href')).toBe('/workflows/new?editExecutionId=test-123');
-    expect(within(editItem).queryByText('state not eligible')).toBeNull();
+    expect(editItem.getAttribute('href')).toBeNull();
+    expect(
+      within(editItem).getByText("Not available in the workflow's current state."),
+    ).toBeTruthy();
   });
 
   it('shows failed workflow edit-for-rerun disabled reasons without inferring from status', async () => {
@@ -5639,7 +5642,7 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-03-28T00:00:00Z',
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
-        canUpdateInputs: true,
+        canEditForRerun: true,
         canRerun: true,
       },
     };
@@ -9351,11 +9354,9 @@ describe('Workflow Detail Entrypoint', () => {
       actions: {
         canPause: true,
         canResume: true,
-        canApprove: true,
         canCancel: true,
         canForceCancel: true,
         canReject: true,
-        canSendMessage: true,
       },
       interventionAudit: [
         {
@@ -9643,7 +9644,7 @@ describe('Workflow Detail Entrypoint', () => {
     ).toBe(false);
   });
 
-  it('supports explicit send-message and reject controls outside the log viewer', async () => {
+  it('supports the reject control outside the log viewer and offers no Approve or Send Message', async () => {
     const actionPayload: BootPayload = {
       ...mockPayload,
       initialData: { dashboardConfig: { features: { temporalDashboard: { actionsEnabled: true } } } },
@@ -9663,11 +9664,12 @@ describe('Workflow Detail Entrypoint', () => {
       createdAt: '2026-03-28T00:00:00Z',
       updatedAt: '2026-03-28T00:00:02Z',
       actions: {
-        canApprove: true,
         canResume: true,
         canCancel: true,
         canForceCancel: true,
         canReject: true,
+        // Retired controls an older API may still report; the menu ignores them.
+        canApprove: true,
         canSendMessage: true,
       },
       interventionAudit: [],
@@ -9687,27 +9689,9 @@ describe('Workflow Detail Entrypoint', () => {
 
     renderWithClient(<WorkflowDetailPage payload={actionPayload} />);
 
-    let menu = await openWorkflowActionsMenu('Send Message');
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Send Message' }));
-    fireEvent.change(screen.getByLabelText('Message'), {
-      target: { value: 'Please use Provider Profiles.' },
-    });
-    confirmWorkflowDialog('Send message');
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith(
-        '/api/executions/test-123/signal',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({
-            signalName: 'SendMessage',
-            payload: { message: 'Please use Provider Profiles.' },
-          }),
-        }),
-      );
-    });
-
-    menu = await openWorkflowActionsMenu('Reject');
+    const menu = await openWorkflowActionsMenu('Reject');
+    expect(within(menu).queryByRole('menuitem', { name: /Approve/ })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: /Send Message/i })).toBeNull();
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Reject' }));
     confirmWorkflowDialog('Reject workflow');
 
@@ -9723,6 +9707,7 @@ describe('Workflow Detail Entrypoint', () => {
         }),
       );
     });
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/signal'))).toBe(false);
   });
 
   it('does not show the obsolete dependency wait skip action in the Intervention panel', async () => {

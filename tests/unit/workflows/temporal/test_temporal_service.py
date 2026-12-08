@@ -78,7 +78,6 @@ from moonmind.workflows.temporal.service import (
     _visibility_skill_from_parameters,
 )
 from moonmind.workflows.temporal.title_search import title_search_terms
-from tests.helpers.integration_monitoring import seed_integration_monitoring
 
 
 def test_legacy_no_changes_aliases_are_quarantined_in_compat_helpers() -> None:
@@ -670,55 +669,6 @@ async def test_create_execution_initializes_lifecycle_search_attributes(
             redelivery.parameters["_publicationGitIdentity"]
             == source.parameters["_publicationGitIdentity"]
         )
-
-
-@pytest.mark.asyncio
-async def test_input_update_preserves_admitted_publication_identity(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title="Publish",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        identity = dict(created.parameters["_publicationGitIdentity"])
-        await service.update_execution(
-            workflow_id=created.workflow_id,
-            update_name="UpdateInputs",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            title=None,
-            parameters_patch={
-                "_publicationGitIdentity": {
-                    "name": "forged",
-                    "email": "forged@example.invalid",
-                },
-                "publicationGitIdentityAdmission": {
-                    "schemaVersion": "v1",
-                    "identity": {"name": "forged", "email": "forged@example.invalid"},
-                },
-                # Repository connection admissions are recorded at submission.
-                "repositoryToolAdmissions": [
-                    {"connectionRef": "gitlab-main", "principalRef": "forged"}
-                ],
-                "foo": "updated",
-            },
-            idempotency_key="identity-update",
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-        assert refreshed.parameters["_publicationGitIdentity"] == identity
-        assert "repositoryToolAdmissions" not in refreshed.parameters
-        assert refreshed.parameters["foo"] == "updated"
-        dispatched = mock_client_adapter.update_workflow.await_args.args[2]
-        assert dispatched["parameters_patch"] == {"foo": "updated"}
 
 
 @pytest.mark.asyncio
@@ -4391,76 +4341,6 @@ async def test_list_executions_syncs_page_in_single_projection_commit(
         assert commit_calls == 1
 
 @pytest.mark.asyncio
-async def test_request_rerun_uses_continue_as_new_same_workflow_id(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={
-                "agentRunId": "6f8b6bf7-6e0c-4d71-9b08-18d489f17a8d",
-                "workflow": {
-                    "instructions": "Original task",
-                    "recovery": {
-                        "kind": "exact_full_rerun",
-                        "sourceWorkflowId": "mm:source",
-                        "sourceRunId": "run-old",
-                    },
-                },
-            },
-            idempotency_key=None,
-        )
-        created.memo["agentRunId"] = "6f8b6bf7-6e0c-4d71-9b08-18d489f17a8d"
-        await session.commit()
-
-        original_run_id = created.run_id
-        # After creation, started_at is None until a running-state transition.
-        assert created.started_at is None
-        workflow_id = created.workflow_id
-        response = await service.update_execution(
-            workflow_id=workflow_id,
-            update_name="RequestRerun",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            parameters_patch=None,
-            title=None,
-            idempotency_key="rerun-1",
-        )
-
-        refreshed = await service.describe_execution(workflow_id)
-        assert response["accepted"] is True
-        assert response["applied"] == "continue_as_new"
-        assert response["continue_as_new_cause"] == "manual_rerun"
-        assert refreshed.workflow_id == workflow_id
-        assert refreshed.run_id != original_run_id
-        # started_at now gets populated on first running-state transition
-        assert refreshed.started_at is not None
-        assert refreshed.rerun_count == 1
-        assert refreshed.memo["continue_as_new_cause"] == "manual_rerun"
-        assert refreshed.memo["latest_temporal_run_id"] == refreshed.run_id
-        assert "agentRunId" not in refreshed.memo
-        assert "agentRunId" not in refreshed.parameters
-        assert refreshed.parameters["workflow"] == {
-            "instructions": "Original task",
-            "recovery": {
-                "kind": "exact_full_rerun",
-                "sourceWorkflowId": workflow_id,
-                "sourceRunId": original_run_id,
-            },
-        }
-        assert refreshed.search_attributes["mm_continue_as_new_cause"] == "manual_rerun"
-
-
-@pytest.mark.asyncio
 async def test_request_rerun_rejects_incomplete_skill_snapshot_at_shared_boundary(
     tmp_path, mock_client_adapter, monkeypatch
 ):
@@ -4483,6 +4363,7 @@ async def test_request_rerun_rejects_incomplete_skill_snapshot_at_shared_boundar
         )
         assert canonical is not None
         canonical.parameters = _historical_omnigent_rerun_parameters()
+        canonical.state = MoonMindWorkflowState.COMPLETED
         await session.commit()
         artifact_service = SimpleNamespace(
             read=AsyncMock(
@@ -4612,6 +4493,7 @@ async def test_request_rerun_converts_malformed_stored_skill_selector_to_conflic
         canonical.parameters = _historical_omnigent_rerun_parameters(
             malformed_remediation_loop=True
         )
+        canonical.state = MoonMindWorkflowState.COMPLETED
         await session.commit()
         service.validate_exact_rerun_execution_plan = AsyncMock()
         mock_client_adapter.update_workflow.reset_mock()
@@ -4720,11 +4602,10 @@ async def test_request_rerun_creates_fresh_execution_for_terminal_execution(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["update_inputs", "open_rerun", "terminal_rerun"])
 async def test_edit_cleared_repository_source_runs_as_scratch(
-    tmp_path, mock_client_adapter, path
+    tmp_path, mock_client_adapter
 ):
-    """An edit/rerun that clears Repository (#2619) leaves no stored source binding."""
+    """An edited rerun that clears Repository (#2619) leaves no stored source binding."""
 
     async with temporal_db(tmp_path) as session:
         service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
@@ -4755,13 +4636,12 @@ async def test_edit_cleared_repository_source_runs_as_scratch(
             repository="octo/repo",
         )
         assert created.search_attributes["mm_repo"] == "octo/repo"
-        if path == "terminal_rerun":
-            await service.record_terminal_state(
-                workflow_id=created.workflow_id,
-                state="completed",
-                close_status="completed",
-                summary="done",
-            )
+        await service.record_terminal_state(
+            workflow_id=created.workflow_id,
+            state="completed",
+            close_status="completed",
+            summary="done",
+        )
         # The Create page's scratch edit patch (workflow-start.tsx
         # buildEditParametersPatch): explicit clears for the source binding.
         scratch_patch = {
@@ -4773,9 +4653,9 @@ async def test_edit_cleared_repository_source_runs_as_scratch(
 
         response = await service.update_execution(
             workflow_id=created.workflow_id,
-            update_name="UpdateInputs" if path == "update_inputs" else "RequestRerun",
+            update_name="RequestRerun",
             parameters_patch=scratch_patch,
-            idempotency_key=f"scratch-{path}",
+            idempotency_key="scratch-rerun",
         )
         result = await service.describe_execution(
             response.get("workflow_id") or created.workflow_id
@@ -4790,14 +4670,12 @@ async def test_edit_cleared_repository_source_runs_as_scratch(
         assert "git" not in result.parameters["workflow"]
         # Repository-filtered lists must not keep returning a scratch run.
         assert "mm_repo" not in result.search_attributes
-        if path == "terminal_rerun":
-            assert result.workflow_id != created.workflow_id
+        assert result.workflow_id != created.workflow_id
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
 async def test_edit_changed_repository_updates_repository_search_attribute(
-    tmp_path, mock_client_adapter, update_name
+    tmp_path, mock_client_adapter
 ):
     async with temporal_db(tmp_path) as session:
         service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
@@ -4816,10 +4694,16 @@ async def test_edit_changed_repository_updates_repository_search_attribute(
             idempotency_key=None,
             repository="octo/repo",
         )
-
-        await service.update_execution(
+        await service.record_terminal_state(
             workflow_id=created.workflow_id,
-            update_name=update_name,
+            state="completed",
+            close_status="completed",
+            summary="done",
+        )
+
+        response = await service.update_execution(
+            workflow_id=created.workflow_id,
+            update_name="RequestRerun",
             parameters_patch={
                 "repository": {
                     "provider": "git",
@@ -4828,9 +4712,9 @@ async def test_edit_changed_repository_updates_repository_search_attribute(
                 },
                 "workflow": {"instructions": "Ship it elsewhere."},
             },
-            idempotency_key=f"change-{update_name}",
+            idempotency_key="change-rerun",
         )
-        result = await service.describe_execution(created.workflow_id)
+        result = await service.describe_execution(response["workflow_id"])
 
         assert result.search_attributes["mm_repo"] == "octo/other"
 
@@ -5212,53 +5096,6 @@ async def test_request_rerun_bounds_fresh_execution_idempotency_key(
         assert rerun.create_idempotency_key.startswith("rerun:")
 
 @pytest.mark.asyncio
-async def test_request_rerun_creates_fresh_execution_when_temporal_reports_completed(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        service._client_adapter.update_workflow.side_effect = RuntimeError(
-            "workflow execution already completed"
-        )
-
-        source_workflow_id = created.workflow_id
-        response = await service.update_execution(
-            workflow_id=created.workflow_id,
-            update_name="RequestRerun",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            parameters_patch=None,
-            title=None,
-            idempotency_key="rerun-temporal-completed",
-        )
-        source = await service.describe_execution(source_workflow_id)
-        rerun = await service.describe_execution(response["workflow_id"])
-
-        assert response["accepted"] is True
-        assert response["applied"] == "continue_as_new"
-        assert response["continue_as_new_cause"] == "manual_rerun"
-        assert response["workflow_id"] != source_workflow_id
-        assert source.state is MoonMindWorkflowState.INITIALIZING
-        assert rerun.state is MoonMindWorkflowState.INITIALIZING
-        assert rerun.parameters["rerunSource"]["workflowId"] == source_workflow_id
-        assert service._client_adapter.update_workflow.await_count == 1
-
-
-@pytest.mark.asyncio
 async def test_fresh_rerun_expands_unexpanded_jira_implement_template(
     tmp_path, mock_client_adapter
 ):
@@ -5362,49 +5199,6 @@ async def test_manifest_only_updates_rejected_for_non_manifest_workflow(
         assert "was retired with MoonMind.ManifestIngest" in str(exc_info.value)
 
 @pytest.mark.asyncio
-async def test_request_rerun_clears_pause_flags_when_continuing_as_new(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        await service.signal_execution(
-            workflow_id=created.workflow_id,
-            signal_name="Pause",
-            payload={},
-            payload_artifact_ref=None,
-        )
-
-        rerun = await service.update_execution(
-            workflow_id=created.workflow_id,
-            update_name="RequestRerun",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            parameters_patch=None,
-            title=None,
-            idempotency_key="rerun-clears-pause",
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-
-        assert rerun["applied"] == "continue_as_new"
-        assert refreshed.state is MoonMindWorkflowState.EXECUTING
-        assert refreshed.paused is False
-        assert refreshed.awaiting_external is False
-
-@pytest.mark.asyncio
 async def test_update_execution_rejects_unknown_update_name(tmp_path):
     async with temporal_db(tmp_path) as session:
         service = TemporalExecutionService(session)
@@ -5474,9 +5268,7 @@ async def test_update_execution_rejects_run_intervention_updates(
             )
 
 @pytest.mark.asyncio
-async def test_signal_pause_recovery_and_external_event_transitions(
-    tmp_path, mock_client_adapter
-):
+async def test_signal_pause_and_resume_transitions(tmp_path, mock_client_adapter):
     async with temporal_db(tmp_path) as session:
         service = TemporalExecutionService(session)
         service._client_adapter = mock_client_adapter
@@ -5517,16 +5309,6 @@ async def test_signal_pause_recovery_and_external_event_transitions(
         assert resumed.paused is False
         assert "waiting_reason" not in resumed.memo
         assert resumed.memo["intervention_audit"][-1]["transport"] == "temporal_update"
-
-        await service.signal_execution(
-            workflow_id=created.workflow_id,
-            signal_name="ExternalEvent",
-            payload={"source": "openclaw", "event_type": "completed"},
-            payload_artifact_ref="artifact://events/1",
-        )
-        signaled = await service.describe_execution(created.workflow_id)
-        assert "artifact://events/1" in (signaled.artifact_refs or [])
-        assert signaled.state is MoonMindWorkflowState.EXECUTING
 
 
 @pytest.mark.asyncio
@@ -5634,14 +5416,39 @@ async def test_check_system_paused_reads_persisted_worker_pause_state(tmp_path):
         assert await service.check_system_paused() is True
 
 
+# MoonLadderStudios/MoonMind#5485: a control a running workflow cannot apply
+# is refused before dispatch, leaving the projection and audit untouched.
+def _control_projection(record) -> tuple:
+    memo = dict(record.memo or {})
+    return (
+        record.state,
+        record.paused,
+        record.run_id,
+        record.input_ref,
+        record.plan_ref,
+        dict(record.parameters or {}),
+        record.pending_parameters_patch,
+        list(record.artifact_refs or []),
+        memo.get("summary"),
+        list(memo.get("intervention_audit") or []),
+    )
+
+
 @pytest.mark.asyncio
-async def test_signal_resume_forwards_payload_via_workflow_update(
-    tmp_path, mock_client_adapter
+@pytest.mark.parametrize(
+    ("signal_name", "payload"),
+    [
+        ("Approve", {}),
+        ("SendMessage", {"message": "Use the Provider Profiles label."}),
+        ("ExternalEvent", {"source": "openclaw", "event_type": "completed"}),
+        ("Resume", {"message": "Use the Provider Profiles label."}),
+    ],
+)
+async def test_signal_refuses_control_without_workflow_effect(
+    tmp_path, mock_client_adapter, signal_name, payload
 ):
     async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
         created = await service.create_execution(
             workflow_type="MoonMind.UserWorkflow",
             owner_id=uuid4(),
@@ -5653,181 +5460,237 @@ async def test_signal_resume_forwards_payload_via_workflow_update(
             initial_parameters=_valid_user_workflow_parameters(),
             idempotency_key=None,
         )
-
+        # Paused, so a plain Resume would be accepted.
         await service.signal_execution(
             workflow_id=created.workflow_id,
-            signal_name="Resume",
-            payload={"message": "Use the Provider Profiles label."},
+            signal_name="Pause",
+            payload={},
             payload_artifact_ref=None,
         )
-
-        service._client_adapter.update_workflow.assert_awaited_once_with(
-            created.workflow_id,
-            "Resume",
-            {"message": "Use the Provider Profiles label."},
-        )
-        resumed = await service.describe_execution(created.workflow_id)
-        assert resumed.state is MoonMindWorkflowState.INITIALIZING
-        assert resumed.paused is False
-        assert resumed.memo.get("waiting_reason") is None
-        assert resumed.memo["intervention_audit"][-1]["transport"] == "temporal_update"
-        assert (
-            resumed.memo["intervention_audit"][-1]["detail"]
-            == "Use the Provider Profiles label."
-        )
-
-@pytest.mark.asyncio
-async def test_signal_send_message_records_intervention_audit_without_state_change(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        await service.signal_execution(
-            workflow_id=created.workflow_id,
-            signal_name="SendMessage",
-            payload={"message": "Please use Provider Profiles."},
-            payload_artifact_ref=None,
-        )
-
-        service._client_adapter.update_workflow.assert_awaited_once_with(
-            created.workflow_id,
-            "SendMessage",
-            {"message": "Please use Provider Profiles."},
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-        assert refreshed.state is created.state
-        assert refreshed.memo["intervention_audit"][-1]["action"] == "send_message"
-        assert (
-            refreshed.memo["intervention_audit"][-1]["transport"] == "temporal_update"
-        )
-        assert (
-            refreshed.memo["intervention_audit"][-1]["detail"]
-            == "Please use Provider Profiles."
-        )
-
-
-@pytest.mark.asyncio
-async def test_signal_send_message_blocks_secret_before_temporal_update(
-    tmp_path, mock_client_adapter, monkeypatch
-):
-    monkeypatch.setattr(settings.security, "high_security_mode", True)
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type=RENAMED_USER_WORKFLOW_TYPE,
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={},
-            idempotency_key=None,
-        )
-
-        with pytest.raises(TemporalExecutionValidationError) as exc_info:
-            await service.signal_execution(
-                workflow_id=created.workflow_id,
-                signal_name="SendMessage",
-                payload={"message": "Please use token=blocked-secret-value"},
-                payload_artifact_ref=None,
-            )
-
-        mock_client_adapter.update_workflow.assert_not_awaited()
-        message = str(exc_info.value)
-        assert "execution.send_message.message" in message
-        assert "blocked-secret-value" not in message
-
-
-@pytest.mark.asyncio
-async def test_signal_send_message_forwards_clean_message_unchanged_with_scan(
-    tmp_path, mock_client_adapter, monkeypatch
-):
-    monkeypatch.setattr(settings.security, "high_security_mode", True)
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type=RENAMED_USER_WORKFLOW_TYPE,
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={},
-            idempotency_key=None,
-        )
-
-        message = "Please keep this operator message unchanged."
-        await service.signal_execution(
-            workflow_id=created.workflow_id,
-            signal_name="SendMessage",
-            payload={"message": message},
-            payload_artifact_ref=None,
-        )
-
-        mock_client_adapter.update_workflow.assert_awaited_once_with(
-            created.workflow_id,
-            "SendMessage",
-            {"message": message},
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-        assert refreshed.memo["intervention_audit"][-1]["detail"] == message
-
-
-@pytest.mark.asyncio
-async def test_signal_send_message_blocks_secret_before_temporal_update(
-    tmp_path,
-    mock_client_adapter,
-    monkeypatch,
-):
-    monkeypatch.setattr(settings.security, "high_security_mode", True)
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type=TemporalWorkflowType.USER_WORKFLOW,
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={},
-            idempotency_key=None,
+        mock_client_adapter.update_workflow.reset_mock()
+        before = _control_projection(
+            await service.describe_execution(created.workflow_id)
         )
 
         with pytest.raises(
             TemporalExecutionValidationError,
-            match="execution\\.send_message\\.message",
+            match=f"^{signal_name} (is not supported|does not deliver a message)",
         ):
             await service.signal_execution(
                 workflow_id=created.workflow_id,
-                signal_name="SendMessage",
-                payload={"message": "Please use password=super-secret-value"},
-                payload_artifact_ref=None,
+                signal_name=signal_name,
+                payload=payload,
+                payload_artifact_ref="artifact://events/1",
             )
 
-        service._client_adapter.update_workflow.assert_not_awaited()
+        after = await service.describe_execution(created.workflow_id)
+        assert _control_projection(after) == before
+        mock_client_adapter.update_workflow.assert_not_awaited()
+        mock_client_adapter.signal_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("update_name", "request_fields"),
+    [
+        (
+            "UpdateInputs",
+            {"parameters_patch": {"workflow": {"instructions": "Edited"}}},
+        ),
+        ("UpdateInputs", {"input_artifact_ref": "artifact://input/edited"}),
+        ("UpdateInputs", {"plan_artifact_ref": "artifact://plan/replacement"}),
+        ("UpdateInputs", {"parameters_patch": {"request_continue_as_new": True}}),
+        ("Approve", {}),
+        ("RequestRerun", {}),
+        (
+            "RequestRerun",
+            {"parameters_patch": {"workflow": {"instructions": "Edited"}}},
+        ),
+    ],
+    ids=[
+        "edit-parameters",
+        "edit-input",
+        "replace-plan",
+        "continue-as-new",
+        "approve",
+        "rerun-running",
+        "edited-rerun-running",
+    ],
+)
+async def test_update_refuses_control_without_workflow_effect(
+    tmp_path, mock_client_adapter, update_name, request_fields
+):
+    async with temporal_db(tmp_path) as session:
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
+        created = await service.create_execution(
+            workflow_type="MoonMind.UserWorkflow",
+            owner_id=uuid4(),
+            title=None,
+            input_artifact_ref="artifact://input/1",
+            plan_artifact_ref="artifact://plan/1",
+            manifest_artifact_ref=None,
+            failure_policy=None,
+            initial_parameters=_valid_user_workflow_parameters(),
+            idempotency_key=None,
+        )
+        await service.mark_execution_executing(workflow_id=created.workflow_id)
+        mock_client_adapter.start_workflow.reset_mock()
+        before = _control_projection(
+            await service.describe_execution(created.workflow_id)
+        )
+
+        with pytest.raises(
+            TemporalExecutionValidationError, match=f"^{update_name} is not supported"
+        ):
+            await service.update_execution(
+                workflow_id=created.workflow_id,
+                update_name=update_name,
+                idempotency_key="refused-control",
+                **request_fields,
+            )
+
+        after = await service.describe_execution(created.workflow_id)
+        assert _control_projection(after) == before
+        assert after.last_update_idempotency_key is None
+        mock_client_adapter.update_workflow.assert_not_awaited()
+        mock_client_adapter.start_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("signal_name", "payload"),
+    [
+        ("Approve", {}),
+        ("SendMessage", {"message": "Use the Provider Profiles label."}),
+        ("ExternalEvent", {"source": "openclaw", "event_type": "completed"}),
+        ("Resume", {"message": "Use the Provider Profiles label."}),
+    ],
+)
+async def test_signal_route_returns_validation_error_for_control_without_effect(
+    tmp_path, mock_client_adapter, signal_name, payload
+):
+    from fastapi import HTTPException, Response
+
+    from api_service.api.routers import executions
+    from moonmind.schemas.temporal_models import SignalExecutionRequest
+    from moonmind.security.operator_admission import OperatorAdmission
+
+    async with temporal_db(tmp_path) as session:
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
+        created = await service.create_execution(
+            workflow_type="MoonMind.UserWorkflow",
+            owner_id=uuid4(),
+            title=None,
+            input_artifact_ref=None,
+            plan_artifact_ref="artifact://plan/1",
+            manifest_artifact_ref=None,
+            failure_policy=None,
+            initial_parameters=_valid_user_workflow_parameters(),
+            idempotency_key=None,
+        )
+        await service.signal_execution(
+            workflow_id=created.workflow_id,
+            signal_name="Pause",
+            payload={},
+            payload_artifact_ref=None,
+        )
+        mock_client_adapter.update_workflow.reset_mock()
+        before = _control_projection(
+            await service.describe_execution(created.workflow_id)
+        )
+
+        with pytest.raises(HTTPException) as rejected:
+            await executions.signal_execution(
+                workflow_id=created.workflow_id,
+                payload=SignalExecutionRequest(signalName=signal_name, payload=payload),
+                response=Response(),
+                service=service,
+                user=OperatorAdmission(via="loopback"),
+                _actions_enabled=None,
+            )
+
+        assert rejected.value.status_code == 409
+        assert rejected.value.detail["code"] == "signal_rejected"
+        assert rejected.value.detail["message"].startswith(signal_name)
+        after = await service.describe_execution(created.workflow_id)
+        assert _control_projection(after) == before
+        mock_client_adapter.update_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("update_name", "request_fields"),
+    [
+        (
+            "UpdateInputs",
+            {
+                "inputArtifactRef": "artifact://input/edited",
+                "parametersPatch": {"workflow": {"instructions": "Edited"}},
+            },
+        ),
+        ("UpdateInputs", {"planArtifactRef": "artifact://plan/replacement"}),
+        ("Approve", {}),
+        ("RequestRerun", {"parametersPatch": {"workflow": {"instructions": "Edited"}}}),
+    ],
+    ids=["edit", "replace-plan", "approve", "rerun-running"],
+)
+async def test_update_route_returns_validation_error_for_control_without_effect(
+    tmp_path, mock_client_adapter, update_name, request_fields
+):
+    from fastapi import HTTPException, Response
+
+    from api_service.api.routers import executions
+    from moonmind.schemas.temporal_models import UpdateExecutionRequest
+    from moonmind.security.operator_admission import OperatorAdmission
+
+    async with temporal_db(tmp_path) as session:
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
+        created = await service.create_execution(
+            workflow_type="MoonMind.UserWorkflow",
+            owner_id=uuid4(),
+            title=None,
+            input_artifact_ref=None,
+            plan_artifact_ref="artifact://plan/1",
+            manifest_artifact_ref=None,
+            failure_policy=None,
+            initial_parameters=_valid_user_workflow_parameters(),
+            idempotency_key=None,
+        )
+        await service.mark_execution_executing(workflow_id=created.workflow_id)
+        mock_client_adapter.start_workflow.reset_mock()
+        before = _control_projection(
+            await service.describe_execution(created.workflow_id)
+        )
+
+        with pytest.raises(HTTPException) as rejected:
+            await executions.update_execution(
+                workflow_id=created.workflow_id,
+                payload=UpdateExecutionRequest(
+                    updateName=update_name,
+                    idempotencyKey="refused-control",
+                    **request_fields,
+                ),
+                response=Response(),
+                service=service,
+                session=session,
+                user=OperatorAdmission(via="loopback"),
+                _actions_enabled=None,
+                access=ArtifactAccessContext.for_operator(
+                    OperatorAdmission(via="loopback")
+                ),
+            )
+
+        assert rejected.value.status_code == 422
+        assert rejected.value.detail["code"] == "invalid_update_request"
+        assert rejected.value.detail["message"].startswith(
+            f"{update_name} is not supported"
+        )
+        after = await service.describe_execution(created.workflow_id)
+        assert _control_projection(after) == before
+        assert after.last_update_idempotency_key is None
+        mock_client_adapter.update_workflow.assert_not_awaited()
+        mock_client_adapter.start_workflow.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_signal_skip_dependency_wait_routes_update_and_records_audit(
@@ -5874,37 +5737,6 @@ async def test_signal_skip_dependency_wait_routes_update_and_records_audit(
             == "Dependency wait skipped by operator."
         )
         assert refreshed.memo.get("waiting_reason") is None
-
-@pytest.mark.asyncio
-async def test_signal_send_message_rejects_noncanonical_payload(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        with pytest.raises(
-            TemporalExecutionValidationError,
-            match="message is required when signal_name is SendMessage",
-        ):
-            await service.signal_execution(
-                workflow_id=created.workflow_id,
-                signal_name="SendMessage",
-                payload={"clarificationResponse": "Please use Provider Profiles."},
-                payload_artifact_ref=None,
-            )
 
 @pytest.mark.asyncio
 async def test_signal_bypass_dependencies_records_operator_audit(
@@ -6733,8 +6565,14 @@ async def test_request_rerun_can_override_inputs_and_parameters(
             initial_parameters={"original": True},
             idempotency_key=None,
         )
+        await service.record_terminal_state(
+            workflow_id=created.workflow_id,
+            state="completed",
+            close_status="completed",
+            summary="done",
+        )
 
-        await service.update_execution(
+        response = await service.update_execution(
             workflow_id=created.workflow_id,
             update_name="RequestRerun",
             input_artifact_ref="artifact://input/new",
@@ -6743,7 +6581,7 @@ async def test_request_rerun_can_override_inputs_and_parameters(
             title=None,
             idempotency_key="rerun-with-overrides",
         )
-        refreshed = await service.describe_execution(created.workflow_id)
+        refreshed = await service.describe_execution(response["workflow_id"])
 
         assert refreshed.input_ref == "artifact://input/new"
         assert refreshed.plan_ref == "artifact://plan/new"
@@ -6754,12 +6592,7 @@ async def test_request_rerun_can_override_inputs_and_parameters(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update_name", "source_state"),
-    [
-        ("UpdateInputs", "running"),
-        ("RequestRerun", "running"),
-        ("RequestRerun", "closed"),
-        ("RequestRerun", "closed_race"),
-    ],
+    [("RequestRerun", "closed")],
 )
 async def test_update_receipt_preserves_exact_request_after_run_advance(
     tmp_path, mock_client_adapter, monkeypatch, update_name, source_state
@@ -6796,10 +6629,6 @@ async def test_update_receipt_preserves_exact_request_after_run_advance(
             created.state = MoonMindWorkflowState.COMPLETED
             await session.commit()
             await session.refresh(created)
-        elif source_state == "closed_race":
-            mock_client_adapter.update_workflow.side_effect = RuntimeError(
-                "workflow execution already completed"
-            )
         payload = UpdateExecutionRequest(
             updateName=update_name,
             parametersPatch={"workflow": {"instructions": "Reviewed edit"}},
@@ -6867,319 +6696,6 @@ async def test_update_receipt_preserves_exact_request_after_run_advance(
             )
         mock_client_adapter.update_workflow.assert_not_awaited()
         mock_client_adapter.start_workflow.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_reviewed_assessment_update_refuses_run_changed_before_dispatch(
-    tmp_path, mock_client_adapter, monkeypatch
-):
-    from fastapi import HTTPException, Response
-
-    from api_service.api.routers import executions
-    from api_service.services import assessment_authorizations
-    from api_service.services.assessment_engagements import (
-        assessment_edit_material,
-        build_assessment_proposal,
-    )
-    from moonmind.schemas.temporal_models import UpdateExecutionRequest
-    from moonmind.security.assessment_authorizations import authorization_scope
-    from moonmind.security.operator_admission import OperatorAdmission
-    from tests.unit.services.test_assessment_engagements import (
-        record as authorization_record,
-    )
-
-    authorization = authorization_record()
-    monkeypatch.setattr(
-        assessment_authorizations,
-        "load_assessment_authorization",
-        AsyncMock(return_value=authorization),
-    )
-    monkeypatch.setattr(
-        executions,
-        "_persist_original_workflow_input_snapshot_from_parameters",
-        AsyncMock(return_value=""),
-    )
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={
-                "workflow": {"instructions": "Original task"},
-                "assessmentScope": authorization_scope(authorization).model_dump(
-                    mode="json", by_alias=True
-                ),
-                "assessmentAuthorizationRef": authorization.ref,
-            },
-            idempotency_key=None,
-        )
-        patch = {
-            "workflow": {"instructions": "Reviewed edit"},
-            "assessmentAuthorizationRef": authorization.ref,
-        }
-        patch["assessmentReview"] = build_assessment_proposal(
-            assessment_edit_material(created, patch), authorization
-        )
-        dispatch = service.update_execution
-
-        async def _advance_then_dispatch(**kwargs):
-            # Another accepted rerun completes after route admission, before
-            # this request reaches the canonical service/Temporal boundary.
-            await dispatch(
-                workflow_id=created.workflow_id,
-                update_name="RequestRerun",
-                idempotency_key="concurrent-rerun",
-            )
-            return await dispatch(**kwargs)
-
-        service.update_execution = _advance_then_dispatch
-        with pytest.raises(HTTPException) as rejected:
-            await executions.update_execution(
-                workflow_id=created.workflow_id,
-                payload=UpdateExecutionRequest(
-                    updateName="UpdateInputs",
-                    parametersPatch=patch,
-                    idempotencyKey="reviewed-edit",
-                ),
-                response=Response(),
-                service=service,
-                session=session,
-                user=OperatorAdmission(via="loopback"),
-                _actions_enabled=None,
-                access=ArtifactAccessContext.for_operator(
-                    OperatorAdmission(via="loopback")
-                ),
-            )
-        assert rejected.value.status_code == 409
-        assert mock_client_adapter.update_workflow.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_update_inputs_major_reconfiguration_records_distinct_continue_as_new_cause(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/original",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={
-                "workflow": {
-                    "instructions": "Original task",
-                    "recovery": {
-                        "kind": "exact_full_rerun",
-                        "sourceWorkflowId": "mm:source",
-                        "sourceRunId": "run-old",
-                    },
-                },
-            },
-            idempotency_key=None,
-        )
-
-        response = await service.update_execution(
-            workflow_id=created.workflow_id,
-            update_name="UpdateInputs",
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/replacement",
-            parameters_patch=None,
-            title=None,
-            idempotency_key="update-major-reconfig",
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-
-        assert response["accepted"] is True
-        assert response["applied"] == "continue_as_new"
-        assert response["continue_as_new_cause"] == "major_reconfiguration"
-        assert refreshed.memo["continue_as_new_cause"] == "major_reconfiguration"
-        assert refreshed.search_attributes["mm_continue_as_new_cause"] == (
-            "major_reconfiguration"
-        )
-        assert refreshed.parameters["workflow"] == {"instructions": "Original task"}
-
-
-@pytest.mark.asyncio
-async def test_update_inputs_continue_as_new_preserves_recovery_provenance_for_rollover_only(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/original",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters={
-                "workflow": {
-                    "instructions": "Original task",
-                    "recovery": {
-                        "kind": "exact_full_rerun",
-                        "sourceWorkflowId": "mm:source",
-                        "sourceRunId": "run-old",
-                    },
-                },
-            },
-            idempotency_key=None,
-        )
-
-        response = await service.update_execution(
-            workflow_id=created.workflow_id,
-            update_name="UpdateInputs",
-            input_artifact_ref=None,
-            plan_artifact_ref=None,
-            parameters_patch={"request_continue_as_new": True},
-            title=None,
-            idempotency_key="update-rollover-only",
-        )
-        refreshed = await service.describe_execution(created.workflow_id)
-
-        assert response["accepted"] is True
-        assert response["applied"] == "continue_as_new"
-        assert response["continue_as_new_cause"] == "major_reconfiguration"
-        assert refreshed.parameters["workflow"]["recovery"] == {
-            "kind": "exact_full_rerun",
-            "sourceWorkflowId": "mm:source",
-            "sourceRunId": "run-old",
-        }
-
-
-@pytest.mark.asyncio
-async def test_record_progress_triggers_continue_as_new_for_run_threshold(tmp_path):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(
-            session, run_continue_as_new_step_threshold=2
-        )
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        original_run_id = created.run_id
-
-        first = await service.record_progress(
-            workflow_id=created.workflow_id,
-            completed_steps=1,
-        )
-        assert first.run_id == original_run_id
-        assert first.step_count == 1
-
-        second = await service.record_progress(
-            workflow_id=created.workflow_id,
-            completed_steps=1,
-        )
-        assert second.run_id != original_run_id
-        assert second.rerun_count == 1
-        assert second.step_count == 0
-        assert second.memo["continue_as_new_cause"] == "lifecycle_threshold"
-        assert second.search_attributes["mm_continue_as_new_cause"] == (
-            "lifecycle_threshold"
-        )
-
-@pytest.mark.asyncio
-async def test_signal_external_event_requires_source_and_event_type(tmp_path):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-
-        with pytest.raises(TemporalExecutionValidationError):
-            await service.signal_execution(
-                workflow_id=created.workflow_id,
-                signal_name="ExternalEvent",
-                payload={"source": "openclaw"},
-                payload_artifact_ref=None,
-            )
-
-
-@pytest.mark.asyncio
-async def test_ingest_integration_callback_deduplicates_provider_event_ids(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        configured = await seed_integration_monitoring(
-            service,
-            workflow_id=created.workflow_id,
-            integration_name="openclaw",
-            correlation_id="corr-1",
-            external_operation_id="task-123",
-            provider_status="running",
-            callback_correlation_key="cb-123",
-        )
-
-        first = await service.ingest_integration_callback(
-            integration_name="openclaw",
-            callback_correlation_key="cb-123",
-            payload={
-                "event_type": "status_changed",
-                "provider_event_id": "evt-1",
-                "normalized_status": "running",
-                "provider_status": "running",
-            },
-            payload_artifact_ref=None,
-        )
-        second = await service.ingest_integration_callback(
-            integration_name="openclaw",
-            callback_correlation_key="cb-123",
-            payload={
-                "event_type": "status_changed",
-                "provider_event_id": "evt-1",
-                "normalized_status": "running",
-                "provider_status": "running",
-            },
-            payload_artifact_ref=None,
-        )
-
-        assert first.workflow_id == configured.workflow_id
-        assert second.integration_state["provider_event_ids_seen"] == ["evt-1"]
-        assert "Ignored duplicate external event" in second.memo["summary"]
 
 
 @pytest.mark.asyncio
@@ -7889,10 +7405,8 @@ async def test_list_executions_still_filters_integration_after_a_state_change(tm
             integration="deployment.update_compose_stack",
         )
 
-        # Every execution takes this path as soon as it runs.
-        await service.record_progress(
-            workflow_id=created.workflow_id, completed_steps=1
-        )
+        # Every execution takes a state transition as soon as it runs.
+        await service.mark_execution_planning(workflow_id=created.workflow_id)
 
         result = await service.list_executions(
             workflow_type="MoonMind.UserWorkflow",
@@ -7907,61 +7421,6 @@ async def test_list_executions_still_filters_integration_after_a_state_change(tm
         )
 
         assert [item.workflow_id for item in result.items] == [created.workflow_id]
-
-
-@pytest.mark.asyncio
-async def test_late_non_terminal_callback_is_ignored_after_terminal_completion(
-    tmp_path, mock_client_adapter
-):
-    async with temporal_db(tmp_path) as session:
-        service = TemporalExecutionService(session)
-        service._client_adapter = mock_client_adapter
-
-        created = await service.create_execution(
-            workflow_type="MoonMind.UserWorkflow",
-            owner_id=uuid4(),
-            title=None,
-            input_artifact_ref=None,
-            plan_artifact_ref="artifact://plan/1",
-            manifest_artifact_ref=None,
-            failure_policy=None,
-            initial_parameters=_valid_user_workflow_parameters(),
-            idempotency_key=None,
-        )
-        await seed_integration_monitoring(
-            service,
-            workflow_id=created.workflow_id,
-            integration_name="openclaw",
-            correlation_id="corr-late",
-            external_operation_id="task-late",
-            provider_status="running",
-            callback_correlation_key="cb-late",
-        )
-        await service.ingest_integration_callback(
-            integration_name="openclaw",
-            callback_correlation_key="cb-late",
-            payload={
-                "event_type": "completed",
-                "provider_event_id": "evt-complete",
-                "normalized_status": "completed",
-                "provider_status": "completed",
-            },
-            payload_artifact_ref=None,
-        )
-        late = await service.ingest_integration_callback(
-            integration_name="openclaw",
-            callback_correlation_key="cb-late",
-            payload={
-                "event_type": "progress",
-                "provider_event_id": "evt-progress",
-                "normalized_status": "running",
-                "provider_status": "running",
-            },
-            payload_artifact_ref=None,
-        )
-
-        assert late.integration_state["normalized_status"] == "completed"
-        assert "Ignored late non-terminal external event" in late.memo["summary"]
 
 
 # ---------------------------------------------------------------------------

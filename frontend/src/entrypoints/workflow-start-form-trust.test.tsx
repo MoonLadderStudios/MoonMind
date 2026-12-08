@@ -93,7 +93,6 @@ function recordedExecution(
       },
     },
     actions: {
-      canUpdateInputs: true,
       canRerun: true,
       canEditForRerun: true,
     },
@@ -620,7 +619,7 @@ describe("Workflow Create form trust", () => {
       }
       return original(input, init);
     });
-    window.history.pushState({}, "Workflow Edit", "/workflows/new?editExecutionId=mm%3Aattachment-dedup");
+    window.history.pushState({}, "Workflow Edit", "/workflows/new?rerunExecutionId=mm%3Aattachment-dedup&mode=edit");
     renderWithClient(<WorkflowStartPage payload={payloadWith({ attachments: true })} />);
     await screen.findByDisplayValue("Second recorded step.");
     if (target !== "objective") {
@@ -628,7 +627,7 @@ describe("Workflow Create form trust", () => {
         target: { files: [new File(["same content"], "same.png", { type: "image/png" })] },
       });
     }
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
     await waitFor(() => expect(updates).toHaveLength(1));
     const parameters = updates[0]!.body.parametersPatch as { task?: Record<string, unknown>; workflow?: Record<string, unknown> };
     const submitted = parameters.workflow || parameters.task!;
@@ -647,10 +646,10 @@ describe("Workflow Create form trust", () => {
     ];
     if (targets === "objective and step") workflow.inputAttachments = [attachment];
     executions["mm:attachment-conflict"] = record;
-    window.history.pushState({}, "Workflow Edit", "/workflows/new?editExecutionId=mm%3Aattachment-conflict");
+    window.history.pushState({}, "Workflow Edit", "/workflows/new?rerunExecutionId=mm%3Aattachment-conflict&mode=edit");
     renderWithClient(<WorkflowStartPage payload={payloadWith({ attachments: true })} />);
     await screen.findByDisplayValue("Second recorded step.");
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
     await screen.findByText(/shared.png is assigned to both/);
     expect(updates).toHaveLength(0);
     expect(createRequests()).toHaveLength(0);
@@ -960,7 +959,7 @@ describe("Workflow Create form trust", () => {
         { instructions: "First recorded step." },
         { instructions: "Second recorded step." },
       ]);
-      window.history.pushState({}, "Workflow Edit", "/workflows/new?editExecutionId=mm%3Atwo-steps");
+      window.history.pushState({}, "Workflow Edit", "/workflows/new?rerunExecutionId=mm%3Atwo-steps&mode=edit");
       renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
       await screen.findByDisplayValue("Second recorded step.");
       // Loading the recorded draft is not an operator edit.
@@ -971,8 +970,8 @@ describe("Workflow Create form trust", () => {
     async function renderEditedSecondOfTwoHistoryEntries() {
       executions["mm:history-first"] = recordedExecution("mm:history-first");
       executions["mm:history-second"] = recordedExecution("mm:history-second");
-      window.history.pushState({}, "", "/workflows/new?editExecutionId=mm%3Ahistory-first");
-      window.history.pushState({}, "", "/workflows/new?editExecutionId=mm%3Ahistory-second");
+      window.history.pushState({}, "", "/workflows/new?rerunExecutionId=mm%3Ahistory-first&mode=edit");
+      window.history.pushState({}, "", "/workflows/new?rerunExecutionId=mm%3Ahistory-second&mode=edit");
       renderWithClient(
         <BrowserRouter>
           <WorkflowStartPage payload={payloadWith()} />
@@ -1018,7 +1017,7 @@ describe("Workflow Create form trust", () => {
 
       await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
       await waitFor(() =>
-        expect(window.location.search).toBe("?editExecutionId=mm%3Ahistory-second"),
+        expect(window.location.search).toBe("?rerunExecutionId=mm%3Ahistory-second&mode=edit"),
       );
       expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe(
         "Edited the second workflow.",
@@ -1035,7 +1034,7 @@ describe("Workflow Create form trust", () => {
 
       await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
       await waitFor(() =>
-        expect(window.location.search).toBe("?editExecutionId=mm%3Ahistory-first"),
+        expect(window.location.search).toBe("?rerunExecutionId=mm%3Ahistory-first&mode=edit"),
       );
       await waitFor(() =>
         expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe(

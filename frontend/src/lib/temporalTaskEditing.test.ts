@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTemporalSubmissionDraftFromExecution } from "./temporalTaskEditing";
+import {
+  buildTemporalSubmissionDraftFromExecution,
+  resolveTaskSubmitPageMode,
+} from "./temporalTaskEditing";
 
 describe("MoonLadderStudios/MoonMind#3452 Omnigent draft round-trip", () => {
   it("preserves canonical execution target and launch policy refs", () => {
@@ -66,7 +69,6 @@ describe("MoonLadderStudios/MoonMind#3452 Omnigent draft round-trip", () => {
   });
 
   it.each([
-    ["edit", { draft: { runtime: "omnigent", providerProfile: "oauth-history", omnigentExecutionTargetRef: "target-history", omnigentLaunchPolicyRef: "policy-history", model: "gpt-history", effort: "high" } }],
     ["edit-for-rerun", { workflow: { runtime: { mode: "omnigent", profileId: "oauth-history", model: "gpt-history", effort: "high" } }, omnigent: { executionTargetRef: "target-history", launchPolicyRef: "policy-history" } }],
     ["rerun", { draft: { runtime: "omnigent", providerProfile: "oauth-history", omnigentExecutionTargetRef: "target-history", omnigentLaunchPolicyRef: "policy-history", model: "gpt-history", effort: "high" } }],
     ["comparison", { workflow: { runtime: { mode: "omnigent", profileId: "oauth-history", model: "gpt-history", effort: "high" } }, omnigent: { executionTargetRef: "target-history", launchPolicyRef: "policy-history" } }],
@@ -637,7 +639,7 @@ describe('assessment project historical context', () => {
     configuration: { id: 'production', name: 'Production', assets: ['payments-api'] },
     digest: 'a'.repeat(64),
   };
-  it.each(['edit', 'rerun'])('restores the recorded snapshot for %s, without resolving current Settings', () => {
+  it.each(['edit-for-rerun', 'rerun'])('restores the recorded snapshot for %s, without resolving current Settings', () => {
     const draft = buildTemporalSubmissionDraftFromExecution({
       workflowId: 'assessment-history', inputParameters: { assessmentProject: snapshot, workflow: { instructions: 'Assess retained evidence' } },
     });
@@ -668,5 +670,25 @@ describe('assessment authorization historical reconstruction', () => {
     expect(draft.assessmentAuthorizationRef).toBe('');
     expect(draft.assessmentReview).toBeNull();
     expect(draft.assessmentScope).toBeNull();
+  });
+});
+
+describe("resolveTaskSubmitPageMode", () => {
+  it("edits a workflow only as a new run of a finished workflow", () => {
+    expect(resolveTaskSubmitPageMode("?rerunExecutionId=mm%3Adone&mode=edit")).toEqual({
+      mode: "rerun",
+      intent: "edit-for-rerun",
+      executionId: "mm:done",
+    });
+  });
+
+  it("opens Create for a retired in-place edit link", () => {
+    // A running workflow keeps the inputs it started with, so an old
+    // ?editExecutionId= link no longer loads that workflow for editing.
+    expect(resolveTaskSubmitPageMode("?editExecutionId=mm%3Arunning")).toEqual({
+      mode: "create",
+      intent: "create",
+      executionId: null,
+    });
   });
 });

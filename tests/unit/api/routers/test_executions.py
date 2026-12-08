@@ -5888,7 +5888,7 @@ def test_api_idempotent_omnigent_retry_reuses_recorded_plan_before_resolution(
     temporal_service.ensure_create_started.assert_awaited_once_with(existing)
 
 
-def test_admitted_omnigent_execution_rejects_in_place_input_reinterpretation(
+def test_admitted_omnigent_execution_rejects_edited_rerun_reinterpretation(
     client: tuple[TestClient, AsyncMock, SimpleNamespace],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -5911,7 +5911,7 @@ def test_admitted_omnigent_execution_rejects_in_place_input_reinterpretation(
     response = test_client.post(
         "/api/executions/mm:wf-1/update",
         json={
-            "updateName": "UpdateInputs",
+            "updateName": "RequestRerun",
             "parametersPatch": {
                 "workflow": {"instructions": "Reinterpret current defaults."}
             },
@@ -11359,7 +11359,7 @@ _ANONYMOUS_WORKSPACE = {
 }
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize(
     ("workspace", "expected_spec"),
     [
@@ -11444,7 +11444,7 @@ def test_edit_rejects_a_workspace_source_create_would_reject(
 
         response = test_client.post(
             "/api/executions/mm:wf-1/update",
-            json={"updateName": "UpdateInputs", "parametersPatch": patch},
+            json={"updateName": "RequestRerun", "parametersPatch": patch},
         )
 
         assert response.status_code == 422, response.json()
@@ -11452,7 +11452,7 @@ def test_edit_rejects_a_workspace_source_create_would_reject(
         service.update_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize(
     ("patch", "message"),
     [
@@ -11495,7 +11495,7 @@ def test_edit_admits_the_source_against_the_merged_parameters(
         service.update_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize(
     ("recorded_runtime", "patch_runtime"),
     [
@@ -11547,7 +11547,7 @@ def test_edit_and_rerun_apply_creates_source_runtime_check(
         service.update_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 def test_edit_admits_a_source_against_the_recorded_repository(
     update_name: str,
 ) -> None:
@@ -13392,7 +13392,6 @@ def test_create_execution_persists_task_input_snapshot_for_direct_run_submission
     body = response.json()
     assert body["taskInputSnapshot"]["available"] is True
     assert body["taskInputSnapshot"]["artifactRef"] == "art_snapshot_direct"
-    assert body["actions"]["canUpdateInputs"] is True
     persist_mock.assert_awaited_once()
     session.commit.assert_awaited_once()
     session.refresh.assert_awaited_once_with(record)
@@ -13916,110 +13915,6 @@ def test_signal_execution_invalid_signal_name_returns_contract_error(
 
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "signal_rejected"
-
-def test_signal_execution_routes_send_message_and_serializes_audit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    record = _build_execution_record(state=MoonMindWorkflowState.AWAITING_EXTERNAL)
-    record.memo["intervention_audit"] = [
-        {
-            "action": "send_message",
-            "transport": "temporal_update",
-            "summary": "Operator message sent.",
-            "detail": "Continue with provider profiles.",
-            "createdAt": "2026-03-31T01:02:03Z",
-        }
-    ]
-    mock_service.describe_execution.return_value = record
-    mock_service.signal_execution.return_value = record
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=True)
-    monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
-
-    with TestClient(app) as test_client:
-        response = test_client.post(
-            "/api/executions/mm:wf-1/signal",
-            json={
-                "signalName": "SendMessage",
-                "payload": {"message": "Continue with provider profiles."},
-            },
-        )
-
-    assert response.status_code == 202
-    called = mock_service.signal_execution.await_args.kwargs
-    assert called["signal_name"] == "SendMessage"
-    assert called["payload"] == {"message": "Continue with provider profiles."}
-    body = response.json()
-    assert body["actions"]["canReject"] is True
-    assert body["actions"]["canSendMessage"] is True
-    assert body["interventionAudit"][0]["action"] == "send_message"
-    assert body["interventionAudit"][0]["detail"] == "Continue with provider profiles."
-
-
-def test_signal_execution_rejects_blocked_send_message_without_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    record = _build_execution_record(state=MoonMindWorkflowState.AWAITING_EXTERNAL)
-    mock_service.describe_execution.return_value = record
-    mock_service.signal_execution.side_effect = TemporalExecutionValidationError(
-        "Blocked outbound content: credential at execution.send_message.message"
-    )
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=True)
-    monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
-
-    with TestClient(app) as test_client:
-        response = test_client.post(
-            "/api/executions/mm:wf-1/signal",
-            json={
-                "signalName": "SendMessage",
-                "payload": {"message": "Please use token=blocked-secret-value"},
-            },
-        )
-
-    assert response.status_code == 409
-    body = response.json()
-    assert body["detail"]["code"] == "signal_rejected"
-    dumped = json.dumps(body)
-    assert "execution.send_message.message" in dumped
-    assert "blocked-secret-value" not in dumped
-    called = mock_service.signal_execution.await_args.kwargs
-    assert called["signal_name"] == "SendMessage"
-
-
-def test_signal_execution_routes_clean_send_message_body_unchanged(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = FastAPI()
-    app.include_router(router)
-    mock_service = AsyncMock()
-    record = _build_execution_record(state=MoonMindWorkflowState.AWAITING_EXTERNAL)
-    mock_service.describe_execution.return_value = record
-    mock_service.signal_execution.return_value = record
-    app.dependency_overrides[_get_service] = lambda: mock_service
-    _override_temporal_client(app)
-    _override_user_dependencies(app, is_superuser=True)
-    monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
-
-    message = "Continue with Provider Profiles exactly as written."
-    with TestClient(app) as test_client:
-        response = test_client.post(
-            "/api/executions/mm:wf-1/signal",
-            json={"signalName": "SendMessage", "payload": {"message": message}},
-        )
-
-    assert response.status_code == 202
-    called = mock_service.signal_execution.await_args.kwargs
-    assert called["signal_name"] == "SendMessage"
-    assert called["payload"] == {"message": message}
 
 
 def test_signal_execution_routes_skip_dependency_wait(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -18017,11 +17912,13 @@ def _task_editing_log_events(logger: Mock) -> list[dict[str, object]]:
 
 def test_task_editing_update_route_logs_attempt_and_result() -> None:
     for test_client, service in _client_with_service():
-        service.describe_execution.return_value = _build_execution_record()
+        service.describe_execution.return_value = _build_execution_record(
+            state=MoonMindWorkflowState.FAILED
+        )
         service.update_execution.return_value = {
             "accepted": True,
-            "applied": "next_safe_point",
-            "message": "Inputs scheduled.",
+            "applied": "continue_as_new",
+            "message": "Rerun requested. New execution created.",
         }
 
         artifact_service = SimpleNamespace(
@@ -18044,7 +17941,7 @@ def test_task_editing_update_route_logs_attempt_and_result() -> None:
             response = test_client.post(
                 "/api/executions/mm:wf-1/update",
                 json={
-                    "updateName": "UpdateInputs",
+                    "updateName": "RequestRerun",
                     "inputArtifactRef": "artifact://input/new",
                     "parametersPatch": {
                         "workflow": {"instructions": "Edited instructions."}
@@ -18058,11 +17955,11 @@ def test_task_editing_update_route_logs_attempt_and_result() -> None:
             "temporal_workflow_editing.submit_attempt",
             "temporal_workflow_editing.submit_result",
         ]
-        assert events[0]["update_name"] == "UpdateInputs"
+        assert events[0]["update_name"] == "RequestRerun"
         assert events[0]["workflow_type"] == "MoonMind.UserWorkflow"
-        assert events[0]["state"] == "executing"
+        assert events[0]["state"] == "failed"
         assert events[1]["result"] == "success"
-        assert events[1]["applied"] == "next_safe_point"
+        assert events[1]["applied"] == "continue_as_new"
 
 def test_task_editing_update_route_logs_failure_reason() -> None:
     for test_client, service in _client_with_service():
@@ -18318,11 +18215,16 @@ def test_describe_execution_includes_actions_and_debug_fields(
     assert body["dashboardStatus"] == "awaiting_action"
     assert body["waitingReason"] == "Waiting on review."
     assert body["attentionRequired"] is True
-    assert body["actions"]["canApprove"] is True
-    assert body["actions"]["canResume"] is True
+    # MoonLadderStudios/MoonMind#5485: nothing in this state reads an
+    # approval or message, and Resume needs an operator pause.
+    assert body["actions"]["canResume"] is False
+    assert body["actions"]["canPause"] is True
     assert body["actions"]["canCancel"] is True
+    assert body["actions"]["canReject"] is True
     assert body["actions"]["canBypassDependencies"] is False
-    assert body["actions"]["canUpdateInputs"] is False
+    for removed in ("canApprove", "canSendMessage", "canUpdateInputs"):
+        assert removed not in body["actions"]
+        assert removed not in body["actions"]["disabledReasons"]
     assert body["debugFields"]["workflowId"] == "mm:wf-1"
     assert body["redirectPath"] == "/workflows/mm:wf-1?source=temporal"
 
@@ -18448,7 +18350,8 @@ def test_describe_execution_exposes_temporal_workflow_editing_contract(
     assert body["inputArtifactRef"] == "artifact://input/current"
     assert body["planArtifactRef"] == "artifact://plan/current"
     assert body["inputParameters"]["targetRuntime"] == "codex_cli"
-    assert body["actions"]["canUpdateInputs"] is True
+    # A running workflow keeps its inputs; editing waits for a rerun.
+    assert "canUpdateInputs" not in body["actions"]
     assert body["actions"]["canEditForRerun"] is False
     assert body["actions"]["canRerun"] is False
 
@@ -18472,7 +18375,6 @@ def test_describe_execution_exposes_edit_for_rerun_for_failed_task(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["actions"]["canUpdateInputs"] is False
     assert body["actions"]["canEditForRerun"] is True
     assert body["actions"]["canRerun"] is True
 
@@ -19095,11 +18997,14 @@ def test_temporal_workflow_editing_actions_require_run_workflow_and_feature_flag
 ) -> None:
     monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
     monkeypatch.setattr(settings.temporal_dashboard, "temporal_workflow_editing_enabled", False)
-    disabled_record = _build_execution_record(state=MoonMindWorkflowState.EXECUTING)
+    disabled_record = _build_execution_record(state=MoonMindWorkflowState.COMPLETED)
 
     disabled_actions = _serialize_execution(disabled_record).actions
-    assert disabled_actions.can_update_inputs is False
-    assert disabled_actions.disabled_reasons["canUpdateInputs"] == "temporal_workflow_editing_disabled"
+    assert disabled_actions.can_edit_for_rerun is False
+    assert (
+        disabled_actions.disabled_reasons["canEditForRerun"]
+        == "temporal_workflow_editing_disabled"
+    )
 
     monkeypatch.setattr(settings.temporal_dashboard, "temporal_workflow_editing_enabled", True)
     non_user_record = _build_execution_record(
@@ -20261,12 +20166,11 @@ def test_terminal_task_editing_actions_reject_parameter_fallback_without_snapsho
 
     actions = _serialize_execution(record).actions
 
-    assert actions.can_update_inputs is False
+    assert actions.can_edit_for_rerun is False
     assert (
-        actions.disabled_reasons["canUpdateInputs"]
+        actions.disabled_reasons["canEditForRerun"]
         == "original_task_input_snapshot_missing"
     )
-    assert actions.can_edit_for_rerun is False
     assert actions.can_rerun is False
     assert (
         actions.disabled_reasons["canEditForRerun"]
@@ -20398,7 +20302,8 @@ def test_action_endpoints_allow_operator_and_validate_effects(
     )
 
     update_response = test_client.post(
-        "/api/executions/mm:wf-1/update", json={"updateName": "UnknownUpdate"}
+        "/api/executions/mm:wf-1/update",
+        json={"updateName": "SetTitle", "title": "Renamed by the operator"},
     )
     signal_response = test_client.post(
         "/api/executions/mm:wf-1/signal", json={"signalName": "pause"}
@@ -22975,7 +22880,7 @@ def test_4636_update_strict_requires_unchanged_server_saved_intent(
     response = test_client.post(
         f"/api/executions/{record.workflow_id}/update",
         json={
-            "updateName": "UpdateInputs",
+            "updateName": "RequestRerun",
             "parametersPatch": {
                 "workflow": {
                     "instructions": "Unrelated instruction edit for MoonMind#4636",
@@ -23060,7 +22965,7 @@ def test_4636_input_artifact_cannot_introduce_new_strict_intent(
         response = test_client.post(
             f"/api/executions/{record.workflow_id}/update",
             json={
-                "updateName": "UpdateInputs",
+                "updateName": "RequestRerun",
                 "inputArtifactRef": "art-new-4636",
             },
         )
@@ -23129,7 +23034,7 @@ def test_4636_saved_artifact_provenance_uses_current_authored_selection(
         "api_service.api.routers.executions._persist_original_workflow_input_snapshot_from_parameters",
         AsyncMock(return_value=""),
     )
-    payload = {"updateName": "UpdateInputs"}
+    payload = {"updateName": "RequestRerun"}
     if submitted_runtime is not None:
         payload["parametersPatch"] = {
             "workflow": {"instructions": "Unrelated edit", "runtime": submitted_runtime}
@@ -23192,7 +23097,7 @@ def test_4636_execution_update_replaces_unavailable_input_artifact(
     )
     response = test_client.post(
         f"/api/executions/{record.workflow_id}/update",
-        json={"updateName": "UpdateInputs", "inputArtifactRef": "art-new-replacement"},
+        json={"updateName": "RequestRerun", "inputArtifactRef": "art-new-replacement"},
     )
     assert response.status_code == 200, response.json()
     service.update_execution.assert_awaited_once()
@@ -24128,7 +24033,7 @@ def test_assessment_project_idempotent_create_returns_before_reference_checks(
     service.create_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("operation", ["create", "serialized", "UpdateInputs", "RequestRerun", "rerun"])
+@pytest.mark.parametrize("operation", ["create", "serialized", "RequestRerun", "rerun"])
 def test_assessment_project_rechecks_missing_references_at_execution_boundary(
     client, monkeypatch, operation,
 ):
@@ -24153,8 +24058,6 @@ def test_assessment_project_rechecks_missing_references_at_execution_boundary(
         path, body = f"/api/executions/{record.workflow_id}/rerun", None
     else:
         path, body = f"/api/executions/{record.workflow_id}/update", {"updateName": operation}
-        if operation == "UpdateInputs":
-            body["parametersPatch"] = {"workflow": {"instructions": "New wording"}}
     response = test_client.post(path, json=body)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "assessment_project_setup_gaps"
@@ -24165,7 +24068,7 @@ def test_assessment_project_rechecks_missing_references_at_execution_boundary(
     service.update_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize("clear", [False, True])
 def test_assessment_project_edit_retains_snapshot_or_explicitly_clears(
     client, monkeypatch, update_name, clear,
@@ -24341,7 +24244,7 @@ def test_assessment_project_preset_cannot_introduce_unbound_metadata(client, mon
 
 
 @pytest.mark.parametrize("retained", [False, True])
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 def test_assessment_project_edit_rejects_new_input_artifact_context_mismatch(
     client,
     monkeypatch,
@@ -24588,7 +24491,7 @@ def test_assessment_project_recurring_create_freezes_effective_tool_inputs(
     execution_service.create_execution.assert_not_awaited()
 
 
-@pytest.mark.parametrize("operation", ["serialized", "UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("operation", ["serialized", "RequestRerun"])
 @pytest.mark.parametrize("clear", [False, True])
 def test_assessment_project_canonicalizes_both_retained_workflow_containers(
     client, monkeypatch, operation, clear
@@ -24711,7 +24614,7 @@ def test_assessment_preview_and_create_bind_exact_reviewed_plan(
     assert parameters["assessmentReview"]["admission"]["via"] == "loopback"
 
 
-@pytest.mark.parametrize("operation", ["workflow", "task", "UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("operation", ["workflow", "task", "RequestRerun"])
 @pytest.mark.parametrize("initial_key", ["initialParameters", "initial_parameters"])
 def test_assessment_nested_envelope_cannot_hide_changed_executed_plan(
     client, monkeypatch, operation, initial_key
@@ -24772,7 +24675,7 @@ def test_assessment_nested_envelope_cannot_hide_changed_executed_plan(
     workflow_key = "task" if operation == "task" else "workflow"
     if workflow_key == "task":
         parameters["task"] = parameters.pop("workflow")
-    editing = operation in {"UpdateInputs", "RequestRerun"}
+    editing = operation == "RequestRerun"
     preview_request = {
         "authorizationRef": authorization.ref,
         "payload": parameters,
@@ -24807,7 +24710,7 @@ def test_assessment_nested_envelope_cannot_hide_changed_executed_plan(
     assert rejected_preview.status_code == 422, rejected_preview.text
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_assessment_edit_cannot_clear_retained_authority_to_skip_review(
     client, monkeypatch, update_name, legacy
@@ -24950,7 +24853,7 @@ def test_assessment_edit_reconciles_only_exact_accepted_receipt(
     snapshot.assert_not_awaited()
 
 
-@pytest.mark.parametrize("update_name", ["UpdateInputs", "RequestRerun"])
+@pytest.mark.parametrize("update_name", ["RequestRerun"])
 @pytest.mark.parametrize("reviewed", [False, True])
 def test_assessment_edit_cannot_replace_plan_artifact_after_review(
     client, monkeypatch, update_name, reviewed

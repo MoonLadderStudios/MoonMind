@@ -2227,43 +2227,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/integrations/callbacks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Describe Integration Callbacks
-         * @description Return the generic external-agent callback contract.
-         */
-        get: operations["describe_integration_callbacks_api_integrations_callbacks_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/integrations/{integration_name}/callbacks/{callback_correlation_key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Ingest Integration Callback */
-        post: operations["ingest_integration_callback_api_integrations__integration_name__callbacks__callback_correlation_key__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/operations/automation/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -7263,11 +7226,6 @@ export interface components {
              */
             canSetTitle: boolean;
             /**
-             * Canupdateinputs
-             * @default false
-             */
-            canUpdateInputs: boolean;
-            /**
              * Caneditforrerun
              * @default false
              */
@@ -7277,11 +7235,6 @@ export interface components {
              * @default false
              */
             canRerun: boolean;
-            /**
-             * Canapprove
-             * @default false
-             */
-            canApprove: boolean;
             /**
              * Canpause
              * @default false
@@ -7333,11 +7286,6 @@ export interface components {
              * @default false
              */
             canReject: boolean;
-            /**
-             * Cansendmessage
-             * @default false
-             */
-            canSendMessage: boolean;
             /**
              * Canbypassdependencies
              * @default false
@@ -9048,34 +8996,6 @@ export interface components {
              * @default 4294967296
              */
             maxBytes: number;
-        };
-        /**
-         * IntegrationCallbackRequest
-         * @description Generic provider callback payload resolved through correlation storage.
-         */
-        IntegrationCallbackRequest: {
-            /** Source */
-            source?: string | null;
-            /** Eventtype */
-            eventType: string;
-            /** Externaloperationid */
-            externalOperationId?: string | null;
-            /** Providereventid */
-            providerEventId?: string | null;
-            /** Normalizedstatus */
-            normalizedStatus?: ("queued" | "running" | "completed" | "failed" | "canceled" | "unknown") | null;
-            /** Providerstatus */
-            providerStatus?: string | null;
-            /** Observedat */
-            observedAt?: string | null;
-            /** Externalurl */
-            externalUrl?: string | null;
-            /** Providersummary */
-            providerSummary?: {
-                [key: string]: unknown;
-            };
-            /** Payloadartifactref */
-            payloadArtifactRef?: string | null;
         };
         /**
          * IntegrationStateModel
@@ -12643,7 +12563,7 @@ export interface components {
              * Signalname
              * @enum {string}
              */
-            signalName: "ExternalEvent" | "Pause" | "Resume" | "Approve" | "SkipDependencyWait" | "SendMessage" | "DependencyResolved" | "BypassDependencies";
+            signalName: "Pause" | "Resume" | "SkipDependencyWait" | "DependencyResolved" | "BypassDependencies";
             /** Payload */
             payload?: {
                 [key: string]: unknown;
@@ -13360,10 +13280,9 @@ export interface components {
         UpdateExecutionRequest: {
             /**
              * Updatename
-             * @default UpdateInputs
              * @enum {string}
              */
-            updateName: "UpdateInputs" | "SetTitle" | "RequestRerun" | "Pause" | "Resume" | "Cancel" | "Approve";
+            updateName: "SetTitle" | "RequestRerun" | "Pause" | "Resume" | "Cancel";
             /** Inputartifactref */
             inputArtifactRef?: string | null;
             /** Planartifactref */
@@ -18299,67 +18218,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    describe_integration_callbacks_api_integrations_callbacks_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    ingest_integration_callback_api_integrations__integration_name__callbacks__callback_correlation_key__post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "X-MoonMind-Integration-Token"?: string | null;
-                Authorization?: string | null;
-            };
-            path: {
-                integration_name: string;
-                callback_correlation_key: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IntegrationCallbackRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecutionModel"];
                 };
             };
             /** @description Validation Error */

@@ -5691,11 +5691,6 @@ function WorkflowStartPageContent({
             "This execution cannot be edited here because only MoonMind.UserWorkflow is supported.",
           );
         }
-        if (pageMode.intent === "edit" && execution.actions?.canUpdateInputs !== true) {
-          throw new Error(
-            "This execution does not currently allow editing its inputs.",
-          );
-        }
         if (
           pageMode.intent === "edit-for-rerun" &&
           execution.actions?.canEditForRerun !== true
@@ -8782,7 +8777,7 @@ function WorkflowStartPageContent({
     isCurrentSubmission,
   }: {
     workflowId: string;
-    updateName: "UpdateInputs" | "RequestRerun";
+    updateName: "RequestRerun";
     inputArtifactRef: string | null;
     parametersPatch?: Record<string, unknown> | null;
     isCurrentSubmission: () => boolean;
@@ -8792,12 +8787,9 @@ function WorkflowStartPageContent({
       inputArtifactRef,
       parametersPatch: parametersPatch ?? null,
     });
-    const isRerun = updateName === "RequestRerun";
-    const attemptEvent = isRerun ? "rerun_submit_attempt" : "update_submit_attempt";
-    const resultEvent = isRerun ? "rerun_submit_result" : "update_submit_result";
     recordTemporalTaskEditingClientEvent({
-      event: attemptEvent,
-      mode: isRerun ? "rerun" : "edit",
+      event: "rerun_submit_attempt",
+      mode: "rerun",
       workflowId,
       updateName,
     });
@@ -8812,11 +8804,7 @@ function WorkflowStartPageContent({
           },
           body: JSON.stringify(updatePayload),
         },
-        (failure) =>
-          failure.reason ??
-          (isRerun
-            ? "Failed to request workflow rerun."
-            : "Failed to save workflow changes."),
+        (failure) => failure.reason ?? "Failed to request workflow rerun.",
       );
       const result = (await response.json()) as {
         accepted?: boolean;
@@ -8827,32 +8815,25 @@ function WorkflowStartPageContent({
       if (result.accepted === false) {
         throw new Error(
           String(result.message || "").trim() ||
-            (isRerun
-              ? "The workflow no longer accepts rerun requests."
-              : "The workflow no longer accepts input updates."),
+            "The workflow no longer accepts rerun requests.",
         );
       }
       const applied = String(result.applied || "").trim();
       recordTemporalTaskEditingClientEvent({
-        event: resultEvent,
-        mode: isRerun ? "rerun" : "edit",
+        event: "rerun_submit_result",
+        mode: "rerun",
         workflowId,
         updateName,
         result: "success",
         applied,
       });
       if (!isCurrentSubmission()) return false;
-      const statusText = isRerun
-        ? applied === "continue_as_new"
+      const statusText =
+        applied === "continue_as_new"
           ? "Rerun was requested and the latest execution view is ready."
-          : "Rerun request was accepted."
-        : applied === "safe_point" || applied === "next_safe_point"
-          ? "Changes were scheduled for the next safe point."
-          : applied === "continue_as_new"
-            ? "Changes were accepted and will continue in a refreshed run."
-            : "Changes were saved to this execution.";
-      // Like Create, an accepted edit or rerun opens its result; the caller
-      // keeps the form locked so the same request cannot be sent twice.
+          : "Rerun request was accepted.";
+      // Like Create, an accepted rerun opens its result; the caller keeps the
+      // form locked so the same request cannot be sent twice.
       try {
         window.sessionStorage.setItem(
           "moonmind.temporalTaskEditing.notice",
@@ -8869,8 +8850,8 @@ function WorkflowStartPageContent({
       return true;
     } catch (error) {
       recordTemporalTaskEditingClientEvent({
-        event: resultEvent,
-        mode: isRerun ? "rerun" : "edit",
+        event: "rerun_submit_result",
+        mode: "rerun",
         workflowId,
         updateName,
         result: "failure",
@@ -10677,11 +10658,7 @@ function WorkflowStartPageContent({
       const temporalDraftData =
         pageMode.mode !== "create" ? temporalDraftQuery.data : undefined;
       if (pageMode.mode !== "create" && !temporalDraftData) {
-        throw new Error(
-          pageMode.mode === "rerun"
-            ? "Cannot request rerun because the execution draft is missing."
-            : "Cannot save changes because the execution draft is missing.",
-        );
+        throw new Error("Cannot request rerun because the execution draft is missing.");
       }
       const editParametersPatch =
         temporalDraftData && pageMode.intent !== "comparison"
@@ -10889,22 +10866,14 @@ function WorkflowStartPageContent({
         holdSubmitArrowExitUntilNavigation();
       }
       if (!isCurrentCreate()) return;
-      if (
-        pageMode.mode === "edit" ||
-        (pageMode.mode === "rerun" && pageMode.intent !== "comparison")
-      ) {
+      if (pageMode.mode === "rerun" && pageMode.intent !== "comparison") {
         const workflowId = String(pageMode.executionId || "").trim();
         if (!workflowId) {
-          throw new Error(
-            pageMode.mode === "rerun"
-              ? "Cannot request rerun because the execution id is missing."
-              : "Cannot save changes because the execution id is missing.",
-          );
+          throw new Error("Cannot request rerun because the execution id is missing.");
         }
         didNavigateAfterSubmit = await handleTemporalTaskEditingSubmit({
           workflowId,
-          updateName:
-            pageMode.mode === "rerun" ? "RequestRerun" : "UpdateInputs",
+          updateName: "RequestRerun",
           inputArtifactRef: isExactRerun ? null : inputArtifactRef,
           parametersPatch: isExactRerun ? null : artifactPayload,
           isCurrentSubmission: isCurrentCreate,
@@ -11060,7 +11029,7 @@ function WorkflowStartPageContent({
   const pageTitle =
     pageMode.intent === "comparison"
       ? "Compare Workflow"
-      : pageMode.intent === "edit" || pageMode.intent === "edit-for-rerun"
+      : pageMode.intent === "edit-for-rerun"
         ? "Edit Workflow"
         : pageMode.mode === "rerun"
           ? "Start New Run"
@@ -11072,22 +11041,15 @@ function WorkflowStartPageContent({
       ? "Review rules of engagement"
       : pageMode.intent === "comparison"
       ? "Start Comparison Run"
-      : pageMode.intent === "edit"
-      ? "Save Changes"
       : pageMode.intent === "edit-for-rerun"
         ? "Run edited workflow"
       : pageMode.mode === "rerun"
         ? "Start New Run"
         : "Start Workflow";
   const showPrimaryCtaArrow = true;
-  // Only actions that start work get the green launch treatment; saving a
-  // draft keeps the standard primary button.
-  const isLaunchCta = pageMode.intent !== "edit";
   const primaryCtaTooltip =
     pageMode.intent === "comparison"
       ? "Start a new comparison run from this workflow draft"
-      : pageMode.intent === "edit"
-      ? "Save changes to this workflow draft"
       : pageMode.intent === "edit-for-rerun"
         ? "Start a new run from this edited workflow draft"
       : pageMode.mode === "rerun"
@@ -12709,7 +12671,7 @@ function WorkflowStartPageContent({
               const decide = assessmentReviewDecisionRef.current;
               assessmentReviewDecisionRef.current = null;
               setAssessmentReviewAwaiting(false); decide?.(true);
-            }}>{pageMode.mode === 'edit' && pageMode.intent === 'edit' ? 'Save reviewed changes' : 'Start reviewed workflow'}</Button> : null}
+            }}>Start reviewed workflow</Button> : null}
             {assessmentReviewLoading || assessmentReviewAwaiting ? <Button type="button" variant="secondary" onClick={() => {
               createDraftRevisionRef.current += 1; invalidateAssessmentReview();
             }}>Cancel review</Button> : null}
@@ -13454,9 +13416,7 @@ function WorkflowStartPageContent({
               ref={submitButtonRef}
               className={
                 showPrimaryCtaArrow
-                  ? `queue-submit-primary queue-submit-primary--icon${
-                      isLaunchCta ? " queue-submit-primary--launch" : ""
-                    }${
+                  ? `queue-submit-primary queue-submit-primary--icon queue-submit-primary--launch${
                       isSubmitArrowExiting
                         ? " queue-submit-primary--arrow-exit"
                         : ""
@@ -13476,7 +13436,7 @@ function WorkflowStartPageContent({
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 if (isSubmitBlocked) return;
-                if (isLaunchCta && !isSubmitting) {
+                if (!isSubmitting) {
                   setSubmitRippleRect(
                     submitButtonRef.current?.getBoundingClientRect() ?? null,
                   );
@@ -13514,7 +13474,7 @@ function WorkflowStartPageContent({
               )}
             </Button>
             {/* Portaled so the liquid-glass bar's overflow does not clip the ring. */}
-            {showPrimaryCtaArrow && isLaunchCta && submitRippleKey > 0 && submitRippleRect
+            {showPrimaryCtaArrow && submitRippleKey > 0 && submitRippleRect
               ? createPortal(
                   <span
                     key={submitRippleKey}

@@ -4,10 +4,10 @@
 **Viewpoint:** System / Feature Design View  
 **Owners:** MoonMind Engineering  
 **Audience:** Workflow lifecycle, API, draft reconstruction, and dashboard contributors  
-**Authority:** Shared Create/Edit/Rerun authoring experience, reconstruction of original intent, permitted update boundaries, and immutable input lineage. Execution lifecycle and publication schemas remain with their providing contracts.  
+**Authority:** Shared Create/Edit/Rerun authoring experience, reconstruction of original intent, permitted rerun edits, and immutable input lineage. Execution lifecycle and publication schemas remain with their providing contracts.  
 **Owning Surface:** Workflow input reconstruction and Edit/Rerun integration  
 **Related Docs:** [Create Page](../UI/CreatePage.md), [Executions API Contract](../Api/ExecutionsApiContract.md), [Workflow Publishing](WorkflowPublishing.md), [Workflow Architecture](WorkflowArchitecture.md), [Temporal Scheduling](../Temporal/TemporalScheduling.md), [Settings System](../Security/SettingsSystem.md)  
-**Related Implementation:** `buildTemporalSubmissionDraftFromExecution`, `buildTemporalArtifactEditUpdatePayload`, and the existing UpdateInputs/RequestRerun lifecycle owners.
+**Related Implementation:** `buildTemporalSubmissionDraftFromExecution`, `buildTemporalArtifactEditUpdatePayload`, and the RequestRerun lifecycle owner.
 
 ## 1. Purpose
 
@@ -19,7 +19,7 @@ This document defines target behavior, not a claim that every current lifecycle 
 
 ## 2. Scope
 
-In scope are the shared submit page, detail/list entry points, reconstruction from execution inputs and artifacts, supported input updates, and explicit rerun requests. Recurring definition editing belongs to the schedule owner but uses the same authored-input/compiler contract.
+In scope are the shared submit page, detail/list entry points, reconstruction from execution inputs and artifacts, edit-for-rerun drafts, and explicit rerun requests. Recurring definition editing belongs to the schedule owner but uses the same authored-input/compiler contract.
 
 Out of scope are queue jobs, inline edit-only modals, historical artifact mutation, non-Temporal execution, and a second publishing or profile-selection surface.
 
@@ -39,9 +39,7 @@ The form reconstructs one source/repository, one applicable authored branch, and
 
 ### 3.4 Respect lifecycle correctness
 
-Active executions accept updates only when the backend exposes and validates that capability. Terminal executions are not edited in place; supported reruns use the owning lifecycle path. Failed and canceled executions are first-class rerun candidates when `actions.canRerun` is true.
-
-A closed Temporal run is not assumed to accept an Update merely because the UI calls the shared endpoint. Unsupported actions return explicit non-acceptance.
+No execution is edited in place. A running workflow keeps the inputs it started with, because no running step reads replacement inputs: the operator waits for it to finish or cancels it, then edits and reruns it. The API rejects `UpdateInputs` and a `RequestRerun` of a running workflow before any side effect. Completed, failed, and canceled executions are first-class rerun candidates when `actions.canRerun` or `actions.canEditForRerun` is true, and every rerun creates a new linked workflow through the owning lifecycle path. Unsupported actions return explicit non-acceptance.
 
 ### 3.5 Preserve auditability
 
@@ -69,9 +67,10 @@ The initial supported type is MoonMind.UserWorkflow. Other types require an expl
 
 | Mode | Entry | Submission |
 | --- | --- | --- |
-| Create | No edit/rerun parameter | New execution |
-| Edit | editExecutionId names a supported active execution | Validated UpdateInputs |
-| Rerun | rerunExecutionId names a supported terminal execution | Validated RequestRerun through the lifecycle owner |
+| Create | No rerun parameter | New execution |
+| Rerun | rerunExecutionId names a supported finished execution | Validated RequestRerun through the lifecycle owner |
+| Edit for rerun | rerunExecutionId with mode=edit | Validated RequestRerun carrying the edits |
+| Compare | rerunExecutionId with mode=compare | New comparison execution through normal creation |
 
 ### 4.4 Lifecycle model
 
@@ -83,23 +82,24 @@ UI availability follows backend capability flags, not inferred state alone. Reru
 
 ```text
 /workflows/new
-/workflows/new?editExecutionId=<workflowId>
 /workflows/new?rerunExecutionId=<workflowId>
+/workflows/new?rerunExecutionId=<workflowId>&mode=edit
+/workflows/new?rerunExecutionId=<workflowId>&mode=compare
 ```
 
 ### 5.2 Deprecated routes and params
 
-New authoring never uses `/tasks/queue/new`, editJobId, queue-job updates, or queue resubmit terminology.
+New authoring never uses `/tasks/queue/new`, editJobId, editExecutionId, queue-job updates, or queue resubmit terminology.
 
 ### 5.3 Mode resolution order
 
-Resolve rerunExecutionId, then editExecutionId, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes without remounting the editor; switching between modes of the same execution keeps the current draft instead of reloading it.
+Resolve rerunExecutionId and its mode, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes without remounting the editor; switching between modes of the same execution keeps the current draft instead of reloading it.
 
 ## 6. Entry points
 
 ### 6.1 Workflow detail page
 
-Show Edit when actions.canUpdateInputs and Rerun when actions.canRerun. Navigate to the shared form. Failed/canceled work retains its saved outputs and original result while a rerun draft is reviewed.
+Show Edit when actions.canEditForRerun and Rerun when actions.canRerun; both are offered only for finished executions. Navigate to the shared form. Failed/canceled work retains its saved outputs and original result while a rerun draft is reviewed.
 
 ### 6.2 Workflow list or card surfaces
 
@@ -115,9 +115,10 @@ Mode changes title, CTA, data source, submission handler, and genuinely unsuppor
 
 | Mode | Title | CTA |
 | --- | --- | --- |
-| Create | New Workflow | Create Workflow |
-| Edit | Edit Workflow | Save Changes |
-| Rerun | Rerun Workflow | Rerun Workflow |
+| Create | Start Workflow | Start Workflow |
+| Rerun | Start New Run | Start New Run |
+| Edit for rerun | Edit Workflow | Run edited workflow |
+| Compare | Compare Workflow | Start Comparison Run |
 
 ### 7.3 Hidden or constrained controls
 
@@ -174,21 +175,19 @@ Unknown origin is not implicit user consent. Compatibility collapse requires pro
 
 Normal creation resolves bindings/defaults, expands presets, compiles the single publication scope, validates targets/known child handoffs, and admits work. Other producers use this same compiler.
 
-### 9.2 Edit mode
+### 9.2 Edit for rerun
 
-Supported task input edits externalize new content as needed and send UpdateInputs to:
+Edit for rerun externalizes new content as needed and submits the edited draft as RequestRerun (section 9.3) to:
 
 ```http
 POST /api/executions/{workflowId}/update
 ```
 
-The payload includes updateName, candidate refs and parametersPatch as supported. A helper such as buildTemporalArtifactEditUpdatePayload can assemble it but is not the authority.
-
-An unadmitted draft may change context and recompile normally. Once execution authority, candidate identity, or children are admitted, Edit cannot broaden the publication scope, replace repository/PR target, mutate already-created children, or patch worker-facing compiled modes at a nominal safe point. Such changes require the supported newly admitted run/continuation/rerun path with lineage. Non-authority task updates and title changes retain their declared lifecycle behavior.
+The payload includes updateName, candidate refs and parametersPatch as supported. A helper such as buildTemporalArtifactEditUpdatePayload can assemble it but is not the authority. An unadmitted draft may change context and recompile normally; publication scope or repository/PR target changes go through the rerun's new admission with lineage.
 
 ### 9.3 Rerun mode
 
-RequestRerun uses confirmed or supported edited form values through normal admission. Rerun mode targets a terminal source, so the service creates a new workflowId/runId linked to that immutable source; the UI follows the returned `execution.workflowId` and `execution.redirectPath`. Only a separately supported active-run Continue-As-New retains workflowId. The existing `applied = continue_as_new` response value alone does not distinguish these operations. Replacing an admitted Omnigent plan requires a new execution through normal admission; the update route rejects replacement inputs with 409 `omnigent_execution_plan_replacement_required`. See [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution) for response and validation semantics.
+RequestRerun uses confirmed or edited form values through normal admission. It targets a finished source, so the service creates a new workflowId/runId linked to that immutable source; the UI follows the returned `execution.workflowId` and `execution.redirectPath` rather than the `applied = continue_as_new` response value. Replacing an admitted Omnigent plan requires a new execution through normal admission; the update route rejects replacement inputs with 409 `omnigent_execution_plan_replacement_required`. See [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution) for response and validation semantics.
 
 A rerun changes neither historical child policy nor remote effects already performed. Reusing a logical child idempotency key with conflicting target/policy must produce an explicit conflict or existing-child disposition, not a duplicate launch or false acceptance of the new settings.
 
@@ -226,15 +225,15 @@ Describe supplies workflowId/type, exact current/source run identity, authored i
 
 ### 11.2 Update contract requirements
 
-UpdateInputs and RequestRerun accept supported structured patches and refs, revalidate lifecycle/freshness and single-context semantics, and reject forged bound/compiled fields. Current authority is checked independently of historical evidence.
+RequestRerun accepts supported structured patches and refs, revalidates lifecycle/freshness and single-context semantics, and rejects forged bound/compiled fields. Current authority is checked independently of historical evidence.
 
 ### 11.3 Response handling
 
-accepted and applied timing are explicit. Immediate, next_safe_point, and continue_as_new responses are shown accurately. A 200 non-accepted result is not success. Accepted task updates do not imply permission for an in-place authority change.
+`accepted` is explicit, and a 200 non-accepted result is not success. An accepted rerun identifies its new execution and grants no in-place authority change to the source.
 
 ## 12. Redirect and refresh behavior
 
-After confirmed success, return to the original workflow's detail route or the returned newly admitted lineage target, using latest-run view where applicable. Refresh authoritative state. Do not redirect to a generic queue or infer a new run before the backend confirms it.
+After confirmed success, open the returned execution's detail route, using latest-run view where applicable. Refresh authoritative state. Do not redirect to a generic queue or infer a new run before the backend confirms it.
 
 ## 13. Validation and guardrails
 

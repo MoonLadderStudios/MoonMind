@@ -218,23 +218,23 @@ Success is 200 with `ExecutionListResponse`. Unauthorized owner scope is 403 `ex
 
 ## 12. Update execution
 
-`POST /api/executions/{workflowId}/update` takes `updateName` (`UpdateInputs` by default, `SetTitle`, or `RequestRerun`), candidate `inputArtifactRef`/`planArtifactRef`, a small `parametersPatch`, `title` (required for SetTitle), and an `idempotencyKey`.
+`POST /api/executions/{workflowId}/update` requires `updateName` (`SetTitle`, `RequestRerun`, `Pause`, `Resume`, or `Cancel`; a `MoonMind.UserWorkflow` takes the last three through the signal and cancel endpoints) and accepts candidate `inputArtifactRef`/`planArtifactRef`, a small `parametersPatch`, `title` (required for SetTitle), and an `idempotencyKey`.
 
-**UpdateInputs** replaces or adds refs and patches admitted parameters; no-op updates can succeed. Executing or awaiting-external work may take supported changes at the next safe point, while major changes may need a newly admitted run.
+Controls that would reach nobody are rejected with 422 `invalid_update_request` before receipt reuse or any side effect: `UpdateInputs`, including plan replacement and `request_continue_as_new` patches (a workflow runs with the inputs it started with; rerun it once it finishes, or cancel and start new work), `Approve` (no step waits for approval), `SendMessage` (no step reads operator messages), `ExternalEvent` (no workflow consumes external events), unknown names, and `RequestRerun` while running.
 
 **SetTitle** changes display metadata immediately without changing execution authority. It runs through the shared workflow-owned title transition on both the service record and the `MoonMind.UserWorkflow` update of the same name (an object payload carrying `title`). Titles use the shared display-safe policy, and empty or unsafe text is rejected with `invalid_update_request`. Renaming to the same text still marks the title explicit. The record updates memo `title`, `titleBase`, `titleProvenance`, `titleRevision`, and `titleSource` and recomputes `mm_title` search terms so state, memo, search, and UI agree. Genuine no-ops succeed without touching the record or bumping the revision.
 
-**RequestRerun** requests a clean re-execution under the [run-history/rerun contract](../Temporal/WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics). A supported active workflow may Continue-As-New, keeping `workflowId` with a new `runId`. For a terminal source (including one that closes before Temporal receives the update), the service creates a fresh execution with a new `workflowId` and `runId` through normal admission, records the source in `rerunSource`, and leaves the source closed; closed Temporal runs never process an ordinary rerun update. An exact rerun preserves the source's immutable inputs, Skill snapshot, and execution choices subject to current validation. An admitted Omnigent execution plan cannot be edited here; replacement inputs need a new execution, and the update returns 409 `omnigent_execution_plan_replacement_required`. Unsupported controls or invalid admission return an explicit non-accepted result or validation error rather than fabricating a destination or falling back to a queue.
+**RequestRerun** reruns a finished workflow under the [run-history/rerun contract](../Temporal/WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics). The service creates a fresh execution with a new `workflowId` and `runId` through normal admission, records the source in `rerunSource`, and leaves the source closed. Supplied refs and `parametersPatch` carry edits; an exact rerun preserves the source's immutable inputs, Skill snapshot, and execution choices subject to current validation. An admitted Omnigent execution plan cannot be edited here; replacement inputs need a new execution, and the update returns 409 `omnigent_execution_plan_replacement_required`. Invalid admission returns a validation error rather than fabricating a destination or falling back to a queue.
 
 ### 12.1 Response and idempotency
 
-The response includes `accepted`, `applied` (`immediate | next_safe_point | continue_as_new`), a message, and the materialized `execution`; accepted reruns report `continueAsNewCause = manual_rerun`. A terminal fresh rerun also returns `applied = continue_as_new`, which does not prove that Temporal performed Continue-As-New or kept the `workflowId`, so clients follow the returned `execution.workflowId`, `execution.runId`, and `execution.redirectPath`. A 200 alone does not mean accepted. Update idempotency keeps only the most recent key and response; it is not a historical deduplication ledger.
+The response includes `accepted`, `applied`, a message, and the materialized `execution`. SetTitle applies `immediate`. An accepted rerun reports `applied = continue_as_new` and `continueAsNewCause = manual_rerun`, but it is a new workflow, so clients follow the returned `execution.workflowId`, `execution.runId`, and `execution.redirectPath`. A 200 alone does not mean accepted. Update idempotency keeps only the most recent key and response; it is not a historical deduplication ledger.
 
-Ordinary updates to terminal executions return 200 with `accepted: false`, `applied: immediate`, and an explanation; terminal RequestRerun is the fresh-start exception. Missing or invisible targets return 404, and invalid or unsupported updates return 422 `invalid_update_request` or framework errors.
+SetTitle on a terminal execution returns 200 with `accepted: false`, `applied: immediate`, and an explanation. Missing or invisible targets return 404, and invalid or unsupported updates return 422 `invalid_update_request` or framework errors.
 
 ### 12.2 Context and policy immutability
 
-The single authored context and publication rules apply to UpdateInputs and RequestRerun. A patch cannot change compiled mode, overwrite bound inputs, revive a preset override, or change a child's policy through the parent. An admitted scope's effect authority is fixed for its active work and accepted children: edits before admission can recompile the draft, but changes after target, candidate, or child admission go through a new admission, rerun, or continuation with lineage. Reruns reconstruct authored intent and its original default-resolution evidence, revalidate changed definitions and defaults visibly, and never turn an old None-to-Auto normalization or mixed per-step policy into a new authority grant. Historical artifacts and prior child results stay unchanged.
+The single authored context and publication rules apply to RequestRerun. A patch cannot change compiled mode, overwrite bound inputs, revive a preset override, or change a child's policy through the parent. An admitted scope's effect authority is fixed for its active work and accepted children; changing it takes a new admission or rerun with lineage. Reruns reconstruct authored intent and its original default-resolution evidence, revalidate changed definitions and defaults visibly, and never turn an old None-to-Auto normalization or mixed per-step policy into a new authority grant. Historical artifacts and prior child results stay unchanged.
 
 ## 13. Signal execution
 
@@ -242,18 +242,19 @@ The single authored context and publication rules apply to UpdateInputs and Requ
 
 | Signal | Required payload | Behavior |
 | --- | --- | --- |
-| ExternalEvent | `source`, `event_type` | Records the event; clears only the relevant external wait when not paused. |
-| Approve | `approval_type` | Applies the approval under the owning gate; the lifecycle resumes only when its requirements are met. |
-| Pause | signal-specific | Sets a paused overlay and waiting metadata while keeping the underlying state. |
-| Resume | signal-specific | Clears the pause overlay and returns to the underlying gate. |
+| Pause | none | Sets a paused overlay and waiting metadata while keeping the underlying state. |
+| Resume | none; a `message` is refused | Clears an operator pause and returns to the underlying gate; an external wait is not a pause. |
+| SkipDependencyWait, DependencyResolved, BypassDependencies | signal-specific | Dependency-wait controls; see [Workflow Dependencies](../Workflows/WorkflowDependencies.md). |
+
+`Approve`, `SendMessage`, and `ExternalEvent` are refused for the reasons in section 12. A refused control changes no projection and records no intervention audit entry.
 
 Pause and Resume also support live child executions with only a projection;
-editing inputs or rerunning still requires the canonical source. An accepted
+rerunning still requires the canonical source. An accepted
 pause records control intent, not proof that writers stopped: an active child
 keeps `control_state.safePoint=false`. Failed child delivery rejects the update,
 restores the prior pause state and leaves the workflow queryable.
 
-Remediation approval uses its durable pending approval record and the endpoint in section 2; expired, terminal, self-approved, or ineligible decisions fail with bounded validation errors. Success is 202 with the execution. Signals to terminal executions and invalid signal/payload combinations are rejected, normally 409 `signal_rejected`, and absent targets return 404. A signal or approval cannot replace authored publication intent, broaden repository authority, or authorize duplicate effects.
+Remediation approval uses its durable pending approval record and the endpoint in section 2; expired, terminal, self-approved, or ineligible decisions fail with bounded validation errors. Success is 202 with the execution. Signals to terminal executions, refused controls, and invalid signal/payload combinations are rejected, normally 409 `signal_rejected`, and absent targets return 404. A signal or approval cannot replace authored publication intent, broaden repository authority, or authorize duplicate effects.
 
 ## 14. Cancel execution
 

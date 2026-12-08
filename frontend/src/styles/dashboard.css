@@ -4168,8 +4168,7 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   font-weight: 650;
 }
 
-.dashboard-dialog-field input,
-.dashboard-dialog-field textarea {
+.dashboard-dialog-field input {
   width: 100%;
   border: 1px solid rgb(var(--mm-border));
   border-radius: 0.45rem;
@@ -4178,11 +4177,6 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   color: rgb(var(--mm-ink));
   font: inherit;
   font-weight: 500;
-}
-
-.dashboard-dialog-field textarea {
-  resize: vertical;
-  min-height: 5.5rem;
 }
 
 .dashboard-dialog-error {
@@ -6479,11 +6473,6 @@ textarea {
     transform 160ms ease-out,
     filter 200ms ease-out,
     background 200ms ease-out;
-}
-
-/* Saving a draft starts nothing, so it keeps the standard primary color. */
-.queue-submit-primary--icon:not(.queue-submit-primary--launch) {
-  --mm-action-primary: var(--mm-button-primary);
 }
 
 /* Actions that start work keep their own green launch treatment: a glowing

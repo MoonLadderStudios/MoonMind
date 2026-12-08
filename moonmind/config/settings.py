@@ -152,32 +152,6 @@ class TemporalSettings(BaseSettings):
         validation_alias="TEMPORAL_DEPLOYMENT_WORKER_CONCURRENCY",
         ge=1,
     )
-    integration_poll_initial_seconds: int = Field(
-        5,
-        validation_alias="TEMPORAL_INTEGRATION_POLL_INITIAL_SECONDS",
-        ge=1,
-    )
-    integration_poll_max_seconds: int = Field(
-        300,
-        validation_alias="TEMPORAL_INTEGRATION_POLL_MAX_SECONDS",
-        ge=1,
-    )
-    integration_poll_jitter_ratio: float = Field(
-        0.2,
-        validation_alias="TEMPORAL_INTEGRATION_POLL_JITTER_RATIO",
-        ge=0.0,
-        le=1.0,
-    )
-    run_continue_as_new_step_threshold: int = Field(
-        500,
-        validation_alias="TEMPORAL_RUN_CONTINUE_AS_NEW_STEP_THRESHOLD",
-        ge=1,
-    )
-    run_continue_as_new_wait_cycle_threshold: int = Field(
-        200,
-        validation_alias="TEMPORAL_RUN_CONTINUE_AS_NEW_WAIT_CYCLE_THRESHOLD",
-        ge=1,
-    )
     model_config = SettingsConfigDict(
         populate_by_name=True,
         env_prefix="",
@@ -1219,7 +1193,7 @@ class ExecutionNotificationSettings(BaseSettings):
     )
 
 class IntegrationCallbackSettings(BaseSettings):
-    """Generic external integration callback ingress settings."""
+    """Base URL for callback links handed to external integrations."""
 
     base_url: Optional[str] = Field(
         None,
@@ -1227,34 +1201,6 @@ class IntegrationCallbackSettings(BaseSettings):
         description=(
             "Absolute public base URL used to build external integration callback URLs."
         ),
-    )
-    callback_token: Optional[str] = Field(
-        None,
-        alias="MOONMIND_INTEGRATION_CALLBACK_TOKEN",
-        description="Optional shared bearer/header token for generic integration callbacks.",
-    )
-    max_payload_bytes: int = Field(
-        64 * 1024,
-        alias="MOONMIND_INTEGRATION_CALLBACK_MAX_PAYLOAD_BYTES",
-        ge=1,
-        description="Maximum callback payload size for generic integrations.",
-    )
-    rate_limit_per_window: int = Field(
-        30,
-        alias="MOONMIND_INTEGRATION_CALLBACK_RATE_LIMIT_PER_WINDOW",
-        ge=1,
-        description="Generic integration callback requests allowed per window.",
-    )
-    rate_limit_window_seconds: int = Field(
-        60,
-        alias="MOONMIND_INTEGRATION_CALLBACK_RATE_LIMIT_WINDOW_SECONDS",
-        ge=1,
-        description="Generic integration callback rate limit window in seconds.",
-    )
-    artifact_capture_enabled: bool = Field(
-        False,
-        alias="MOONMIND_INTEGRATION_CALLBACK_ARTIFACT_CAPTURE_ENABLED",
-        description="Capture raw generic integration callback payloads as artifacts.",
     )
 
     @field_validator("base_url", mode="after")

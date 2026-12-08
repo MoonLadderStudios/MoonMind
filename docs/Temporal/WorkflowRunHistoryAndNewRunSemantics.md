@@ -80,25 +80,24 @@ A history drawer or explicitly authorized run-history API may add navigation wit
 
 ### 7.1 Meaning of `RequestRerun`
 
-`RequestRerun` requests re-execution, not checkpoint restoration. Its valid lifecycle behavior depends on the supported workflow type and whether the source is still active.
+`RequestRerun` requests re-execution of a finished workflow, not checkpoint restoration. A running workflow rejects it: wait for it to finish or cancel it, then rerun it.
 
 | Operation | Source and destination | Guarantee |
 | --- | --- | --- |
 | Resume paused Workflow | Same supported live execution | Continue paused orchestration, not restore lost workspace |
 | Continue session | Exact supported live canonical session/turn | Explicit same-session interaction under unchanged session authority |
-| Active-run `RequestRerun` | Supported live owner may Continue-As-New | New run under that workflow's recorded protocol, not universally supported by every type |
-| Terminal rerun / explicit fresh rerun | New Workflow ID linked to immutable source | Re-execute admitted source inputs from the beginning |
+| Rerun, exact or edited | New Workflow ID linked to immutable source | Re-execute admitted source inputs, or the reviewed edits, from the beginning |
 | Retry from a step | Same Workflow ID; Temporal reset creates a new run | Earlier steps are replayed, not repeated; the chosen step and its successors run again |
 | Corrective Checkpoint Branch | New admitted semantic branch/turn | Isolated changed instructions or authority from authorized source content |
 | Publication-only recovery | Existing publisher's admitted operation | Finish/reconcile publication without repeating completed compute |
 
-The existing terminal `RequestRerun` service path creates fresh execution; it must not be documented as an impossible terminal update or as Continue-As-New performed by a closed run.
+The `RequestRerun` service path creates a fresh execution; it is neither an update to the closed run nor a Continue-As-New, whatever its `applied` wire value says.
 
 ### 7.2 Required behavior
 
-A supported active Continue-As-New is a real Temporal lifecycle transition. The result identifies the accepted operation and actual destination. API acceptance, projected state, and physical runtime completion remain separate.
+The result identifies the accepted operation and actual destination. API acceptance, projected state, and physical runtime completion remain separate.
 
-A terminal rerun starts a fresh execution through normal admission, leaves the source closed, and returns its exact destination identity. The caller follows the returned identity rather than assuming `workflowId` stayed unchanged. An unsupported active-run control returns an explicit reason instead of manufacturing new projection IDs.
+A terminal rerun starts a fresh execution through normal admission, leaves the source closed, and returns its exact destination identity. The caller follows the returned identity rather than assuming `workflowId` stayed unchanged. A rerun of a running workflow returns an explicit reason before any side effect instead of manufacturing new projection IDs.
 
 ### 7.3 Input changes allowed with a new run
 
@@ -153,7 +152,7 @@ Steps before the chosen step are not re-executed: their activity and child-workf
 
 History management may rotate a Temporal run without user-requested re-execution. Preserve the actual unfinished state, accepted steps, immutable selection, pending action/approval/restore/publication identities, budgets, candidate head, and cleanup obligations. Do not replay completed business work simply because the orchestration history rolled over.
 
-Only the supporting workflow protocol may authorize major reconfiguration. Use deliberate versioning and representative recorded-history replay for changed command order, child/Activity identities, routing, or serialized decisions.
+Rotation carries admitted inputs forward unchanged; operators change inputs only through a rerun. Use deliberate versioning and representative recorded-history replay for changed command order, child/Activity identities, routing, or serialized decisions.
 
 ## 9. When to start a fresh Workflow ID instead
 

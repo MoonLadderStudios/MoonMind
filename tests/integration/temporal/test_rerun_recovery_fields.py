@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from api_service.db.models import (
     Base,
     MoonMindWorkflowState,
+    TemporalExecutionCanonicalRecord,
     TemporalExecutionCloseStatus,
 )
 from moonmind.workflows.temporal.service import TemporalExecutionService
@@ -33,6 +34,15 @@ async def _db(tmp_path: Path):
         yield maker
     finally:
         await engine.dispose()
+
+
+async def _finish(session: AsyncSession, workflow_id: str) -> None:
+    # Only a finished workflow can be rerun.
+    source = await session.get(TemporalExecutionCanonicalRecord, workflow_id)
+    assert source is not None
+    source.state = MoonMindWorkflowState.FAILED
+    source.close_status = TemporalExecutionCloseStatus.FAILED
+    await session.commit()
 
 
 async def test_generic_rerun_replaces_source_rerun_provenance(
@@ -73,9 +83,7 @@ async def test_generic_rerun_replaces_source_rerun_provenance(
                 },
                 idempotency_key=None,
             )
-            created.state = MoonMindWorkflowState.FAILED
-            created.close_status = TemporalExecutionCloseStatus.FAILED
-            await session.commit()
+            await _finish(session, created.workflow_id)
             source_workflow_id = created.workflow_id
             source_run_id = created.run_id
 
@@ -88,7 +96,7 @@ async def test_generic_rerun_replaces_source_rerun_provenance(
                 title=None,
                 idempotency_key="rerun-mm-643",
             )
-            rerun = await service.describe_execution(created.workflow_id)
+            rerun = await service.describe_execution(result["workflow_id"])
 
     assert result["continue_as_new_cause"] == "manual_rerun"
     assert rerun.parameters["workflow"] == {
@@ -140,19 +148,20 @@ async def test_edited_full_retry_replaces_source_rerun_provenance(
                 },
                 idempotency_key=None,
             )
+            await _finish(session, created.workflow_id)
 
             result = await service.update_execution(
                 workflow_id=created.workflow_id,
-                update_name="UpdateInputs",
+                update_name="RequestRerun",
                 input_artifact_ref=None,
                 plan_artifact_ref="artifact://plan/replacement",
                 parameters_patch=None,
                 title=None,
                 idempotency_key="edited-retry-mm-643",
             )
-            edited_retry = await service.describe_execution(created.workflow_id)
+            edited_retry = await service.describe_execution(result["workflow_id"])
 
-    assert result["continue_as_new_cause"] == "major_reconfiguration"
+    assert edited_retry.plan_ref == "artifact://plan/replacement"
     assert edited_retry.parameters["workflow"] == {
         "title": "Recovery source",
         "instructions": "Original",

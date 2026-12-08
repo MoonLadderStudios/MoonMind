@@ -59,21 +59,16 @@ SUPPORTED_FAILURE_POLICIES = (
     "best_effort",
 )
 SUPPORTED_UPDATE_NAMES = (
-    "UpdateInputs",
     "SetTitle",
     "RequestRerun",
     "Pause",
     "Resume",
     "Cancel",
-    "Approve",
 )
 SUPPORTED_SIGNAL_NAMES = (
-    "ExternalEvent",
     "Pause",
     "Resume",
-    "Approve",
     "SkipDependencyWait",
-    "SendMessage",
     "DependencyResolved",
     "BypassDependencies",
 )
@@ -2842,7 +2837,7 @@ class UpdateExecutionRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     update_name: str = Field(
-        "UpdateInputs",
+        ...,
         alias="updateName",
         json_schema_extra={"enum": SUPPORTED_UPDATE_NAMES},
     )
@@ -2890,34 +2885,6 @@ class SignalExecutionRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict, alias="payload")
     payload_artifact_ref: Optional[str] = Field(None, alias="payloadArtifactRef")
 
-
-class IntegrationCallbackRequest(BaseModel):
-    """Generic provider callback payload resolved through correlation storage."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    source: Optional[str] = Field(None, alias="source")
-    event_type: str = Field(..., alias="eventType", min_length=1)
-    external_operation_id: Optional[str] = Field(None, alias="externalOperationId")
-    provider_event_id: Optional[str] = Field(None, alias="providerEventId")
-    normalized_status: Optional[NormalizedIntegrationStatus] = Field(
-        None, alias="normalizedStatus"
-    )
-    provider_status: Optional[str] = Field(None, alias="providerStatus")
-    observed_at: Optional[datetime] = Field(None, alias="observedAt")
-    external_url: Optional[str] = Field(None, alias="externalUrl")
-    provider_summary: dict[str, Any] = Field(
-        default_factory=dict, alias="providerSummary"
-    )
-    payload_artifact_ref: Optional[str] = Field(None, alias="payloadArtifactRef")
-
-    @field_validator("provider_summary", mode="after")
-    @classmethod
-    def _validate_provider_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_compact_temporal_mapping(
-            value,
-            field_name="providerSummary",
-        )
 
 class IntegrationStateModel(BaseModel):
     """Compact persisted state for a monitored external integration."""
@@ -2973,10 +2940,8 @@ class ExecutionActionCapabilityModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     can_set_title: bool = Field(False, alias="canSetTitle")
-    can_update_inputs: bool = Field(False, alias="canUpdateInputs")
     can_edit_for_rerun: bool = Field(False, alias="canEditForRerun")
     can_rerun: bool = Field(False, alias="canRerun")
-    can_approve: bool = Field(False, alias="canApprove")
     can_pause: bool = Field(False, alias="canPause")
     can_resume: bool = Field(False, alias="canResume")
     can_retry_from_step: bool = Field(False, alias="canRetryFromStep")
@@ -2989,7 +2954,6 @@ class ExecutionActionCapabilityModel(BaseModel):
     can_cancel: bool = Field(False, alias="canCancel")
     can_force_cancel: bool = Field(False, alias="canForceCancel")
     can_reject: bool = Field(False, alias="canReject")
-    can_send_message: bool = Field(False, alias="canSendMessage")
     can_bypass_dependencies: bool = Field(False, alias="canBypassDependencies")
     can_skip_dependency_wait: bool = Field(False, alias="canSkipDependencyWait")
     disabled_reasons: dict[str, str] = Field(

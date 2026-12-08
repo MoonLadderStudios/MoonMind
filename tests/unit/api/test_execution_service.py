@@ -386,7 +386,7 @@ async def test_action_validation_relies_on_temporal(
     with pytest.raises(TemporalExecutionValidationError) as exc:
         await service.signal_execution(
             workflow_id="mm:123",
-            signal_name="ExternalEvent",
+            signal_name="BypassDependencies",
             payload={},
             payload_artifact_ref=None,
         )

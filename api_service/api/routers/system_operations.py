@@ -34,18 +34,6 @@ def _get_temporal_execution_service(
         session,
         client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
-        integration_task_queue=settings.temporal.activity_integrations_task_queue,
-        integration_poll_initial_seconds=(
-            settings.temporal.integration_poll_initial_seconds
-        ),
-        integration_poll_max_seconds=settings.temporal.integration_poll_max_seconds,
-        integration_poll_jitter_ratio=settings.temporal.integration_poll_jitter_ratio,
-        run_continue_as_new_step_threshold=(
-            settings.temporal.run_continue_as_new_step_threshold
-        ),
-        run_continue_as_new_wait_cycle_threshold=(
-            settings.temporal.run_continue_as_new_wait_cycle_threshold
-        ),
     )
 
 

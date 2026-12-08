@@ -72,7 +72,7 @@ This rule exists so `MoonMind.AgentRun` does not need workflow-side coercion glu
 
 MoonMind currently supports two external execution styles.
 
-## 3.1 Polling or callback provider
+## 3.1 Polling provider
 
 For providers that run work asynchronously behind an external id. No registered provider uses this path today, but `MoonMind.AgentRun` keeps the generic lifecycle.
 
@@ -488,7 +488,7 @@ Verify that the activity bindings for the integrations fleet now include your pr
 
 ## 12.1 Polling provider path
 
-For a polling or callback provider using:
+For a polling provider using:
 
 * `integration.<provider>.start`
 * `integration.<provider>.status`

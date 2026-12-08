@@ -172,7 +172,7 @@ vi.mock('./workflows-workspace', async () => {
     );
     if (
       window.location.pathname === '/workflows/crash-route'
-      || new URLSearchParams(window.location.search).get('editExecutionId') === 'crash-mode'
+      || new URLSearchParams(window.location.search).get('rerunExecutionId') === 'crash-mode'
     ) {
       throw new Error('workflow page render failed');
     }
@@ -2040,7 +2040,7 @@ describe('Dashboard shared entry', () => {
   it('clears a route error when the Create page switches mode on the same path', async () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      window.history.replaceState({}, '', '/workflows/new?editExecutionId=crash-mode');
+      window.history.replaceState({}, '', '/workflows/new?rerunExecutionId=crash-mode&mode=edit');
       renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
       expect(await screen.findByText('This page failed to load')).toBeTruthy();

@@ -177,7 +177,6 @@ async def test_operator_reads_historical_manifest_run_through_generic_detail(
         for capability in (
             "canRerun",
             "canEditForRerun",
-            "canUpdateInputs",
             "canFailedStepResume",
             "canCancel",
             "canPause",
@@ -354,7 +353,6 @@ async def _row_counts(session) -> dict[str, int]:
 _OPEN = MoonMindWorkflowState.EXECUTING
 _FAILED = MoonMindWorkflowState.FAILED
 _MUTATIONS = [
-    ("update", _OPEN, lambda r: {"updateName": "UpdateInputs", "parametersPatch": {"x": 1}}),
     ("update", _OPEN, lambda r: {"updateName": "SetTitle", "title": "renamed"}),
     ("update", _OPEN, lambda r: {"updateName": "RequestRerun"}),
     ("signal", _OPEN, lambda r: {"signalName": "Pause"}),

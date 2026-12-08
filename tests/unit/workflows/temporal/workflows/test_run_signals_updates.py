@@ -5,10 +5,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Worker, UnsandboxedWorkflowRunner
+from temporalio.worker import Replayer, Worker, UnsandboxedWorkflowRunner
 
 from temporalio import workflow
-from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError
+from temporalio.client import (
+    WorkflowExecutionStatus,
+    WorkflowFailureError,
+    WorkflowUpdateFailedError,
+)
 from temporalio.exceptions import ActivityError, CancelledError
 from temporalio.workflow import ActivityCancellationType
 from moonmind.workflows.temporal.activity_catalog import ARTIFACTS_TASK_QUEUE
@@ -18,7 +22,9 @@ from moonmind.workflows.temporal.workflows.run import (
     DEPENDENCY_RESOLUTION_MANUAL_OVERRIDE,
     STATE_AWAITING_SLOT,
     STATE_WAITING_ON_DEPENDENCIES,
+    USER_WORKFLOW_NAME,
     MoonMindUserWorkflow,
+    RunWorkflowInput,
 )
 
 class _NestedFailure(Exception):
@@ -305,6 +311,159 @@ async def test_run_workflow_pause_resume(mock_run_environment):
             result = await handle.result()
             assert result["status"] == "success"
 
+_REFUSED_CONTROLS = (
+    ("Approve", {}, "Approve is not supported"),
+    (
+        "SendMessage",
+        {"message": "Please use Provider Profiles."},
+        "SendMessage is not supported",
+    ),
+    (
+        "UpdateInputs",
+        {"parametersPatch": {"workflow": {"instructions": "Edited"}}},
+        "UpdateInputs is not supported",
+    ),
+    (
+        "Resume",
+        {"message": "Please use Provider Profiles."},
+        "does not deliver a message",
+    ),
+)
+
+
+def _start_paused_input() -> dict:
+    return {
+        "workflow_type": "MoonMind.UserWorkflow",
+        "initial_parameters": {},
+        "plan_artifact_ref": "ref-123",
+    }
+
+
+def _accepted_update_names(history) -> list[str]:
+    return [
+        event.workflow_execution_update_accepted_event_attributes.accepted_request.input.name
+        for event in history.events
+        if event.HasField("workflow_execution_update_accepted_event_attributes")
+    ]
+
+
+def _signal_names(history) -> list[str]:
+    return [
+        event.workflow_execution_signaled_event_attributes.signal_name
+        for event in history.events
+        if event.HasField("workflow_execution_signaled_event_attributes")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_refuses_controls_without_effect(mock_run_environment):
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="test-task-queue-refused-controls",
+            workflows=[MoonMindUserWorkflow],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            handle = await env.client.start_workflow(
+                MoonMindUserWorkflow.run,
+                _start_paused_input(),
+                id="test-wf-refused-controls",
+                task_queue="test-task-queue-refused-controls",
+            )
+            await handle.execute_update("Pause")
+
+            for name, payload, reason in _REFUSED_CONTROLS:
+                with pytest.raises(WorkflowUpdateFailedError) as refused:
+                    await handle.execute_update(name, payload)
+                assert reason in str(refused.value.cause), name
+
+            status = await handle.query("get_status")
+            assert status.get("paused") is True
+
+            # The controls the workflow does honor still work.
+            await handle.execute_update("Resume")
+            result = await handle.result()
+            assert result["status"] == "success"
+            history = await handle.fetch_history()
+
+    # A refused control leaves no accepted update in the workflow's history.
+    assert _accepted_update_names(history) == ["Pause", "Resume"]
+
+
+@workflow.defn(name=USER_WORKFLOW_NAME)
+class _AcceptingControlsUserWorkflow(MoonMindUserWorkflow):
+    """The user workflow as earlier releases ran it: these controls were accepted."""
+
+    @workflow.run
+    async def run(self, input_payload: RunWorkflowInput):
+        return await super().run(input_payload)
+
+    @workflow.update(name="Approve")
+    async def approve(self, payload=None) -> None:
+        return None
+
+    @workflow.update(name="SendMessage")
+    async def send_message(self, payload=None) -> None:
+        self._update_search_attributes()
+
+    @workflow.update(name="UpdateInputs")
+    async def update_inputs(self, payload=None):
+        return await MoonMindUserWorkflow.update_inputs(self, payload)
+
+    @workflow.update(name="Resume")
+    async def resume(self, payload=None) -> None:
+        await MoonMindUserWorkflow.resume(self, payload)
+
+    @workflow.signal(name="ExternalEvent")
+    def external_event(self, payload) -> None:
+        # Earlier releases only logged here: the correlation id it compared
+        # against was never set.
+        return None
+
+
+@pytest.mark.asyncio
+async def test_histories_that_accepted_refused_controls_still_replay(
+    mock_run_environment,
+):
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="test-task-queue-retained-controls",
+            workflows=[_AcceptingControlsUserWorkflow],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            handle = await env.client.start_workflow(
+                USER_WORKFLOW_NAME,
+                _start_paused_input(),
+                id="test-wf-retained-controls",
+                task_queue="test-task-queue-retained-controls",
+            )
+            await handle.execute_update("Pause")
+            for name, payload, _reason in _REFUSED_CONTROLS[:-1]:
+                await handle.execute_update(name, payload)
+            await handle.signal(
+                "ExternalEvent",
+                {"correlation_id": "ext-1", "event_type": "completed"},
+            )
+            await handle.execute_update("Resume", {"message": "Carry on."})
+            result = await handle.result()
+            assert result["status"] == "success"
+            history = await handle.fetch_history()
+
+    assert _accepted_update_names(history) == [
+        "Pause",
+        "Approve",
+        "SendMessage",
+        "UpdateInputs",
+        "Resume",
+    ]
+    assert _signal_names(history) == ["ExternalEvent"]
+    await Replayer(
+        workflows=[MoonMindUserWorkflow],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ).replay_workflow(history)
+
+
 @pytest.mark.asyncio
 async def test_run_workflow_temporal_cancel_while_paused(mock_run_environment):
     async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -401,36 +560,6 @@ async def test_temporal_cancel_propagates_to_active_agent_child(
 
 
 @pytest.mark.asyncio
-async def test_resume_while_awaiting_external_requests_recovery_without_message_signal(
-    monkeypatch,
-):
-    workflow_instance = MoonMindUserWorkflow()
-    workflow_instance._active_agent_child_workflow_id = "wf:child"
-    workflow_instance._active_agent_id = "codex"
-    workflow_instance._awaiting_external = True
-
-    mock_handle = type(
-        "MockHandle",
-        (),
-        {"execute_update": AsyncMock(), "signal": AsyncMock()},
-    )()
-    monkeypatch.setattr(
-        workflow,
-        "get_external_workflow_handle",
-        lambda workflow_id: mock_handle,
-    )
-    monkeypatch.setattr(workflow_instance, "_update_search_attributes", lambda: None)
-    monkeypatch.setattr(workflow_instance, "_update_memo", lambda: None)
-
-    await workflow_instance.resume(
-        {"message": "Please rename it to Provider Profiles."}
-    )
-
-    mock_handle.execute_update.assert_awaited_once_with("Resume")
-    mock_handle.signal.assert_not_awaited()
-    assert workflow_instance._recovery_requested is True
-
-@pytest.mark.asyncio
 async def test_pause_resume_forwards_lifecycle_updates_to_active_child(monkeypatch):
     workflow_instance = MoonMindUserWorkflow()
     workflow_instance._active_agent_child_workflow_id = "wf:agent:implement"
@@ -488,6 +617,45 @@ def test_pause_resume_validators_block_concurrent_transition() -> None:
         workflow_instance.validate_pause()
     with pytest.raises(ValueError, match="transition already in progress"):
         workflow_instance.validate_resume()
+
+
+@pytest.mark.parametrize(
+    ("validator", "payload"),
+    [
+        ("validate_approve", None),
+        ("validate_send_message", {"message": "Please use Provider Profiles."}),
+        (
+            "validate_update_inputs",
+            {"parametersPatch": {"workflow": {"instructions": "Edited"}}},
+        ),
+        (
+            "validate_update_inputs",
+            {"parametersPatch": {"request_continue_as_new": True}},
+        ),
+    ],
+    ids=["approve", "send-message", "update-inputs", "replace-plan"],
+)
+def test_controls_without_workflow_effect_are_refused(validator, payload) -> None:
+    workflow_instance = MoonMindUserWorkflow()
+    workflow_instance._paused = True
+
+    with pytest.raises(ValueError, match="is not supported"):
+        getattr(workflow_instance, validator)(payload)
+
+
+def test_resume_refuses_a_message_and_an_unpaused_workflow() -> None:
+    workflow_instance = MoonMindUserWorkflow()
+    workflow_instance._paused = True
+    with pytest.raises(ValueError, match="does not deliver a message"):
+        workflow_instance.validate_resume({"message": "Use Provider Profiles."})
+    workflow_instance.validate_resume()
+
+    # Awaiting an external result is not a pause; Resume has nothing to undo.
+    workflow_instance._paused = False
+    workflow_instance._awaiting_external = True
+    with pytest.raises(ValueError, match="not paused"):
+        workflow_instance.validate_resume()
+    workflow_instance.validate_resume({"controlGeneration": 1})
 
 
 @pytest.mark.asyncio
@@ -553,49 +721,6 @@ async def test_dependency_failure_ends_wait_unless_operator_paused(monkeypatch, 
         await workflow_instance._wait_for_dependencies(["dep-1", "dep-2"])
 
     assert paused_waits == ([True] if paused else [])
-
-
-@pytest.mark.asyncio
-async def test_send_message_does_not_signal_or_resume_active_child(monkeypatch):
-    workflow_instance = MoonMindUserWorkflow()
-    workflow_instance._active_agent_child_workflow_id = "wf:child"
-    workflow_instance._active_agent_id = "codex"
-    workflow_instance._awaiting_external = True
-
-    mock_handle = type("MockHandle", (), {"signal": AsyncMock()})()
-    monkeypatch.setattr(
-        workflow,
-        "get_external_workflow_handle",
-        lambda workflow_id: mock_handle,
-    )
-    monkeypatch.setattr(workflow_instance, "_update_search_attributes", lambda: None)
-
-    await workflow_instance.send_message({"message": "Please use Provider Profiles."})
-
-    mock_handle.signal.assert_not_awaited()
-    assert workflow_instance._recovery_requested is False
-
-
-@pytest.mark.asyncio
-async def test_send_message_does_not_scan_inside_workflow_replay_path(monkeypatch):
-    """Outbound scanning belongs to the service boundary, not workflow replay."""
-    workflow_instance = MoonMindUserWorkflow()
-    workflow_instance._active_agent_child_workflow_id = "wf:child"
-    workflow_instance._active_agent_id = "codex"
-    workflow_instance._awaiting_external = True
-
-    monkeypatch.setattr(workflow_instance, "_update_search_attributes", lambda: None)
-    monkeypatch.setattr(
-        run_workflow_module.settings.security,
-        "high_security_mode",
-        True,
-    )
-
-    await workflow_instance.send_message(
-        {"message": "Please use token=blocked-secret-value"}
-    )
-
-    assert workflow_instance._recovery_requested is False
 
 
 def _assert_runtime_signal_consumed_by_child(signal, *, preserve_presence):
@@ -999,103 +1124,6 @@ async def test_update_inputs_skips_parent_visibility_refresh_when_unpatched(
     )
     assert result["forwardedRuntimeSelectionUpdate"] is True
 
-
-@pytest.mark.asyncio
-async def test_run_workflow_send_message_update_uses_temporal_boundary(
-    mock_run_environment,
-):
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue="test-task-queue-send-message",
-            workflows=[MoonMindUserWorkflow],
-            workflow_runner=UnsandboxedWorkflowRunner(),
-        ):
-            handle = await env.client.start_workflow(
-                MoonMindUserWorkflow.run,
-                {
-                    "workflow_type": "MoonMind.UserWorkflow",
-                    "initial_parameters": {},
-                    "plan_artifact_ref": "ref-123",
-                },
-                id="test-wf-send-message",
-                task_queue="test-task-queue-send-message",
-            )
-            await handle.execute_update("Pause")
-            await handle.execute_update(
-                "SendMessage", {"message": "Please use Provider Profiles."}
-            )
-
-            await asyncio.sleep(0.1)
-            status = await handle.query("get_status")
-            assert status.get("paused") is True
-
-            await _cancel_and_assert_canceled(env, handle)
-
-@pytest.mark.asyncio
-async def test_run_workflow_send_message_update_rejects_non_canonical_payload(
-    mock_run_environment,
-):
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue="test-task-queue-send-message-invalid",
-            workflows=[MoonMindUserWorkflow],
-            workflow_runner=UnsandboxedWorkflowRunner(),
-        ):
-            handle = await env.client.start_workflow(
-                MoonMindUserWorkflow.run,
-                {
-                    "workflow_type": "MoonMind.UserWorkflow",
-                    "initial_parameters": {},
-                    "plan_artifact_ref": "ref-123",
-                },
-                id="test-wf-send-message-invalid",
-                task_queue="test-task-queue-send-message-invalid",
-            )
-            await handle.execute_update("Pause")
-
-            with pytest.raises(Exception, match="Workflow update failed"):
-                await handle.execute_update(
-                    "SendMessage",
-                    {"clarificationResponse": "Please use Provider Profiles."},
-                )
-
-            status = await handle.query("get_status")
-            assert status.get("paused") is True
-
-            await _cancel_and_assert_canceled(env, handle)
-
-@pytest.mark.asyncio
-async def test_run_workflow_send_message_update_rejects_blank_message(
-    mock_run_environment,
-):
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        async with Worker(
-            env.client,
-            task_queue="test-task-queue-send-message-blank",
-            workflows=[MoonMindUserWorkflow],
-            workflow_runner=UnsandboxedWorkflowRunner(),
-        ):
-            handle = await env.client.start_workflow(
-                MoonMindUserWorkflow.run,
-                {
-                    "workflow_type": "MoonMind.UserWorkflow",
-                    "initial_parameters": {},
-                    "plan_artifact_ref": "ref-123",
-                },
-                id="test-wf-send-message-blank",
-                task_queue="test-task-queue-send-message-blank",
-            )
-            await handle.execute_update("Pause")
-
-            with pytest.raises(Exception, match="Workflow update failed"):
-                await handle.execute_update("SendMessage", {"message": "   "})
-
-            status = await handle.query("get_status")
-            assert status.get("paused") is True
-
-            await _cancel_and_assert_canceled(env, handle)
 
 @pytest.mark.asyncio
 async def test_record_terminal_state_uses_canonical_activity_boundary(monkeypatch):

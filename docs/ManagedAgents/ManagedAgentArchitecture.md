@@ -344,7 +344,7 @@ of:
 Durable artifacts and bounded metadata remain authoritative. Live streaming is
 an optional delivery path over the same evidence.
 
-Observation and intervention stay separate. Pause, resume, clear, approve,
+Observation and intervention stay separate. Pause, resume, clear,
 reject, cancel, and terminate use explicit Temporal-backed control surfaces.
 
 ---

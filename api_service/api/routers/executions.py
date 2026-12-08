@@ -371,6 +371,7 @@ from moonmind.workflows.temporal.remediation_context import (
 )
 from moonmind.workflows.temporal.service import (
     UPDATE_REQUEST_DIGEST_KEY,
+    ensure_update_supported,
     reject_historical_control,
 )
 from moonmind.workflows.temporal.step_ledger import build_initial_step_rows
@@ -2446,7 +2447,7 @@ _PR_URL_CANDIDATE_SOURCES = (
     ("params", "prUrl"),
     ("params", "pullRequestUrl"),
 )
-_TASK_EDITING_UPDATE_NAMES = {"UpdateInputs", "RequestRerun"}
+_TASK_EDITING_UPDATE_NAMES = {"RequestRerun"}
 _TASK_INPUT_SNAPSHOT_CONTENT_TYPE = (
     "application/vnd.moonmind.task-input-snapshot+json;version=1"
 )
@@ -4303,18 +4304,6 @@ async def _get_service(
         session,
         client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
-        integration_task_queue=settings.temporal.activity_integrations_task_queue,
-        integration_poll_initial_seconds=(
-            settings.temporal.integration_poll_initial_seconds
-        ),
-        integration_poll_max_seconds=settings.temporal.integration_poll_max_seconds,
-        integration_poll_jitter_ratio=settings.temporal.integration_poll_jitter_ratio,
-        run_continue_as_new_step_threshold=(
-            settings.temporal.run_continue_as_new_step_threshold
-        ),
-        run_continue_as_new_wait_cycle_threshold=(
-            settings.temporal.run_continue_as_new_wait_cycle_threshold
-        ),
     )
 
 
@@ -7605,16 +7594,13 @@ def _build_action_capabilities(
                 action: "actions_disabled"
                 for action in (
                     "setTitle",
-                    "updateInputs",
                     "editForRerun",
                     "rerun",
-                    "approve",
                     "pause",
                     "resume",
                     "canRetryFromStep",
                     "cancel",
                     "reject",
-                    "sendMessage",
                     "bypassDependencies",
                 )
             }
@@ -7624,51 +7610,20 @@ def _build_action_capabilities(
         settings.temporal_dashboard.temporal_workflow_editing_enabled
     )
     state_actions = {
-        "scheduled": {
-            "can_set_title",
-            "can_update_inputs",
-            "can_pause",
-            "can_cancel",
-        },
-        "initializing": {
-            "can_set_title",
-            "can_update_inputs",
-            "can_pause",
-            "can_cancel",
-        },
+        "scheduled": {"can_set_title", "can_pause", "can_cancel"},
+        "initializing": {"can_set_title", "can_pause", "can_cancel"},
         "waiting_on_dependencies": {
             "can_set_title",
-            "can_update_inputs",
             "can_pause",
             "can_cancel",
             "can_bypass_dependencies",
         },
-        "awaiting_slot": {
-            "can_set_title",
-            "can_update_inputs",
-            "can_pause",
-            "can_cancel",
-        },
-        "planning": {
-            "can_set_title",
-            "can_update_inputs",
-            "can_pause",
-            "can_cancel",
-        },
-        "executing": {
-            "can_set_title",
-            "can_update_inputs",
-            "can_pause",
-            "can_cancel",
-        },
-        "awaiting_external": {
-            "can_approve",
-            "can_pause",
-            "can_resume",
-            "can_cancel",
-            "can_reject",
-            "can_send_message",
-        },
+        "awaiting_slot": {"can_set_title", "can_pause", "can_cancel"},
+        "planning": {"can_set_title", "can_pause", "can_cancel"},
+        "executing": {"can_set_title", "can_pause", "can_cancel"},
+        # Resume is offered only for an operator pause (added below); nothing
+        # else in this state reads an operator approval or message.
+        "awaiting_external": {"can_pause", "can_cancel", "can_reject"},
         "finalizing": {"can_pause", "can_cancel"},
         "completed": {"can_edit_for_rerun", "can_rerun"},
         "failed": {"can_edit_for_rerun", "can_rerun"},
@@ -7695,7 +7650,7 @@ def _build_action_capabilities(
         or not temporal_workflow_editing_enabled
         or not has_workflow_input_snapshot
     ):
-        enabled = enabled - {"can_update_inputs", "can_edit_for_rerun", "can_rerun"}
+        enabled = enabled - {"can_edit_for_rerun", "can_rerun"}
     # Retry from a step resets the closed run's own history, so it needs no
     # input snapshot. A parent workflow owns its children's retries, and the
     # route applies the same submission gate as other new work.
@@ -7746,10 +7701,8 @@ def _build_action_capabilities(
         enabled = set()
     capability_values = {
         "can_set_title": "canSetTitle",
-        "can_update_inputs": "canUpdateInputs",
         "can_edit_for_rerun": "canEditForRerun",
         "can_rerun": "canRerun",
-        "can_approve": "canApprove",
         "can_pause": "canPause",
         "can_resume": "canResume",
         "can_retry_from_step": "canRetryFromStep",
@@ -7759,7 +7712,6 @@ def _build_action_capabilities(
         "can_cancel": "canCancel",
         "can_force_cancel": "canForceCancel",
         "can_reject": "canReject",
-        "can_send_message": "canSendMessage",
         "can_bypass_dependencies": "canBypassDependencies",
     }
     disabled_reasons = {}
@@ -7779,24 +7731,16 @@ def _build_action_capabilities(
             else:
                 disabled_reasons[alias] = "state_not_eligible"
             continue
-        if field_name in {
-            "can_update_inputs",
-            "can_edit_for_rerun",
-            "can_rerun",
-        }:
+        if field_name in {"can_edit_for_rerun", "can_rerun"}:
             if workflow_type_value != "MoonMind.UserWorkflow":
                 disabled_reasons[alias] = "unsupported_workflow_type"
                 continue
             if not temporal_workflow_editing_enabled:
                 disabled_reasons[alias] = "temporal_workflow_editing_disabled"
                 continue
-            if field_name == "can_update_inputs" and not has_workflow_input_snapshot:
+            if not has_workflow_input_snapshot:
                 disabled_reasons[alias] = "original_task_input_snapshot_missing"
                 continue
-            if field_name in {"can_edit_for_rerun", "can_rerun"}:
-                if not has_workflow_input_snapshot:
-                    disabled_reasons[alias] = "original_task_input_snapshot_missing"
-                    continue
         if field_name == "can_pause" and is_operator_paused:
             disabled_reasons[alias] = "already_paused"
             continue
@@ -7866,10 +7810,8 @@ def _build_action_capabilities(
         }
     return ExecutionActionCapabilityModel(
         can_set_title="can_set_title" in enabled,
-        can_update_inputs="can_update_inputs" in enabled,
         can_edit_for_rerun="can_edit_for_rerun" in enabled,
         can_rerun="can_rerun" in enabled,
-        can_approve="can_approve" in enabled,
         can_pause="can_pause" in enabled,
         can_resume="can_resume" in enabled,
         can_retry_from_step="can_retry_from_step" in enabled,
@@ -7880,7 +7822,6 @@ def _build_action_capabilities(
         can_cancel="can_cancel" in enabled,
         can_force_cancel="can_force_cancel" in enabled,
         can_reject="can_reject" in enabled,
-        can_send_message="can_send_message" in enabled,
         can_bypass_dependencies="can_bypass_dependencies" in enabled,
         disabled_reasons=disabled_reasons,
     )
@@ -19038,6 +18979,16 @@ async def update_execution(
     record = await _get_owned_execution(
         service=service, workflow_id=workflow_id, user=user
     )
+    try:
+        # Refuse an update name no workflow applies before reusing a receipt or
+        # admitting its inputs. The service also refuses a rerun of a running
+        # workflow, before dispatch.
+        ensure_update_supported(payload.update_name)
+    except TemporalExecutionValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "invalid_update_request", "message": str(exc)},
+        ) from exc
     request_digest = compute_request_digest(
         payload.model_dump(mode="json", by_alias=True, exclude={"idempotency_key"})
     )
@@ -19324,9 +19275,7 @@ async def update_execution(
                     parameters=dict(
                         getattr(refreshed_record, "parameters", None) or {}
                     ),
-                    source_kind=(
-                        "rerun" if payload.update_name == "RequestRerun" else "edit"
-                    ),
+                    source_kind="rerun",
                     source_workflow_id=record.workflow_id,
                     source_run_id=getattr(record, "run_id", None),
                     input_artifact_ref=payload.input_artifact_ref,

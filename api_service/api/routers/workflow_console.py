@@ -888,9 +888,6 @@ async def _get_temporal_service(
         session,
         client_adapter=client_adapter,
         namespace=settings.temporal.namespace,
-        run_continue_as_new_step_threshold=(
-            settings.temporal.run_continue_as_new_step_threshold
-        ),
     )
 
 

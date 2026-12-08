@@ -429,7 +429,7 @@ describe("WorkflowStartPage loading placeholders", () => {
     window.history.pushState(
       {},
       "Task Edit",
-      "/workflows/new?editExecutionId=mm%3Aloading-draft",
+      "/workflows/new?rerunExecutionId=mm%3Aloading-draft&mode=edit",
     );
     fetchSpy = vi.spyOn(window, "fetch").mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
@@ -1998,7 +1998,7 @@ describe("MoonLadderStudios/MoonMind#3451 Omnigent readiness", () => {
             reportOutput: { enabled: false },
           },
         },
-        actions: { canUpdateInputs: false, canRerun: true },
+        actions: { canRerun: true },
       }],
       [(url, init) => url === "/api/executions/mm%3Aomnigent-history/update" &&
         init?.method === "POST", {
@@ -2738,7 +2738,7 @@ describe("Task Create MM-641 authoring validation", () => {
                   publish: { mode: "pr" },
                 },
               },
-              actions: { canUpdateInputs: false, canRerun: true },
+              actions: { canRerun: true },
             }),
           } as Response);
         }
@@ -3469,7 +3469,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "branch" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Aobject-rerun");
     // An accepted rerun locks its form, so each request starts from a fresh page.
@@ -3522,7 +3522,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Aobject-move");
     // An accepted rerun locks its form, so each request starts from a fresh page.
@@ -3576,7 +3576,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Aobject-clear");
 
@@ -3616,7 +3616,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Arecorded-publish");
 
@@ -3653,7 +3653,7 @@ describe("Task Create MM-641 authoring validation", () => {
           runtime: { mode: "codex_cli" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState(
       {},
@@ -3690,7 +3690,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Aanonymous-rerun");
 
@@ -3737,7 +3737,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Abranchless-rerun");
 
@@ -3783,7 +3783,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Alore-branchless-rerun");
 
@@ -3838,7 +3838,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Aaliased-rerun");
 
@@ -3888,7 +3888,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Arouted-rerun");
 
@@ -3937,7 +3937,7 @@ describe("Task Create MM-641 authoring validation", () => {
           publish: { mode: "none" },
         },
       },
-      actions: { canUpdateInputs: false, canRerun: true },
+      actions: { canRerun: true },
     });
     window.history.pushState({}, "Task Rerun", "/workflows/new?rerunExecutionId=mm%3Acheckpoint-rerun");
 
@@ -4030,8 +4030,9 @@ describe("Task Create MM-641 authoring validation", () => {
     const updates = mockRecordedExecution(
       {
         workflowId: "mm:rejected-edit",
+        runId: "recorded-run",
         workflowType: "MoonMind.UserWorkflow",
-        state: "executing",
+        state: "completed",
         targetRuntime: "codex_cli",
         publishMode: "none",
         inputParameters: {
@@ -4043,7 +4044,7 @@ describe("Task Create MM-641 authoring validation", () => {
             publish: { mode: "none" },
           },
         },
-        actions: { canUpdateInputs: true, canRerun: false },
+        actions: { canEditForRerun: true, canRerun: true },
       },
       () =>
         ({
@@ -4058,19 +4059,18 @@ describe("Task Create MM-641 authoring validation", () => {
           },
         }) as unknown as Response,
     );
-    window.history.pushState({}, "Task Edit", "/workflows/new?editExecutionId=mm%3Arejected-edit");
+    window.history.pushState(
+      {},
+      "Task Edit",
+      "/workflows/new?rerunExecutionId=mm%3Arejected-edit&mode=edit",
+    );
 
     renderWithClient(<WorkflowStartPage payload={withAttachmentPolicy()} />);
 
     const instructions = (await screen.findByLabelText("Instructions")) as HTMLTextAreaElement;
     await waitFor(() => expect(instructions.value).toBe("Draft the summary."));
     fireEvent.change(instructions, { target: { value: "Draft the revised summary." } });
-    const saveButton = screen.getByRole("button", { name: "Save Changes" });
-    // Saving a draft starts nothing, so it keeps the standard primary treatment.
-    expect(saveButton.classList.contains("queue-submit-primary--launch")).toBe(false);
-    fireEvent.pointerDown(saveButton, { button: 0 });
-    expect(document.querySelector(".queue-submit-primary-ripple")).toBeNull();
-    fireEvent.click(saveButton);
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
 
     const alert = await screen.findByText(rejection);
     expect(updates).toHaveLength(1);
@@ -5242,8 +5242,9 @@ describe("Task Create MM-578 Preset expansion", () => {
         ok: true,
         json: async () => ({
           workflowId: "mm:auto-preset-edit",
+          runId: "recorded-run",
           workflowType: "MoonMind.UserWorkflow",
-          state: "executing",
+          state: "completed",
           targetRuntime: "codex_cli",
           repository: "MoonLadderStudios/MoonMind",
           branch: "main",
@@ -5273,8 +5274,8 @@ describe("Task Create MM-578 Preset expansion", () => {
             },
           },
           actions: {
-            canUpdateInputs: true,
-            canRerun: false,
+            canEditForRerun: true,
+            canRerun: true,
           },
         }),
       } as Response);
@@ -5287,8 +5288,9 @@ describe("Task Create MM-578 Preset expansion", () => {
         ok: true,
         json: async () => ({
           workflowId: "mm:canonical-preset-edit",
+          runId: "recorded-run",
           workflowType: "MoonMind.UserWorkflow",
-          state: "executing",
+          state: "completed",
           targetRuntime: "codex_cli",
           repository: "MoonLadderStudios/MoonMind",
           branch: "main",
@@ -5337,8 +5339,8 @@ describe("Task Create MM-578 Preset expansion", () => {
             },
           },
           actions: {
-            canUpdateInputs: true,
-            canRerun: false,
+            canEditForRerun: true,
+            canRerun: true,
           },
         }),
       } as Response);
@@ -6730,22 +6732,22 @@ describe("Task Create MM-578 Preset expansion", () => {
       }
       return response;
     });
-    window.history.pushState({}, "Task Edit", "/workflows/new?editExecutionId=mm%3Aauto-preset-edit");
+    window.history.pushState({}, "Task Edit", "/workflows/new?rerunExecutionId=mm%3Aauto-preset-edit&mode=edit");
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     expect(await screen.findByRole("heading", { name: "Edit Workflow" })).toBeTruthy();
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
     await waitFor(() => expect(getStepTypeRadio(step, "Preset").checked).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
     await waitFor(() => expect(screen.getAllByText("This preset is no longer available. Choose a current preset before continuing.").length).toBeGreaterThan(0));
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes(":expand"))).toBe(false);
     expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/update"))).toBe(false);
   });
 
-  it("uses the same submit-time expansion path for edit updates", async () => {
+  it("uses the same submit-time expansion path for edited reruns", async () => {
     window.history.pushState(
       {},
       "Task Edit",
-      "/workflows/new?editExecutionId=mm%3Aauto-preset-edit",
+      "/workflows/new?rerunExecutionId=mm%3Aauto-preset-edit&mode=edit",
     );
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
@@ -6761,7 +6763,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       ).toBe("mm-578-preset");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -6781,7 +6783,7 @@ describe("Task Create MM-578 Preset expansion", () => {
         workflow?: { steps?: Array<Record<string, unknown>> };
       };
     };
-    expect(request.updateName).toBe("UpdateInputs");
+    expect(request.updateName).toBe("RequestRerun");
     expect(request.parametersPatch?.task).toBeUndefined();
     expect(request.parametersPatch?.workflow?.steps?.map((entry) => entry.type)).toEqual([
       "tool",
@@ -6794,11 +6796,11 @@ describe("Task Create MM-578 Preset expansion", () => {
     ).toBe(false);
   });
 
-  it("saves canonical workflow edit patches without dropping expanded preset steps", async () => {
+  it("sends canonical edited-rerun patches without dropping expanded preset steps", async () => {
     window.history.pushState(
       {},
       "Task Edit",
-      "/workflows/new?editExecutionId=mm%3Acanonical-preset-edit",
+      "/workflows/new?rerunExecutionId=mm%3Acanonical-preset-edit&mode=edit",
     );
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
@@ -6812,7 +6814,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(firstStep).getByLabelText("Step 1 Instructions"), {
       target: { value: "Fetch edited MM-901." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -6836,7 +6838,7 @@ describe("Task Create MM-578 Preset expansion", () => {
         };
       };
     };
-    expect(request.updateName).toBe("UpdateInputs");
+    expect(request.updateName).toBe("RequestRerun");
     expect(request.parametersPatch?.task).toBeUndefined();
     expect(
       request.parametersPatch?.workflow?.steps?.map((entry) => entry.title),
@@ -9301,10 +9303,10 @@ describe("Task Create governed Tool authoring", () => {
     });
     it.each([['rerun', false], ['rerun', true], ['edit', true], ['compare', true]] as const)('preserves historical authority and binds changed %s inputs to their source (changed=%s)', async (mode, changed) => {
       setupReview();
-      window.history.pushState({}, '', `/workflows/new?${mode === 'compare' ? 'rerun' : mode}ExecutionId=mm%3Aengagement-history${mode === 'compare' ? '&mode=compare' : ''}`);
+      window.history.pushState({}, '', `/workflows/new?rerunExecutionId=mm%3Aengagement-history${mode === 'rerun' ? '' : `&mode=${mode}`}`);
       const original = fetchSpy.getMockImplementation()!;
       fetchSpy.mockImplementation(routeFetch([
-        [/^\/api\/executions\/mm%3Aengagement-history\?/, () => new Response(JSON.stringify({ workflowId: 'mm:engagement-history', runId: 'recorded-run', workflowType: 'MoonMind.UserWorkflow', state: mode === 'edit' ? 'executing' : 'completed', actions: { canRerun: true, canUpdateInputs: true }, inputParameters: { assessmentAuthorizationRef: 'payments-review', assessmentReview: review, assessmentScope: review.scope, workflow: { instructions: 'Original assessment.', runtime: { mode: 'codex_cli', profileId: 'profile:codex-default' }, publish: { mode: 'none' } } } }))],
+        [/^\/api\/executions\/mm%3Aengagement-history\?/, () => new Response(JSON.stringify({ workflowId: 'mm:engagement-history', runId: 'recorded-run', workflowType: 'MoonMind.UserWorkflow', state: 'completed', actions: { canRerun: true, canEditForRerun: true }, inputParameters: { assessmentAuthorizationRef: 'payments-review', assessmentReview: review, assessmentScope: review.scope, workflow: { instructions: 'Original assessment.', runtime: { mode: 'codex_cli', profileId: 'profile:codex-default' }, publish: { mode: 'none' } } } }))],
         [/^\/api\/executions\/mm%3Aengagement-history\/update$/, () => new Response(JSON.stringify({ applied: 'immediately' }))],
       ], (_url, init, input) => original(input, init)));
       renderWithClient(<WorkflowStartPage payload={mockPayload} />);
@@ -9319,7 +9321,7 @@ describe("Task Create governed Tool authoring", () => {
         else expect(body.executionId).toBe('mm:engagement-history');
         expect(body.payload).not.toHaveProperty('executionId');
         expect(body.payload.assessmentScope).toBeUndefined(); expect(body.payload.assessmentReview).toBeUndefined();
-        fireEvent.click(screen.getByRole('button', { name: mode === 'edit' ? 'Save reviewed changes' : 'Start reviewed workflow' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Start reviewed workflow' }));
       }
       if (mode === 'compare') {
         await waitFor(() => expect(launches()).toHaveLength(1));
@@ -9328,7 +9330,7 @@ describe("Task Create governed Tool authoring", () => {
       }
       await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/mm%3Aengagement-history/update'))).toBe(true));
       const update = JSON.parse(String(fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/mm%3Aengagement-history/update'))?.[1]?.body));
-      expect(update.updateName).toBe(mode === 'edit' ? 'UpdateInputs' : 'RequestRerun');
+      expect(update.updateName).toBe('RequestRerun');
       if (changed) expect(update.parametersPatch.assessmentReview).toEqual(review);
       else { expect(update.parametersPatch).toBeUndefined(); expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/assessment-proposal'))).toBe(false); }
     });
@@ -9394,21 +9396,21 @@ describe("Task Create governed Tool authoring", () => {
   });
 
   it.each([
-    ['editExecutionId', 'UpdateInputs'],
-    ['rerunExecutionId', 'RequestRerun'],
-  ])('preserves historical assessment context through %s and supports explicit removal', async (parameter, updateName) => {
+    ['edit for rerun', '&mode=edit'],
+    ['rerun', ''],
+  ])('preserves historical assessment context through %s and supports explicit removal', async (_label, modeQuery) => {
     const snapshot: AssessmentProjectSnapshot = {
       schemaVersion: 'assessment-project/v1', projectId: 'historical', projectName: 'Historical system',
       environmentId: 'prod', environmentName: 'Production', sourceVersion: 1,
       purpose: 'Review history', boundaries: 'Historical boundary', digest: 'b'.repeat(64),
       configuration: { ...createAssessmentEnvironment(), id: 'prod', name: 'Production', assets: ['historical-api'] },
     };
-    window.history.pushState({}, 'Historical context', `/workflows/new?${parameter}=mm%3Aassessment-history`);
+    window.history.pushState({}, 'Historical context', `/workflows/new?rerunExecutionId=mm%3Aassessment-history${modeQuery}`);
     const original = fetchSpy.getMockImplementation()!;
     fetchSpy.mockImplementation(routeFetch([
       [/^\/api\/executions\/mm%3Aassessment-history\?/, () => ({
-        workflowId: 'mm:assessment-history', runId: 'recorded-run', workflowType: 'MoonMind.UserWorkflow', state: parameter === 'editExecutionId' ? 'executing' : 'completed',
-        actions: { canUpdateInputs: true, canRerun: true, canEditForRerun: true },
+        workflowId: 'mm:assessment-history', runId: 'recorded-run', workflowType: 'MoonMind.UserWorkflow', state: 'completed',
+        actions: { canRerun: true, canEditForRerun: true },
         inputParameters: { assessmentProject: snapshot, workflow: { instructions: 'Review the recorded assessment.', runtime: { mode: 'codex_cli', profileId: 'profile:codex-default' }, publish: { mode: 'none' } } },
       })],
       [/^\/api\/executions\/mm%3Aassessment-history\/update$/, { applied: 'immediately' }],
@@ -9421,7 +9423,7 @@ describe("Task Create governed Tool authoring", () => {
     fireEvent.submit(document.querySelector('#queue-submit-form')!);
     await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === '/api/executions/mm%3Aassessment-history/update')).toBe(true));
     const call = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/executions/mm%3Aassessment-history/update');
-    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ updateName, parametersPatch: { assessmentProject: null } });
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ updateName: 'RequestRerun', parametersPatch: { assessmentProject: null } });
   });
 
   it('retains pending context overrides when switching away from an assessment Tool and collapsing setup', async () => {
@@ -12018,7 +12020,7 @@ describe("Task Create runtime switch layout stability", () => {
         [/^\/api\/executions\/mm%3Apreset-selection/, () => ({
           workflowId: "mm:preset-selection",
           workflowType: "MoonMind.UserWorkflow",
-          state: "executing",
+          state: "completed",
           targetRuntime: "codex_cli",
           inputParameters: {
             targetRuntime: "codex_cli",
@@ -12032,10 +12034,10 @@ describe("Task Create runtime switch layout stability", () => {
               }],
             },
           },
-          actions: { canUpdateInputs: true },
+          actions: { canEditForRerun: true, canRerun: true },
         })],
       ], (_url, init, input) => fallback(input, init)));
-      window.history.pushState({}, "Edit", "/workflows/new?editExecutionId=mm%3Apreset-selection");
+      window.history.pushState({}, "Edit", "/workflows/new?rerunExecutionId=mm%3Apreset-selection&mode=edit");
     }
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const instructions = await screen.findByLabelText("Instructions") as HTMLTextAreaElement;
@@ -12267,11 +12269,11 @@ describe('removed target drafts (#4644)', () => {
   let fetchSpy: MockInstance;
   let savedExecution: Parameters<typeof buildTemporalSubmissionDraftFromExecution>[0];
   beforeEach(() => {
-    window.history.pushState({}, 'Edit', '/workflows/new?editExecutionId=mm%3Aold-cloud');
+    window.history.pushState({}, 'Edit', '/workflows/new?rerunExecutionId=mm%3Aold-cloud&mode=edit');
     fetchSpy = vi.spyOn(window, 'fetch').mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       const data = url.startsWith('/api/executions/mm%3Aold-cloud') ? {
-        workflowId: 'mm:old-cloud', workflowType: 'MoonMind.UserWorkflow', state: 'executing', actions: { canUpdateInputs: true },
+        workflowId: 'mm:old-cloud', workflowType: 'MoonMind.UserWorkflow', state: 'completed', actions: { canEditForRerun: true, canRerun: true },
         inputParameters: { workflow: {
           instructions: 'Preserve the original task',
           runtime: { mode: 'codex_cloud', model: 'saved-model', effort: 'high' },
@@ -12325,7 +12327,7 @@ describe('removed target drafts (#4644)', () => {
     fetchSpy.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);
       const data = url.startsWith('/api/executions/mm%3Aold-cloud') ? {
-        workflowId: 'mm:old-cloud', workflowType: 'MoonMind.UserWorkflow', state: 'executing', actions: { canUpdateInputs: true },
+        workflowId: 'mm:old-cloud', workflowType: 'MoonMind.UserWorkflow', state: 'completed', actions: { canEditForRerun: true, canRerun: true },
         inputParameters: { workflow: {
           instructions: 'Keep the saved Profile',
           runtime: { mode: 'codex_cli', profileId: 'codex-configured' },

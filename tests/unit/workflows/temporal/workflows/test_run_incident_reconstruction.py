@@ -56,7 +56,6 @@ def _seed_failed_run(workflow: MoonMindRunWorkflow) -> None:
     workflow._owner_id = "user-1"
     workflow._owner_type = "user"
     workflow._target_runtime = "codex_cli"
-    workflow._correlation_id = "ext-abc"
     workflow._step_ledger_rows = [
         {
             "logicalStepId": "prepare",

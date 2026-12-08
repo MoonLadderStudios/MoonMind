@@ -81,8 +81,8 @@ MoonMind uses:
 
 Examples:
 
-- `Pause`, `Resume`, `Approve`, `UpdateInputs`, and `RequestRerun` belong to the update-style control surface. Cancellation is Temporal workflow cancellation, not an update (§11).
-- `ExternalEvent`, `reschedule`, `request_slot`, `slot_assigned`, `finalize`, and `completion_signal` belong to the signal surface.
+- `Pause`, `Resume`, `SkipDependencyWait`, and `SetTitle` belong to the update-style control surface. Cancellation is Temporal workflow cancellation, not an update (§11).
+- `DependencyResolved`, `BypassDependencies`, `reschedule`, `request_slot`, `slot_assigned`, `finalize`, and `completion_signal` belong to the signal surface.
 
 ### 4.2 Signals Must Be Compact
 
@@ -112,7 +112,6 @@ Signal delivery may be retried by callers or repeated by external systems.
 
 The desired-state system therefore requires explicit deduplication or no-op replay semantics for signal families that can be sent more than once, especially:
 
-- provider callbacks,
 - runtime slot requests,
 - slot releases,
 - cooldown reports,
@@ -152,13 +151,13 @@ These are Signals initiated from the MoonMind API layer into a running workflow.
 
 Primary desired-state use:
 
-- `ExternalEvent` into `MoonMind.UserWorkflow`.
+- `DependencyResolved` and `BypassDependencies` into `MoonMind.UserWorkflow`.
 
 Rules:
 
-- API performs authentication and coarse validation first.
+- API performs authentication and coarse validation first, and refuses controls no workflow consumes (§6.1).
 - Workflow validates correlation and workflow-local invariants.
-- Large callback content is stored as an artifact before signaling when needed.
+- Large content is stored as an artifact before signaling when needed.
 
 ### 5.2 Workflow-to-Workflow Coordination
 
@@ -185,16 +184,9 @@ Primary desired-state use:
 - `reschedule` on `MoonMind.UserWorkflow`,
 - `finalize` and `cancel` on `MoonMind.OAuthSession`.
 
-### 5.4 External Provider Callback Ingress
+### 5.4 No External Provider Ingress
 
-External systems do not signal Temporal directly.
-
-Desired-state callback path:
-
-1. external provider calls a MoonMind API endpoint,
-2. API authenticates and correlates the callback,
-3. API stores raw payload as an artifact when needed,
-4. API signals the target workflow with a compact `ExternalEvent` payload.
+External systems do not signal Temporal, and MoonMind has no provider callback route: external agent runs observe provider status by polling ([External Agent Integration](../ExternalAgents/ExternalAgentIntegrationSystem.md#43-no-callback-ingress)).
 
 ---
 
@@ -210,31 +202,6 @@ Desired-state callback path:
 > operator API forwards operator pause/resume requests as Updates.
 
 ### Signals
-
-#### `ExternalEvent`
-
-Purpose:
-
-- carry asynchronous external integration progress or completion into the workflow.
-
-Canonical payload concepts:
-
-- `source`
-- `event_type`
-- `external_operation_id`
-- `provider_event_id` when available
-- `normalized_status` when known
-- `provider_status` when known
-- `observed_at`
-- `payload_artifact_ref` when the full raw event body is stored separately
-
-Required behavior:
-
-- reject mismatched or unverifiable correlation,
-- ignore duplicate provider events,
-- ignore late non-terminal events after a terminal integration state,
-- transition workflow state between `awaiting_external` and `executing` as appropriate,
-- update summary and search attributes to reflect the new external state.
 
 #### `reschedule`
 
@@ -257,7 +224,9 @@ No MoonMind API sends `reschedule`. The handler stays registered because an olde
 
 ### Explicit non-signal control surface
 
-`Pause`, `Resume`, and `Approve` stay on the workflow-update path rather than the generic signal path because they represent acknowledged control mutations. Operators cancel through `/api/executions/{id}/cancel`, which requests Temporal workflow cancellation; the workflow registers no `Cancel` update.
+`Pause`, `Resume`, and `SkipDependencyWait` stay on the workflow-update path rather than the generic signal path because they represent acknowledged control mutations. `Resume` refuses a message and requires an operator pause (system control generations excepted); awaiting an external result is not a pause. Operators cancel through `/api/executions/{id}/cancel`, which requests Temporal workflow cancellation; the workflow registers no `Cancel` update.
+
+No step waits for approval, reads operator messages, or takes new inputs while running, so the API refuses `Approve`, `SendMessage`, and `UpdateInputs`. Their update handlers stay registered only so retained histories that accepted them still replay: their validators reject every new request, and Temporal does not run validators on replay. `ExternalEvent` is not a workflow signal; its old handler never took effect (no run set the correlation id it checked), so a retained history that recorded one replays with the signal buffered and no commands emitted.
 
 ---
 
@@ -552,7 +521,6 @@ Signal families must define dedupe semantics.
 
 Required desired-state cases:
 
-- `ExternalEvent` dedupes on provider event identity when available,
 - `request_slot` dedupes per requester and request identity,
 - `release_slot` is safe to repeat,
 - `slot_assigned` is safe to repeat for the same assignment,
@@ -565,7 +533,6 @@ The system must not assume perfect external ordering.
 
 Required behavior:
 
-- late non-terminal external events cannot reopen a terminal integration state,
 - duplicate completion notifications cannot create multiple completions,
 - stale slot-management signals cannot transfer ownership to a different requester after release.
 
@@ -594,7 +561,6 @@ Required behavior:
 
 Examples:
 
-- `ExternalEvent` may move a run from `awaiting_external` back to `executing`,
 - `reschedule` updates scheduled metadata,
 - `slot_assigned` drives the child run from `awaiting_slot` to `launching`,
 - `finalize` moves an OAuth session from waiting to verification.
@@ -609,7 +575,6 @@ Required preserved state includes, as applicable:
 
 - scheduled target time,
 - integration correlation metadata,
-- bounded callback dedupe state,
 - current profile leases and pending requests,
 - assigned profile identity,
 - terminal-result state when already reached.
@@ -637,7 +602,6 @@ The Temporal Signals System works alongside, not instead of, the rest of MoonMin
 ### Signals
 
 - asynchronous events,
-- webhook and callback ingress,
 - workflow-to-workflow coordination,
 - mutable wait-state nudges such as `reschedule`.
 
@@ -645,9 +609,7 @@ The Temporal Signals System works alongside, not instead of, the rest of MoonMin
 
 - acknowledged mutations,
 - title changes,
-- input changes,
-- reruns,
-- pause/resume/approve operator actions.
+- pause, resume, and dependency-wait skip operator actions.
 
 ### Cancellation
 
@@ -659,7 +621,7 @@ The Temporal Signals System works alongside, not instead of, the rest of MoonMin
 
 The desired-state system must satisfy all of the following:
 
-1. External callback signals enter through authenticated MoonMind APIs, not direct unauthenticated Temporal access.
+1. Operator and dependency signals enter through authenticated MoonMind APIs, not direct unauthenticated Temporal access.
 2. Signal payloads contain no raw secrets.
 3. Workflows validate correlation and state before accepting a signal's semantic effect.
 4. Internal workflow-to-workflow signals are scoped to explicit known workflow IDs, not broad fan-out conventions.
@@ -676,9 +638,8 @@ Minimum expectations:
 1. workflow tests covering real signal/update invocation shapes,
 2. duplicate-delivery cases for signal families with dedupe requirements,
 3. start-time and wait-state tests for `reschedule` and deferred execution paths,
-4. callback and polling race tests for `ExternalEvent`,
-5. lease-manager tests covering duplicate request/release/cooldown behavior,
-6. Continue-As-New or restart compatibility coverage when signal-relevant state persists across long runs.
+4. lease-manager tests covering duplicate request/release/cooldown behavior,
+5. Continue-As-New or restart compatibility coverage when signal-relevant state persists across long runs.
 
 ---
 
@@ -688,7 +649,7 @@ The Temporal Signals System is in its desired state when all of the following ar
 
 - every public and internal signal contract has a documented semantic owner,
 - `MoonMind.UserWorkflow` uses Signals only for asynchronous events and scheduling wait control,
-- acknowledged execution edits are handled through Updates,
-- callback ingestion, workflow coordination, and singleton manager signaling all use compact, explicit payloads,
+- acknowledged operator controls are handled through Updates,
+- workflow coordination and singleton manager signaling use compact, explicit payloads,
 - dedupe and replay compatibility rules are enforced for signal families that can repeat,
 - signal-driven state transitions remain visible through search attributes, memo, and execution projections.

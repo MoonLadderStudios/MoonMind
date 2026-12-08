@@ -177,7 +177,6 @@ The service:
 - lists and counts them with local pagination tokens
 - issues Temporal update/signal/cancel RPCs and then updates/syncs the local projection rows to mirror Temporal state
 - updates `search_attributes` and `memo`
-- mutates `run_id` on Continue-As-New style rerun behavior
 - returns execution counts from Postgres-backed projections with `countMode="exact"`
 
 ### Projection mutation ownership
@@ -211,8 +210,8 @@ path. Snapshot and binding owners patch only their memo keys and artifact
 refs; snapshot identity is immutable and binding revisions cannot move
 backwards. A rejected mutation fails the calling route, which never writes the
 same fields directly instead, so a response cannot report lineage that was not
-persisted. The one direct snapshot write is an edit or rerun of the same
-workflow, which replaces or relabels that workflow's own snapshot. Repair-status bookkeeping (`sync_state`/`sync_error`/`source_mode`
+persisted. The one direct snapshot write is a rerun recording its new
+workflow's snapshot, reused from the source or written from the edits. Repair-status bookkeeping (`sync_state`/`sync_error`/`source_mode`
 only) and artifact-linkage rows are narrow bookkeeping writes that never touch
 lifecycle, identity, parameters, or memo.
 
@@ -464,14 +463,13 @@ Rules:
 
 Behavior:
 
-1. Validate caller / webhook policy.
+1. Validate the caller and refuse controls no workflow consumes, with no projection change or audit entry.
 2. Send Signal to Temporal.
 3. Refresh projection from Temporal-visible state.
 
 Rules:
 
 - Projection should reflect that a signal was processed, but the signal must not be modeled as a projection-only state transition once the workflow is live.
-- Webhook or external callback authenticity remains a MoonMind policy concern even when the transport is a Temporal Signal.
 
 ### 10.4 Cancel execution
 

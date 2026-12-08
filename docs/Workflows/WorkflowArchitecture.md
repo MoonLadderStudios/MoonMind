@@ -19,7 +19,7 @@ Detailed page behavior belongs in `docs/UI/CreatePage.md`; publication semantics
 
 ## 2. System snapshot
 
-MoonMind.UserWorkflow is the normal durable execution type. The control plane supports step-authored workflows, artifact-backed large/binary inputs, reusable presets, Runtime/Profile intent, and policy-checked pause/resume/cancel/approve/rerun actions.
+MoonMind.UserWorkflow is the normal durable execution type. The control plane supports step-authored workflows, artifact-backed large/binary inputs, reusable presets, Runtime/Profile intent, and policy-checked pause/resume/cancel/rerun actions.
 
 Image attachments have explicit objective or step targets. Presets are recursively compiled authoring objects, not live runtime catalog instructions. Authored input snapshots preserve task text, attachments, selected definition evidence, context, policy, and flattened-step provenance.
 

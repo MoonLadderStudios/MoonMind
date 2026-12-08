@@ -2050,41 +2050,6 @@ async def test_content_addressed_checkpoint_repairs_invalid_existing_blob(
             assert first.storage_key == second.storage_key
             assert blob_path.read_bytes() == payload
 
-async def test_write_integration_event_artifact_creates_restricted_preview(
-    tmp_path: Path,
-) -> None:
-    """Integration callback helper should persist restricted trace artifacts."""
-
-    async with temporal_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            repo = TemporalArtifactRepository(session)
-            service = TemporalArtifactService(
-                repo,
-                store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
-            )
-
-            artifact_ref = await service.write_integration_event_artifact(
-                principal="service:integration-callback",
-                execution=ExecutionRef(
-                    namespace="moonmind",
-                    workflow_id="wf-1",
-                    run_id="run-1",
-                    link_type="debug.trace",
-                ),
-                integration_name="openclaw",
-                correlation_id="corr-1",
-                payload=b'{"token":"secret"}',
-                event_type="completed",
-            )
-
-            artifact, _links, _pinned, policy = await service.get_metadata(
-                artifact_id=artifact_ref.artifact_id,
-                access=access_for_test("service:integration-callback"),
-            )
-            assert artifact.metadata_json["artifact_kind"] == "integration_event"
-            assert artifact.retention_class.value == "ephemeral"
-            assert policy.preview_artifact_ref is not None
-
 async def test_execution_owner_can_read_linked_artifact_from_other_principal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
