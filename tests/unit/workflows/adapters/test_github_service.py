@@ -3711,7 +3711,7 @@ async def test_review_admission_requires_active_head_ci(case):
     with patch.object(
         service,
         "_required_github_check_contexts",
-        AsyncMock(return_value=["ci-required"]),
+        AsyncMock(return_value=(["ci-required"], None)),
     ):
         result = await service._evaluate_github_checks(
             client=client,

@@ -75,7 +75,6 @@ The authored selection (`default`, `none`, `branch`, `pr`, `pr_with_merge_automa
     "resolver": {"skill": "pr-resolver", "mergeMethod": "squash"},
     "gate": {
       "github": {
-        "waitForExternalReviewSignal": true,
         "requireStatusChecksReportedOnHead": true,
         "requireNoRunningChecks": true,
         "reviewProviders": []
@@ -131,7 +130,7 @@ Summaries record the selected issue and identity source, transitions/actions, ou
 
 The parent stays `awaiting_external`; MergeAutomation's own `mm_state` is `waiting` or `executing` until it records a terminal status.
 
-For merge and fix-only, the loop loads admitted context, evaluates readiness, waits by signal or bounded timer, starts one deterministically identified resolver child, validates its disposition and evidence, then completes required effects or returns to the gate. Child acceptance or process exit is not completion of the PR objective.
+For merge and fix-only, the loop loads admitted context, evaluates readiness, waits on a bounded poll timer, starts one deterministically identified resolver child, validates its disposition and evidence, then completes required effects or returns to the gate. Child acceptance or process exit is not completion of the PR objective.
 
 A completed CI failure admits the resolver even while other checks are queued or running, so a failed build does not wait for its downstream CI Gate before `pr-resolver` can choose `fix-ci`. Incomplete checks without a confirmed failure keep waiting, and admission does not certify merge readiness; head, policy, evidence, Jira, and active-review barriers still apply. Readiness records `actionableCiFailuresVersion: "v1"` and a `readinessObservationId`, and the workflow records a per-observation patch decision so recorded observations replay with their original wait decision while the next fresh poll adopts the failure-aware rule — without repeating publication or merge effects or requiring an operator signal.
 
@@ -197,7 +196,7 @@ Confirmed failures and conflicts admit repair; a conflict can admit repair even 
 
 With the review loop enabled, active nonsecurity CI can admit the resolver to request a fresh head-bound review before the aggregate appears. This overlaps feedback, not merge authorization: missing, failed, canceled or unfinished required checks still block completion. Pending requests retain ownership; completed reviews admit one findings pass. Unavailable or ambiguous CI evidence cannot enable this path.
 
-GitHub/Jira signals, bounded reconciliation and Continue-As-New preserve progress; unbounded polling never substitutes for evidence. Gate results contain status, current head, typed blockers, and readyToLaunchResolver; they never claim merge authorization or serve as input for a different PR.
+No signal wakes a waiting gate. Its poll starts at `fallbackPollSeconds` and doubles while head, blockers, resolver attempts and review request are unchanged, up to 8× that interval (at most an hour, never past expiry); any change resets it. Because the account's hourly REST limit is shared, readiness reads branch protection once per head (carried as `requiredCheckPolicy`; outages are re-read) and stops each paginated read at 10 pages with an incomplete-evidence blocker, never a truncated list. Bounded reconciliation and Continue-As-New preserve progress; unbounded polling never substitutes for evidence. Gate results contain status, current head, typed blockers, and readyToLaunchResolver; they never claim merge authorization or serve as input for a different PR.
 
 ## 9. Resolver Child Workflow
 

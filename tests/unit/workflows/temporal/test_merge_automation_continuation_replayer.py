@@ -138,6 +138,12 @@ class _PreMissingCIWaitGate(MoonMindMergeAutomationWorkflow):
         # producer already reports the absence of head-bound CI explicitly.
         return False
 
+    @staticmethod
+    def _idle_poll_backoff_enabled() -> bool:
+        # It also predates the idle backoff: its history records fixed polls,
+        # which an upgraded worker must keep replaying and continuing.
+        return False
+
     @workflow.run
     async def run(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await super().run(payload)
