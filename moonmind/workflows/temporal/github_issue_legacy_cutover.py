@@ -468,7 +468,7 @@ def assess_legacy_issue(
     ):
         _add(
             FINDING_MANUAL_STATUS,
-            "Manual status: in-progress with no trusted attempt handoff; label is respected and not age-cleared.",
+            "Status: in-progress with no trusted attempt handoff; without attempt evidence, reconciliation removes it as leftover bookkeeping.",
             "unknown",
             ACTION_REQUEST_OPERATOR,
         )

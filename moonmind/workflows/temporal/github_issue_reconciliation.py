@@ -23,9 +23,11 @@ Contract summary:
 * Silence, old timestamps, sleep, unavailable local workflow records, or
   an unreachable deployment are uncertain ownership, never release
   evidence. The reconciler surfaces needs-attention while retaining the
-  old blocking status when necessary. It never age-clears manual/legacy
-  in-progress labels and never authorizes takeover because another
-  deployment is absent from this device's Temporal service (Req 3).
+  old blocking status when necessary, and never authorizes takeover
+  because another deployment is absent from this device's Temporal
+  service. An in-progress label with no attempt comment at all is
+  leftover bookkeeping, whoever applied it: the Activity removes it
+  through claim-lease reconciliation before this policy runs (Req 3).
 * Unknown push/PR/merge outcomes are respected: known accepted results
   are read-and-reconciled, but an unmerged PR is never proof that a
   delayed merge request cannot still complete. Unresolved external
@@ -289,7 +291,6 @@ def decide_issue_reconciliation(
     mutation_evidence: Mapping[str, Any] | None = None,
     preservation_evidence: Mapping[str, Any] | None = None,
     proposed_disposition: str = "",
-    trusted_handoff_present: bool = False,
     successor_observed_settled: str = "",
     operator_hold: bool = False,
     contradiction_observed: bool = False,
@@ -303,9 +304,9 @@ def decide_issue_reconciliation(
 
     * observed successor, operator hold, or contradiction -> abandoned
       (re-read before each retry; obsolete transitions never replay);
-    * inconclusive stop/preservation/mutation evidence, manual/legacy
-      labels, unresponsive owners, unknown external outcomes, or mixed
-      labels without conclusive repair evidence -> surface_attention
+    * inconclusive stop/preservation/mutation evidence, unresponsive
+      owners, unknown external outcomes, or mixed labels without
+      conclusive repair evidence -> surface_attention
       (retaining the old blocking status) or deferred_unknown when the
       reads themselves are insufficient;
     * conclusive evidence for a known interrupted transition ->
@@ -391,20 +392,6 @@ def decide_issue_reconciliation(
                     summary=f"Reconciliation abandoned: {abandon_reason}.",
                     from_settled=from_settled,
                 )
-
-    # Manual/legacy in-progress labels: respected and surfaced, never
-    # age-cleared (Req 3, design section 10).
-    if from_settled == lifecycle.SETTLED_IN_PROGRESS and not trusted_handoff_present:
-        return ReconciliationDecision(
-            action=ACTION_ATTENTION,
-            reason_code="manual_in_progress_surfaced",
-            summary=(
-                "Manual or legacy in-progress label with no trusted attempt "
-                "handoff: surfaced for attention and retained, never age-cleared."
-            ),
-            from_settled=from_settled,
-            retain_labels=tuple(sorted(interpretation.canonical_present)),
-        )
 
     # Unrecognized workflow-status values or open-Done inconsistencies need
     # classification: surface attention, never silent admission or
