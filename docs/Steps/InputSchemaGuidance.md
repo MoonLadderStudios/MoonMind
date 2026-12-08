@@ -47,6 +47,8 @@ A selected option exposes a normalized contract such as:
 
 The fields are optional unless the option has a stronger typed contract. Deterministic Tools normally have stronger requirements than an instruction-only Skill.
 
+`label` and `description` are a Skill's or Preset's entry in the Create page's single Action list, where an operator searches without first saying which kind they want. Write a human-readable title and a description of what selecting it does; the `id` remains the stored selection. A Skill without a label is listed by its name.
+
 An omitted or empty schema is not a broken Skill. The UI provides instructions, attachments, and the existing workflow context rather than inventing an input form or requiring a wrapper schema.
 
 ## Authoritative Context Bindings
@@ -140,6 +142,8 @@ This is a target metadata example, not a requirement to edit an imported Skill. 
 The same Skill remains valid with standard Agent Skills frontmatter and prose inputs only. Optional schemas improve usability, not execution authority.
 
 ## Preset Guidance
+
+Presets are authored by agents and the preset API, not in the dashboard, so a preset's title, description, and input schema are the whole form its author gives an operator. They are [validated before the preset is selectable](../Workflows/WorkflowPresetsSystem.md#preset-definition-authoring).
 
 Presets requiring deterministic expansion should declare enough schema to validate and persist task-specific inputs and binding metadata. A no-input preset may use:
 

@@ -295,7 +295,7 @@ Product language is preferred: **Start New Run** rather than Continue-As-New, **
 - Runtime selection and skill selection are distinct; the runtime picker never represents skill sets.
 - Raw source-precedence logic is not exposed to ordinary users, and the backend decides workflow type and execution routing.
 - Browser clients call MoonMind APIs only; Jira, GitHub, object storage, Temporal Server, and model providers stay behind MoonMind APIs.
-- `/workflows/new` expands composed presets into editable executable steps before submission. Unresolved preset includes are rejected before submission rather than sent for a worker to resolve later, so the submitted payload is always flat resolved steps plus durable input-snapshot metadata.
+- Each step has one optional Action (Custom instructions by default, or a Skill or Preset) and no step-type selector; [Create Page](CreatePage.md#step-authoring-model) owns it. A selected preset stays one compact step until Start, when the backend expansion path resolves it. Unresolved preset includes are rejected rather than sent for a worker to resolve later, so the submitted payload is always flat resolved steps plus durable input-snapshot metadata.
 - Repository, branch, and publish controls live together in the Steps card: choose a repository, fetch branch options through the MoonMind branch source, populate the Branch dropdown, and show Publish Mode alongside it. Publish Mode is part of submission semantics.
 
 ### 13.2 Backend mapping

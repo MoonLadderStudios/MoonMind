@@ -166,7 +166,7 @@ Bound fields have no editor in guided, Advanced, or raw JSON and are omitted fro
 
 ## Create Page Flow
 
-1. Select a Skill and load its normalized contract.
+1. Select a Skill from the step's Action list and load its normalized contract.
 2. Match its definition evidence to the draft's selected or pinned definition.
 3. Pass schema, task values, context, and policy to the shared renderer.
 4. Show required unbound fields and required alternatives in guided mode. Optional unbound fields appear in Advanced mode.

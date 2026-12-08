@@ -272,7 +272,7 @@ POST /api/executions
  - **Repository** field
  - **Publish mode** (PR, direct commit, etc.)
  - **Attachments** (images, context files)
- - Optional **skill** or **step template** selection
+ - Optional **Action** per step: a skill or preset in place of custom instructions
  - **Schedule** panel (see Section 5.4 for details)
 3. User clicks **Submit** (or **Schedule** when scheduling is configured).
 4. The dashboard sends the request to the backend create endpoint. The backend determines the workflow type and handles scheduling if specified.

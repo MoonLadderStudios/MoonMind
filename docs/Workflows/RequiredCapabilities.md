@@ -36,7 +36,7 @@ A required capability is a normalized token such as git, gh, jira, docker, or ex
 
 Materialization prepares concrete state such as workspace content, sanitized tracker artifacts, an active Skill bundle, or scoped runtime delivery. It does not mean every declared integration credential is copied into the agent.
 
-Selectable Tool/Skill/Preset catalog capabilities and execution requirement tokens are separate concepts.
+Tool/Skill/Preset catalog capabilities and execution requirement tokens are separate concepts.
 
 ## 4. Non-goals and boundaries
 
@@ -193,8 +193,9 @@ conditional include requirements remain conservative until the operator
 reapplies the preset with its inputs.
 
 Saved schedules do not inherit new capabilities merely because a deployment
-updated its presets. Reapply the current presets in Workflow Create and admit a
-replacement schedule, preserving authored inputs, repository, provider profile,
+updated its presets. Expand the current presets again in Workflow Create (select
+them, or Reapply applied ones) and admit a replacement schedule, preserving
+authored inputs, repository, provider profile,
 model, effort, publication policy, and cadence; retire the previous schedule
 after the replacement is verified. Refreshing admission evidence or restarting
 workers does not rewrite the saved task. The check does not grant permissions,
@@ -263,7 +264,7 @@ Required hermetic tests and protected-live/runtime conformance are identified se
 
 ## 17. Documentation boundaries
 
-Workflow Publishing owns authored policy and compiled publication roles. Repository Access and Workspace Design owns source/access/save separation. LoreVcsIntegrationDesign owns provider compatibility and the shared repository evidence schema. Step Types owns selectable categories, Skill System owns resolution/materialization, SkillAndPlanContracts owns executable Tool/plan interfaces, and managed/external runtime docs own their substrate. This document owns requirement derivation and readiness, not a second implementation of those domains.
+Workflow Publishing owns authored policy and compiled publication roles. Repository Access and Workspace Design owns source/access/save separation. LoreVcsIntegrationDesign owns provider compatibility and the shared repository evidence schema. Step Types owns step categories and their Action selection, Skill System owns resolution/materialization, SkillAndPlanContracts owns executable Tool/plan interfaces, and managed/external runtime docs own their substrate. This document owns requirement derivation and readiness, not a second implementation of those domains.
 
 ## 18. Summary
 

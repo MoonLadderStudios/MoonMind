@@ -4,7 +4,7 @@
 **Viewpoint:** Module Contract Specification  
 **Owners:** MoonMind Engineering (Workflow Platform + UI)  
 **Audience:** Step/catalog, workflow, API, and dashboard contributors  
-**Authority:** Canonical Tool/Skill/Preset taxonomy, discriminated step authoring, expansion boundaries, and step provenance. Input Schema Guidance and Workflow Publishing own context binding and publication policy.  
+**Authority:** Canonical Tool/Skill/Preset taxonomy, the Action selection that derives it, discriminated step payloads, expansion boundaries, and step provenance. Input Schema Guidance and Workflow Publishing own context binding and publication policy.  
 **Owning Surface:** Step authoring normalization and executable-plan handoff  
 **Related Implementation:** `moonmind/services/skill_step_inputs.py`, `api_service/data/presets/`, and the shared Create form/compiler.
 
@@ -12,7 +12,7 @@
 
 ## 1. Purpose
 
-Step Type determines what a user-visible unit of work represents, its capability selector, task-specific input schema, validation, expansion, and runtime-plan mapping. Ordinary authors do not need to understand activities, registries, worker placement, or compiled publication roles.
+Step Type is the internal discriminator for what a step represents: its payload, task-specific input schema, validation, expansion, and runtime-plan mapping. Authors do not classify a step. They choose what to do, and the selected catalog entry determines how MoonMind represents it. Ordinary authors do not need to understand activities, registries, worker placement, or compiled publication roles.
 
 Repository/source context, branch context, and publication are selected once at workflow level. Step Type does not create another place to edit those values.
 
@@ -26,9 +26,11 @@ tool | skill | preset
 
 Tool selects a typed executable operation. Skill selects reusable agent behavior. Preset selects an authoring composition that expands into executable Tool/Skill steps before runtime.
 
+The dashboard has no Skill / Tool / Preset selector. Each step has one optional **Action** that defaults to **Custom instructions** and lists Skills and Presets together; the selected entry's `kind` sets the type. Raw Tools are not offered there. Tool steps come from preset definitions, programmatic authoring, and existing workflows, and execute as before.
+
 Configured Presets can remain unexpanded in the draft and submitted authoring request, but the backend expands them before creating the executable plan. Runtime correctness does not depend on a later live catalog lookup.
 
-Instructions, Managed Agent, External Agent, and controlled script-runner labels may be friendly shortcuts where useful. Instructions/agent shortcuts normalize to Skill execution; a controlled script runner is a typed Tool. They are not additional canonical Step Types. Runtime choice is configuration, not Step Type.
+Custom instructions, Managed Agent, External Agent, and controlled script-runner labels are friendly names. Custom instructions and agent labels normalize to Skill execution; a controlled script runner is a typed Tool. They are not additional canonical Step Types. Runtime choice is configuration, not Step Type.
 
 ## 3. Terminology
 
@@ -36,8 +38,9 @@ Instructions, Managed Agent, External Agent, and controlled script-runner labels
 | --- | --- |
 | Workflow Execution | Durable user-request execution under its admitted context/policy |
 | Step | User-visible unit within a draft or executable workflow |
-| Step Type | tool, skill, or preset |
-| Capability | Selected catalog item, not the primary Step Type UI label |
+| Step Type | Internal discriminator: tool, skill, or preset |
+| Action | A step's user-facing selection: Custom instructions, or one Skill or Preset catalog entry. A field label, not a type |
+| Capability | Catalog item an Action selects; an internal term, not a UI label |
 | Tool | Typed, schema-backed, policy-checked executable operation |
 | Skill | Portable agent-facing instructions/behavior for reasoning and open-ended work |
 | Preset | Parameterized authoring composition expanded into concrete steps |
@@ -52,7 +55,7 @@ RequiredCapabilities are execution requirement tokens derived from work and effe
 
 ## 4. Core Invariants
 
-Each authored step has one type and matching payload. The selected capability supplies normalized schema/default/binding metadata. Shared forms and registered widgets render task inputs without Skill/Preset-name branches. Tools and Skills execute; Presets expand first. Source/contract evidence and ancestry remain pinned for admitted execution.
+Each authored step has one type and matching payload. The dashboard derives the type from the selected Action; programmatic authors state it. The selected capability supplies normalized schema/default/binding metadata. Shared forms and registered widgets render task inputs without Skill/Preset-name branches. Tools and Skills execute; Presets expand first. Source/contract evidence and ancestry remain pinned for admitted execution.
 
 Arbitrary shell snippets and Temporal Activities are not Step Types. Historical payload readers may decode old shapes, but new authoring does not expose legacy aliases as additional authority.
 
@@ -73,6 +76,8 @@ Every step consumes the workflow's admitted repository/branch/publication contex
 ```
 
 Tools, Skills, and Presets share standard schema types, required fields/alternatives, properties, arrays, enums, formats, and safe namespaced semantics. Skills may omit a schema and retain instruction-driven use under admitted context.
+
+`label` and `description` are what an author reads and searches in the Action picker, so a selectable entry needs a human-readable title and a description that says what choosing it does. The `id` stays the stored selection. A Skill without an authored label is listed by its name.
 
 A validated `x-moonmind-context-binding` projects authoritative repository.name, repository.branch, or publication.policy as supported by the consumer. Bind before required/type validation; show a source explanation rather than another editor. Unknown authority-bearing bindings or caller-supplied duplicates fail before mutation. Harmless unknown presentation hints can degrade safely.
 
@@ -98,6 +103,8 @@ Tools represent explicit bounded operations such as fetching/transitioning an is
 
 A PR-creation Tool is a publication effect under the same workflow policy, not a way to bypass None. Typed external effects still require their own authorization.
 
+Tool steps are authored programmatically: in preset definitions, through clients such as the API and MCP, and by expansion. The dashboard does not list raw Tools as Actions. A direct operation worth choosing from the UI is exposed as a small preset, which may hold a single Tool step and names the inputs that matter. Agents still use their allowed Tools while working, and execution details show Tool operations.
+
 ### 6.2 skill
 
 Skills represent interpretation, planning, implementation, synthesis, troubleshooting, and other agent work. They may use Tools internally, but their primary behavior remains the resolved portable Skill.
@@ -118,9 +125,9 @@ Task inputs include instructions, issue/artifact references, constraints, verifi
 
 The repository and intended publishing outcome are outside this task-specific input object. The adapter can project portable arguments at execution with compiler-owned provenance.
 
-#### Instructions shortcut
+#### Custom instructions
 
-Instructions normalizes to a Skill such as the supported default agent behavior, not a fourth canonical type or a grant inferred from prose.
+Custom instructions is the default Action. It normalizes to a Skill step that runs the authored instructions through the documented automatic Skill selector. It is not a fourth canonical type, a preset chosen on the author's behalf, or a grant inferred from prose. The label says what the author supplies; Automatic would leave open whether MoonMind runs the instructions or picks a procedure for them.
 
 #### Managed and external agent shortcuts
 
@@ -128,7 +135,7 @@ Supported agent shortcuts normalize to Skill execution under the normal runtime-
 
 ### 6.3 preset
 
-Presets select known reusable compositions, including Jira/GitHub implementation, breakdown, review/fix, documentation updates, and deployment verification. They collect task inputs and optional meaningful task settings, not duplicated execution-context controls.
+Presets select known reusable compositions, including Jira/GitHub implementation, breakdown, review/fix, documentation updates, and deployment verification. They collect task inputs and optional meaningful task settings, not duplicated execution-context controls. A preset may expand to one step or many, so its catalog entry states that scope.
 
 ```json
 {
@@ -147,19 +154,35 @@ Generated steps retain preset identity, content/contract evidence, task input sn
 
 ## 7. Schema-Driven Step Editor UX
 
-A step shows title, Step Type, capability selector, task-specific schema inputs, source explanations, and supported advanced options. Changing type preserves compatible task values and clearly handles meaningful discarded inputs. It never leaves hidden stale repository or publishing values behind.
+A step shows its title, Action, the selected entry's task-specific schema inputs, source explanations, and supported advanced options. Changing the Action preserves compatible task values and clearly handles meaningful discarded inputs. It never leaves hidden stale repository or publishing values behind.
 
-### 7.1 Step type picker
+### 7.1 Action picker
 
-Tool means run a typed operation; Skill means ask an agent to use reusable behavior; Preset means configure a reusable composition. The label is Step Type, not Capability, Activity, Invocation, Command, or Script.
+Each step has one optional, searchable **Action** dropdown. A new step starts on **Custom instructions**, so typing instructions and starting the workflow needs no dropdown interaction.
 
-### 7.2 Capability picker
+The list holds Custom instructions, then Skills and Presets together. It is not split into tabs or segments by type, because picking a tab is the same classification under another control. Each entry shows its label, a short description, and a small badge: Skill or Preset, with Multiple steps or Batch where a preset's scope is consequential. An exact step count appears only when it is known. Search matches label, identifier, and description.
 
-Group Tools by domain/integration, Skills by compatible behavior, and Presets by composition. Selecting an item loads normalized metadata and validates compatibility with the one workflow policy.
+The selected entry supplies the initial step title, which the author can rename to tell repeated steps apart.
+
+An explicitly selected Skill or Preset is the procedure that runs. Custom instructions runs the instructions as written and is never rerouted to a preset; [goal-to-preset routing](../Workflows/WorkflowPresetsSystem.md#submit-time-auto-expansion-and-goal-selection) serves goal-only requests that carry no authored step.
+
+### 7.2 Fields after selection
+
+Selecting an entry loads its normalized metadata and validates compatibility with the one workflow policy.
+
+| Selected Action | Step shows |
+| --- | --- |
+| Custom instructions | An instructions field |
+| Skill | Its required unbound inputs, plus instructions where the Skill accepts them |
+| Preset | Its required inputs, a compact description of the work it includes, and View steps |
+
+Optional settings stay behind the existing Advanced disclosure.
+
+A Tool step already in a draft, from an applied preset, an edit, or a rerun, shows its label with a Tool badge and its typed inputs. It keeps its place, inputs, and execution behavior. Choosing another Action replaces it, and the picker cannot select a different raw Tool.
 
 ### 7.3 Generic widget registry
 
-Shared registered components include text, textarea/markdown, numeric, checkbox, select/multi-select, structured JSON, issue/PR pickers, repository/branch pickers, supported profile/model controls, and artifact references. Widget availability does not authorize duplicating an existing workflow-level choice.
+Shared registered components include text, textarea/markdown, numeric, checkbox, select/multi-select, structured JSON, Jira/GitHub issue and PR pickers, repository/branch pickers, supported profile/model controls, and file/artifact references. Widget availability does not authorize duplicating an existing workflow-level choice.
 
 Guided Skill mode exposes required unbound fields and required alternatives. Optional task fields appear in Advanced. Bound fields remain read-only explanations in both. Errors focus the actual editable workflow source/target or task input.
 
@@ -167,17 +190,23 @@ Guided Skill mode exposes required unbound fields and required alternatives. Opt
 
 Presets declare enough normalized metadata for deterministic input collection and expansion. Jira issue widgets are chosen from schema semantics, not a page branch for a known slug.
 
-### 8.1 Apply
+### 8.1 Compact preset and View steps
 
-The backend binds current context, validates task inputs and policy, expands the selected definition, and inserts concrete steps with provenance. Generated task content may remain editable; execution authority does not become independently editable per step.
+A selected preset stays one step card while it is configured: label, description, scope badge, and inputs. **View steps** lists the steps it will produce, read from the backend expansion for the current inputs and context without changing the draft. Until the required inputs are valid it shows the outline the definition declares. This keeps a multi-step procedure from looking like one agent call without filling the editor with generated steps.
 
-### 8.2 Reapply
+Starting the workflow never requires View steps or Apply.
+
+### 8.2 Apply
+
+Apply is optional, for an author who wants to edit generated task content for this run. The backend binds current context, validates task inputs and policy, expands the selected definition, and inserts concrete steps with provenance. Generated task content may remain editable; execution authority does not become independently editable per step.
+
+### 8.3 Reapply
 
 Reapply uses selected definition evidence and current authored inputs/context. Explain replacement of edited generated content. Invalidate stale lookups and generated repository/base/policy projections. Never resurrect an old literal embedded in instructions after the visible context changed.
 
-### 8.3 Submit-time auto-expansion
+### 8.4 Submit-time auto-expansion
 
-The backend validates non-preset context, resolves bindings/defaults, expands all unresolved and nested presets, validates concrete steps and publication/child handoffs, and admits execution. Field-addressable errors preserve safe user inputs. A client cannot bypass this path by submitting forged resolved values.
+This is the ordinary path for a selected preset. The backend validates non-preset context, resolves bindings/defaults, expands all unresolved and nested presets, validates concrete steps and publication/child handoffs, and admits execution. Field-addressable errors preserve safe user inputs. A client cannot bypass this path by submitting forged resolved values.
 
 ## 9. Runtime and Payload Contract
 
@@ -237,9 +266,9 @@ A PR-URL-required transition waits for verified managed publication. An already-
 
 Tool means typed governed executable operation. Script/Executable are not replacement canonical type names. A script runner is a Tool only with its typed input, policy, and effect contract.
 
-### 12.2 Use Step Type in UI
+### 12.2 Use Action in UI; keep Step Type internal
 
-Use the concise canonical discriminator. Capability remains an internal/catalog term.
+The step field is labeled Action, not Step Type, Capability, Activity, Invocation, Command, or Script. Action is only that label: there is no `action` step type or backend field. Step Type names the discriminator in payloads, APIs, and contributor documentation. Skill, Preset, and Tool reach the UI as badges.
 
 ### 12.3 Keep Activity Temporal-specific
 
@@ -271,9 +300,18 @@ These abbreviated authored shapes omit generated contract/content and context de
 
 ExpandPresetRequest carries presetSlug, task inputs, and shared context. Its response contains executable steps, provenance, safe warnings, and effective-policy explanation through the existing contract. Context is not another editable per-step scope.
 
-## 14. Preset Management vs Preset Use
+## 14. Preset Definition vs Preset Use
 
-The Presets section owns catalog lifecycle, governance, creation/editing, save-from-workflow, audit, and expansion testing. Using a preset happens in the step editor: select Preset, configure task inputs, Apply or Submit unexpanded.
+Defining a preset and configuring one use of it are different operations on different surfaces.
+
+| Operation | Surface |
+| --- | --- |
+| Create a preset, including from an existing workflow | Agent, preset API, or checked-in definition |
+| Change its shared steps or defaults, review it, or delete it | Agent, preset API, or checked-in definition |
+| Choose a preset, supply its task inputs, change the settings it supports for this run | Step editor |
+| Inspect what a preset does | View steps |
+
+The dashboard has no preset creation, save, edit, or delete controls. Agents maintain reusable definitions through the [preset API and checked-in definitions](../Workflows/WorkflowPresetsSystem.md#preset-definition-authoring), where each new or changed definition is validated before it becomes selectable.
 
 Saving a composition records role/default requirements rather than copying one run's derived coordinator None into a permanent root default. It cannot hide an independent publication selection in preset inputs.
 
@@ -293,6 +331,6 @@ This does not replace the plan executor, create hidden runtime preset lookup, ad
 
 ## 18. Design decisions and conformance
 
-The default is expanded presets, explicit step.type, Tool rather than Script, and Instructions as a Skill shortcut. A future linked-preset mode requires its own explicit evidence/refresh contract and is not implied here.
+The default is expanded presets, explicit step.type in payloads, Tool rather than Script, and Custom instructions as a Skill shortcut. A future linked-preset mode requires its own explicit evidence/refresh contract and is not implied here.
 
-Conformance proves canonical type normalization, shared forms, optional schema use, required alternatives, bound-value error routing, deterministic expansion, pinned runtime definitions, and provenance. It also proves no duplicate context editors, explicit policy preserved through Apply/Reapply and rerun, correct coordinator/read-only/publisher roles, target-derived PR branches, and rejection of incompatible publication/child handoffs before effects. UI labels alone do not establish runtime conformance.
+Conformance proves canonical type normalization from the selected Action, a Custom instructions default that starts without a selection, existing Tool steps surviving edit and rerun, shared forms, optional schema use, required alternatives, bound-value error routing, deterministic expansion, pinned runtime definitions, and provenance. It also proves no duplicate context editors, explicit policy preserved through Apply/Reapply and rerun, correct coordinator/read-only/publisher roles, target-derived PR branches, and rejection of incompatible publication/child handoffs before effects. UI labels alone do not establish runtime conformance.

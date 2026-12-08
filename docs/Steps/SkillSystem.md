@@ -13,7 +13,7 @@ skill sources are stored, merged, and resolved into immutable snapshots, how
 managed and external runtimes receive those snapshots, and how `.agents/skills`
 and `.agents/skills/local` are used.
 
-`docs/Steps/StepTypes.md` describes the product-facing Step Type taxonomy; this
+`docs/Steps/StepTypes.md` describes the internal Step Type taxonomy; this
 document describes what the `skill` Step Type means for agent skills. Executable
 Tool contracts and plan execution are in `docs/Workflows/SkillAndPlanContracts.md`,
 and `MoonMind.AgentRun` is in
@@ -25,15 +25,13 @@ internals beyond the skill materialization boundary are out of scope.
 
 ## 2. Summary
 
-MoonMind has three user-facing Step Types:
+MoonMind has three internal Step Types. The dashboard sets a step's type from its selected Action instead of asking the author to choose one:
 
 ```text
 Tool   -> run a typed operation directly
 Skill  -> ask an agent to perform work using reusable behavior and context
 Preset -> insert a reusable authoring template that expands into concrete steps
 ```
-
-A **Tool** is a typed executable operation. A **Skill** is agent-facing behavior, instruction, and runtime context used for open-ended work. A **Preset** is an authoring template.
 
 Skills are not a subtype of Tool. Skill steps execute by launching or
 configuring an agent runtime, not by invoking a `ToolDefinition`; they may use
@@ -84,15 +82,16 @@ do not make duplicated semantic implementations acceptable.
 
 ## 3. Terminology
 
-- **Step Type** — the product-facing discriminator for how a step is
-  configured: `tool | skill | preset`. Every authored step has exactly one.
+- **Step Type** — the internal discriminator for how a step is
+  represented: `tool | skill | preset`. Every authored step has exactly one.
 - **Tool** — a typed, schema-backed, policy-checked operation MoonMind can run
   directly (for example `jira.transition_issue`, `repo.apply_patch`,
   `jira.check_blockers`), represented by a `ToolDefinition` and executed through
   the tool execution system.
 - **Tool step** — a step with `type: "tool"` that runs a selected
   `ToolDefinition` with validated inputs. It fits work that is explicit,
-  bounded, and expressible as a known operation.
+  bounded, and expressible as a known operation. Presets and programmatic
+  clients author it; the dashboard does not offer raw Tools.
 - **Skill** — a reusable agent-facing behavior, instruction bundle, execution
   mode, or operating procedure (for example Code Implementation, Jira Triage,
   Repo Coding Conventions). A Skill is not a `ToolDefinition`.

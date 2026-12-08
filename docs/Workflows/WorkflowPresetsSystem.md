@@ -20,9 +20,9 @@ The Create page is not responsible for knowing each preset's behavior. It reads 
 
 The system preserves these properties:
 
-- Presets are first-class step types, not a separate Create-page mode.
+- Presets are a first-class internal step type, listed beside Skills in each step's Action list rather than chosen as a separate mode or type.
 - A configured preset can remain unexpanded until submission.
-- Apply, Reapply, unexpanded Submit, API, MCP, schedules, edit/rerun, and goal-selected presets use the same backend expansion/compiler path.
+- Every authoring and submission route uses the same backend expansion/compiler path.
 - Input schemas align with Skill schemas and remain declarative and portable.
 - Nested presets preserve validation, ancestry, and content evidence.
 - One authored repository/branch/publication context remains authoritative throughout expansion and child dispatch.
@@ -91,7 +91,7 @@ expansion:
         jira_issue_url: "{{ inputs.jira_issue.url }}"
 ```
 
-Presets expose stable identity, descriptions, input contracts, deterministic expansion and provenance. Within the instance, a slug selects one stable preset ID, not a personal/global partition or semantic version selector. Content digests identify the resolved definition.
+Presets expose stable identity, a human-readable title and description (its Action-list entry), input contracts, deterministic expansion and provenance. Within the instance, a slug selects one stable preset ID, not a personal/global partition or semantic version selector. Content digests identify the resolved definition.
 
 New presets default to `releaseStatus: draft`; publication is not inferred from human scope. The guarded [single-user conversion](../SingleUserApplicationDesign.md#data-preservation-within-an-eligible-upgrade) preserves preset IDs, versions, and snapshots, resolves only actual slug collisions, and merges preferences by preset identity. Under a certified instance cutover, only ownerless global presets saved by the predecessor operator admission inherit instance provenance; ambiguous personal or unknown-owner data refuses conversion. Unconverted legacy rows stay hidden until conversion completes, and saved-schedule readiness reports that blocker separately from a deleted preset.
 
@@ -99,21 +99,19 @@ Startup synchronization refreshes only deployment-owned rows with recorded seed 
 
 Presets, Skills, and Tools share one normalized input model (`inputSchema`, `uiSchema`, `defaults`, and a contract digest); API camelCase maps losslessly to stored snake_case. Publication-role/default and context-binding metadata are included in the normalized definition and its digest. They do not become independently editable browser configuration.
 
+## Preset Definition Authoring
+
+Agents author definitions through the preset API (create, save from an existing workflow's steps, review, delete) or as checked-in seeds under `api_service/data/presets/`. The dashboard [only selects, configures, and inspects presets](../Steps/StepTypes.md#14-preset-definition-vs-preset-use).
+
+Because a definition is the form an operator meets, authoring validates it before it is selectable: title and description, input contract, step shapes, the Skills, Tools, and presets it names, and cycle-free composition. Failures return field-addressable errors and keep it out of the Action list.
+
 ## Input Schema Strategy
 
 Schemas describe task-specific values: issue references, document paths, verification choices, discovery filters, review settings, constraints, and meaningful comparison or destination roles. Equivalent repository, branch, runtime/profile, and publication passthrough inputs use workflow context rather than another ordinary control.
 
-The shared subset includes `type`, `title`, `description`, `default`, `required`, `properties`, `items`, `enum`, `oneOf`/`anyOf`, standard formats, and safe namespaced semantic extensions. Mixed or structured unions keep editable JSON; selects represent every choice. Native assessment defaults validate against their job contract, preserving nonsecret names such as `passwordField` while rejecting secret values and unknown fields. See [Input Schema Guidance](../Steps/InputSchemaGuidance.md).
+Schemas use the [shared subset](../Steps/StepTypes.md#5-shared-capability-input-contract). Mixed or structured unions keep editable JSON; selects represent every choice. Native assessment defaults validate against their job contract, preserving nonsecret names such as `passwordField` while rejecting secret values and unknown fields. See [Input Schema Guidance](../Steps/InputSchemaGuidance.md).
 
-A widget can be selected through safe semantic hints or a registered UI identifier:
-
-```yaml
-ui_schema:
-  jira_issue:
-    widget: jira.issue-picker
-```
-
-A new preset needs no per-preset React branch. The reusable widget registry may include text, textarea/markdown, number, checkbox, select, multi-select, structured JSON, Jira/GitHub issue pickers, repository/branch pickers, profile/model pickers, and file-reference pickers. The existence of a widget does not authorize adding a duplicate workflow-level selection to every preset.
+A widget can be selected through safe semantic hints or a registered UI identifier, as `jira.issue-picker` is above. A new preset needs no per-preset React branch; it draws on the [shared widget registry](../Steps/StepTypes.md#73-generic-widget-registry). The existence of a widget does not authorize adding a duplicate workflow-level selection to every preset.
 
 ## Context-Bound Inputs
 
@@ -145,29 +143,7 @@ Generated-step edits cannot reopen repository, branch or publication overrides. 
 
 ## Jira Issue Input Pattern
 
-Jira-driven presets request an issue object rather than relying only on prose:
-
-```yaml
-input_schema:
-  type: object
-  required: [jira_issue]
-  properties:
-    jira_issue:
-      type: object
-      title: Jira issue
-      required: [key]
-      properties:
-        key: {type: string}
-        summary: {type: string}
-        description: {type: string}
-        url: {type: string, format: uri}
-        status: {type: string}
-        assignee: {type: string}
-ui_schema:
-  jira_issue:
-    widget: jira.issue-picker
-    allow_manual_key_entry: true
-```
+Jira-driven presets request the `jira_issue` object of the [catalog entry above](#preset-catalog-contract) rather than relying only on prose. It may also carry optional `status` and `assignee` strings, and its `ui_schema` may set `allow_manual_key_entry: true`.
 
 The durable minimum is the issue key. Optional enrichment is fetched/validated through trusted integration operations when needed. A picker label or untrusted description does not provide issue-transition authority.
 
@@ -199,19 +175,7 @@ Remediation Continue-As-New carries the compact trusted issue identity, initial 
 
 ## Preset Step and Provenance
 
-An authored step contains task-specific inputs:
-
-```json
-{
-  "type": "preset",
-  "preset_slug": "jira-implement",
-  "title": "Jira Implement",
-  "inputs": {"jira_issue": {"key": "PROJ-123"}},
-  "expansion_state": "not_expanded"
-}
-```
-
-Expanded steps retain definition and input evidence:
+An authored step contains task-specific inputs, as in the [Step Types preset example](../Steps/StepTypes.md#63-preset). Expanded steps retain definition and input evidence:
 
 ```json
 {
@@ -238,7 +202,7 @@ One shared backend path owns expansion:
 expandPreset(preset_slug, inputs, context) -> expanded_steps
 ```
 
-It serves Apply, Reapply, unexpanded Submit, API/MCP, edit/rerun, scheduled authoring, and goal-selected presets.
+It serves View steps, Apply, Reapply, unexpanded Submit, API/MCP, edit/rerun, scheduled authoring, and goal-selected presets.
 
 The compiler loads and pins definition evidence, resolves context bindings, applies semantic defaults to unbound inputs, validates the complete input contract, recursively expands nested presets, resolves the single publication scope, validates the concrete plan and required handoffs, and returns field-addressable diagnostics. Validation happens before effects. External target acquisition records its source and immutable resolved result through trusted boundaries rather than hiding non-deterministic lookup inside a template expression.
 
@@ -357,13 +321,15 @@ The deterministic story-output tool consumes only eligible reconciled stories. D
 
 ## Submit-Time Auto-Expansion and Goal Selection
 
-Start Workflow validates fields and preset inputs/context, expands unexpanded presets, checks the final policy/plan, and submits through normal admission. Errors name the workflow control or task input and preserve the draft.
+Start Workflow expands unexpanded presets through the path above and submits through normal admission. Errors name the workflow control or task input and preserve the draft.
 
-A goal-only request without authored steps, plan, tool/Skill, or explicit preset maps conservatively to a seeded preset: Jira keys to Jira Implement, issue references to GitHub implementation, breakdown goals to Jira Breakdown Implement, a named security plan or assessment without implementation wording to `security-plan` (prefilling only the subject type and standards the text names; there a key-shaped standard name such as GLI-19 is a standard, not a Jira key). Any other goal selects no preset and runs as the workflow's instructions, ahead of any instructions already supplied. Goal selection never widens the publication mode.
+A dashboard Custom instructions step is authored, so it is never rerouted to a preset. A goal-only request without authored steps, plan, tool/Skill, or explicit preset maps conservatively to a seeded preset: Jira keys to Jira Implement, issue references to GitHub implementation, breakdown goals to Jira Breakdown Implement, a named security plan or assessment without implementation wording to `security-plan` (prefilling only the subject type and standards the text names; there a key-shaped standard name such as GLI-19 is a standard, not a Jira key). Any other goal selects no preset and runs as the workflow's instructions, ahead of any instructions already supplied. Goal selection never widens the publication mode.
 
 `presetSchedule` records goal source, selected slug, content digest, and reason; the ordinary compiler resolves the rest. Explicit execution shape overrides goal inference.
 
-## Apply and Reapply
+## View Steps, Apply, and Reapply
+
+A selected preset normally stays one compact step. **View steps** previews its expansion read-only; Apply and Reapply are optional edits of generated content for one run.
 
 Apply replaces or augments the selected draft segment according to the declared UI mode. Generated task content remains editable with provenance; editing does not mutate the template or create independent authority controls.
 
@@ -400,7 +366,7 @@ Historical passthrough copies, coordinator-local None, old Skill-owned Auto, and
 
 ## Conformance
 
-Coverage exercises catalog, compiler, fan-out and forms without per-preset frontend branches. Apply/Reapply, Submit, schedules, edit/rerun and MCP/API preserve targets, explicit choices, policy and definition evidence. Changed context invalidates derived values; uncertain retries preserve identity. Auto behavior, nested descendants and required handoffs stay equivalent. Contradictions fail before effects; retained histories reconstruct their original evidence. Documentation or seeds alone do not prove conformance.
+Coverage exercises catalog, compiler, fan-out and forms without per-preset frontend branches, and authoring's rejection of invalid definitions. View steps, Apply/Reapply, Submit, schedules, edit/rerun and MCP/API preserve targets, explicit choices, policy and definition evidence. Changed context invalidates derived values; uncertain retries preserve identity. Auto behavior, nested descendants and required handoffs stay equivalent. Contradictions fail before effects; retained histories reconstruct their original evidence. Documentation or seeds alone do not prove conformance.
 
 ### Retained readiness Activity compatibility
 
