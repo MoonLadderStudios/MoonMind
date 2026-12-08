@@ -26280,25 +26280,35 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 if not self._is_run_cancellation(exc):
                     raise
                 # A canceled run stops its job before the cancellation
-                # reaches the run's canceled finalization.
+                # reaches the run's canceled finalization. A failed stop is
+                # logged, never raised: it would replace the cancellation and
+                # turn the canceled run into a failed step.
                 cancel_route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
                     "container_job.cancel"
                 )
-                await workflow.execute_activity(
-                    cancel_route.activity_type,
-                    {
-                        "owner": owner_payload,
-                        "jobId": job_id,
-                        "request": {
-                            "idempotencyKey": (
-                                f"{info.workflow_id}:{node_id}:{execution_ordinal}:cancel"
-                            )
+                try:
+                    await workflow.execute_activity(
+                        cancel_route.activity_type,
+                        {
+                            "owner": owner_payload,
+                            "jobId": job_id,
+                            "request": {
+                                "idempotencyKey": (
+                                    f"{info.workflow_id}:{node_id}:{execution_ordinal}:cancel"
+                                )
+                            },
                         },
-                    },
-                    cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-                    **self._execute_kwargs_for_route(cancel_route),
-                )
-                raise
+                        cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                        **self._execute_kwargs_for_route(cancel_route),
+                    )
+                except Exception as cleanup_exc:
+                    self._get_logger().warning(
+                        "Could not stop container job %s of canceled step %s: %s",
+                        job_id,
+                        node_id,
+                        cleanup_exc,
+                    )
+                raise exc
 
         terminal = self._get_from_result(snapshot, "terminal")
         outputs = {
