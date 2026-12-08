@@ -66,6 +66,7 @@ def test_seed_has_optional_completion_target_and_no_second_recovery_preset():
         "constraints",
         "include_all_authors",
         "issue_search",
+        "newest_first",
         "repository",
         "run_verify",
     ]

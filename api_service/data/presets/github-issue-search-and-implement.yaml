@@ -1,7 +1,8 @@
 slug: github-issue-search-and-implement
 title: GitHub Issue Search and Implement
-description: Search GitHub issues for the best eligible match created by the authenticated
-  search account by default (enable Include issues created by other users to broaden
+description: Search GitHub issues, oldest first unless Start with the newest issue
+  is enabled, for the first eligible match created by the authenticated search account
+  by default (enable Include issues created by other users to broaden
   author eligibility) under the shared lifecycle eligibility decision (Available means
   no MoonMind status label; Recovery-needed is a continuation candidate only with
   sufficient stopped-writer, prior-work, retry, and policy evidence), or the first
@@ -62,6 +63,11 @@ annotations:
         title: Include issues created by other users
         description: Otherwise, search only issues created by your GitHub account.
         default: false
+      newest_first:
+        type: boolean
+        title: Start with the newest issue
+        description: Otherwise, the search starts with the oldest matching issue.
+        default: false
       repository:
         type: string
         title: Repository
@@ -95,6 +101,10 @@ annotations:
       widget: checkbox
       order: 20
       helpDisplay: tooltip
+    newest_first:
+      widget: checkbox
+      order: 25
+      helpDisplay: tooltip
     run_verify:
       widget: checkbox
       order: 30
@@ -111,6 +121,7 @@ annotations:
     project_source: {}
     completion_target_ref: ''
     include_all_authors: false
+    newest_first: false
     run_verify: false
 inputs:
 - name: issue_search
@@ -120,6 +131,11 @@ inputs:
   default: ''
 - name: include_all_authors
   label: Include issues created by other users
+  type: boolean
+  required: false
+  default: false
+- name: newest_first
+  label: Start with the newest issue
   type: boolean
   required: false
   default: false
@@ -162,8 +178,9 @@ steps:
     prerequisite rules continue to apply. Search and cached results discover
     candidates only: directly revalidate issue, comments, relevant PRs, and admission
     state for the pinned repository identity, honoring the requested repository,
-    query, explicit labels, constraints, and priority scope. Prefer safe recoveries
-    within equivalent scope/priority under a bounded fair policy.
+    query, explicit labels, constraints, and priority scope. Scan candidates by
+    creation date, oldest first unless Start with the newest issue is enabled.
+    Prefer safe recoveries within equivalent scope/priority under a bounded fair policy.
 
     Preserve bounded candidate, comment-page, prerequisite, and request budgets
     (500 candidates across five pages of 100; 100-request prerequisite budget).
@@ -192,6 +209,7 @@ steps:
       repository: '{{ inputs.repository or context.get(''repository'', '''') }}'
       issueSearch: '{{ inputs.issue_search }}'
       includeAllAuthors: '{{ inputs.include_all_authors }}'
+      newestFirst: '{{ inputs.newest_first }}'
       projectSource: '{{ inputs.project_source }}'
       completionTargetRef: '{{ inputs.completion_target_ref }}'
       artifactPath: artifacts/github-issue-implement-brief.json
