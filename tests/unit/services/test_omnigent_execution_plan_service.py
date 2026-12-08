@@ -390,6 +390,61 @@ async def test_admission_persists_nested_dynamic_execution_skills(
     assert len(content_refs) == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "story_tools",
+    [
+        (
+            "story.create_github_issues",
+            "story.create_github_issue_implement_workflows",
+        ),
+        ("story.create_jira_issues", "story.create_jira_implement_tasks"),
+    ],
+)
+async def test_admission_skips_native_story_tool_steps(story_tools) -> None:
+    """Breakdown presets name server-owned story tools in their skill blocks.
+
+    The planner dispatches those steps natively, so admission must resolve
+    only the agent Skills instead of failing on tool names.
+    """
+
+    artifacts = _ArtifactService()
+    create_issues, create_children = story_tools
+
+    resolved, _manifest_ref, _manifest_digest, _content_refs = (
+        await service._resolve_and_persist_skills(
+            session_factory=object(),
+            artifact_service=artifacts,
+            principal="user-1",
+            access=access_for_test("operator"),
+            workflow_id="mm:breakdown-native-story-tools",
+            task_input_snapshot_digest="sha256:" + "2" * 64,
+            initial_parameters={
+                "task": {
+                    "steps": [
+                        {"skill": {"id": "moonspec-breakdown", "args": {}}},
+                        {"skill": {"id": "story-reconcile-implementation", "args": {}}},
+                        {
+                            "storyOutput": {"mode": "github"},
+                            "skill": {"id": create_issues, "args": {}},
+                        },
+                        {"skill": {"id": create_children, "args": {}}},
+                        {
+                            "type": "tool",
+                            "tool": {"type": "skill", "name": "jira.check_blockers"},
+                        },
+                    ]
+                }
+            },
+        )
+    )
+
+    assert sorted(entry.skill_name for entry in resolved.skills) == [
+        "moonspec-breakdown",
+        "story-reconcile-implementation",
+    ]
+
+
 @pytest.mark.parametrize("workflow", [None, {}, {"skill": {"id": "moonspec-verify"}}])
 def test_skill_admission_preserves_execution_envelope_precedence(workflow) -> None:
     parameters = {
