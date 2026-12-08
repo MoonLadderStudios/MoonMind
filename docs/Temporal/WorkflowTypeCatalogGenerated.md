@@ -138,7 +138,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `checkpoint_branch.turn.mark_running` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal_rejection` | `artifacts` | `mm.activity.artifacts` |
-| `codex.direct_drain_report` | `integrations` | `mm.activity.integrations` |
 | `container_job.acquire_image` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `container_job.assessment_readiness` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `container_job.cancel` | `agent_runtime` | `mm.activity.agent_runtime` |
@@ -158,10 +157,8 @@ with deterministic workflow code, not Temporal Local Activities.
 | `execution.dependency_status_snapshot` | `artifacts` | `mm.activity.artifacts` |
 | `execution.notify_completion` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `execution.record_terminal_state` | `artifacts` | `mm.activity.artifacts` |
-| `github_issue.assess_legacy` | `integrations` | `mm.activity.integrations` |
 | `github_issue.collect_evidence` | `integrations` | `mm.activity.integrations` |
 | `github_issue.finalize_failed_attempt` | `integrations` | `mm.activity.integrations` |
-| `github_issue.plan_legacy_repair` | `integrations` | `mm.activity.integrations` |
 | `github_issue.reconcile_handoffs` | `integrations` | `mm.activity.integrations` |
 | `github_issue.renew_claim` | `integrations` | `mm.activity.integrations` |
 | `integration.omnigent.execute` | `agent_runtime` | `mm.activity.agent_runtime` |

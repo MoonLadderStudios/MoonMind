@@ -14,6 +14,9 @@ switch, so nothing is reported. ``excludeResetCreditDetails`` skips the
 reset-credit inventory; a protocol that rejects it is asked again without it.
 No turn is started and no reset is redeemed.
 
+The same authenticated app-server can report the profile's visible models
+before any workflow launches. A failed catalog read leaves usage intact.
+
 Codex renews an expired access token itself when its app-server starts and
 rotates the refresh token into ``auth.json``; the home is writable so that
 rotation persists. ``recover`` runs only after ``read`` reported a rejected
@@ -36,9 +39,12 @@ import sys
 import time
 
 REQUEST_TIMEOUT_SECONDS = 20.0
+MODEL_LIST_TIMEOUT_SECONDS = 3.0
 MAX_LINE_BYTES = 4 * 1024 * 1024
 _STOP_GRACE_SECONDS = 2.0
 _MAX_BUCKETS = 16
+_MAX_MODELS = 128
+_MAX_MODEL_BYTES = 24 * 1024
 #: Inherited credentials would make Codex read a different login.
 _ENV_DROP = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 _UNAUTHORIZED = re.compile(r"(?<![0-9])401(?![0-9])")
@@ -56,6 +62,7 @@ _RATE_LIMITED = re.compile(r"(?<![0-9])429(?![0-9])|too many requests")
 _NOT_CHATGPT = re.compile(r"chatgpt authentication required")
 _VERSION = re.compile(r"^[^/\s]{1,64}/([0-9][0-9A-Za-z.+-]{0,31})")
 _BUCKET_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,48}$")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class ProbeFailure(Exception):
@@ -250,11 +257,11 @@ class AppServer:
         line, self._buffer = self._buffer.split(b"\n", 1)
         return line
 
-    def request(self, method, params):
+    def request(self, method, params, *, timeout=REQUEST_TIMEOUT_SECONDS):
         request_id = self._next_id
         self._next_id += 1
         self._send({"id": request_id, "method": method, "params": params})
-        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 message = json.loads(self._line(deadline))
@@ -328,6 +335,53 @@ def _rate_limits(server, *, recovering):
     return result
 
 
+def _model_options(server):
+    try:
+        response = server.request(
+            "model/list",
+            {"includeHidden": False, "limit": _MAX_MODELS},
+            timeout=MODEL_LIST_TIMEOUT_SECONDS,
+        )
+    except ProbeFailure:
+        return None
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("nextCursor"):
+        # A partial catalog cannot establish the latest model.
+        return None
+    data = result.get("data")
+    if not isinstance(data, list) or len(data) > _MAX_MODELS:
+        return None
+    models = []
+    for row in data:
+        if not isinstance(row, dict) or row.get("hidden") is True:
+            continue
+        model = row.get("model") or row.get("id")
+        if not isinstance(model, str) or not _MODEL_ID.fullmatch(model):
+            continue
+        option = {"model": model}
+        if row.get("disabled") is True:
+            option["disabled"] = True
+        status = row.get("status")
+        if isinstance(status, str) and _BUCKET_ID.fullmatch(status):
+            option["status"] = status
+        raw_efforts = row.get("supportedReasoningEfforts")
+        if isinstance(raw_efforts, list):
+            efforts = [
+                effort.get("reasoningEffort")
+                for effort in raw_efforts[:16]
+                if isinstance(effort, dict)
+            ]
+            option["supportedEfforts"] = [
+                effort
+                for effort in efforts
+                if isinstance(effort, str) and _BUCKET_ID.fullmatch(effort)
+            ]
+        models.append(option)
+    if not models or len(json.dumps(models)) > _MAX_MODEL_BYTES:
+        return None
+    return {"models": models}
+
+
 def observe(home, *, recovering, command=("codex",), clock=time.time):
     server = AppServer(home, command)
     try:
@@ -347,8 +401,23 @@ def observe(home, *, recovering, command=("codex",), clock=time.time):
             # One native renewal through Codex's own refresh flow.
             server.request("account/read", {"refreshToken": True})
         before = _account(server, home, recovering=recovering)
-        limits = _rate_limits(server, recovering=recovering)
+        usage_failure = None
+        try:
+            limits = _rate_limits(server, recovering=recovering)
+        except ProbeFailure as exc:
+            if before is None or exc.outcome.get("failure") not in {
+                "malformed_response",
+                "provider_unavailable",
+                "usage_access_missing",
+            }:
+                raise
+            # Quota access and model access can fail independently.
+            usage_failure = exc.outcome
+            limits = {}
         observed_at = clock()
+        model_options = _model_options(server) if before is not None else None
+        if usage_failure is not None and model_options is None:
+            return usage_failure
         after = _account(server, home, recovering=recovering)
     finally:
         server.stop()
@@ -362,11 +431,17 @@ def observe(home, *, recovering, command=("codex",), clock=time.time):
     if projected is None:
         # The account changed between the two reads.
         raise _failed("provider_unavailable")
-    if projected["rate_limits"] == "invalid" or (
+    if usage_failure is not None:
+        report = usage_failure
+    elif projected["rate_limits"] == "invalid" or (
         projected["rate_limits"] is None and not projected["rate_limits_by_limit_id"]
     ):
-        raise _failed("malformed_response")
-    return {"outcome": "observed", "usage": projected}
+        report = _failed("malformed_response").outcome
+    else:
+        report = {"outcome": "observed", "usage": projected}
+    if model_options is not None and after is not None:
+        report["model_options"] = model_options
+    return report
 
 
 def main(argv):
