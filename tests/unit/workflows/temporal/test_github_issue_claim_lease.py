@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 -- imported pytest fixture
 
+import time
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock
@@ -560,11 +561,21 @@ async def test_bounded_scan_reaches_expired_claim_beyond_first_page(
 
 # -- A GitHub rate limit is a wait, never lost ownership (#5488) -------------
 
-_PRIMARY_LIMIT = {
-    "x-ratelimit-remaining": "0",
-    "x-ratelimit-reset": str(int(leases.utc_now().timestamp()) + 1800),
-}
 _SECONDARY_LIMIT = {"retry-after": "120"}
+
+
+def _primary_limit() -> dict[str, str]:
+    """Primary-limit headers whose reset is 30 minutes from now.
+
+    The service measures the wait against the real clock, so the reset epoch
+    is taken when the test runs: one fixed at import shrinks by however long
+    the suite ran before this test.
+    """
+
+    return {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": str(int(time.time()) + 1800),
+    }
 
 
 async def _claimed(state, service, sessions, owner):
@@ -585,16 +596,16 @@ async def _claimed(state, service, sessions, owner):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("headers", "method", "wait"),
+    ("primary", "method", "wait"),
     [
-        (_PRIMARY_LIMIT, "GET", (1700, 1800)),
-        (_SECONDARY_LIMIT, "GET", (120, 120)),
-        (_SECONDARY_LIMIT, "PATCH", (120, 120)),
+        (True, "GET", (1700, 1800)),
+        (False, "GET", (120, 120)),
+        (False, "PATCH", (120, 120)),
     ],
     ids=["primary_comment_read", "secondary_comment_read", "secondary_comment_write"],
 )
 async def test_rate_limited_renewal_reports_its_wait_and_keeps_its_intent(
-    journey, monkeypatch, headers, method, wait
+    journey, monkeypatch, primary, method, wait
 ):
     state, service, sessions = journey
     owner = "default/rate-limited-renewal"
@@ -603,6 +614,7 @@ async def test_rate_limited_renewal_reports_its_wait_and_keeps_its_intent(
     # Past the renew interval, so this observation must write a new lease.
     later = leases.utc_now() + timedelta(minutes=6)
     monkeypatch.setattr(leases, "utc_now", lambda: later)
+    headers = _primary_limit() if primary else _SECONDARY_LIMIT
     state["rate_limit"] = {"methods": {method}, "remaining": 1, "headers": headers}
 
     result = await leases.renew_execution_claim(
@@ -612,7 +624,7 @@ async def test_rate_limited_renewal_reports_its_wait_and_keeps_its_intent(
     assert result["status"] == "retry"
     assert result["reasonCode"] == "rate_limited"
     assert wait[0] <= result["retryAfterSeconds"] <= wait[1]
-    assert ("resetAt" in result) is (headers is _PRIMARY_LIMIT)
+    assert ("resetAt" in result) is primary
     # GitHub never accepted a throttled write: the confirmed lease stands and
     # a PATCH intent stays pending for the renewal after the reset.
     assert state["comments"][0]["body"] == confirmed
@@ -642,7 +654,7 @@ async def test_throttled_renewal_that_outlasts_its_lease_revives_with_a_fresh_de
     state["rate_limit"] = {
         "methods": {"PATCH"},
         "remaining": 1,
-        "headers": _PRIMARY_LIMIT,
+        "headers": _primary_limit(),
     }
     throttled = await leases.renew_execution_claim(
         lease, store=store, service=service, owner=owner
