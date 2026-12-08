@@ -669,10 +669,11 @@ class MoonMindMergeAutomationWorkflow:
 
     @staticmethod
     async def _wait_for_next_poll(timeout: timedelta) -> None:
-        # No signal wakes the gate; the bounded timer is its only wake-up.
         try:
             await workflow.wait_condition(lambda: False, timeout=timeout)
         except TimeoutError:
+            # Expected: no signal wakes the gate, so the bounded timer elapsing
+            # is its only wake-up; poll readiness again on the next loop.
             pass
 
     @workflow.query
