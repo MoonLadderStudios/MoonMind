@@ -492,6 +492,14 @@ async def renew_locked_claim(*, row, service, reacquire_expired=False):
             != handoff
         ):
             raise ValueError("claim_update_pending")
+        # A recent intent is resent verbatim so an uncertain write that still
+        # lands stays recognizable as ours. Once a renewal would be due anyway,
+        # as after a rate-limit hold, its deadline may have lapsed: resend the
+        # same intent with a current one instead of confirming a stale lease.
+        if now - parse_time(pending.lease_renewed_at) >= renew_interval_for(
+            pending.activity
+        ):
+            renewed = render_attempt_comment(with_lease(handoff, now=now))
     row.pending_comment_body = renewed
     await async_object_session(row).commit()
     updated = await service.update_issue_comment(

@@ -627,6 +627,50 @@ async def test_rate_limited_renewal_reports_its_wait_and_keeps_its_intent(
 
 
 @pytest.mark.asyncio
+async def test_throttled_renewal_that_outlasts_its_lease_revives_with_a_fresh_deadline(
+    journey, monkeypatch
+):
+    from moonmind.workflows.temporal.github_issue_lease_workflow import (
+        REVIVE_AFTER_RATE_LIMIT,
+    )
+
+    state, service, sessions = journey
+    owner = "default/throttled-write-hold"
+    store, lease = await _claimed(state, service, sessions, owner)
+    later = leases.utc_now() + timedelta(minutes=6)
+    monkeypatch.setattr(leases, "utc_now", lambda: later)
+    state["rate_limit"] = {
+        "methods": {"PATCH"},
+        "remaining": 1,
+        "headers": _PRIMARY_LIMIT,
+    }
+    throttled = await leases.renew_execution_claim(
+        lease, store=store, service=service, owner=owner
+    )
+    assert throttled["reasonCode"] == "rate_limited"
+    assert (await store.get(owner)).pending_comment_body
+    # The hold outlasts the deadline that the throttled write carried.
+    after_reset = later + timedelta(minutes=65)
+    monkeypatch.setattr(leases, "utc_now", lambda: after_reset)
+
+    result = await leases.renew_execution_claim(
+        {**lease, REVIVE_AFTER_RATE_LIMIT: True},
+        store=store,
+        service=service,
+        owner=owner,
+    )
+
+    assert result["status"] == "renewed"
+    assert (
+        leases.parse_time(result["leaseExpiresAt"])
+        == after_reset + leases.LEASE_DURATION
+    )
+    published = parse_attempt_comment(state["comments"][0]["body"]).handoff
+    assert not leases.expired(published, now=after_reset)
+    assert (await store.get(owner)).pending_comment_body is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("revive", [True, False], ids=["after_hold", "without_hold"])
 async def test_lease_that_lapsed_during_a_rate_limit_hold_revives_only_on_request(
     journey, monkeypatch, revive
