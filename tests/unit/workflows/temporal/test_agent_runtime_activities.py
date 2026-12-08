@@ -146,6 +146,166 @@ async def test_agent_runtime_launch_rejects_unknown_profile_tier_policy_version(
     launcher.launch.assert_not_awaited()
 
 
+def _restored_launch(
+    tmp_path: Path, *, stored_workflow_id: str | None
+) -> tuple[TemporalAgentRuntimeActivities, SimpleNamespace, dict[str, Any]]:
+    store = _make_store(tmp_path)
+    if stored_workflow_id is not None:
+        store.save(
+            ManagedRunRecord(
+                runId="in-flight-tierless-run",
+                workflowId=stored_workflow_id,
+                agentId="codex_cli",
+                runtimeId="codex_cli",
+                status="failed",
+                startedAt=datetime.now(tz=UTC),
+                workspacePath=str(tmp_path / "workspaces" / "repo"),
+            )
+        )
+    record = SimpleNamespace(
+        model_dump=lambda **_kwargs: {
+            "runId": "in-flight-tierless-run",
+            "status": "launching",
+        }
+    )
+    launcher = SimpleNamespace(launch=AsyncMock(return_value=(record, None, [], [])))
+    activities = TemporalAgentRuntimeActivities(
+        run_launcher=launcher,
+        run_supervisor=object(),
+        run_store=store,
+    )
+    payload = _tier_policy_launch_payload()
+    payload["workspace_path"] = None
+    payload["restored_workspace_workflow_ids"] = ["corr-1", "wf-agent-run-1"]
+    return activities, launcher, payload
+
+
+async def test_agent_runtime_launch_reuses_restored_workspace_from_its_store(
+    tmp_path: Path,
+) -> None:
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id="wf-agent-run-1"
+    )
+
+    await activities.agent_runtime_launch(payload)
+
+    assert launcher.launch.await_args.kwargs["workspace_path"] == str(
+        tmp_path / "workspaces" / "repo"
+    )
+
+
+async def test_agent_runtime_launch_rejects_restored_workspace_of_another_run(
+    tmp_path: Path,
+) -> None:
+    from temporalio.exceptions import ApplicationError
+
+    from moonmind.workflows.adapters.managed_agent_adapter import (
+        MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+    )
+
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id="wf-someone-else"
+    )
+
+    with pytest.raises(ApplicationError) as raised:
+        await activities.agent_runtime_launch(payload)
+
+    assert raised.value.type == MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR
+    assert raised.value.non_retryable is True
+    launcher.launch.assert_not_awaited()
+
+
+async def test_agent_runtime_launch_defaults_restored_workspace_without_record(
+    tmp_path: Path,
+) -> None:
+    activities, launcher, payload = _restored_launch(
+        tmp_path, stored_workflow_id=None
+    )
+
+    await activities.agent_runtime_launch(payload)
+
+    assert launcher.launch.await_args.kwargs["workspace_path"] == (
+        "/var/lib/moonmind/managed-runs/in-flight-tierless-run/repo"
+    )
+
+
+async def test_agent_runtime_save_session_run_record_merges_into_stored_record(
+    tmp_path: Path,
+) -> None:
+    store = _make_store(tmp_path)
+    activities = TemporalAgentRuntimeActivities(run_store=store)
+    started_at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+    running = await activities.agent_runtime_save_session_run_record(
+        {
+            "runId": "agent-run-1",
+            "workflowId": "wf-agent-run-1",
+            "ownerRunId": "owner-run-1",
+            "logicalStepId": "step-1",
+            "executionOrdinal": 2,
+            "agentId": "codex",
+            "runtimeId": "codex_cli",
+            "status": "running",
+            "startedAt": started_at.isoformat(),
+            "workspacePath": "/work/agent_jobs/agent-run-1/repo",
+            "stdoutArtifactRef": "art_stdout",
+            "sessionId": "sess-1",
+            "sessionEpoch": 1,
+            "containerId": "container-1",
+            "threadId": "thread-1",
+            "activeTurnId": "turn-1",
+        }
+    )
+    # A later terminal update that lacks the binding and step keeps what the
+    # record already knows and clears per-attempt fields.
+    canceled = await activities.agent_runtime_save_session_run_record(
+        {
+            "runId": "agent-run-1",
+            "workflowId": "wf-agent-run-1",
+            "agentId": "codex",
+            "runtimeId": "codex_cli",
+            "status": "canceled",
+            "startedAt": started_at.isoformat(),
+            "finishedAt": started_at.replace(hour=10).isoformat(),
+            "errorMessage": "Canceled managed session turn.",
+            "failureClass": "user_error",
+        }
+    )
+
+    assert running == {"runId": "agent-run-1", "status": "running"}
+    assert canceled == {"runId": "agent-run-1", "status": "canceled"}
+    record = store.load("agent-run-1")
+    assert record is not None
+    assert record.status == "canceled"
+    assert record.owner_run_id == "owner-run-1"
+    assert record.logical_step_id == "step-1"
+    assert record.execution_ordinal == 2
+    assert record.workspace_path == "/work/agent_jobs/agent-run-1/repo"
+    assert record.live_stream_capable is True
+    assert record.stdout_artifact_ref == "art_stdout"
+    assert record.session_id == "sess-1"
+    assert record.container_id == "container-1"
+    assert record.thread_id == "thread-1"
+    assert record.active_turn_id is None
+    assert record.error_message == "Canceled managed session turn."
+    assert record.failure_class == "user_error"
+    assert record.finished_at == started_at.replace(hour=10)
+
+
+async def test_agent_runtime_save_session_run_record_requires_run_store() -> None:
+    with pytest.raises(TemporalActivityRuntimeError, match="run_store is required"):
+        await TemporalAgentRuntimeActivities().agent_runtime_save_session_run_record(
+            {
+                "runId": "agent-run-1",
+                "workflowId": "wf-agent-run-1",
+                "agentId": "codex",
+                "runtimeId": "codex_cli",
+                "status": "running",
+                "startedAt": datetime.now(tz=UTC).isoformat(),
+            }
+        )
+
+
 class _StaticArtifactService:
     def __init__(self, payloads: dict[str, bytes]) -> None:
         self._payloads = payloads

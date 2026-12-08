@@ -733,7 +733,9 @@ async def test_iso_and_declared_policy_pack_share_documentary_evidence_per_frame
     service = environment.service
     request = await inputs(service)
     now = datetime.now(UTC)
-    day = now.date().isoformat()
+    # Operational evidence cannot cover a date after collection.
+    collected_at = now - timedelta(minutes=30)
+    day = collected_at.date().isoformat()
     period = {"start": day, "end": day}
     policy_ref = await recurring.put(service, {"record": "Adopted security policy"})
     adopted = {
@@ -747,7 +749,7 @@ async def test_iso_and_declared_policy_pack_share_documentary_evidence_per_frame
                 "artifactRef": policy_ref,
                 "kind": "operational_record",
                 "source": "Policy register",
-                "collectedAt": (now - timedelta(minutes=30)).isoformat(),
+                "collectedAt": collected_at.isoformat(),
                 "expiresAt": (now + timedelta(days=30)).isoformat(),
                 "period": period,
                 "population": ["app"],
@@ -790,6 +792,7 @@ async def test_iso_and_declared_policy_pack_share_documentary_evidence_per_frame
     ]
     await select_pack(service, request, policy)
     declared = request.pop("frameworkPack")
+    declared["period"] = period
     declared["requirementChoices"]["ACME-5.2"] = dict(
         declared["requirementChoices"].pop("control-1"),
         organisationalEvidence=[adopted],

@@ -119,6 +119,7 @@ with deterministic workflow code, not Temporal Local Activities.
 | `agent_runtime.reclaim_docker_storage` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.reconcile_managed_sessions` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.restore_workspace_checkpoint` | `agent_runtime` | `mm.activity.agent_runtime` |
+| `agent_runtime.save_session_run_record` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.send_turn` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.session_status` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.status` | `agent_runtime` | `mm.activity.agent_runtime` |
@@ -137,7 +138,6 @@ with deterministic workflow code, not Temporal Local Activities.
 | `checkpoint_branch.turn.mark_running` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal_rejection` | `artifacts` | `mm.activity.artifacts` |
-| `codex.direct_drain_report` | `integrations` | `mm.activity.integrations` |
 | `container_job.acquire_image` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `container_job.assessment_readiness` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `container_job.cancel` | `agent_runtime` | `mm.activity.agent_runtime` |
@@ -157,10 +157,8 @@ with deterministic workflow code, not Temporal Local Activities.
 | `execution.dependency_status_snapshot` | `artifacts` | `mm.activity.artifacts` |
 | `execution.notify_completion` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `execution.record_terminal_state` | `artifacts` | `mm.activity.artifacts` |
-| `github_issue.assess_legacy` | `integrations` | `mm.activity.integrations` |
 | `github_issue.collect_evidence` | `integrations` | `mm.activity.integrations` |
 | `github_issue.finalize_failed_attempt` | `integrations` | `mm.activity.integrations` |
-| `github_issue.plan_legacy_repair` | `integrations` | `mm.activity.integrations` |
 | `github_issue.reconcile_handoffs` | `integrations` | `mm.activity.integrations` |
 | `github_issue.renew_claim` | `integrations` | `mm.activity.integrations` |
 | `integration.omnigent.execute` | `agent_runtime` | `mm.activity.agent_runtime` |

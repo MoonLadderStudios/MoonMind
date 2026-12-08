@@ -231,6 +231,39 @@ async def test_legacy_single_bucket_response_reports_the_weekly_allowance(env) -
     assert projection["account"]["email"] is None
 
 
+@pytest.mark.parametrize("quota_available", [True, False])
+async def test_initial_oauth_observation_resolves_latest_before_first_launch(
+    env, quota_available
+):
+    from moonmind.workflows.executions.model_resolver import resolve_profile_family
+
+    env.container.outputs = [
+        {
+            **(
+                _observed(env.clock)
+                if quota_available
+                else {"outcome": "failed", "failure": "usage_access_missing"}
+            ),
+            "model_options": {
+                "models": [
+                    {"model": "gpt-6.1-sol", "supportedEfforts": ["max"]},
+                    {"model": "gpt-6.2-sol", "supportedEfforts": ["max"]},
+                ],
+            },
+        }
+    ]
+
+    outcome = await env.collect(trigger=RefreshTrigger.OAUTH)
+    assert outcome["status"] == ("observed" if quota_available else "failed")
+
+    async with env.sessions() as session:
+        profile = await session.get(ManagedAgentProviderProfile, "alpha")
+        other_profile = await session.get(ManagedAgentProviderProfile, "beta")
+        selection = resolve_profile_family(profile, "sol", effort="max")
+        assert (selection.model, selection.status) == ("gpt-6.2-sol", "resolved")
+        assert other_profile.model_catalog_evidence_json is None
+
+
 async def test_equal_email_in_two_workspaces_never_combines_quotas(env) -> None:
     env.container.outputs = [
         _observed(env.clock, limits={"rateLimits": _bucket(10)}, account_id="acct-a"),
@@ -268,13 +301,22 @@ async def test_a_new_credential_generation_rejects_the_old_probe_result(env) -> 
                 .values(credential_generation=2)
             )
             await session.commit()
-        return 0, json.dumps({"v": 1, **_observed(env.clock)}).encode()
+        return 0, json.dumps(
+            {
+                "v": 1,
+                **_observed(env.clock),
+                "model_options": {"models": [{"model": "gpt-6.2-sol"}]},
+            }
+        ).encode()
 
     env.container.run = reconnect_during_probe
 
     assert (await env.collect())["status"] == "obsolete"
     row = await observation_row(env.sessions, "alpha")
     assert not (row or {}).get("usage_json")
+    async with env.sessions() as session:
+        profile = await session.get(ManagedAgentProviderProfile, "alpha")
+        assert profile.model_catalog_evidence_json is None
 
 
 @pytest.mark.parametrize(

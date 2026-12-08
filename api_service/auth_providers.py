@@ -54,8 +54,15 @@ async def get_instance_access(
     request.state.operator_admitted_at = monotonic()
     from api_service.services.single_user_conversion import completed_guarded_upgrade
 
+    # FastAPI closes the request session only after the response is sent, so
+    # end the probe's own transaction here. Otherwise a stream or a handler
+    # waiting on GitHub or Temporal keeps the connection idle in transaction.
+    # A transaction another dependency already began is left to its owner.
     try:
+        probe_owns_transaction = not session.in_transaction()
         completed = await completed_guarded_upgrade(session)
+        if probe_owns_transaction:
+            await session.rollback()
     except Exception as exc:
         logger.warning("Instance admission completion unavailable: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="unavailable") from exc

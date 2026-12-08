@@ -424,10 +424,10 @@ Pull policies are `if-missing` (default), `always`, and `never`. Presence is
 checked in the selected daemon, not the caller container. Digests are preferred;
 when a tag is permitted, the job records the resolved digest.
 
-Acquisition has a 1800s execution window and a 2100s scheduling/retry window,
-independent of the workload timeout, so a short test request does not truncate a
-cold Unreal pull. Retained Temporal histories keep their recorded acquisition
-timeout through the `container-job-image-pull-budget-v1` patch.
+Each acquisition attempt has 1800s, and 3660s overall allows one full retry.
+Acquisition and create heartbeat (60s timeout), so a hard-killed worker is
+noticed within a minute; a create retry first removes its lost attempt's
+never-started container.
 
 ### 10.2 Local-build freshness
 
@@ -606,7 +606,8 @@ container job into a build job.
 6. validate and record the resolved digest;
 7. construct the non-overridable launch plan;
 8. create and start the labeled container;
-9. capture logs and state, then publish outputs and diagnostics;
+9. capture logs and state, polling at 1/60 of elapsed run time (10–300s) to
+   bound history, then publish outputs and diagnostics;
 10. remove job-scoped runtime objects.
 
 Cancellation and timeout stop only the owned build or container and keep

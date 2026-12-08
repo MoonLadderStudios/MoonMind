@@ -39,6 +39,11 @@ class DatabaseSettings(BaseSettings):
     POSTGRES_PASSWORD: str = Field("password", alias="POSTGRES_PASSWORD")
     POSTGRES_DB: str = Field("moonmind", alias="POSTGRES_DB")
     POSTGRES_PORT: int = Field(5432, alias="POSTGRES_PORT")
+    # Per-process pool. The API and each Temporal worker keep their own pool on
+    # the PostgreSQL server they share with Temporal (max_connections 100 by
+    # default), so raising these multiplies across every MoonMind container.
+    POSTGRES_POOL_SIZE: int = Field(5, ge=1, alias="POSTGRES_POOL_SIZE")
+    POSTGRES_MAX_OVERFLOW: int = Field(10, ge=0, alias="POSTGRES_MAX_OVERFLOW")
 
     @property
     def POSTGRES_URL(self) -> str:

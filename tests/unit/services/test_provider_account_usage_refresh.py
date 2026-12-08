@@ -603,3 +603,33 @@ async def test_oauth_success_requests_initial_collection_after_release(
         {"session_id": "oauth-1", "status": "succeeded"}
     )
     assert result["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("usage_already_coalesced", [False, True])
+async def test_catalog_refresh_waits_for_peer_then_dispatches_exact_profile(
+    env, usage_already_coalesced
+) -> None:
+    await add_profiles(env.sessions, make_profile("beta"))
+    for profile_id in ("alpha", "beta"):
+        await env.call(
+            "ingest_observation", observation(profile_id, account_id="acct-1")
+        )
+
+    [actual] = await env.refresh("alpha", trigger=MANUAL)
+    if usage_already_coalesced:
+        [usage_refresh] = await env.refresh("beta", trigger=MANUAL)
+        assert usage_refresh.coalesced and usage_refresh.request_id == actual.request_id
+    [blocked] = await env.refresh("beta", trigger=RefreshTrigger.MODEL_CATALOG)
+    assert blocked.outcome is RefreshOutcome.DEFERRED_BUSY
+    assert blocked.request_id is None
+    assert blocked.retry_after_seconds == 1
+    assert [item.profile_id for item in env.dispatcher.requests] == ["alpha"]
+
+    await env.call(
+        "ingest_observation",
+        observation("alpha", account_id="acct-1", attempt_id=actual.request_id),
+    )
+    [requested] = await env.refresh("beta", trigger=RefreshTrigger.MODEL_CATALOG)
+    assert requested.outcome is RefreshOutcome.ACCEPTED
+    assert requested.request_id != actual.request_id
+    assert [item.profile_id for item in env.dispatcher.requests] == ["alpha", "beta"]

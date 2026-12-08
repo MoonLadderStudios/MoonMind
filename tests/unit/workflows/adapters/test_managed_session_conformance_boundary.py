@@ -248,6 +248,7 @@ async def test_session_state_checkpoint_boundary_invocation_and_evidence(
     tmp_path: Path,
 ) -> None:
     from moonmind.workflows.temporal.runtime.store import ManagedRunStore
+    from tests.helpers.codex_session_runtime import record_saver
 
     binding = _binding()
     workspace_path = tmp_path / "agent_jobs" / binding.agent_run_id / "repo"
@@ -300,7 +301,7 @@ async def test_session_state_checkpoint_boundary_invocation_and_evidence(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=run_store,
+        save_run_record=record_saver(run_store),
         load_session_snapshot=_load_snapshot,
         launch_session=_launch_session,
         session_status=_async_noop,
@@ -393,7 +394,6 @@ def _control_adapter(
         cooldown_reporter=_async_noop,
         workflow_id="wf-agent-run-1",
         runtime_id="codex_cli",
-        run_store=None,
         load_session_snapshot=load_snapshot,
         launch_session=_async_noop,
         session_status=_async_noop,

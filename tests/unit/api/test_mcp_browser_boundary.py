@@ -1,7 +1,7 @@
 """MCP browser boundary with production operator transport admission."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -30,7 +30,11 @@ def browser_app(monkeypatch, provider_env_keys):
         "MOONMIND_API_HOST",
     ):
         monkeypatch.delenv(key, raising=False)
-    session = SimpleNamespace(get=AsyncMock(side_effect=AssertionError("no person lookup")))
+    session = SimpleNamespace(
+        get=AsyncMock(side_effect=AssertionError("no person lookup")),
+        in_transaction=Mock(return_value=False),
+        rollback=AsyncMock(),
+    )
     app = FastAPI()
     app.include_router(mcp_tools.router, prefix="/api")
     # The production app holds the process Temporal adapter on app.state.

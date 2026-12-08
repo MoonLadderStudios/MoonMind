@@ -2916,8 +2916,8 @@ _RESOLVED_MODEL_SOURCES = frozenset(
 )
 
 
-def _follow_current_tier_policy(
-    initial_parameters: Mapping[str, Any], provider_profile: Any
+async def _follow_current_tier_policy(
+    initial_parameters: Mapping[str, Any], provider_profile: Any, *, db_session: Any
 ) -> tuple[Mapping[str, Any], dict[str, Any] | None]:
     """Resolve a fresh occurrence's selection against the current profile.
 
@@ -2936,9 +2936,13 @@ def _follow_current_tier_policy(
     if initial_parameters.get("modelSource") not in _RESOLVED_MODEL_SOURCES:
         # An authored Custom model, or no recorded resolution.
         return initial_parameters, None
+    from api_service.services.provider_account_usage_collection import (
+        refresh_schedule_model_catalog,
+    )
     from moonmind.config.settings import settings
     from moonmind.workflows.executions.model_resolver import resolve_recorded_selection
 
+    await refresh_schedule_model_catalog(db_session, provider_profile, initial_parameters)
     resolved = resolve_recorded_selection(
         initial_parameters,
         profile=provider_profile,
@@ -3092,8 +3096,10 @@ async def readmit_frozen_execution_plan(
                 compilation_parameters, recorded_plan
             )
         else:
-            compilation_parameters, tier_resolution = _follow_current_tier_policy(
-                compilation_parameters, provider_profile
+            compilation_parameters, tier_resolution = (
+                await _follow_current_tier_policy(
+                    compilation_parameters, provider_profile, db_session=db_session
+                )
             )
         persisted_plan = await compile_frozen_execution_plan(
             db_session=db_session,

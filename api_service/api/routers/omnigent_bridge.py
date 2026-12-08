@@ -1887,6 +1887,7 @@ async def stream_omnigent_bridge_session_events(
     _enabled: OmnigentBridgeConfig = Depends(_require_bridge_enabled),
     user: OperatorAdmission = Depends(get_instance_access),
     service: Any = Depends(_get_execution_service),
+    session: AsyncSession = Depends(get_async_session),
     store: OmnigentBridgeSessionStore = Depends(_get_bridge_store),
 ) -> StreamingResponse:
     """Stream bridge session projection events as server-sent events (§15)."""
@@ -1897,6 +1898,9 @@ async def stream_omnigent_bridge_session_events(
         service=service,
         store=store,
     )
+    # Authorization read through the request session, which FastAPI closes
+    # only after the stream ends. The stream reads the store's own sessions.
+    await session.close()
     try:
         header_cursor = int(last_event_id) if last_event_id else None
     except ValueError as exc:
@@ -2420,6 +2424,7 @@ async def stream_upstream_omnigent_events(
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     user: OperatorAdmission = Depends(get_instance_access),
     service: Any = Depends(_get_execution_service),
+    session: AsyncSession = Depends(get_async_session),
     proxy: OmnigentBridgeSessionProxy | None = Depends(_get_bridge_proxy),
     store: OmnigentBridgeSessionStore = Depends(_get_bridge_store),
 ) -> StreamingResponse:
@@ -2460,6 +2465,9 @@ async def stream_upstream_omnigent_events(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"code": "omnigent_bridge_invalid_event_cursor"},
             ) from exc
+    # As for the projection stream: release the connection authorization used
+    # before streaming from the store or the upstream session.
+    await session.close()
 
     async def _stream():
         try:

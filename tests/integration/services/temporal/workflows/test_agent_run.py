@@ -22,6 +22,7 @@ from moonmind.workflows.temporal.workflows.agent_run import (
     DEFAULT_ACTIVITY_CATALOG,
     _SLOT_WAIT_TIMEOUT_SECONDS,
 )
+from tests.support.temporal_guards import forbid_run_store_io_in_workflow_tasks
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
 
@@ -997,6 +998,86 @@ async def test_slot_wait_preserves_durable_request_when_manager_inspection_is_am
         ).replay_workflow(history)
     finally:
         _provider_profile_manager_state_mode = "running"
+
+
+async def test_provider_wait_entered_at_is_identical_on_replay(monkeypatch):
+    """Replay reproduces the wait-entry time the parent saw on first execution.
+
+    A worker restart during a long slot wait replays the AgentRun history; the
+    ``wait_entered_at`` fragment must come from workflow time, not the
+    replaying worker's wall clock.
+    """
+    observed: list[str] = []
+    original_signal = MoonMindAgentRun._signal_parent_child_state_changed
+
+    async def recording_signal(self, parent_info, new_state, reason):
+        if new_state == "awaiting_slot" and "wait_entered_at=" in reason:
+            observed.append(
+                reason.split("wait_entered_at=", 1)[1].split(";", 1)[0].strip()
+            )
+        await original_signal(self, parent_info, new_state, reason)
+
+    monkeypatch.setattr(
+        MoonMindAgentRun, "_signal_parent_child_state_changed", recording_signal
+    )
+    task_queue = "agent-run-task-queue-wait-entered-replay"
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with (
+            Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[MoonMindAgentRun, RuntimeUpdateProviderProfileManager],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
+            Worker(
+                env.client,
+                task_queue="mm.activity.artifacts",
+                activities=[
+                    mock_provider_profile_list,
+                    mock_provider_profile_ensure_manager,
+                    mock_provider_profile_reset_manager,
+                    mock_provider_profile_manager_state,
+                ],
+            ),
+        ):
+            await env.client.start_workflow(
+                RuntimeUpdateProviderProfileManager.run,
+                {"runtime_id": "codex_cli", "assignable_profile_id": "never-assign"},
+                id="provider-profile-manager:codex_cli",
+                task_queue=task_queue,
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                AgentExecutionRequest(
+                    agent_kind="managed",
+                    agent_id="codex_cli",
+                    execution_profile_ref="default-managed",
+                    correlation_id="wait-entered-replay:corr",
+                    idempotency_key="wait-entered-replay:idem",
+                ),
+                id="test-agent-run-wait-entered-replay",
+                task_queue=task_queue,
+            )
+            for _ in range(100):
+                if observed:
+                    break
+                await asyncio.sleep(0.05)
+            assert observed, "AgentRun never reported entering the provider wait"
+            first_execution = observed[0]
+
+            await handle.cancel()
+            with pytest.raises(WorkflowFailureError):
+                await handle.result()
+            history = await handle.fetch_history()
+
+    observed.clear()
+    await Replayer(
+        workflows=[MoonMindAgentRun],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ).replay_workflow(history)
+
+    assert observed, "replay did not reach the provider wait"
+    assert observed[0] == first_execution
 
 
 _ADMISSION_TASK_QUEUE = "agent-run-task-queue-admission"
@@ -2432,12 +2513,17 @@ async def test_agent_run_reconciles_managed_completion_during_no_progress_grace(
 
 
 @pytest.mark.asyncio
-async def test_agent_run_relaunches_lost_managed_process_in_same_workspace():
+async def test_agent_run_relaunches_lost_managed_process_in_same_workspace(
+    monkeypatch,
+):
     global _managed_status_mode, _managed_status_poll_count, _managed_fetch_result_count
     _managed_launch_requests.clear()
     _managed_status_mode = "process_lost_then_completed"
     _managed_status_poll_count = 0
     _managed_fetch_result_count = 0
+    # The restored-workspace read belongs to the launch Activity; the workflow
+    # task, including its replay, must not touch the run store.
+    rejected_store_calls = forbid_run_store_io_in_workflow_tasks(monkeypatch)
 
     try:
         async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -2501,7 +2587,10 @@ async def test_agent_run_relaunches_lost_managed_process_in_same_workspace():
                     task_queue="agent-run-task-queue",
                 )
                 result = await asyncio.wait_for(handle.result(), timeout=15)
+                history = await handle.fetch_history()
 
+        await _replay_agent_run(history)
+        assert rejected_store_calls == []
         assert result.failure_class is None
         assert result.summary == (
             "Replacement process recovered the durable workspace."
@@ -2520,6 +2609,15 @@ async def test_agent_run_relaunches_lost_managed_process_in_same_workspace():
             "runtimeId": "claude_code",
             "agentRunId": first_launch["run_id"],
             "relativePath": "repo",
+        }
+        # The launch Activity resolves the restored workspace from its own
+        # store and checks ownership against these workflow identities.
+        replacement_launch = _managed_launch_requests[1]
+        assert replacement_launch["run_id"] == first_launch["run_id"]
+        assert replacement_launch["workspace_path"] is None
+        assert set(replacement_launch["restored_workspace_workflow_ids"]) == {
+            "test-agent-managed-process-loss-recovery",
+            "managed-process-loss:corr",
         }
     finally:
         _managed_status_mode = "default"

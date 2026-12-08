@@ -511,6 +511,19 @@ async def run_idle_probe(request: Mapping[str, Any]) -> dict[str, Any]:
         return await _fail(env, target, AccountUsageFailureCode.INTERNAL_ERROR)
     if not await _grant_is_current(env, request):
         return {"status": UsageCollectionStatus.OBSOLETE.value}
+    if parsed.model_options is not None:
+        from moonmind.provider_profiles.catalog_observations import (
+            CODEX_OAUTH_PROBE_SOURCE,
+            record_profile_catalog_observation,
+        )
+
+        await record_profile_catalog_observation(
+            env.session_factory,
+            profile_id=target.profile_id,
+            credential_generation=target.credential_generation,
+            model_options=parsed.model_options,
+            source=CODEX_OAUTH_PROBE_SOURCE,
+        )
     if parsed.report is None:
         return await _fail(env, target, parsed.failure, parsed.retry_after)
     return await _publish(env, target, parsed.report)

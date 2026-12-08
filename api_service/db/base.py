@@ -10,10 +10,21 @@ from moonmind.config.settings import settings
 
 DATABASE_URL = settings.database.POSTGRES_URL
 
-def create_application_engine(database_url: str) -> AsyncEngine:
-    return create_async_engine(database_url, pool_pre_ping=True)
+def create_application_engine(
+    database_url: str, *, pool_size: int, max_overflow: int
+) -> AsyncEngine:
+    return create_async_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+    )
 
-engine = create_application_engine(DATABASE_URL)
+engine = create_application_engine(
+    DATABASE_URL,
+    pool_size=settings.database.POSTGRES_POOL_SIZE,
+    max_overflow=settings.database.POSTGRES_MAX_OVERFLOW,
+)
 async_session_maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 async def get_async_session() -> AsyncGenerator[AsyncSession, None]:

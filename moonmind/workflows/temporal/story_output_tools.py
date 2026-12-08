@@ -5167,6 +5167,26 @@ def _parse_include_all_authors(inputs: Mapping[str, Any]) -> bool | ToolResult:
     )
 
 
+def _parse_newest_first(inputs: Mapping[str, Any]) -> bool | ToolResult:
+    """Strictly parse the search order; omitted input means oldest first.
+
+    Omission and the preset default agree, so plans saved before this choice
+    existed start with the oldest issue too. Non-boolean values are rejected
+    rather than coerced with truthiness.
+    """
+    raw = inputs.get("newestFirst", False)
+    if isinstance(raw, bool):
+        return raw
+    return ToolResult(
+        status="FAILED",
+        outputs={
+            "error": "newestFirst must be a boolean value; send explicit true/false.",
+            "reasonCode": "invalid_issue_order_input",
+            "field": "newestFirst",
+        },
+    )
+
+
 async def load_github_issue_preset_brief(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
@@ -5364,6 +5384,9 @@ async def _load_github_issue_preset_brief(
     include_all_authors = _parse_include_all_authors(inputs)
     if isinstance(include_all_authors, ToolResult):
         return include_all_authors
+    newest_first = _parse_newest_first(inputs)
+    if isinstance(newest_first, ToolResult):
+        return newest_first
 
     async def blockers_for_issue(issue: Mapping[str, Any]) -> list[dict[str, Any]]:
         return await _resolved_github_blockers(
@@ -5440,6 +5463,7 @@ async def _load_github_issue_preset_brief(
                 if _recandidate.get("present")
                 else None,
                 include_all_authors=bool(include_all_authors),
+                newest_first=newest_first,
                 project_source=project_source or None,
             )
         except ValueError as exc:

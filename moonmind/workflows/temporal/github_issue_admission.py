@@ -270,10 +270,10 @@ def admit_exact_issue(
             issue_ref=issue_ref,
         )
     if settled in {SETTLED_IN_PROGRESS, SETTLED_CODE_REVIEW}:
-        # A missing label plus an active comment, and a manual in-progress
-        # label without a trusted owner, both block: the label is respected
-        # and never age-cleared, and unresolved attempt evidence always wins
-        # over a missing label.
+        # A missing label plus an active comment, and an in-progress label
+        # without a trusted owner, both block: unresolved attempt evidence
+        # always wins over a missing label, and only reconciliation's fresh
+        # reads may remove a label that no attempt comment supports.
         if settled == SETTLED_IN_PROGRESS and _has_active_attempt_evidence(
             attempt_context, active_attempt_comments
         ):
@@ -288,8 +288,8 @@ def admit_exact_issue(
         if settled == SETTLED_IN_PROGRESS:
             return _deny(
                 reason_code="manual_in_progress_without_trusted_owner",
-                summary=f"{issue_ref or 'Issue'} carries a manual in-progress label with no trusted owner; "
-                "the label is respected and not age-cleared.",
+                summary=f"{issue_ref or 'Issue'} carries an in-progress label with no trusted owner; "
+                "reconciliation removes it if no attempt comment supports it.",
                 settled=settled,
                 entrypoint=entrypoint,
                 issue_ref=issue_ref,

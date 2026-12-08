@@ -314,14 +314,23 @@ def parse_probe_output(exit_code: int, stdout: bytes) -> ProbeResult:
     outcome = payload.get("outcome")
     if outcome == "recovery_required":
         return ProbeResult(recovery_required=True)
+    model_options = payload.get("model_options")
+    if not isinstance(model_options, dict):
+        model_options = None
     if outcome != "observed":
         failure = _FAILURES.get(str(payload.get("failure")))
-        return ProbeResult(failure=failure or AccountUsageFailureCode.INTERNAL_ERROR)
+        return ProbeResult(
+            failure=failure or AccountUsageFailureCode.INTERNAL_ERROR,
+            model_options=model_options,
+        )
     try:
         report = report_from_projection(payload.get("usage"))
     except MalformedCodexUsage:
-        return ProbeResult(failure=AccountUsageFailureCode.MALFORMED_RESPONSE)
-    return ProbeResult(report=report)
+        return ProbeResult(
+            failure=AccountUsageFailureCode.MALFORMED_RESPONSE,
+            model_options=model_options,
+        )
+    return ProbeResult(report=report, model_options=model_options)
 
 
 class CodexUsageCollector:

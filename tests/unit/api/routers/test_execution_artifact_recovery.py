@@ -92,8 +92,13 @@ async def test_converted_artifact_attached_to_new_workflow(
                 namespace = "default"
 
                 async def describe_execution(self, workflow_id, **kwargs):
-                    assert workflow_id == source.workflow_id
-                    return source
+                    assert workflow_id == "new-workflow"
+                    # Read the record in the request, as the service does:
+                    # admission ends its probe transaction by rolling back,
+                    # which expires what an earlier request left loaded.
+                    return await session.get(
+                        TemporalExecutionCanonicalRecord, workflow_id
+                    )
 
                 @staticmethod
                 def _full_rerun_parameters(parameters):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -18,6 +19,8 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformError,
     HarnessPlatformFailure,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class RuntimeBindingState(StrEnum):
@@ -853,6 +856,56 @@ class RuntimeBindingSessionAuthoritySink:
             return self.binding
 
 
+def cleanup_failure_code(exc: BaseException) -> str:
+    """Return the bounded code recorded for a failed cleanup."""
+
+    return str(getattr(exc, "code", "") or type(exc).__name__)[:128]
+
+
+async def record_cleanup_failure(
+    store: StableRuntimeBindingStore,
+    binding_id: str,
+    code: str,
+    *,
+    fencing_generation: int | None = None,
+) -> StableRuntimeBinding | None:
+    """Keep the latest cleanup failure code on a binding still awaiting cleanup.
+
+    ``failureCode`` tells an operator, or a step waiting on host capacity, why
+    the binding's host is still held. ``fencing_generation`` limits the write
+    to the caller's own fence: a newer fence means the janitor took the
+    cleanup over. Recording is best effort and returns ``None`` when nothing
+    was recorded; a lost CAS race or store outage is logged, so recording never
+    replaces the failure it describes.
+    """
+
+    try:
+        current = await store.get(binding_id)
+        if (
+            current is None
+            or current.state is RuntimeBindingState.cleaned
+            or (
+                fencing_generation is not None
+                and current.fencingGeneration != fencing_generation
+            )
+        ):
+            return None
+        return await store.update(
+            binding_id,
+            expected_revision=current.revision,
+            expected_fencing_generation=current.fencingGeneration,
+            updates={"failureCode": code},
+        )
+    except Exception:
+        logger.warning(
+            "Could not record cleanup failure %s on runtime binding %s",
+            code,
+            binding_id,
+            exc_info=True,
+        )
+        return None
+
+
 __all__ = [
     "DbRuntimeBindingStore",
     "InMemoryStableRuntimeBindingStore",
@@ -860,8 +913,10 @@ __all__ = [
     "RuntimeBindingState",
     "StableRuntimeBinding",
     "StableRuntimeBindingStore",
+    "cleanup_failure_code",
     "create_stable_runtime_binding",
     "evolve_binding",
+    "record_cleanup_failure",
     "stable_binding_id",
 ]
 

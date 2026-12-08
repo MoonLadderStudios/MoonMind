@@ -52,7 +52,7 @@ The existing configured `status: done` label may accompany verified completed cl
 
 A settled open issue has zero or one canonical status. Other combinations block admission until evidence reconciles them, except intentional `needs-attention` + `in-progress` while stop is unknown. That pair settles as Needs attention; authorized hold resolution clears both labels so the retained in-progress label cannot re-block it.
 
-Unknown status/format requires classification. Superseded labels are not newly emitted or bulk-cleared. A manually applied in-progress label without trusted attempt evidence must be distinguished from confirmed stale managed bookkeeping; it is not age-cleared.
+Unknown status/format requires classification. Superseded labels are not newly emitted or bulk-cleared. An in-progress label with no attempt comment is leftover bookkeeping whoever applied it, because the claim protocol posts its comment first; reconciliation removes it. Operators hold work with `manual-only` or `status: needs-attention`.
 
 ## 3. Transition contract
 
@@ -166,7 +166,7 @@ When a fresh GitHub read proves that a cached attempt's reservation has ended, o
 
 An eligible issue is open, in authorized repository/query/author scope, unblocked by prerequisites, Available or Recovery needed, and free of live or recent unleased reservations, holds, unreadable evidence, unknown prior work, or exhausted restrictions. Expiry permits assessment only: inspect retained attempts and PRs before editing.
 
-Search, explicit loading, continuation, publication checks, and maintenance use one ownership interpreter. Reassess advisory in-progress labels through fresh reads rather than skipping all of them. A confirmed managed label with no supporting attempt can be reconciled as leftover bookkeeping; manual labels are not age-cleared. Review/recovery/attention statuses are never age-cleared.
+Search, explicit loading, continuation, publication checks, and maintenance use one ownership interpreter. Reassess advisory in-progress labels through fresh reads rather than skipping all of them. Reconciliation removes an in-progress label with no attempt comment (section 2.1). Review/recovery/attention statuses are never age-cleared.
 
 Report live deadline, expired/unleased reservation, hold, prerequisite blocker, continuation-required PR, and unavailable evidence distinctly. Recovery stays within requested scope and receives bounded preference. Code review enters PR follow-up only when requested. Reconciliation leaves external review work and existing operator holds unchanged when no interrupted MoonMind transition is known; missing MoonMind metadata does not establish an unresponsive owner. Attention escalation rechecks issue and comment evidence before writing, deferring changed or unreadable observations. Incomplete pagination/read budgets never mean no competitor.
 
@@ -216,7 +216,7 @@ For version-2 claims, authenticated GitHub issue/comment reads check deadlines, 
 
 Version-1 comments predate leases, so like unreadable attempt evidence they hold only until GitHub's own comment timestamp is one lease old. Until then one is reported as `unleased_reservation` and blocks admission; afterwards it is history (`unleased_reservation_stale`): its own attempt loses shared-write authority, and its saved PR/branch references remain assessment inputs. Version-1 holds and released records keep their meaning.
 
-See [Legacy Cutover](GitHubIssueLegacyCutover.md) for reconciliation and mixed-deployment compatibility. No foreign database or new coordination container is required.
+No foreign database or new coordination container is required.
 
 ### 6.3 GitHub unavailability
 
@@ -278,7 +278,7 @@ Recovery needed routes to saved work; Needs attention holds unresolved decisions
 
 ## 12. Legacy compatibility
 
-[GitHub Issue Legacy Cutover](GitHubIssueLegacyCutover.md) owns the implemented assessment/repair path, retained-history drainage, and qualification limits. Source implementation is not proof of provider or three-device deployment compliance.
+A legacy `status: todo` label is retained history: the live path never emits or requires it, and transitions never remove it. There is no separate legacy assessment or repair path; older issues go through the same interpretation and reconciliation rules, with version-1 comments handled as in section 6.2. Source implementation is not proof of provider or three-device deployment compliance.
 
 ## References
 

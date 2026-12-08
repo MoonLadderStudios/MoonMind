@@ -65,6 +65,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunStatus,
     ManagedRunRecord,
     ManagedRuntimeProfile,
+    ManagedSessionRunRecordUpdate,
     extract_durable_retrieval_metadata,
     resolve_execution_budget,
 )
@@ -150,6 +151,7 @@ from moonmind.utils.workspace_paths import (
     read_regular_file,
 )
 from moonmind.workflows.adapters.managed_agent_adapter import (
+    MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
     ManagedAgentAdapter,
     ManagedProfileLaunchContext,
     build_managed_profile_launch_context,
@@ -267,6 +269,7 @@ from moonmind.workflows.temporal.runtime.managed_api_key_resolve import (
     build_github_credential_descriptor_for_launch,
     resolve_managed_api_key_reference,
 )
+from moonmind.workflows.temporal.runtime.off_loop import run_sync_until_stopped
 from moonmind.workflows.temporal.runtime.paths import managed_runtime_artifact_root
 from moonmind.workflows.temporal.runtime.strategies.codex_cli import (
     append_managed_codex_runtime_note,
@@ -1081,18 +1084,6 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "integrations",
         "github_issue_reconcile_handoffs",
     ),
-    "github_issue.assess_legacy": (
-        "integrations",
-        "github_issue_assess_legacy",
-    ),
-    "github_issue.plan_legacy_repair": (
-        "integrations",
-        "github_issue_plan_legacy_repair",
-    ),
-    "codex.direct_drain_report": (
-        "integrations",
-        "codex_direct_drain_report",
-    ),
     "pr_resolver.resolve_selector": (
         "integrations",
         "pr_resolver_resolve_selector",
@@ -1233,6 +1224,10 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
     "agent_runtime.publish_bridge_events": (
         "agent_runtime",
         "agent_runtime_publish_bridge_events",
+    ),
+    "agent_runtime.save_session_run_record": (
+        "agent_runtime",
+        "agent_runtime_save_session_run_record",
     ),
     "agent_runtime.reconcile_managed_sessions": (
         "agent_runtime",
@@ -2103,29 +2098,6 @@ async def _await_with_activity_heartbeats(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-
-
-async def _run_sync_call_until_stopped(
-    call: Callable[[], Any],
-    *,
-    cancellation_requested: threading.Event,
-) -> Any:
-    """Keep ownership of a sync worker until it exits after cancellation."""
-
-    worker = asyncio.get_running_loop().run_in_executor(None, call)
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        cancellation_requested.set()
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                # Repeated Activity cancellation must not orphan the worker.
-                continue
-        with contextlib.suppress(BaseException):
-            worker.result()
-        raise
 
 
 class TemporalPlanActivities:
@@ -3569,7 +3541,7 @@ class TemporalSandboxActivities:
             if workspace_ref:
                 source = self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
                 if source != target:
-                    self._replace_workspace_tree(source, target)
+                    await self._replace_workspace_tree(source, target)
                 return
             if workspace_payload.get("kind") == "git_commit":
                 await self._checkout_commit_to_workspace(workspace_payload, target)
@@ -3595,7 +3567,7 @@ class TemporalSandboxActivities:
                         "restored as a local sandbox path"
                     )
                 source = self._workspace_ref_source(workspace_payload)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             await self._restore_archive_to_workspace(workspace_payload, target)
             return
@@ -3616,7 +3588,7 @@ class TemporalSandboxActivities:
             ).strip()
             if source_ref:
                 source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-                self._replace_workspace_tree(source, target)
+                await self._replace_workspace_tree(source, target)
                 return
             target.mkdir(parents=True, exist_ok=True)
             await _run_command(["git", "init"], cwd=str(target))
@@ -3633,11 +3605,17 @@ class TemporalSandboxActivities:
             raise TemporalActivityRuntimeError("workspace ref evidence is missing")
         return self._resolve_checkpoint_workspace(workspace_ref, must_exist=True)
 
-    def _replace_workspace_tree(self, source: Path, target: Path) -> None:
+    async def _replace_workspace_tree(self, source: Path, target: Path) -> None:
         source = self._resolve_checkpoint_workspace(source, must_exist=True)
         target = self._resolve_checkpoint_workspace(target, must_exist=False)
         if source == target:
             return
+        await run_sync_until_stopped(
+            functools.partial(self._copy_workspace_tree, source, target)
+        )
+
+    @staticmethod
+    def _copy_workspace_tree(source: Path, target: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -3652,6 +3630,12 @@ class TemporalSandboxActivities:
         if not archive_ref:
             raise TemporalActivityRuntimeError("workspace archive evidence is missing")
         archive_payload = await self._read_checkpoint_bytes(archive_ref)
+        await run_sync_until_stopped(
+            functools.partial(self._extract_workspace_archive, archive_payload, target)
+        )
+
+    @staticmethod
+    def _extract_workspace_archive(archive_payload: bytes, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         staging = target.parent / f".{target.name}.restore"
         if staging.exists():
@@ -3700,7 +3684,7 @@ class TemporalSandboxActivities:
         ).strip()
         if source_ref:
             source = self._resolve_checkpoint_workspace(source_ref, must_exist=True)
-            self._replace_workspace_tree(source, target)
+            await self._replace_workspace_tree(source, target)
         else:
             if not (target / ".git").exists():
                 raise TemporalActivityRuntimeError(
@@ -5309,150 +5293,6 @@ class TemporalIntegrationActivities:
         return {
             "status": "succeeded" if result.get("ok") else "failed",
             "repository": repository,
-            **result,
-        }
-
-    async def github_issue_assess_legacy(self, payload, /, **kwargs):
-        """Assess one issue's legacy evidence through the bounded cutover path.
-
-        Durable counterpart to ad-hoc inspection: trusted callers pass
-        ``repository`` plus ``issueNumber`` and receive the bounded
-        read-only :func:`assess_legacy_issue` report with exact evidence,
-        known/unknown ownership, and suggested actions. Read-only: no
-        GitHub state is mutated. Only ``repository`` and ``issueNumber``
-        are required; ``prs``/``checkpoints``/``issueFlags`` optionally
-        narrow the already-read supplemental evidence.
-        """
-        from moonmind.workflows.temporal.activities.github_issue_legacy_cutover_activities import (
-            assess_legacy_cutover_issue,
-        )
-
-        if not isinstance(payload, Mapping):
-            raise TemporalActivityRuntimeError(
-                "github_issue.assess_legacy requires an object"
-            )
-        config = payload.get("legacyCutover")
-        if not isinstance(config, Mapping):
-            config = payload
-
-        def _first(*keys: str) -> Any:
-            for key in keys:
-                if key in config and config[key] is not None:
-                    return config[key]
-            return None
-
-        repository = str(_first("repository", "repo") or "").strip()
-        try:
-            issue_number = int(_first("issueNumber", "issue_number") or 0)
-        except (TypeError, ValueError):
-            issue_number = 0
-        if not repository or issue_number <= 0:
-            raise TemporalActivityRuntimeError(
-                "github_issue.assess_legacy requires repository and issueNumber"
-            )
-        raw_prs = _first("prs", "pullRequests")
-        prs = list(raw_prs) if isinstance(raw_prs, (list, tuple)) else []
-        raw_checkpoints = _first("checkpoints")
-        checkpoints = list(raw_checkpoints) if isinstance(raw_checkpoints, (list, tuple)) else []
-        raw_flags = _first("issueFlags", "issue_flags")
-        issue_flags = dict(raw_flags) if isinstance(raw_flags, Mapping) else {}
-        raw_posters = _first("trustedPosters", "trusted_posters")
-        trusted_posters = list(raw_posters) if isinstance(raw_posters, (list, tuple)) else None
-        result = await assess_legacy_cutover_issue(
-            repository=repository,
-            issue_number=issue_number,
-            prs=prs,
-            checkpoints=checkpoints,
-            issue_flags=issue_flags,
-            trusted_posters=trusted_posters,
-        )
-        return {
-            "status": "succeeded" if result.get("ok") else "failed",
-            "repository": repository,
-            "issueNumber": issue_number,
-            **result,
-        }
-
-    async def github_issue_plan_legacy_repair(self, payload, /, **kwargs):
-        """Plan one legacy repair through the shared authorization guards.
-
-        Pure planning boundary: callers pass a prior ``assessment`` report
-        (as produced by ``github_issue.assess_legacy``) plus the transition
-        target and evidence, and receive the guarded repair plan for the
-        existing finalization/reconciliation writers. Performs no GitHub
-        writes itself; ambiguous evidence stays blocked without an
-        explicit operator decision.
-        """
-        from moonmind.workflows.temporal.activities.github_issue_legacy_cutover_activities import (
-            plan_legacy_cutover_repair,
-        )
-
-        if not isinstance(payload, Mapping):
-            raise TemporalActivityRuntimeError(
-                "github_issue.plan_legacy_repair requires an object"
-            )
-        config = payload.get("legacyCutover")
-        if not isinstance(config, Mapping):
-            config = payload
-
-        def _first(*keys: str) -> Any:
-            for key in keys:
-                if key in config and config[key] is not None:
-                    return config[key]
-            return None
-
-        def _block(*keys: str) -> dict[str, Any]:
-            for key in keys:
-                value = config.get(key)
-                if isinstance(value, Mapping):
-                    return dict(value)
-            return {}
-
-        assessment = _block("assessment")
-        if not assessment:
-            raise TemporalActivityRuntimeError(
-                "github_issue.plan_legacy_repair requires assessment"
-            )
-        result = await plan_legacy_cutover_repair(
-            assessment=assessment,
-            from_settled=str(_first("fromSettled", "from_settled") or ""),
-            to_target=str(_first("toTarget", "to_target") or ""),
-            evidence=_block("evidence"),
-            reason=str(_first("reason") or ""),
-            operator_decision=_block("operatorDecision", "operator_decision"),
-            conclusively_stopped=bool(_first("conclusivelyStopped", "conclusively_stopped")),
-        )
-        return {
-            "status": "succeeded" if result.get("allowed") else "failed",
-            **result,
-        }
-
-    async def codex_direct_drain_report(self, payload, /, **kwargs):
-        """Run the bounded direct-Codex drain from the operator activity boundary.
-
-        Production Temporal entrypoint for
-        ``codex_direct_drain_report`` (MoonLadderStudios/MoonMind#3931 R3/R6):
-        callers pass ready per-category row lists under ``queries`` and
-        receive the four-state drain payload with fail-closed missing
-        categories. Pure evidence only: never terminates workflows, erases
-        evidence, or deletes credential volumes.
-        """
-        from moonmind.workflows.temporal.activities.github_issue_legacy_cutover_activities import (
-            codex_direct_drain_report as run_drain_report,
-        )
-
-        if not isinstance(payload, Mapping):
-            raise TemporalActivityRuntimeError(
-                "codex.direct_drain_report requires an object"
-            )
-        config = payload.get("drain")
-        if not isinstance(config, Mapping):
-            config = payload
-        raw_queries = config.get("queries")
-        queries = dict(raw_queries) if isinstance(raw_queries, Mapping) else None
-        result = run_drain_report(queries=queries, store=None)
-        return {
-            "status": "succeeded" if result.get("ok") else "failed",
             **result,
         }
 
@@ -8053,6 +7893,10 @@ class TemporalAgentRuntimeActivities:
         - request: dict (AgentExecutionRequest dump)
         - profile: dict (ManagedRuntimeProfile dump)
         - workspace_path: str | None
+
+        A relaunch into a restored workspace instead sends
+        ``restored_workspace_workflow_ids``: the workspace comes from this
+        run's stored record, which one of those workflows must own.
         """
         if self._run_launcher is None or self._run_supervisor is None:
             raise TemporalActivityRuntimeError("launcher and supervisor are required for agent_runtime_launch")
@@ -8085,6 +7929,21 @@ class TemporalAgentRuntimeActivities:
         profile = ManagedRuntimeProfile(**profile_data)
         await self._require_assessment_model_delivery(profile_ref=profile.profile_id)
         workspace_path = payload.get("workspace_path")
+        restored_workspace_workflow_ids = payload.get(
+            "restored_workspace_workflow_ids"
+        )
+        if workspace_path is None and restored_workspace_workflow_ids is not None:
+            if not isinstance(restored_workspace_workflow_ids, list):
+                raise TemporalActivityRuntimeError(
+                    "restored_workspace_workflow_ids must be a list"
+                )
+            workspace_path = await asyncio.to_thread(
+                self._restored_workspace_path,
+                run_id=str(run_id),
+                allowed_workflow_ids=frozenset(
+                    str(workflow_id) for workflow_id in restored_workspace_workflow_ids
+                ),
+            )
         # When the restoration producer supplies verified evidence in the launch
         # payload, verify it here as defense-in-depth before the agent starts.
         restoration_requirement = payload.get("restoration_requirement")
@@ -8195,6 +8054,22 @@ class TemporalAgentRuntimeActivities:
 
         return response
 
+    def _restored_workspace_path(
+        self, *, run_id: str, allowed_workflow_ids: frozenset[str]
+    ) -> str:
+        """Return the workspace a relaunch of a restored managed run reuses."""
+
+        record = self._run_store.load(run_id) if self._run_store is not None else None
+        if record is not None and record.workspace_path:
+            if record.workflow_id and record.workflow_id not in allowed_workflow_ids:
+                raise temporal_exceptions.ApplicationError(
+                    "managed workspace locator belongs to another AgentRun",
+                    type=MANAGED_WORKSPACE_OWNERSHIP_MISMATCH_ERROR,
+                    non_retryable=True,
+                )
+            return record.workspace_path
+        return str(Path("/var/lib/moonmind/managed-runs") / run_id / "repo")
+
     async def container_job_assessment_readiness(
         self, payload: Mapping[str, Any], /
     ) -> dict[str, Any]:
@@ -8245,8 +8120,24 @@ class TemporalAgentRuntimeActivities:
         )
 
         request = ContainerJobActivityRequest.model_validate(payload)
+        heartbeat_timeout = (
+            temporal_activity.info().heartbeat_timeout
+            if temporal_activity.in_activity()
+            else None
+        )
         try:
-            result = await getattr(self._container_job_backend, operation)(request)
+            pending = getattr(self._container_job_backend, operation)(request)
+            if heartbeat_timeout:
+                # A cold pull, build, or launch preparation heartbeats so a
+                # hard-killed worker is noticed within its heartbeat timeout
+                # instead of the whole start-to-close window.
+                result = await _await_with_activity_heartbeats(
+                    pending,
+                    heartbeat_payload={"operation": operation},
+                    interval_seconds=min(10.0, heartbeat_timeout.total_seconds() / 3),
+                )
+            else:
+                result = await pending
         except ContainerJobBackendError as exc:
             # Preserve the specific failure class across the activity boundary
             # and fail fast on deterministic authority-sensitive denials so a
@@ -11553,6 +11444,39 @@ class TemporalAgentRuntimeActivities:
             model_type=CodexManagedSessionArtifactsPublication,
         )
 
+    async def agent_runtime_save_session_run_record(
+        self,
+        request: Mapping[str, Any] | ManagedSessionRunRecordUpdate | None = None,
+        /,
+    ) -> dict[str, Any]:
+        """Merge a managed-session AgentRun's observed state into its run record.
+
+        The workflow describes the record; only this Activity reads and writes
+        the store, so replaying the workflow never rewrites the record.
+        """
+        if self._run_store is None:
+            raise TemporalActivityRuntimeError(
+                "run_store is required for agent_runtime.save_session_run_record"
+            )
+        update = (
+            request
+            if isinstance(request, ManagedSessionRunRecordUpdate)
+            else ManagedSessionRunRecordUpdate.model_validate(
+                _coerce_activity_request(
+                    request, activity_type="agent_runtime.save_session_run_record"
+                )
+            )
+        )
+        run_store = self._run_store
+
+        def _merge_and_save() -> ManagedRunRecord:
+            record = update.apply_to(run_store.load(update.run_id))
+            run_store.save(record)
+            return record
+
+        record = await asyncio.to_thread(_merge_and_save)
+        return {"runId": record.run_id, "status": record.status}
+
     async def agent_runtime_publish_bridge_events(
         self,
         payload: Mapping[str, Any] | None = None,
@@ -12803,7 +12727,7 @@ class TemporalAgentRuntimeActivities:
                 raise asyncio.CancelledError
 
         result = await _await_with_activity_heartbeats(
-            _run_sync_call_until_stopped(
+            run_sync_until_stopped(
                 functools.partial(
                     cleanup_managed_runtime_files,
                     run_store=self._run_store,
@@ -13323,7 +13247,10 @@ class TemporalAgentRuntimeActivities:
                     or pr_number is not None
                 )
             ):
-                merged_pr = self._reverify_pr_merged_state(
+                # gh/git block for up to their timeouts; keep them off the
+                # worker's shared event loop.
+                merged_pr = await asyncio.to_thread(
+                    self._reverify_pr_merged_state,
                     run_id=run_id,
                     head_branch=head_branch,
                     base_branch=target_branch,
@@ -13498,7 +13425,8 @@ class TemporalAgentRuntimeActivities:
             # Enrich result with pull_request_url detected from workspace git
             # state (CLI stdout may not always surface PR URLs reliably).
             if result.failure_class is None:
-                pr_url = self._detect_pr_url_from_workspace(
+                pr_url = await asyncio.to_thread(
+                    self._detect_pr_url_from_workspace,
                     run_id,
                     github_token=workspace_github_token,
                 )
@@ -14686,8 +14614,9 @@ class TemporalAgentRuntimeActivities:
             select_github_access_for_launch,
         )
 
-        repo = TemporalAgentRuntimeActivities._detect_repo_from_workspace(
-            record.workspace_path
+        repo = await asyncio.to_thread(
+            TemporalAgentRuntimeActivities._detect_repo_from_workspace,
+            record.workspace_path,
         )
         target = record.resolved_repository_target or {}
         connection_ref = (

@@ -450,3 +450,17 @@ def launch_request(tmp_path: Path) -> LaunchCodexManagedSessionRequest:
         codexHomePath=str(codex_home_path),
         imageRef="ghcr.io/moonladderstudios/moonmind:latest",
     )
+
+
+def record_saver(run_store):
+    """Return a ``save_run_record`` callback that persists like the save Activity.
+
+    ``agent_runtime.save_session_run_record`` merges each update into the stored
+    record with :meth:`ManagedSessionRunRecordUpdate.apply_to`; adapter tests use
+    this callback to observe the same records without a Temporal worker.
+    """
+
+    async def _save(update) -> None:
+        run_store.save(update.apply_to(run_store.load(update.run_id)))
+
+    return _save

@@ -6,8 +6,8 @@ proves the portable handoff through real production policy boundaries:
 
 * device A fails a partial implementation; disposition is recovery-needed
   with preserved PR revision and locally retained pending sync;
-* device B, with fully isolated local state, continues the same PR at the
-  validated head without duplicating it;
+* device B, with fully isolated local state, reads the recovery-needed
+  handoff from GitHub alone and is eligible for continuation;
 * device C observes code-review activity and does not start implementation;
 * observed contenders quiesce conservatively without clearing each other's
   status, and no shared private ownership state exists between deployments.
@@ -28,11 +28,6 @@ from moonmind.workflows.temporal.github_issue_admission import (
     admit_for_entrypoint,
     contender_quiesce_decision,
 )
-from moonmind.workflows.temporal.github_issue_continuation import (
-    NEXT_CONTINUE_SAME_PR,
-    discover_existing_work,
-    route_continuation,
-)
 from moonmind.workflows.temporal.github_issue_finalization import choose_disposition
 from moonmind.workflows.temporal.github_issue_lifecycle import (
     attempt_evidence_blocks_admission,
@@ -41,6 +36,8 @@ from moonmind.workflows.temporal.github_issue_lifecycle import (
 
 REPLAY_ID = "github-issue-lifecycle-26row-4186"
 REPO = "MoonLadderStudios/MoonMind"
+# Design rows retained after the unwired continuation layer was removed.
+RETAINED_ROWS = {1, 2, 4, 5, 6, 9, 10, 11, 12, 13, 15, 17, 19, 20, 21, 22, 23, 24, 25, 26}
 
 
 def _replay_dir() -> Path:
@@ -51,13 +48,13 @@ def _load(name: str) -> dict:
     return json.loads((_replay_dir() / name).read_text(encoding="utf-8"))
 
 
-def test_replay_manifest_maps_all_26_rows() -> None:
+def test_replay_manifest_maps_retained_rows() -> None:
     manifest = _load("manifest.json")
     expected = _load("expected-outcome.json")
     assert manifest["issue"] == "MoonLadderStudios/MoonMind#4186"
     rows = manifest["rows"]
-    assert {int(item["row"]) for item in rows} == set(range(1, 27))
-    assert expected["rowsMapped"] == 26
+    assert {int(item["row"]) for item in rows} == RETAINED_ROWS
+    assert expected["rowsMapped"] == len(RETAINED_ROWS)
     for item in rows:
         assert item["test"] and item["entrypoint"] and item["evidence"] and item["owner"]
     assert manifest["sharedSurface"].startswith("modeled GitHub service only")
@@ -87,33 +84,12 @@ def test_three_deployment_handoff_without_shared_private_state() -> None:
     local_a["pending_sync"].append({"effect": "terminal-handoff", "attempt": "a"})
     github_issue = {"state": "open", "labels": ["status: recovery-needed"], "number": 4186}
 
-    # Device B: isolated local state, same shared GitHub; continues the PR.
+    # Device B: isolated local state, same shared GitHub; sees the handoff.
     assert local_b["ownership"] == {} and local_b["db"] == {} and local_b["artifacts"] == {}
     interpretation = interpret_issue(github_issue)
     assert interpretation.settled == "recovery_needed"
     assert interpretation.eligible_for_continuation is True
-    result = discover_existing_work(
-        repository=REPO,
-        issue_number=4186,
-        lineage_validated=True,
-        lineage_pr_url=f"https://github.com/{REPO}/pull/7",
-        lineage_pr_head="feat-4186",
-        lineage_pr_base="main",
-        lineage_saved_branch="ckpt-4186",
-        lineage_saved_sha="b" * 40,
-        github_pr={
-            "number": 7,
-            "state": "open",
-            "merged": False,
-            "head": {"ref": "feat-4186", "sha": "a" * 40, "repo": {"full_name": REPO}},
-            "base": {"ref": "main"},
-        },
-    )
-    assert result.trusted is True
-    routing = route_continuation(result.existing_work)
-    assert routing.next_action == NEXT_CONTINUE_SAME_PR
-    assert routing.must_not_duplicate_pr is True
-    assert expected["portableHandoff"].startswith("continue-implementation")
+    assert expected["portableHandoff"].startswith("recovery-needed")
 
     # Device C: observes code-review activity and respects it.
     github_issue = {"state": "open", "labels": ["status: code-review"], "number": 4186}
