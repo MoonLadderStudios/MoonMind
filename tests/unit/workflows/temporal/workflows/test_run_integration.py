@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable
@@ -6367,8 +6368,8 @@ async def test_dynamic_loop_active_cancellation_keeps_terminal_evidence_and_pair
 
     async def cancel_at_boundary(predicate: Callable[[], bool]) -> None:
         assert predicate() is False
-        mock_run_workflow._cancel_requested = True
-        assert predicate() is True
+        # Temporal cancellation of the run interrupts the paused wait.
+        raise asyncio.CancelledError
 
     monkeypatch.setattr(
         run_workflow_module.workflow,
@@ -6379,10 +6380,10 @@ async def test_dynamic_loop_active_cancellation_keeps_terminal_evidence_and_pair
         run_workflow_module.workflow, "wait_condition", cancel_at_boundary
     )
 
-    await mock_run_workflow._wait_if_paused_at_safe_boundary()
+    with pytest.raises(asyncio.CancelledError):
+        await mock_run_workflow._wait_if_paused_at_safe_boundary()
 
     state = mock_run_workflow._remediation_loop_state
-    assert mock_run_workflow._cancel_requested is True
     assert state is not None
     assert state.phase.value == "verification_running"
     assert state.attempt_ordinal == 1

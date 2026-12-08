@@ -1,5 +1,6 @@
 """Capacity deferral retries the same search without claiming unavailable work."""
 
+import asyncio
 import copy
 import json
 from datetime import UTC, datetime, timedelta
@@ -325,16 +326,16 @@ async def test_capacity_wait_cancellation_does_not_dispatch_or_become_objective_
         if timeout is None:
             assert predicate()
             return
-        workflow._cancel_requested = True
-        assert predicate()
+        # Temporal cancellation of the run interrupts the capacity wait.
+        raise asyncio.CancelledError
 
     async def unexpected_activity(*_args, **_kwargs):
         pytest.fail("Cancellation must not dispatch another search")
 
     monkeypatch.setattr(run_module.workflow, "wait_condition", cancel)
     monkeypatch.setattr(run_module.workflow, "execute_activity", unexpected_activity)
-    await _wait_for_capacity(workflow)
-    assert workflow._cancel_requested
+    with pytest.raises(asyncio.CancelledError):
+        await _wait_for_capacity(workflow)
     assert workflow._publish_context.get("objectiveOutcome") != "failed"
     assert not workflow._plan_blocked_message
 

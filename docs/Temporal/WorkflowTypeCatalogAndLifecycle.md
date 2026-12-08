@@ -412,6 +412,7 @@ older request cannot overwrite a newer control request.
 Workflow behavior:
 
 - transition `mm_state` to `canceled`
+- start no later step, whatever the plan's failure mode
 - attempt best-effort cancellation of in-flight child workflows or activities where appropriate
 - write a final summary
 

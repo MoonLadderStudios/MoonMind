@@ -29,9 +29,8 @@ saved_profile_submission = _saved_profile_submission
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("default_runtime", ["omnigent", "codex_cli"])
-@pytest.mark.parametrize("cancelled", [False, True], ids=["dispatch", "cancel"])
 async def test_saved_unavailable_agent_default_does_not_gate_tool_dispatch(
-    saved_profile_submission, monkeypatch, default_runtime, cancelled
+    saved_profile_submission, monkeypatch, default_runtime
 ):
     context = saved_profile_submission
     await context.catalog.apply_overrides(
@@ -145,7 +144,6 @@ async def test_saved_unavailable_agent_default_does_not_gate_tool_dispatch(
         parameters=parameters, input_ref=None, plan_ref=plan_ref
     )
     assert resolved == plan_ref
-    owner._cancel_requested = cancelled
     await owner._run_execution_stage(parameters=parameters, plan_ref=resolved)
     assert any(name == "provider_profile.list" for name, _, _ in calls)
     tools = [
@@ -153,14 +151,12 @@ async def test_saved_unavailable_agent_default_does_not_gate_tool_dispatch(
         for name, payload, kwargs in calls
         if name == "mm.tool.execute"
     ]
-    assert len(tools) == (0 if cancelled else 1)
-    if tools:
-        payload, kwargs = tools[0]
-        assert payload["invocation_payload"]["tool"]["name"] == "document.discover"
-        assert kwargs["task_queue"] == "mm.activity.sandbox"
-        selection = payload["context"]["runtime_selection"]
-        assert selection["targetRuntime"] == default_runtime
-        assert selection["workflow"]["runtime"]["mode"] == default_runtime
-        assert "profileId" not in selection
+    [(payload, kwargs)] = tools
+    assert payload["invocation_payload"]["tool"]["name"] == "document.discover"
+    assert kwargs["task_queue"] == "mm.activity.sandbox"
+    selection = payload["context"]["runtime_selection"]
+    assert selection["targetRuntime"] == default_runtime
+    assert selection["workflow"]["runtime"]["mode"] == default_runtime
+    assert "profileId" not in selection
     agent.assert_not_called()
     child.assert_not_awaited()

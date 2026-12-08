@@ -1041,6 +1041,11 @@ RUN_STEP_RETRY_OVERRIDES_PATCH = "run-step-retry-overrides-v1"
 RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH = (
     "run-propagate-agent-child-cancellation-v1"
 )
+# Temporal cancellation of the run reaches an awaited child or Activity as
+# ChildWorkflowError/ActivityError with a CancelledError cause, and a timer or
+# wait as asyncio.CancelledError. Histories recorded before this marker handled
+# that as a step failure and ran failed finalization.
+RUN_CAUSE_AWARE_CANCELLATION_PATCH = "run-cause-aware-cancellation-v1"
 # MM-880: compile + persist a versioned ResiliencePolicy envelope before step
 # execution begins so every step execution can be traced to the policy values
 # that governed it.
@@ -1765,10 +1770,16 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
     @staticmethod
     def _should_propagate_agent_child_cancellation(exc: BaseException) -> bool:
-        return isinstance(
-            exc,
-            (CancelledError, asyncio.CancelledError),
-        ) and workflow.patched(RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH)
+        if isinstance(exc, (CancelledError, asyncio.CancelledError)):
+            return workflow.patched(RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH)
+        return MoonMindRunWorkflow._is_run_cancellation(exc)
+
+    @staticmethod
+    def _is_run_cancellation(exc: BaseException) -> bool:
+        """Whether a step or stage error is the run's Temporal cancellation."""
+        return is_cancelled_exception(exc) and workflow.patched(
+            RUN_CAUSE_AWARE_CANCELLATION_PATCH
+        )
 
     def __init__(self) -> None:
         self._state = STATE_INITIALIZING
@@ -4843,8 +4854,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
     ) -> bool:
         """Reserve a runtime execution before dispatch, including infrastructure retries."""
 
-        if self._cancel_requested:
-            return False
         if not self._is_remediation_resource_step(
             logical_step_id
         ) or not self._workflow_patch_enabled(
@@ -12249,16 +12258,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             bounded_wait = workflow.patched(RUN_BOUNDED_IDLE_WAITS_PATCH)
             deadline = self._dependency_wait_started_at + IDLE_WAIT_DEADLINE
             reconciles = 0
-            while not self._cancel_requested and (
-                (self._dependency_failure is None and self._unresolved_dependency_ids)
-                or self._paused
-            ):
+            while (
+                self._dependency_failure is None and self._unresolved_dependency_ids
+            ) or self._paused:
                 if pause_safe_boundary_enabled and self._paused:
                     await self._wait_if_paused_at_safe_boundary()
-                    if not self._cancel_requested:
-                        self._waiting_reason = "dependency_wait"
-                        self._update_search_attributes()
-                        self._update_memo()
+                    self._waiting_reason = "dependency_wait"
+                    self._update_search_attributes()
+                    self._update_memo()
                     continue
                 if (
                     bounded_wait
@@ -12270,8 +12277,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     continue
                 try:
                     await workflow.wait_condition(
-                        lambda: self._cancel_requested
-                        or (pause_safe_boundary_enabled and self._paused)
+                        lambda: (pause_safe_boundary_enabled and self._paused)
                         or (self._dependency_failure is not None and not self._paused)
                         or (not self._paused and not self._unresolved_dependency_ids),
                         timeout=(
@@ -12345,13 +12351,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         )
         try:
             if deadline is None:
-                await workflow.wait_condition(
-                    lambda: not self._paused or self._cancel_requested
-                )
+                await workflow.wait_condition(lambda: not self._paused)
             elif workflow.now() < deadline:
                 try:
                     await workflow.wait_condition(
-                        lambda: not self._paused or self._cancel_requested,
+                        lambda: not self._paused,
                         timeout=deadline - workflow.now(),
                     )
                 except TimeoutError:
@@ -12360,7 +12364,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             if (
                 deadline is not None
                 and workflow.now() >= deadline
-                and not self._cancel_requested
                 and self._remediation_loop_state.continuation_reason != "wall_clock_budget_exhausted"
             ):
                 await self._admit_remediation_resource_execution(
@@ -12369,8 +12372,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 )
         finally:
             self._at_pause_safe_boundary = False
-        if self._cancel_requested:
-            return
         if self._waiting_reason == "operator_paused":
             self._waiting_reason = None
         self._attention_required = False
@@ -12488,62 +12489,29 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     if not self._paused:
                         break
                     await self._wait_if_paused_at_safe_boundary()
-                    if self._cancel_requested:
-                        break
                     continue
 
                 self._reschedule_requested = False
                 try:
                     await workflow.wait_condition(
-                        lambda: self._reschedule_requested
-                        or self._cancel_requested
-                        or self._paused,
+                        lambda: self._reschedule_requested or self._paused,
                         timeout=delay,
                     )
                 except asyncio.TimeoutError:
-                    # Timeout means no reschedule/cancel happened before the scheduled time.
+                    # Timeout means no reschedule happened before the scheduled time.
                     self._get_logger().debug(
-                        "Scheduled delay elapsed without reschedule/cancel."
+                        "Scheduled delay elapsed without reschedule."
                     )
 
-                if self._cancel_requested:
-                    break
                 if self._paused:
                     await self._wait_if_paused_at_safe_boundary()
-                    if self._cancel_requested:
-                        break
                     continue
-
-        if self._cancel_requested:
-            await self._run_finalizing_stage(
-                parameters=parameters, status="canceled", error=None
-            )
-            self._close_status = CLOSE_STATUS_CANCELED
-            self._set_state(STATE_CANCELED, summary="Execution canceled.")
-            await self._record_terminal_state(
-                state=STATE_CANCELED,
-                close_status=CLOSE_STATUS_CANCELED,
-                summary="Execution canceled.",
-            )
-            return {"status": "canceled"}
 
         self._set_state(STATE_INITIALIZING, summary="Execution initialized.")
         try:
             dependency_ids = self._dependency_ids_from_parameters(parameters)
             if dependency_ids and workflow.patched(DEPENDENCY_GATE_PATCH):
                 await self._wait_for_dependencies(dependency_ids)
-                if self._cancel_requested:
-                    await self._run_finalizing_stage(
-                        parameters=parameters, status="canceled", error=None
-                    )
-                    self._close_status = CLOSE_STATUS_CANCELED
-                    self._set_state(STATE_CANCELED, summary="Execution canceled.")
-                    await self._record_terminal_state(
-                        state=STATE_CANCELED,
-                        close_status=CLOSE_STATUS_CANCELED,
-                        summary="Execution canceled.",
-                    )
-                    return {"status": "canceled"}
         except ValueError as exc:
             diagnostic = self._record_failure_diagnostic(
                 exc,
@@ -12568,18 +12536,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._set_state(STATE_PLANNING, summary="Planning execution strategy.")
 
         await self._wait_if_paused_at_safe_boundary()
-        if self._cancel_requested:
-            await self._run_finalizing_stage(
-                parameters=parameters, status="canceled", error=None
-            )
-            self._close_status = CLOSE_STATUS_CANCELED
-            self._set_state(STATE_CANCELED, summary="Execution canceled.")
-            await self._record_terminal_state(
-                state=STATE_CANCELED,
-                close_status=CLOSE_STATUS_CANCELED,
-                summary="Execution canceled.",
-            )
-            return {"status": "canceled"}
 
         try:
             if (
@@ -12596,18 +12552,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 await self._admit_scheduled_occurrence_plan(parameters)
             if self._patched_or_false_outside_workflow("run-recurring-implementation-admission-v1"):
                 await self._await_recurring_implementation_admission(parameters)
-                if self._cancel_requested:
-                    await self._run_finalizing_stage(
-                        parameters=parameters, status="canceled", error=None
-                    )
-                    self._close_status = CLOSE_STATUS_CANCELED
-                    self._set_state(STATE_CANCELED, summary="Execution canceled.")
-                    await self._record_terminal_state(
-                        state=STATE_CANCELED,
-                        close_status=CLOSE_STATUS_CANCELED,
-                        summary="Execution canceled.",
-                    )
-                    return {"status": "canceled"}
             resolved_plan_ref = await self._run_planning_stage(
                 parameters=parameters,
                 input_ref=input_ref,
@@ -12638,7 +12582,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 diagnostic["message"],
                 non_retryable=True,
             ) from exc
+        except asyncio.CancelledError:
+            # Cancellation landed on a timer or wait; asyncio's error is not
+            # an Exception, so it never reaches the failure path below.
+            if workflow.patched(RUN_CAUSE_AWARE_CANCELLATION_PATCH):
+                await self._finalize_canceled_run(parameters=parameters)
+            raise
         except Exception as exc:
+            if self._is_run_cancellation(exc):
+                # Re-raising lets Temporal close the run Canceled.
+                await self._finalize_canceled_run(parameters=parameters)
+                raise
             diagnostic = self._record_failure_diagnostic(
                 exc,
                 stage=self._state,
@@ -12659,16 +12613,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             raise
 
         if self._cancel_requested:
-            await self._run_finalizing_stage(
-                parameters=parameters, status="canceled", error=None
-            )
-            self._close_status = CLOSE_STATUS_CANCELED
-            self._set_state(STATE_CANCELED, summary="Execution canceled.")
-            await self._record_terminal_state(
-                state=STATE_CANCELED,
-                close_status=CLOSE_STATUS_CANCELED,
-                summary="Execution canceled.",
-            )
+            # Merge automation reported its child canceled.
+            await self._finalize_canceled_run(parameters=parameters)
             return {"status": "canceled"}
 
         workflow.deprecate_patch(RUN_WORKFLOW_NESTED_PROPOSE_TASKS_PATCH)
@@ -12728,15 +12674,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         await self._run_finalizing_stage(
             parameters=parameters, status=finalizing_status, error=finalizing_error
         )
-        if self._cancel_requested:
-            self._close_status = CLOSE_STATUS_CANCELED
-            self._set_state(STATE_CANCELED, summary="Execution canceled.")
-            await self._record_terminal_state(
-                state=STATE_CANCELED,
-                close_status=CLOSE_STATUS_CANCELED,
-                summary="Execution canceled.",
-            )
-            return {"status": "canceled"}
 
         if publish_failure or continuation_failure:
             self._close_status = CLOSE_STATUS_FAILED
@@ -14082,8 +14019,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         )
         for index, node in enumerate(ordered_nodes, start=1):
             await self._wait_if_paused_at_safe_boundary(remediation_step_id=str(node.get("id") or ""))
-            if self._cancel_requested:
-                return
 
             tool = self._plan_node_tool_mapping(node)
             if not isinstance(tool, Mapping):
@@ -14248,8 +14183,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
             while current_review_attempt <= (max_review_attempts + 1):
                 await self._wait_if_paused_at_safe_boundary(remediation_step_id=node_id)
-                if self._cancel_requested:
-                    return
 
                 node_inputs = dict(original_node_inputs)
                 try:
@@ -14444,8 +14377,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     route = None
                     execute_payload = None
                     await self._wait_if_paused_at_safe_boundary(remediation_step_id=node_id)
-                    if self._cancel_requested:
-                        return
                     if not await self._admit_remediation_resource_execution(node_id):
                         self._mark_remaining_plan_steps_skipped(
                             ordered_nodes=ordered_nodes,
@@ -15112,6 +15043,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                 execution_ordinal=current_step_execution,
                             )
                         except Exception as exc:
+                            if self._is_run_cancellation(exc):
+                                raise
                             diagnostic = self._record_step_execution_exception(
                                 exc,
                                 logical_step_id=node_id,
@@ -15238,12 +15171,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                     max_attempts_override=max_attempts_override,
                                 )
                             )
-                            if (
-                                self._issue_search_capacity_retry_enabled
-                                and self._cancel_requested
-                            ):
-                                return
                         except Exception as exc:
+                            if self._is_run_cancellation(exc):
+                                raise
                             diagnostic = self._record_step_execution_exception(
                                 exc,
                                 logical_step_id=node_id,
@@ -15342,8 +15272,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                 registry_snapshot_loader=load_registry_snapshot,
                             )
                         )
-                        if self._cancel_requested:
-                            return
                         result_status = self._activity_result_status(execution_result)
                         if result_status is None:
                             if failure_mode == "FAIL_FAST":
@@ -15371,7 +15299,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             loop_deadline is not None
                             and self._is_remediation_resource_step(node_id)
                             and workflow.now() >= loop_deadline
-                            and not self._cancel_requested
                         ):
                             # The active operation's original error/save is already
                             # recorded. Use the loop's existing durable stop owner,
@@ -15531,8 +15458,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                 logical_step_budget = logical_step_budget.resume(
                                     workflow.now()
                                 )
-                            if self._cancel_requested:
-                                return
                             if not await self._admit_remediation_resource_execution(
                                 node_id,
                                 execution_ordinal=(
@@ -15668,8 +15593,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     break
 
                 await self._wait_if_paused_at_safe_boundary()
-                if self._cancel_requested:
-                    return
 
                 if workflow.patched(RUN_MOONSPEC_GATE_CONTRACT_REPAIR_PATCH):
                     contract_repair_feedback = (
@@ -16428,7 +16351,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         execution_result=execution_result,
                     )
                 except Exception as exc:
-                    if not workflow.patched(RUN_DURABLE_FINALIZATION_OUTCOME_PATCH):
+                    if self._is_run_cancellation(exc) or not workflow.patched(
+                        RUN_DURABLE_FINALIZATION_OUTCOME_PATCH
+                    ):
                         raise
                     self._record_publication_finalization_failure(
                         node_id,
@@ -16991,8 +16916,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             )
 
         await self._wait_if_paused_at_safe_boundary()
-        if self._cancel_requested:
-            return
 
         if workflow.patched(RUN_AUTHORITATIVE_PR_REQUIREMENT_PATCH):
             require_pull_request_url = self._authoritative_pr_requirement(
@@ -18310,6 +18233,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._map_agent_run_result(child_result)
             )
         except Exception as exc:
+            if self._is_run_cancellation(exc):
+                raise
             diagnostic = self._record_failure_diagnostic(
                 exc,
                 stage=self._state,
@@ -18445,17 +18370,13 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             )
             try:
                 await workflow.wait_condition(
-                    lambda: self._cancel_requested or self._paused,
+                    lambda: self._paused,
                     timeout=min(ISSUE_SEARCH_CAPACITY_RECHECK_INTERVAL, remaining),
                 )
             except asyncio.TimeoutError:
                 # Timeout is the expected path for periodic capacity rechecks.
                 pass
-            if self._cancel_requested:
-                return current_result
             await self._wait_if_paused_at_safe_boundary()
-            if self._cancel_requested:
-                return current_result
             wait_context["retryCount"] += 1
             retry_payload = dict(execute_payload)
             retry_payload["idempotency_key"] = (
@@ -18539,11 +18460,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 break
             try:
                 await workflow.wait_condition(
-                    lambda: (
-                        self._cancel_requested
-                        or self._jira_blocker_wait_skipped
-                        or self._paused
-                    ),
+                    lambda: self._jira_blocker_wait_skipped or self._paused,
                     timeout=(
                         idle_wait_recheck_interval(recheck_count, deadline)
                         if bounded_wait
@@ -18553,8 +18470,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             except asyncio.TimeoutError:
                 # Timeout is the expected path for periodic blocker rechecks.
                 pass
-            if self._cancel_requested:
-                return current_result, skipped
             if self._jira_blocker_wait_skipped:
                 skipped = True
                 break
@@ -18564,8 +18479,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             if not coalesce_wait:
                 self._clear_jira_blocker_wait()
             await self._wait_if_paused_at_safe_boundary()
-            if self._cancel_requested:
-                return current_result, skipped
             if not coalesce_wait:
                 self._set_state(STATE_EXECUTING, summary="Re-checking Jira blockers.")
                 self._mark_step_running(
@@ -18608,6 +18521,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             recheck_count=recheck_count,
                         )
                     except Exception as exc:
+                        if self._is_run_cancellation(exc):
+                            raise
                         diagnostic = self._record_failure_diagnostic(
                             exc,
                             stage=self._state,
@@ -18654,6 +18569,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             self._map_agent_run_result(child_result)
                         )
                     except Exception as exc:
+                        if self._is_run_cancellation(exc):
+                            raise
                         diagnostic = self._record_failure_diagnostic(
                             exc,
                             stage=self._state,
@@ -18724,6 +18641,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         ),
                     )
                 except Exception as exc:
+                    if self._is_run_cancellation(exc):
+                        raise
                     diagnostic = self._record_failure_diagnostic(
                         exc,
                         stage=self._state,
@@ -23405,7 +23324,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         deadline = workflow.now() + IDLE_WAIT_DEADLINE
         rechecks = 0
         try:
-            while not self._cancel_requested:
+            while True:
                 observed = await workflow.execute_activity(
                     "recurring.admit_implementation",
                     {"definitionId": str(recurrence["definitionId"])},
@@ -23433,18 +23352,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "Waiting for an independent issue implementation slot."
                 )
                 self._set_state(STATE_AWAITING_EXTERNAL, summary=self._waiting_reason)
-                try:
-                    await workflow.wait_condition(
-                        lambda: self._cancel_requested,
-                        timeout=(
-                            idle_wait_recheck_interval(rechecks, deadline)
-                            if bounded_wait
-                            else timedelta(seconds=30)
-                        ),
-                    )
-                except asyncio.TimeoutError:
-                    # Expected timeout: recheck the durable admission slot.
-                    pass
+                await workflow.sleep(
+                    idle_wait_recheck_interval(rechecks, deadline)
+                    if bounded_wait
+                    else timedelta(seconds=30)
+                )
                 rechecks += 1
         finally:
             self._awaiting_external = False
@@ -23455,8 +23367,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
     ) -> None:
         availability = self._publish_context.get("implementationAvailability")
         if (
-            self._cancel_requested
-            or not isinstance(availability, Mapping)
+            not isinstance(availability, Mapping)
             or availability.get("state") != "review_ready"
         ):
             return
@@ -26354,7 +26265,22 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         }
         snapshot: Any = None
         while True:
-            if self._cancel_requested:
+            try:
+                snapshot = await workflow.execute_activity(
+                    status_route.activity_type,
+                    {"owner": owner_payload, "jobId": job_id},
+                    cancellation_type=ActivityCancellationType.TRY_CANCEL,
+                    **self._execute_kwargs_for_route(status_route),
+                )
+                state = str(self._get_from_result(snapshot, "state") or "")
+                if state in terminal_states:
+                    break
+                await workflow.sleep(timedelta(seconds=5))
+            except BaseException as exc:
+                if not self._is_run_cancellation(exc):
+                    raise
+                # A canceled run stops its job before the cancellation
+                # reaches the run's canceled finalization.
                 cancel_route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
                     "container_job.cancel"
                 )
@@ -26372,20 +26298,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     cancellation_type=ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     **self._execute_kwargs_for_route(cancel_route),
                 )
-                return {
-                    "status": "CANCELLED",
-                    "outputs": {"jobId": job_id, "state": "canceling"},
-                }
-            snapshot = await workflow.execute_activity(
-                status_route.activity_type,
-                {"owner": owner_payload, "jobId": job_id},
-                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-                **self._execute_kwargs_for_route(status_route),
-            )
-            state = str(self._get_from_result(snapshot, "state") or "")
-            if state in terminal_states:
-                break
-            await workflow.sleep(timedelta(seconds=5))
+                raise
 
         terminal = self._get_from_result(snapshot, "terminal")
         outputs = {
@@ -27690,6 +27603,18 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if recorded and workflow.patched(RUN_BLOCKED_STEP_FAILURE_CATEGORY_PATCH):
             return str(recorded)
         return "user_error"
+
+    async def _finalize_canceled_run(self, *, parameters: dict[str, Any]) -> None:
+        await self._run_finalizing_stage(
+            parameters=parameters, status="canceled", error=None
+        )
+        self._close_status = CLOSE_STATUS_CANCELED
+        self._set_state(STATE_CANCELED, summary="Execution canceled.")
+        await self._record_terminal_state(
+            state=STATE_CANCELED,
+            close_status=CLOSE_STATUS_CANCELED,
+            summary="Execution canceled.",
+        )
 
     async def _record_terminal_state(
         self,

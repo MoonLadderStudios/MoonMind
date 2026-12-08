@@ -1,5 +1,6 @@
 """Aggregate dynamic-loop resource boundaries for MoonMind#5177."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -179,18 +180,14 @@ async def test_evidence_retry_consumes_resource_budget_without_another_writer(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["wall", "provider", "tokens", "cost", "cancel"])
-async def test_dispatch_admission_checks_exhaustion_unknown_metering_and_cancellation(
+@pytest.mark.parametrize("kind", ["wall", "provider", "tokens", "cost"])
+async def test_dispatch_admission_checks_exhaustion_and_unknown_metering(
     monkeypatch, kind
 ):
     limits = (
         {"max_wall_clock_seconds": 30}
         if kind == "wall"
-        else (
-            {f"{'token' if kind == 'tokens' else kind}_budget": 1}
-            if kind != "cancel"
-            else {}
-        )
+        else {f"{'token' if kind == 'tokens' else kind}_budget": 1}
     )
     run = parent(monkeypatch, limits=limits)
     run._write_json_artifact.return_value = "art_resource_stop"
@@ -202,26 +199,24 @@ async def test_dispatch_admission_checks_exhaustion_unknown_metering_and_cancell
     assert run._remediation_loop_state.resource_usage.totals()["provider"] == 1
     run._step_ledger_rows[0]["attempt"] = 2
     monkeypatch.setattr(run_module.workflow, "now", lambda: NOW + timedelta(seconds=30))
-    run._cancel_requested = kind == "cancel"
     assert not await run._admit_remediation_resource_execution("verify")
     state = run._remediation_loop_state
     assert state.resource_usage.totals()["provider"] == 1
     assert state.workspace_head_ref == "artifact://workspace/C1"
-    if kind != "cancel":
-        assert state.phase == RemediationLoopPhase.STOPPED_REMAINING_WORK
-        assert state.continuation_decision_ref == "artifact://art_resource_stop"
-        assert run._publish_context["publicationBlockedBy"] == (
-            "remediation_resource_budget"
-        )
-        assert (
-            state.continuation_reason
-            == {
-                "wall": "wall_clock_budget_exhausted",
-                "provider": "provider_budget_exhausted",
-                "tokens": "tokens_usage_unavailable",
-                "cost": "cost_usage_unavailable",
-            }[kind]
-        )
+    assert state.phase == RemediationLoopPhase.STOPPED_REMAINING_WORK
+    assert state.continuation_decision_ref == "artifact://art_resource_stop"
+    assert run._publish_context["publicationBlockedBy"] == (
+        "remediation_resource_budget"
+    )
+    assert (
+        state.continuation_reason
+        == {
+            "wall": "wall_clock_budget_exhausted",
+            "provider": "provider_budget_exhausted",
+            "tokens": "tokens_usage_unavailable",
+            "cost": "cost_usage_unavailable",
+        }[kind]
+    )
 
 
 @pytest.mark.asyncio
@@ -413,14 +408,25 @@ async def test_parent_pause_stops_at_loop_deadline_without_resume(monkeypatch, c
     async def wait(*args, timeout=None):
         assert timeout == timedelta(seconds=3)
         clock[0] += timeout
-        run._cancel_requested = cancel
+        if cancel:
+            # Temporal cancellation of the run interrupts the paused wait.
+            raise asyncio.CancelledError
         raise TimeoutError
     monkeypatch.setattr(run_module.workflow, "wait_condition", wait)
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await run._wait_if_paused_at_safe_boundary(remediation_step_id="verify")
+        # Cancellation unwinds without recording a budget stop.
+        assert not run._at_pause_safe_boundary
+        assert run._remediation_loop_state.continuation_reason is None
+        return
     await run._wait_if_paused_at_safe_boundary(remediation_step_id="verify")
     assert run._paused
     assert not await run._admit_remediation_resource_execution("verify")
     assert run._remediation_loop_state.resource_usage.totals()["provider"] == 1
-    assert run._remediation_loop_state.continuation_reason == (None if cancel else "wall_clock_budget_exhausted")
+    assert (
+        run._remediation_loop_state.continuation_reason == "wall_clock_budget_exhausted"
+    )
 
 
 @pytest.mark.asyncio

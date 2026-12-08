@@ -41,10 +41,9 @@ MoonMind Workflow runs are durably orchestrated by Temporal Workflows (e.g., `Mo
 
 ### 3.1 Temporal Workflow Graceful Cancellation
 
-* The `MoonMind.UserWorkflow` workflow receives the Cancellation Request.
-* The workflow must catch the resulting `CancelledError` (in the Python Temporal SDK).
-* The workflow runs compensating actions (uploading incomplete staged artifacts, emitting a final `task.step.failed` event, cleaning up resources, **releasing provider-profile slots**).
-* The workflow exits.
+* The `MoonMind.UserWorkflow` workflow receives the Cancellation Request where it is waiting. A running step's `MoonMind.AgentRun` child or Activity raises `ChildWorkflowError`/`ActivityError` with a `CancelledError` cause; a timer or wait raises `asyncio.CancelledError`. The run classifies both by cause, so the step is not recorded as failed and no later step starts, whatever the plan's failure mode.
+* A running container-job step cancels its job. The run then finalizes as canceled once (finish summary, `mm_state=canceled`, terminal record) and re-raises, so Temporal closes it `CANCELED`.
+* `MoonMind.AgentRun` handles either form by releasing its **provider-profile slot** and pool capacity and cancelling its launched runtime.
 * The API/UI observes the `CANCELED` status via the Temporal Visibility index or Webhooks and mirrors the `cancelled` state to the user.
 
 ---

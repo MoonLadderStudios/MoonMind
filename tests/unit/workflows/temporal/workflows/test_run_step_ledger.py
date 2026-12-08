@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from temporalio.exceptions import ApplicationError, ChildWorkflowError
 
 from moonmind.schemas.managed_session_models import CodexManagedSessionBinding
 from moonmind.schemas.resilience_policy_models import compile_resilience_policy
@@ -5345,11 +5346,35 @@ def test_run_reads_nested_workload_metadata_from_legacy_workload_result(
     assert step["workload"]["profileId"] == "local-python"
     assert "stdout" not in step["workload"]
 
+
+def _child_cancellation(shape: str) -> BaseException:
+    """The parent's cancellation as it reaches the AgentRun child await."""
+    if shape == "bare":
+        return run_module.CancelledError("parent cancellation")
+    # The SDK's shape for a WAIT_CANCELLATION_COMPLETED child that closed
+    # Canceled after the parent's cancellation reached it.
+    error = ChildWorkflowError(
+        "Child Workflow execution cancelled",
+        namespace="default",
+        workflow_id="wf-1:agent:implement",
+        run_id="child-run",
+        workflow_type="MoonMind.AgentRun",
+        initiated_event_id=7,
+        started_event_id=8,
+        retry_state=None,
+    )
+    error.__cause__ = run_module.CancelledError("parent cancellation")
+    return error
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["bare", "wrapped"])
 async def test_run_execution_stage_propagates_agent_child_cancellation_under_continue(
     monkeypatch: pytest.MonkeyPatch,
+    shape: str,
 ) -> None:
     _configure_workflow_runtime(monkeypatch)
+    cancellation = _child_cancellation(shape)
     workflow = MoonMindRunWorkflow()
     workflow._owner_id = "owner-1"
     plan_payload = _approval_policy_plan_payload()
@@ -5387,7 +5412,7 @@ async def test_run_execution_stage_propagates_agent_child_cancellation_under_con
         _args: Any,
         **_kwargs: Any,
     ) -> Any:
-        raise run_module.CancelledError("parent cancellation")
+        raise cancellation
 
     async def fake_execute_typed_activity(
         activity_type: str,
@@ -5421,33 +5446,67 @@ async def test_run_execution_stage_propagates_agent_child_cancellation_under_con
     )
     monkeypatch.setattr(run_module.workflow, "patched", lambda _patch_id: True)
 
-    with pytest.raises(run_module.CancelledError, match="parent cancellation"):
+    with pytest.raises(type(cancellation)) as raised:
         await workflow._run_execution_stage(
             parameters={"repo": "MoonLadderStudios/MoonMind"},
             plan_ref="art_plan_1",
         )
 
+    assert raised.value is cancellation
     step = workflow.get_step_ledger()["steps"][0]
     assert step["status"] == "awaiting_external"
 
 
+@pytest.mark.parametrize(
+    ("shape", "marker"),
+    [
+        ("bare", run_module.RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH),
+        ("wrapped", run_module.RUN_CAUSE_AWARE_CANCELLATION_PATCH),
+    ],
+)
 def test_agent_child_cancellation_propagation_preserves_pre_patch_histories(
     monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    marker: str,
 ) -> None:
-    cancellation = run_module.CancelledError("parent cancellation")
+    cancellation = _child_cancellation(shape)
     monkeypatch.setattr(run_module.workflow, "patched", lambda _patch_id: False)
     assert not MoonMindRunWorkflow._should_propagate_agent_child_cancellation(
         cancellation
     )
 
+    other_markers = {
+        run_module.RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH,
+        run_module.RUN_CAUSE_AWARE_CANCELLATION_PATCH,
+    } - {marker}
     monkeypatch.setattr(
-        run_module.workflow,
-        "patched",
-        lambda patch_id: (
-            patch_id == run_module.RUN_PROPAGATE_AGENT_CHILD_CANCELLATION_PATCH
-        ),
+        run_module.workflow, "patched", lambda patch_id: patch_id in other_markers
+    )
+    assert not MoonMindRunWorkflow._should_propagate_agent_child_cancellation(
+        cancellation
+    )
+
+    monkeypatch.setattr(
+        run_module.workflow, "patched", lambda patch_id: patch_id == marker
     )
     assert MoonMindRunWorkflow._should_propagate_agent_child_cancellation(cancellation)
+
+
+def test_only_cancellation_propagates_from_a_step() -> None:
+    failure = ChildWorkflowError(
+        "Child Workflow execution failed",
+        namespace="default",
+        workflow_id="wf-1:agent:implement",
+        run_id="child-run",
+        workflow_type="MoonMind.AgentRun",
+        initiated_event_id=7,
+        started_event_id=8,
+        retry_state=None,
+    )
+    failure.__cause__ = ApplicationError("agent failed")
+
+    assert not MoonMindRunWorkflow._is_run_cancellation(failure)
+    assert not MoonMindRunWorkflow._is_run_cancellation(ValueError("bad plan"))
 
 
 @pytest.mark.asyncio
