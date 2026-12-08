@@ -203,16 +203,18 @@ class UsageProbePlan:
 
 @dataclass(frozen=True)
 class ProbeResult:
-    """An adapter's parse of one probe run: a report or a typed failure.
+    """An adapter's parse of one probe run: a usage report or a typed failure.
 
     ``recovery_required`` means the stored access token expired; the executor
     then runs the adapter's recovery action once, still under the grant.
+    An authenticated catalog observation can accompany either usage outcome.
     """
 
     report: OwnerUsageReport | None = None
     failure: AccountUsageFailureCode | None = None
     retry_after: Any = None
     recovery_required: bool = False
+    model_options: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if (self.report is None) == (

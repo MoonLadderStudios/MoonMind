@@ -861,6 +861,25 @@ class ProviderAccountUsageService:
                     consecutive_failures=row["consecutive_failures"] + 1,
                 )
                 state = RefreshState.IDLE.value
+            if (
+                trigger is RefreshTrigger.MODEL_CATALOG
+                and state in _INFLIGHT
+                and any(
+                    peer.get("refresh_attempt_id") == row["refresh_attempt_id"]
+                    and peer["refresh_state"] in _INFLIGHT
+                    and (peer.get("refresh_deadline_at") or now) > now
+                    for peer in peers
+                )
+            ):
+                # A shared usage attempt has no unambiguous profile workflow
+                # address. Wait for the shared observation to settle.
+                return _Decision(
+                    result(
+                        RefreshOutcome.DEFERRED_BUSY,
+                        RefreshState(state),
+                        retry_after_seconds=1,
+                    )
+                )
             if state in _INFLIGHT:
                 return _Decision(
                     result(
@@ -886,6 +905,16 @@ class ProviderAccountUsageService:
                     and peer_deadline
                     and peer_deadline > now
                 ):
+                    if trigger is RefreshTrigger.MODEL_CATALOG:
+                        # Usage is account-wide, but model evidence must come
+                        # from this profile's own credential and host binding.
+                        return _Decision(
+                            result(
+                                RefreshOutcome.DEFERRED_BUSY,
+                                RefreshState(state),
+                                retry_after_seconds=1,
+                            )
+                        )
                     # One collection serves every profile on this verified account.
                     row.update(
                         refresh_state=RefreshState.QUEUED.value,
@@ -957,7 +986,11 @@ class ProviderAccountUsageService:
             # observation time, so re-delivered cached telemetry cannot loop.
             succeeded = row.get("last_success_at")
             due = (
-                trigger in {RefreshTrigger.MANUAL, RefreshTrigger.OAUTH}
+                trigger in {
+                    RefreshTrigger.MANUAL,
+                    RefreshTrigger.OAUTH,
+                    RefreshTrigger.MODEL_CATALOG,
+                }
                 or succeeded is None
                 or reset_due
                 or now - succeeded >= STALE_AFTER

@@ -10,13 +10,21 @@ reports ``not_supported``.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from api_service.services.provider_account_usage import (
     AccountUsageProfileRef,
     CollectionRequest,
     DispatchResult,
+    ProviderAccountUsageService,
+)
+from moonmind.provider_profiles.account_usage import (
+    RefreshOutcome,
+    RefreshTrigger,
 )
 from moonmind.provider_profiles.usage_collection import (
     UsageCollectorRegistry,
@@ -25,6 +33,8 @@ from moonmind.provider_profiles.usage_collection import (
 
 #: Bounds one attempt's workflow end to end, including cleanup and release.
 _EXECUTION_TIMEOUT = timedelta(minutes=15)
+_SCHEDULE_CATALOG_WAIT_SECONDS = 15
+logger = logging.getLogger(__name__)
 
 
 class TemporalAccountUsageDispatcher:
@@ -84,4 +94,99 @@ class TemporalAccountUsageDispatcher:
         return DispatchResult.DISPATCHED
 
 
-__all__ = ["TemporalAccountUsageDispatcher"]
+async def refresh_schedule_model_catalog(
+    session: Any, profile: Any, parameters: Mapping[str, Any]
+) -> None:
+    """Give an automatic Codex OAuth tier a fresh observation before admission.
+
+    Reuse the existing idle probe and its credential lease. A busy account or
+    probe outage keeps the available evidence and the exact launch check.
+    """
+    if (
+        getattr(profile, "runtime_id", None) != "codex_cli"
+        or profile.provider_id != "openai"
+        or getattr(profile, "credential_source", None) != "oauth_volume"
+        or not profile.enabled
+    ):
+        return
+
+    from moonmind.omnigent.bootstrap.provider_revalidation import (
+        evidence_observation_is_current,
+    )
+    from moonmind.provider_profiles.model_families import catalog_rows_from_evidence
+    from moonmind.workflows.executions.model_resolver import (
+        ModelTierFamilyUnavailableError,
+        resolve_recorded_selection,
+    )
+
+    def has_current_catalog() -> bool:
+        evidence = profile.model_catalog_evidence_json
+        return (
+            bool(catalog_rows_from_evidence(evidence))
+            and evidence.get("credentialGeneration") == profile.credential_generation
+            and evidence_observation_is_current(evidence)
+        )
+
+    if has_current_catalog():
+        return
+    try:
+        selected = resolve_recorded_selection(parameters, profile=profile)
+    except ModelTierFamilyUnavailableError:
+        # An old catalog cannot establish that a family is still unavailable.
+        pass
+    except ValueError:
+        # The admission owner reports invalid authored selections.
+        return
+    else:
+        if selected.model_mode != "automatic":
+            return
+
+    from api_service.db.base import async_session_maker
+    from moonmind.workflows.temporal.workflows.provider_account_usage import (
+        workflow_id_for_attempt,
+    )
+
+    profile_id = profile.profile_id
+    dispatcher = TemporalAccountUsageDispatcher()
+    try:
+        async with asyncio.timeout(_SCHEDULE_CATALOG_WAIT_SECONDS):
+            # Account usage owns its own commits. Do not commit task inputs
+            # or schedule authority while waiting for an observation.
+            while True:
+                async with async_session_maker() as observation_session:
+                    [refresh] = await ProviderAccountUsageService(
+                        observation_session, dispatcher=dispatcher
+                    ).request_refresh([profile_id], trigger=RefreshTrigger.MODEL_CATALOG)
+                if (
+                    refresh.outcome == RefreshOutcome.DEFERRED_BUSY
+                    and refresh.retry_after_seconds == 1
+                ):
+                    await asyncio.sleep(1)
+                    await session.refresh(
+                        profile,
+                        attribute_names=["model_catalog_evidence_json", "credential_generation"],
+                    )
+                    if has_current_catalog():
+                        break
+                    continue
+                if refresh.outcome == RefreshOutcome.ACCEPTED and refresh.request_id:
+                    client = await dispatcher._client()
+                    handle = client.get_workflow_handle(
+                        workflow_id_for_attempt(profile_id, refresh.request_id)
+                    )
+                    await handle.result()
+                break
+    except Exception as exc:  # noqa: BLE001 - the refresh is advisory
+        logger.warning(
+            "Schedule model catalog refresh did not complete for profile %s: %s",
+            profile_id,
+            type(exc).__name__,
+        )
+    # Even a timed-out wait may have published evidence. A usage observation
+    # shared across same-account profiles never supplies a peer's catalog here.
+    await session.refresh(
+        profile, attribute_names=["model_catalog_evidence_json", "credential_generation"]
+    )
+
+
+__all__ = ["TemporalAccountUsageDispatcher", "refresh_schedule_model_catalog"]

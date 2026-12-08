@@ -2147,12 +2147,21 @@ class RecurringWorkflowsService:
                 "selected Provider Profile disappeared before plan compilation"
             )
         if needs_profile_snapshot and agent_profile_selection is None:
+            from api_service.services.provider_account_usage_collection import (
+                refresh_schedule_model_catalog,
+            )
             from moonmind.workflows.executions.model_resolver import (
                 resolve_recorded_selection,
             )
 
+            authored_parameters = target.get("initialParameters") or {}
+            if "modelTierResolution" not in authored_parameters:
+                # The direct schedule API defers model resolution to admission.
+                await refresh_schedule_model_catalog(
+                    self._session, provider_profile, authored_parameters
+                )
             resolved = resolve_recorded_selection(
-                target.get("initialParameters") or {},
+                authored_parameters,
                 profile=provider_profile,
                 workflow_settings=settings.workflow,
             )
@@ -2161,6 +2170,14 @@ class RecurringWorkflowsService:
                 effort=resolved.effort,
                 modelSource=resolved.model_source,
             )
+            if (
+                resolved.model_mode == "automatic"
+                and "modelTierResolution" not in initial_parameters
+            ):
+                initial_parameters["modelTierResolution"] = {
+                    **resolved.as_metadata(),
+                    "providerProfileId": provider_profile.profile_id,
+                }
         principal = str(getattr(actor, "id", "") or "system")
         artifact_service = self._artifact_service or TemporalArtifactService(
             TemporalArtifactRepository(self._session),

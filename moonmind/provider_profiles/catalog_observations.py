@@ -1,10 +1,9 @@
 """Record a Provider Profile's observed native model catalog.
 
-Codex and Claude Code profiles have no separate discovery probe. Every
-managed launch already asks the profile's exact host for its model options
-before the session starts, so that answer is persisted as the profile's
-catalog observation. Automatic family tiers resolve against it for later
-admissions, and the tier editor shows it.
+Managed launches record the profile's exact-host model options. A Codex
+OAuth usage probe can also record its authenticated model options from the
+installed host image before the profile's first launch. Automatic family
+tiers and the tier editor use these observations.
 
 Only ``model_catalog_evidence_json`` is written, and only when the credential
 generation the observation was taken under is still current. Authored tier
@@ -22,6 +21,7 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "CODEX_OAUTH_PROBE_SOURCE",
     "OBSERVED_RUNTIME_IDS",
     "catalog_evidence_from_model_options",
     "record_profile_catalog_observation",
@@ -29,6 +29,7 @@ __all__ = [
 
 OBSERVED_RUNTIME_IDS = frozenset({"codex_cli", "claude_code"})
 EVIDENCE_SOURCE = "exact_host_model_options"
+CODEX_OAUTH_PROBE_SOURCE = "codex_oauth_model_options"
 
 _MAX_ROWS = 256
 _MAX_TEXT = 255
@@ -60,6 +61,7 @@ def catalog_evidence_from_model_options(
     *,
     credential_generation: int | None,
     observed_at: datetime | None = None,
+    source: str = EVIDENCE_SOURCE,
 ) -> dict[str, Any] | None:
     """Return bounded, secret-free catalog evidence, or None when empty.
 
@@ -101,7 +103,7 @@ def catalog_evidence_from_model_options(
     if not rows:
         return None
     return {
-        "source": EVIDENCE_SOURCE,
+        "source": source,
         "credentialGeneration": credential_generation,
         "validatedAt": (observed_at or datetime.now(UTC)).isoformat(),
         "models": rows[:_MAX_ROWS],
@@ -115,8 +117,9 @@ async def record_profile_catalog_observation(
     credential_generation: int | None,
     model_options: Mapping[str, Any],
     observed_at: datetime | None = None,
+    source: str = EVIDENCE_SOURCE,
 ) -> bool:
-    """Persist one exact-host observation for a Codex or Claude Code profile.
+    """Persist one authenticated observation for a Codex or Claude Code profile.
 
     Returns True when evidence was written. Failures are logged and swallowed:
     an observation is advisory and must never fail the launch that took it.
@@ -131,6 +134,7 @@ async def record_profile_catalog_observation(
             model_options,
             credential_generation=credential_generation,
             observed_at=observed_at,
+            source=source,
         )
         if evidence is None:
             return False

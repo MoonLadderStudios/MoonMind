@@ -487,6 +487,8 @@ _FAKE_CODEX = textwrap.dedent(
                 "account" if reads == 1 or "account_after" not in scenario
                 else "account_after")
             reply = scenario.get(key) or scenario["account"]
+        elif method == "model/list":
+            reply = scenario.get("models", {"error": {"code": -32601}})
         else:
             reply = scenario["limits"]
         print(json.dumps({"method": "account/updated", "params": {}}))
@@ -550,11 +552,48 @@ def test_probe_reads_the_pair_without_forcing_renewal(fake_codex) -> None:
         ("initialized", None),
         ("account/read", {"refreshToken": False}),
         ("account/rateLimits/read", {"excludeResetCreditDetails": True}),
+        ("model/list", {"includeHidden": False, "limit": 128}),
         ("account/read", {"refreshToken": False}),
     ]
     assert "turn/start" not in json.dumps(sent)
     report = codex.parse_probe_output(0, json.dumps({"v": 1, **output}).encode())
     assert report.report.identity.email == "person@example.com"
+
+
+@pytest.mark.parametrize("quota_available", [True, False])
+def test_probe_reports_only_visible_model_ids_and_efforts(
+    fake_codex, quota_available
+) -> None:
+    output, _ = fake_codex(
+        "read",
+        {
+            "account": _ok(_account()),
+            "limits": _ok(_limits()) if quota_available else _error("forbidden", 403),
+            "models": _ok(
+                {
+                    "data": [
+                        {
+                            "id": "gpt-6.2-sol",
+                            "supportedReasoningEfforts": [
+                                {"reasoningEffort": "max", "description": "ignored"}
+                            ],
+                            "unrelated": "ignored",
+                        },
+                        {"id": "gpt-7-sol", "hidden": True},
+                    ],
+                    "nextCursor": None,
+                }
+            ),
+        },
+    )
+
+    assert output["model_options"] == {
+        "models": [{"model": "gpt-6.2-sol", "supportedEfforts": ["max"]}]
+    }
+    if not quota_available:
+        assert output["failure"] == "usage_access_missing"
+        parsed = codex.parse_probe_output(0, json.dumps(output).encode())
+        assert parsed.model_options == output["model_options"]
 
 
 def test_probe_retries_without_an_optional_parameter_the_protocol_rejects(
