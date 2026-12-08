@@ -50,6 +50,12 @@ class _BeforeFailureMetadata(MoonMindMergeAutomationWorkflow):
         )
         return evaluation, evidence, terminal
 
+    @staticmethod
+    def _changed_gate_snapshots_patched():
+        # That worker also predates change-only snapshots: it wrote one every
+        # poll, so its upgraded run keeps writing them until it rolls over.
+        return False
+
     @workflow.run
     async def run(self, payload):
         return await super().run(payload)
