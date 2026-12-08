@@ -119,12 +119,15 @@ async def refresh_schedule_model_catalog(
         resolve_recorded_selection,
     )
 
-    evidence = profile.model_catalog_evidence_json
-    if (
-        catalog_rows_from_evidence(evidence)
-        and evidence.get("credentialGeneration") == profile.credential_generation
-        and evidence_observation_is_current(evidence)
-    ):
+    def has_current_catalog() -> bool:
+        evidence = profile.model_catalog_evidence_json
+        return (
+            bool(catalog_rows_from_evidence(evidence))
+            and evidence.get("credentialGeneration") == profile.credential_generation
+            and evidence_observation_is_current(evidence)
+        )
+
+    if has_current_catalog():
         return
     try:
         selected = resolve_recorded_selection(parameters, profile=profile)
@@ -149,16 +152,30 @@ async def refresh_schedule_model_catalog(
         async with asyncio.timeout(_SCHEDULE_CATALOG_WAIT_SECONDS):
             # Account usage owns its own commits. Do not commit task inputs
             # or schedule authority while waiting for an observation.
-            async with async_session_maker() as observation_session:
-                [refresh] = await ProviderAccountUsageService(
-                    observation_session, dispatcher=dispatcher
-                ).request_refresh([profile_id], trigger=RefreshTrigger.MODEL_CATALOG)
-            if refresh.outcome == RefreshOutcome.ACCEPTED and refresh.request_id:
-                client = await dispatcher._client()
-                handle = client.get_workflow_handle(
-                    workflow_id_for_attempt(profile_id, refresh.request_id)
-                )
-                await handle.result()
+            while True:
+                async with async_session_maker() as observation_session:
+                    [refresh] = await ProviderAccountUsageService(
+                        observation_session, dispatcher=dispatcher
+                    ).request_refresh([profile_id], trigger=RefreshTrigger.MODEL_CATALOG)
+                if (
+                    refresh.outcome == RefreshOutcome.DEFERRED_BUSY
+                    and refresh.retry_after_seconds == 1
+                ):
+                    await asyncio.sleep(1)
+                    await session.refresh(
+                        profile,
+                        attribute_names=["model_catalog_evidence_json", "credential_generation"],
+                    )
+                    if has_current_catalog():
+                        break
+                    continue
+                if refresh.outcome == RefreshOutcome.ACCEPTED and refresh.request_id:
+                    client = await dispatcher._client()
+                    handle = client.get_workflow_handle(
+                        workflow_id_for_attempt(profile_id, refresh.request_id)
+                    )
+                    await handle.result()
+                break
     except Exception as exc:  # noqa: BLE001 - the refresh is advisory
         logger.warning(
             "Schedule model catalog refresh did not complete for profile %s: %s",
