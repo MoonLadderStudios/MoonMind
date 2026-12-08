@@ -148,6 +148,28 @@ def blocks_new_work(status):
     return status in BLOCKING_RESERVATIONS
 
 
+class ClaimRateLimited(ValueError):
+    """GitHub throttled a claim read or write; carries when to try again."""
+
+    def __init__(self, result):
+        super().__init__("claim_rate_limited")
+        self.retry_after_seconds = result.get("retryAfterSeconds")
+        self.reset_at = result.get("resetAt")
+
+
+def _raise_if_rate_limited(result):
+    if result.get("reasonCode") == "rate_limited":
+        raise ClaimRateLimited(result)
+
+
+def _listed_comments(listed):
+    """Complete comment evidence; a rate limit stays typed, never a denial."""
+    _raise_if_rate_limited(listed)
+    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
+        raise ValueError("claim_read_failure")
+    return listed["comments"]
+
+
 def classified_attempts(comments, *, repository, issue_number, now=None):
     """Complete comment evidence -> blocking and ended identities, with holds.
 
@@ -210,7 +232,6 @@ async def reconcile_expired_issue(*, service, repository, issue_number, now=None
         _issue_label_names,
     )
     from moonmind.workflows.temporal.activities.github_issue_reconciliation_activities import (
-        _fetch_issue,
         _trusted_posters,
     )
 
@@ -220,9 +241,7 @@ async def reconcile_expired_issue(*, service, repository, issue_number, now=None
     trusted = {name.casefold() for name in _trusted_posters(service=service)}
 
     async def observe():
-        issue = await _fetch_issue(
-            service=service, repository=repository, issue_number=issue_number
-        )
+        issue = await service.get_issue(repo=repository, issue_number=issue_number)
         listed = await service.list_issue_comments(
             repo=repository, issue_number=issue_number
         )
@@ -309,9 +328,6 @@ async def _require_step_retry_claim(
     row, comments, service, *, reacquiring_expired, restore_status=False
 ):
     """Check retry admission, excluding successors only after actual expiry."""
-    from moonmind.workflows.temporal.activities.github_issue_reconciliation_activities import (
-        _fetch_issue,
-    )
     from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
 
     if not str(row.comment_id or "").isdigit():
@@ -326,11 +342,10 @@ async def _require_step_retry_claim(
                 raise ValueError("claim_successor_exists")
 
     async def observe_status():
-        issue_result = await _fetch_issue(
-            service=service,
-            repository=row.repository,
-            issue_number=row.issue_number,
+        issue_result = await service.get_issue(
+            repo=row.repository, issue_number=row.issue_number
         )
+        _raise_if_rate_limited(issue_result)
         issue = issue_result.get("issue") or {}
         if not issue_result.get("ok") or not isinstance(issue, dict):
             raise ValueError("claim_read_failure")
@@ -371,7 +386,11 @@ async def renew_owned_claim(*, store, service, owner, reacquire_expired=False):
 
 
 async def renew_locked_claim(*, row, service, reacquire_expired=False):
-    """Renew under the owner's lock; only explicit failed-step retry reacquires."""
+    """Renew under the owner's lock.
+
+    Only an explicit failed-step retry, or the owner's renewal after a
+    rate-limit hold, reacquires a lease that lapsed.
+    """
     from sqlalchemy.ext.asyncio import async_object_session
 
     from moonmind.workflows.temporal.github_issue_attempts import (
@@ -386,8 +405,7 @@ async def renew_locked_claim(*, row, service, reacquire_expired=False):
     listed = await service.list_issue_comments(
         repo=row.repository, issue_number=row.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("claim_read_failure")
+    _listed_comments(listed)
     receipt = ClaimReceipt.from_row(row)
     comment_id = inspect_claim_comments(receipt, listed["comments"])
     # Ownership that this attempt already relinquished is never renewed,
@@ -424,8 +442,7 @@ async def renew_locked_claim(*, row, service, reacquire_expired=False):
             listed = await service.list_issue_comments(
                 repo=row.repository, issue_number=row.issue_number
             )
-            if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-                raise ValueError("claim_read_failure")
+            _listed_comments(listed)
             inspect_claim_comments(ClaimReceipt.from_row(row), listed["comments"])
             await _require_step_retry_claim(
                 row, listed["comments"], service, reacquiring_expired=True
@@ -475,16 +492,26 @@ async def renew_locked_claim(*, row, service, reacquire_expired=False):
             != handoff
         ):
             raise ValueError("claim_update_pending")
+        # A recent intent is resent verbatim so an uncertain write that still
+        # lands stays recognizable as ours. Once a renewal would be due anyway,
+        # as after a rate-limit hold, its deadline may have lapsed: resend the
+        # same intent with a current one instead of confirming a stale lease.
+        if now - parse_time(pending.lease_renewed_at) >= renew_interval_for(
+            pending.activity
+        ):
+            renewed = render_attempt_comment(with_lease(handoff, now=now))
     row.pending_comment_body = renewed
     await async_object_session(row).commit()
-    await service.update_issue_comment(
+    updated = await service.update_issue_comment(
         repo=row.repository, comment_id=int(comment_id), body=renewed
     )
+    # A throttled PATCH was not applied; its intent stays pending for the
+    # renewal after GitHub's reset instead of spending a readback now.
+    _raise_if_rate_limited(updated)
     listed = await service.list_issue_comments(
         repo=row.repository, issue_number=row.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("claim_read_failure")
+    _listed_comments(listed)
     inspect_claim_comments(ClaimReceipt.from_row(row), listed["comments"])
     if not any(
         str(comment["id"]) == comment_id and comment.get("body") == renewed
@@ -505,9 +532,19 @@ async def renew_locked_claim(*, row, service, reacquire_expired=False):
 
 
 async def renew_execution_claim(lease, *, store=None, service=None, owner=None):
-    """Resolve only our own ancestry; the shared ownership read stays in GitHub."""
+    """Resolve only our own ancestry; the shared ownership read stays in GitHub.
+
+    A rate limit returns ``retry`` with GitHub's wait so the lease owner can
+    hold until the reset. After such a hold the owner may ask to revive a
+    lease that lapsed meanwhile; that uses the step-retry reacquisition,
+    which confirms from a complete fresh read that no successor, competing
+    claim, or hold exists and restores the advisory status.
+    """
     from moonmind.workflows.adapters.github_service import GitHubService
     from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
+    from moonmind.workflows.temporal.github_issue_lease_workflow import (
+        REVIVE_AFTER_RATE_LIMIT,
+    )
     from moonmind.workflows.temporal.issue_claim_store import (
         IssueClaimStore,
         claim_owner,
@@ -536,8 +573,23 @@ async def renew_execution_claim(lease, *, store=None, service=None, owner=None):
         raise ValueError("claim_lease_owner_mismatch")
     try:
         receipt = await renew_owned_claim(
-            store=store, service=service, owner=receipt.owner
+            store=store,
+            service=service,
+            owner=receipt.owner,
+            reacquire_expired=not discovering
+            and lease.get(REVIVE_AFTER_RATE_LIMIT) is True,
         )
+    except ClaimRateLimited as exc:
+        return {
+            "status": "retry",
+            "reasonCode": "rate_limited",
+            **(
+                {"retryAfterSeconds": exc.retry_after_seconds}
+                if exc.retry_after_seconds is not None
+                else {}
+            ),
+            **({"resetAt": exc.reset_at} if exc.reset_at else {}),
+        }
     except ValueError as exc:
         if str(exc) in {"claim_read_failure", "claim_update_pending"}:
             return {"status": "retry", "reasonCode": str(exc)}

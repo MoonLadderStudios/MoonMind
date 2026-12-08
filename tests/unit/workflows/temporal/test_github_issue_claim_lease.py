@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 -- imported pytest fixture
 
+import time
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock
@@ -340,10 +341,6 @@ async def test_step_retry_live_claim_preserves_contender_ordering(
 async def test_step_retry_rechecks_expiry_after_status_read(
     journey, monkeypatch, successor
 ):
-    from moonmind.workflows.temporal.activities import (
-        github_issue_reconciliation_activities as reconciliation,
-    )
-
     state, service, sessions = journey
     store = IssueClaimStore(sessions)
     owner = "default/expiring-during-retry"
@@ -356,7 +353,7 @@ async def test_step_retry_rechecks_expiry_after_status_read(
     handoff = parse_attempt_comment(original.comment_body).handoff
     clock = leases.parse_time(handoff.lease_expires_at) - timedelta(seconds=1)
     monkeypatch.setattr(leases, "utc_now", lambda: clock)
-    fetch = reconciliation._fetch_issue
+    fetch = service.get_issue
     advanced = False
 
     async def lease_expires_during_read(**kwargs):
@@ -384,7 +381,7 @@ async def test_step_retry_rechecks_expiry_after_status_read(
                 )
         return result
 
-    monkeypatch.setattr(reconciliation, "_fetch_issue", lease_expires_during_read)
+    monkeypatch.setattr(service, "get_issue", lease_expires_during_read)
     kwargs = dict(store=store, service=service, owner=owner, reacquire_expired=True)
     if successor:
         with pytest.raises(ValueError, match="claim_successor_exists"):
@@ -560,3 +557,208 @@ async def test_bounded_scan_reaches_expired_claim_beyond_first_page(
             break
     assert examined == list(range(3966, 3971))
     assert state["labels"] == [] and state["comments"][0]["body"] == original_body
+
+
+# -- A GitHub rate limit is a wait, never lost ownership (#5488) -------------
+
+_SECONDARY_LIMIT = {"retry-after": "120"}
+
+
+def _primary_limit() -> dict[str, str]:
+    """Primary-limit headers whose reset is 30 minutes from now.
+
+    The service measures the wait against the real clock, so the reset epoch
+    is taken when the test runs: one fixed at import shrinks by however long
+    the suite ran before this test.
+    """
+
+    return {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": str(int(time.time()) + 1800),
+    }
+
+
+async def _claimed(state, service, sessions, owner):
+    """Announce and confirm one running lease; return its store and lease."""
+    await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueNumber": 3970},
+        {"execution_owner": owner},
+        github_service_factory=lambda: service,
+    )
+    store = IssueClaimStore(sessions)
+    lease = (await store.get(owner)).handoff()["issueClaimLease"]
+    renewed = await leases.renew_execution_claim(
+        lease, store=store, service=service, owner=owner
+    )
+    assert renewed["status"] == "renewed"
+    return store, lease
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("primary", "method", "wait"),
+    [
+        (True, "GET", (1700, 1800)),
+        (False, "GET", (120, 120)),
+        (False, "PATCH", (120, 120)),
+    ],
+    ids=["primary_comment_read", "secondary_comment_read", "secondary_comment_write"],
+)
+async def test_rate_limited_renewal_reports_its_wait_and_keeps_its_intent(
+    journey, monkeypatch, primary, method, wait
+):
+    state, service, sessions = journey
+    owner = "default/rate-limited-renewal"
+    store, lease = await _claimed(state, service, sessions, owner)
+    confirmed = state["comments"][0]["body"]
+    # Past the renew interval, so this observation must write a new lease.
+    later = leases.utc_now() + timedelta(minutes=6)
+    monkeypatch.setattr(leases, "utc_now", lambda: later)
+    headers = _primary_limit() if primary else _SECONDARY_LIMIT
+    state["rate_limit"] = {"methods": {method}, "remaining": 1, "headers": headers}
+
+    result = await leases.renew_execution_claim(
+        lease, store=store, service=service, owner=owner
+    )
+
+    assert result["status"] == "retry"
+    assert result["reasonCode"] == "rate_limited"
+    assert wait[0] <= result["retryAfterSeconds"] <= wait[1]
+    assert ("resetAt" in result) is primary
+    # GitHub never accepted a throttled write: the confirmed lease stands and
+    # a PATCH intent stays pending for the renewal after the reset.
+    assert state["comments"][0]["body"] == confirmed
+    pending = (await store.get(owner)).pending_comment_body
+    assert (pending is not None) is (method == "PATCH")
+
+    resumed = await leases.renew_execution_claim(
+        lease, store=store, service=service, owner=owner
+    )
+    assert resumed["status"] == "renewed"
+    assert leases.parse_time(resumed["leaseExpiresAt"]) == later + leases.LEASE_DURATION
+
+
+@pytest.mark.asyncio
+async def test_throttled_renewal_that_outlasts_its_lease_revives_with_a_fresh_deadline(
+    journey, monkeypatch
+):
+    from moonmind.workflows.temporal.github_issue_lease_workflow import (
+        REVIVE_AFTER_RATE_LIMIT,
+    )
+
+    state, service, sessions = journey
+    owner = "default/throttled-write-hold"
+    store, lease = await _claimed(state, service, sessions, owner)
+    later = leases.utc_now() + timedelta(minutes=6)
+    monkeypatch.setattr(leases, "utc_now", lambda: later)
+    state["rate_limit"] = {
+        "methods": {"PATCH"},
+        "remaining": 1,
+        "headers": _primary_limit(),
+    }
+    throttled = await leases.renew_execution_claim(
+        lease, store=store, service=service, owner=owner
+    )
+    assert throttled["reasonCode"] == "rate_limited"
+    assert (await store.get(owner)).pending_comment_body
+    # The hold outlasts the deadline that the throttled write carried.
+    after_reset = later + timedelta(minutes=65)
+    monkeypatch.setattr(leases, "utc_now", lambda: after_reset)
+
+    result = await leases.renew_execution_claim(
+        {**lease, REVIVE_AFTER_RATE_LIMIT: True},
+        store=store,
+        service=service,
+        owner=owner,
+    )
+
+    assert result["status"] == "renewed"
+    assert (
+        leases.parse_time(result["leaseExpiresAt"])
+        == after_reset + leases.LEASE_DURATION
+    )
+    published = parse_attempt_comment(state["comments"][0]["body"]).handoff
+    assert not leases.expired(published, now=after_reset)
+    assert (await store.get(owner)).pending_comment_body is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revive", [True, False], ids=["after_hold", "without_hold"])
+async def test_lease_that_lapsed_during_a_rate_limit_hold_revives_only_on_request(
+    journey, monkeypatch, revive
+):
+    from moonmind.workflows.temporal.github_issue_lease_workflow import (
+        REVIVE_AFTER_RATE_LIMIT,
+    )
+
+    state, service, sessions = journey
+    owner = "default/rate-limit-hold"
+    store, lease = await _claimed(state, service, sessions, owner)
+    # The window outlasted the lease and the reconciler then retired the
+    # advisory status of what looked like an abandoned claim.
+    after_reset = leases.utc_now() + timedelta(minutes=65)
+    monkeypatch.setattr(leases, "utc_now", lambda: after_reset)
+    state["labels"].remove("status: in-progress")
+
+    result = await leases.renew_execution_claim(
+        {**lease, REVIVE_AFTER_RATE_LIMIT: True} if revive else lease,
+        store=store,
+        service=service,
+        owner=owner,
+    )
+
+    if not revive:
+        # Anything else that lapsed still needs fresh admission.
+        assert result == {"status": "lost", "reasonCode": "claim_lease_lost"}
+        assert state["labels"] == []
+        return
+    assert result["status"] == "renewed"
+    assert result["attemptId"] == lease["attemptId"]
+    assert (
+        leases.parse_time(result["leaseExpiresAt"])
+        == after_reset + leases.LEASE_DURATION
+    )
+    assert "status: in-progress" in state["labels"]
+    assert len(state["comments"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contender", ["successor", "operator_hold", "live_claim"])
+async def test_lapsed_lease_is_not_revived_over_another_claim_or_hold(
+    journey, monkeypatch, contender
+):
+    from moonmind.workflows.temporal.github_issue_lease_workflow import (
+        REVIVE_AFTER_RATE_LIMIT,
+    )
+
+    state, service, sessions = journey
+    owner = "default/rate-limit-contended"
+    store, lease = await _claimed(state, service, sessions, owner)
+    own = parse_attempt_comment(state["comments"][0]["body"]).handoff
+    after_reset = leases.utc_now() + timedelta(minutes=65)
+    monkeypatch.setattr(leases, "utc_now", lambda: after_reset)
+    other = replace(own, attempt_id="att-other", activity="active")
+    if contender == "operator_hold":
+        other = replace(other, operator_hold=True)
+    state["comments"].insert(
+        0 if contender == "live_claim" else 1,
+        {
+            # An earlier live claim keeps its order; a successor follows ours.
+            "id": 0 if contender == "live_claim" else int(lease["commentId"]) + 1,
+            "user": {"id": 456, "login": "other-deployment"},
+            "author_association": "COLLABORATOR",
+            "created_at": "2026-09-01T00:00:00Z",
+            "body": render_attempt_comment(leases.with_lease(other, now=after_reset)),
+        },
+    )
+    before = [dict(comment) for comment in state["comments"]]
+
+    result = await leases.renew_execution_claim(
+        {**lease, REVIVE_AFTER_RATE_LIMIT: True},
+        store=store,
+        service=service,
+        owner=owner,
+    )
+
+    assert result == {"status": "lost", "reasonCode": "claim_lease_lost"}
+    assert state["comments"] == before

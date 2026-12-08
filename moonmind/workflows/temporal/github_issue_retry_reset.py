@@ -208,10 +208,6 @@ async def _resolve_retry_attention(
     reason: str,
 ) -> dict[str, Any]:
     """Resolve retry-exhaustion attention to Available through the lifecycle guard."""
-    from moonmind.workflows.temporal.activities.github_issue_reconciliation_activities import (
-        _fetch_issue,
-    )
-
     decision = lifecycle.plan_transition(
         from_settled=lifecycle.SETTLED_NEEDS_ATTENTION,
         to_target=lifecycle.TO_AVAILABLE,
@@ -249,9 +245,7 @@ async def _resolve_retry_attention(
                 or "label_remove_failed",
                 "summary": _string(removed.get("summary")),
             }
-    reread = await _fetch_issue(
-        service=service, repository=repository, issue_number=issue_number
-    )
+    reread = await service.get_issue(repo=repository, issue_number=issue_number)
     outcome = lifecycle.classify_mutation_outcome(
         plan=mutation, read_back=reread.get("issue") if reread.get("ok") else None
     )
@@ -410,7 +404,6 @@ async def apply_retry_reset(
     marker decides whether it was recorded.
     """
     from moonmind.workflows.temporal.activities.github_issue_reconciliation_activities import (
-        _fetch_issue,
         _trusted_posters,
     )
 
@@ -425,9 +418,7 @@ async def apply_retry_reset(
     repository = _string(plan["repository"])
     number = int(plan["issueNumber"])
     operator = await _operator(service, repository)
-    issue = await _fetch_issue(
-        service=service, repository=repository, issue_number=number
-    )
+    issue = await service.get_issue(repo=repository, issue_number=number)
     listed = await service.list_issue_comments(repo=repository, issue_number=number)
     if (
         not issue.get("ok")

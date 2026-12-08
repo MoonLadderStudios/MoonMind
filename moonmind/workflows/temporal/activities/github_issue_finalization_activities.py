@@ -167,34 +167,6 @@ async def _reuse_attempt_comment(
     return {"action": "updated", "commentId": comment_id, "body": merged}
 
 
-async def _fetch_issue(*, service: Any, repository: str, issue_number: int) -> dict[str, Any]:
-    """Read the current issue through the production token boundary."""
-    from moonmind.workflows.adapters.github_service import ISSUE_OPERATIONS
-
-    token, resolution_error = await service.resolve_github_token(
-        repo=repository, operations=ISSUE_OPERATIONS
-    )
-    if not token:
-        return {"ok": False, "reasonCode": "auth_unavailable", "summary": resolution_error or "GitHub issue read unavailable."}
-    import httpx
-
-    headers = service._github_headers(token)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        try:
-            response = await client.get(
-                f"https://api.github.com/repos/{repository}/issues/{issue_number}",
-                headers=headers,
-            )
-            response.raise_for_status()
-            return {"ok": True, "reasonCode": "read", "issue": response.json()}
-        except Exception as exc:  # noqa: BLE001 - transport shape mapped to pending
-            name = exc.__class__.__name__
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {401, 403, 404}:
-                return {"ok": False, "reasonCode": "denied", "summary": f"Issue read denied with HTTP {status}."}
-            return {"ok": False, "reasonCode": "outcome_unknown", "summary": f"Issue read result unknown: {name}."}
-
-
 def terminal_attempt_outcome(
     *,
     disposition: str,
@@ -315,9 +287,7 @@ async def _apply_failed_attempt_finalization(
     prefetched = (
         {}
         if claim_receipt is not None and claim_receipt.released
-        else await _fetch_issue(
-            service=service, repository=repository, issue_number=issue_number
-        )
+        else await service.get_issue(repo=repository, issue_number=issue_number)
     )
     observed_labels: list[str] | None = None
     if prefetched.get("ok"):
@@ -815,7 +785,7 @@ async def _apply_failed_attempt_finalization(
                 base["pendingSync"] = finalization.record_pending_sync(reason="issue close failed")
             return base
     # Step 3: read back and classify before claiming release.
-    read = await _fetch_issue(service=service, repository=repository, issue_number=issue_number)
+    read = await service.get_issue(repo=repository, issue_number=issue_number)
     if not read.get("ok"):
         base["reasonCode"] = "read_back_unknown"
         base["summary"] = "Label mutations applied but read-back is unknown; release not claimed."

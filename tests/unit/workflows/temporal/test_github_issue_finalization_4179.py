@@ -330,16 +330,17 @@ class _FakeService:
         self.comments: list[dict[str, Any]] = [dict(item) for item in (seed_comments or [])]
         self.calls: list[str] = []
         self.list_calls: list[str] = []
+        self.read_unknown = False
 
-    async def resolve_github_token(
-        self, repo: str = "", operations: tuple[str, ...] = ()
-    ) -> tuple[str | None, str]:
-        _ = repo
-        return "token", ""
-
-    def _github_headers(self, token: str) -> dict[str, str]:
-        _ = token
-        return {}
+    async def get_issue(self, *, repo: str, issue_number: int) -> dict[str, Any]:
+        _ = (repo, issue_number)
+        if self.read_unknown:
+            return {"ok": False, "reasonCode": "outcome_unknown", "summary": "lost"}
+        return {
+            "ok": True,
+            "reasonCode": "read",
+            "issue": {"state": self.state, "labels": self.labels},
+        }
 
     async def create_issue_comment(self, *, repo: str, issue_number: int, body: str) -> dict[str, Any]:
         _ = (repo, issue_number)
@@ -407,14 +408,6 @@ class _FakeService:
         return {"ok": True, "reasonCode": "closed", "summary": "Closed."}
 
 
-def _issue_reader(service: _FakeService):  # noqa: ANN202 - test helper
-    async def _read(*, service: Any, repository: str, issue_number: int) -> dict[str, Any]:  # noqa: ANN202
-        _ = (repository, issue_number)
-        return {"ok": True, "reasonCode": "read", "issue": {"state": service.state, "labels": service.labels}}
-
-    return _read
-
-
 def _base_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "repository": "o/r",
@@ -445,7 +438,6 @@ def _base_kwargs(**overrides: Any) -> dict[str, Any]:
 @pytest.mark.asyncio
 async def test_activity_releases_recovery_needed(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is True
     assert result["disposition"] == "to_recovery_needed"
@@ -458,7 +450,6 @@ async def test_activity_releases_recovery_needed(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_activity_available_no_work_releases_without_status_label(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             preservation_evidence={"save_method": "explicit_no_work", "trustworthy_no_work": True},
@@ -474,7 +465,6 @@ async def test_activity_available_no_work_releases_without_status_label(monkeypa
 @pytest.mark.asyncio
 async def test_activity_writer_stop_failure_never_false_release(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(writer_evidence={"writers_stopped": False}), service=service
     )
@@ -486,7 +476,6 @@ async def test_activity_writer_stop_failure_never_false_release(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_activity_unknown_mutation_and_preservation_block(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     unknown_mut = await acts.finalize_failed_attempt(
         **_base_kwargs(mutation_evidence=_mutations(push_outcome="unknown")), service=service
     )
@@ -503,7 +492,6 @@ async def test_activity_unknown_mutation_and_preservation_block(monkeypatch) -> 
 async def test_activity_interrupt_after_every_mutation_stays_pending(monkeypatch) -> None:
     # Interrupt after comment create: unknown label add.
     service = _FakeService(fail_add="unknown")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     pending_add = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert pending_add["released"] is False
     assert pending_add["reasonCode"] == "label_unknown"
@@ -517,12 +505,8 @@ async def test_activity_interrupt_after_every_mutation_stays_pending(monkeypatch
     assert failed_create["workspaceRetained"] is True
 
     # Interrupt after labels: unknown read-back stays pending, not released.
-    async def _unknown_read(*, service: Any, repository: str, issue_number: int) -> dict[str, Any]:
-        _ = (service, repository, issue_number)
-        return {"ok": False, "reasonCode": "outcome_unknown", "summary": "lost"}
-
     service_ok = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _unknown_read)
+    service_ok.read_unknown = True
     pending_read = await acts.finalize_failed_attempt(**_base_kwargs(), service=service_ok)
     assert pending_read["released"] is False
     assert pending_read["reasonCode"] == "read_back_unknown"
@@ -531,7 +515,6 @@ async def test_activity_interrupt_after_every_mutation_stays_pending(monkeypatch
 @pytest.mark.asyncio
 async def test_activity_denied_label_preserves_proposed_comment(monkeypatch) -> None:
     service = _FakeService(fail_add="denied")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "mutation_denied"
@@ -544,7 +527,6 @@ async def test_activity_denied_label_preserves_proposed_comment(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_failure_stage_before_edits_safe_no_work(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -564,7 +546,6 @@ async def test_failure_stage_before_edits_safe_no_work(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_failure_stage_after_partial_work_recovery_needed(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is True
     assert result["disposition"] == "to_recovery_needed"
@@ -573,7 +554,6 @@ async def test_failure_stage_after_partial_work_recovery_needed(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_failure_stage_after_pr_creation_recovery_needed(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             preservation_evidence=_preserved(),
@@ -590,7 +570,6 @@ async def test_failure_stage_after_pr_creation_recovery_needed(monkeypatch) -> N
 @pytest.mark.asyncio
 async def test_failure_stage_after_accepted_verification_code_review(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -605,7 +584,6 @@ async def test_failure_stage_after_accepted_verification_code_review(monkeypatch
 @pytest.mark.asyncio
 async def test_failure_stage_after_merge_closed_without_rebuy(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: code-review"], issue_state="open")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -635,7 +613,6 @@ async def test_failure_stage_after_merge_closed_without_rebuy(monkeypatch) -> No
 @pytest.mark.asyncio
 async def test_activity_close_unknown_stays_pending(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: code-review"], fail_close="unknown")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -655,7 +632,6 @@ async def test_activity_close_unknown_stays_pending(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_activity_close_denied_never_false_release(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: code-review"], fail_close="denied")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -730,7 +706,6 @@ async def test_failed_path_tool_releases_recovery_needed(monkeypatch) -> None:
     from moonmind.workflows.temporal import story_output_tools as tools
 
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await tools.finalize_github_issue_failed_attempt(
         {
             "repository": "o/r",
@@ -770,7 +745,6 @@ async def test_failed_path_tool_cancellation_holds_without_rerun(monkeypatch) ->
     from moonmind.workflows.temporal import story_output_tools as tools
 
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await tools.finalize_github_issue_failed_attempt(
         {
             "repository": "o/r",
@@ -798,7 +772,6 @@ async def test_failed_path_tool_internal_event_retained_without_effects(monkeypa
     from moonmind.workflows.temporal import story_output_tools as tools
 
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await tools.finalize_github_issue_failed_attempt(
         {
             "repository": "o/r",
@@ -924,7 +897,6 @@ def test_cancellation_hold_blocks_release_despite_releasable_evidence() -> None:
 @pytest.mark.asyncio
 async def test_activity_cancellation_hold_makes_no_github_effects(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(cancellation_hold=True), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "cancellation_hold"
@@ -963,13 +935,11 @@ async def test_tool_cancellation_hold_string_values(monkeypatch) -> None:
         }
 
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     held = await tools.finalize_github_issue_failed_attempt(_inputs("true"), github_service_factory=lambda: service)
     assert held.outputs["released"] is False
     assert held.outputs["reasonCode"] == "cancellation_hold"
 
     releasing = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(releasing))
     loose = await tools.finalize_github_issue_failed_attempt(_inputs("false"), github_service_factory=lambda: releasing)
     assert loose.status == "COMPLETED"
     assert loose.outputs["released"] is True
@@ -978,7 +948,6 @@ async def test_tool_cancellation_hold_string_values(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_preread_successor_abandons_before_effects(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: recovery-needed"])
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "successor_observed"
@@ -991,7 +960,6 @@ async def test_preread_successor_abandons_before_effects(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_successor_does_not_retire_unverified_writer(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: recovery-needed"])
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts._apply_failed_attempt_finalization(
         **_base_kwargs(
             writer_evidence={},
@@ -1008,7 +976,6 @@ async def test_successor_does_not_retire_unverified_writer(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_preread_closed_issue_abandons(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: in-progress"], issue_state="closed")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "successor_observed"
@@ -1018,7 +985,6 @@ async def test_preread_closed_issue_abandons(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_omitted_current_labels_derive_from_preread(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     kwargs = _base_kwargs()
     del kwargs["current_labels"]
     result = await acts.finalize_failed_attempt(**kwargs, service=service)
@@ -1030,7 +996,6 @@ async def test_omitted_current_labels_derive_from_preread(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_stale_caller_labels_lose_to_observed_hold(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: needs-attention"])
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "successor_observed"
@@ -1041,7 +1006,6 @@ async def test_stale_caller_labels_lose_to_observed_hold(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_scan_blocks_secret_like_handoff(monkeypatch) -> None:
     service = _FakeService()
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(met_requirements=["rotate deploy token ghp_" + "A" * 36]),
         service=service,
@@ -1069,7 +1033,6 @@ async def test_reuses_canonical_attempt_comment(monkeypatch) -> None:
 
     attempt_id = "att_" + "b" * 24
     service = _FakeService(seed_comments=[_seeded_attempt_comment(attempt_id)])
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(attempt_id=attempt_id), service=service
     )
@@ -1093,7 +1056,6 @@ async def test_conflicting_attempt_copies_stay_pending(monkeypatch) -> None:
         seed_comments=[_seeded_attempt_comment(attempt_id), _seeded_attempt_comment(attempt_id)]
     )
     service.comments[1]["id"] = 8
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(attempt_id=attempt_id), service=service
     )
@@ -1108,7 +1070,6 @@ async def test_conflicting_attempt_copies_stay_pending(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_released_comment_failure_stays_pending(monkeypatch) -> None:
     service = _FakeService(fail_update="denied")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "released_comment_failed"
@@ -1119,7 +1080,6 @@ async def test_released_comment_failure_stays_pending(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_remove_failure_records_pending_sync(monkeypatch) -> None:
     service = _FakeService(fail_remove="failed")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(**_base_kwargs(), service=service)
     assert result["released"] is False
     assert result["reasonCode"] == "remove_failed"
@@ -1130,7 +1090,6 @@ async def test_remove_failure_records_pending_sync(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_close_failure_records_pending_sync(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: code-review"], issue_state="open", fail_close="boom")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",
@@ -1194,7 +1153,6 @@ def test_code_review_recovery_maps_owner_guard_evidence() -> None:
 @pytest.mark.asyncio
 async def test_activity_code_review_recovery_releases(monkeypatch) -> None:
     service = _FakeService(issue_labels=["status: code-review"], issue_state="open")
-    monkeypatch.setattr(acts, "_fetch_issue", _issue_reader(service))
     result = await acts.finalize_failed_attempt(
         **_base_kwargs(
             execution_event="failed",

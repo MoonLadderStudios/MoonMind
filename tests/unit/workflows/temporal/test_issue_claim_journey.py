@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import threading
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -67,9 +68,28 @@ async def journey(tmp_path, monkeypatch, request):
             self.end_headers()
             self.wfile.write(raw)
 
+        def throttled(self):
+            """Answer as GitHub does once the shared rate limit is exhausted."""
+            limit = state.get("rate_limit")
+            if (
+                not limit
+                or self.command not in limit["methods"]
+                or not limit["remaining"]
+            ):
+                return False
+            limit["remaining"] -= 1
+            self.respond(
+                {"message": limit.get("message", "API rate limit exceeded")},
+                limit.get("status", 403),
+                limit["headers"],
+            )
+            return True
+
         def do_GET(self):
             path = self.path.split("?")[0]
             state.setdefault("reads", []).append(path)
+            if self.throttled():
+                return
             if path == state.get("failed_read_path"):
                 self.respond({"message": "fixture read outage"}, 503)
                 return
@@ -170,6 +190,8 @@ async def journey(tmp_path, monkeypatch, request):
                 self.respond({}, 404)
                 return
             state["patches"] = state.get("patches", 0) + 1
+            if self.throttled():
+                return
             if state.get("reject_updates"):
                 self.respond({"message": "fixture permanent denial"}, 403)
                 return
@@ -1539,6 +1561,47 @@ async def test_owned_comment_update_does_not_retry_permanent_denial(journey):
         await publish_claim_comment(store, receipt, service, body)
 
     assert state["patches"] == 1
+    assert (await store.get(receipt.owner)).pending_comment_body == body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": str(int(time.time()) + 600),
+        },
+        {"retry-after": "60"},
+    ],
+    ids=["primary", "secondary"],
+)
+async def test_owned_comment_update_waits_out_a_rate_limit_instead_of_failing(
+    journey, headers
+):
+    """A throttled PATCH was not applied: keep the intent pending, spend nothing."""
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+
+    state, service, sessions = journey
+    context = {"execution_owner": "default/workflow-handoff-throttled"}
+    brief = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueNumber": 3970},
+        context,
+        github_service_factory=lambda: service,
+    )
+    assert brief.status == "COMPLETED", brief.outputs
+    store = IssueClaimStore(sessions)
+    receipt = await store.get(context["execution_owner"])
+    body = receipt.comment_body + "\n\nPreserved implementation pull request."
+    state["rate_limit"] = {"methods": {"PATCH"}, "remaining": 1, "headers": headers}
+
+    with pytest.raises(
+        ValueError, match="claim_update_pending: rate_limited:.*retry after"
+    ):
+        await publish_claim_comment(store, receipt, service, body)
+
+    assert state["patches"] == 1
+    assert state["comments"][0]["body"] == receipt.comment_body
     assert (await store.get(receipt.owner)).pending_comment_body == body
 
 

@@ -33,6 +33,20 @@ CAPACITY_BACKOFF_PATCH_ID = "issue-claim-capacity-backoff-v1"
 #: interval and never let an active renewal outlive the confirmed deadline.
 RENEWAL_RECOVERY_PATCH_ID = "issue-claim-renewal-recovery-v1"
 
+#: Replay version for the rate-limit hold. It is evaluated where a renewal
+#: first reports ``rate_limited``; recorded histories never received that
+#: result, so they keep their transient-retry sequence.
+RATE_LIMIT_HOLD_PATCH_ID = "issue-claim-rate-limit-hold-v1"
+
+#: One reported wait is capped at GitHub's hourly primary-limit window.
+RATE_LIMIT_MAX_WAIT_SECONDS = 3600
+
+#: Renewal payload flag sent once the confirmed deadline passed during a
+#: rate-limit hold. The Activity then revives the lapsed lease only through
+#: the step-retry reacquisition: a complete fresh read must show no
+#: successor, competing claim, or hold.
+REVIVE_AFTER_RATE_LIMIT = "afterRateLimitHold"
+
 #: The renewal Activity raises this when the local receipt no longer matches
 #: the lease. It is confirmed evidence, not a transient read failure.
 _OWNER_MISMATCH_CODE = "claim_lease_owner_mismatch"
@@ -58,6 +72,15 @@ def _failure_text(exc: BaseException) -> str:
     return " ".join(parts)
 
 
+def _rate_limit_wait(result):
+    """Wake just after GitHub's reported reset, never faster than a retry."""
+    try:
+        seconds = int(result.get("retryAfterSeconds"))
+    except (TypeError, ValueError):
+        seconds = 0
+    return max(min(seconds, RATE_LIMIT_MAX_WAIT_SECONDS) + 1, RETRY_SECONDS)
+
+
 def _confirmed_deadline(value):
     """A renewed deadline must be a timezone-aware timestamp; otherwise None."""
     try:
@@ -78,6 +101,14 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
     cadence. Lost ownership, identity mismatch and an invalid deadline are
     confirmed and stop at once.
 
+    A ``rate_limited`` retry is GitHub throttling, not unknown ownership:
+    the owner waits until the reported reset instead of spending requests
+    every 30 seconds, and execution continues past the confirmed deadline
+    until that reset plus one renew interval. Each throttled observation
+    re-arms the hold. Renewal after the deadline asks the Activity to revive
+    the lapsed lease, which succeeds only without a successor, competing
+    claim, or hold. Before launch the recovery window still bounds the wait.
+
     ``should_renew`` retains the capacity-based backoff for recorded histories.
     New AgentRuns omit it: capacity queueing belongs to the runtime's durable
     wait, while this owner protects claim identity and confirmed deadlines.
@@ -85,13 +116,22 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
     patched_fn = getattr(workflow, "patched", None)
     recover = patched_fn(RENEWAL_RECOVERY_PATCH_ID) if callable(patched_fn) else True
     expires = None
+    # Authority continues past the confirmed deadline until here while
+    # GitHub reports a rate limit; ``limit_wait`` is the latest reported wait.
+    held_until = None
+    limit_wait = None
 
-    async def observe(timeout):
+    def rate_limit_hold():
+        if not recover:
+            return False
+        return patched_fn(RATE_LIMIT_HOLD_PATCH_ID) if callable(patched_fn) else True
+
+    async def observe(timeout, payload):
         if timeout is None:
-            return await renew(lease)
+            return await renew(payload)
         # Not asyncio.wait_for: Temporal resolves the abandoned Activity as a
         # cancelled ActivityError, indistinguishable from real cancellation.
-        observation = asyncio.create_task(renew(lease))
+        observation = asyncio.create_task(renew(payload))
         try:
             await workflow.wait_condition(observation.done, timeout=timeout)
         except asyncio.TimeoutError:
@@ -107,9 +147,13 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
 
     async def refresh(timeout=None):
         """Return True for a confirmed renewal and False for a transient one."""
-        nonlocal expires
+        nonlocal expires, held_until, limit_wait
+        limit_wait = None
+        payload = lease
+        if held_until is not None and expires is not None and workflow.now() >= expires:
+            payload = {**lease, REVIVE_AFTER_RATE_LIMIT: True}
         try:
-            result = await observe(timeout)
+            result = await observe(timeout, payload)
         except Exception as exc:
             # Temporal wraps activity cancellation in ActivityError. Treating
             # it as a retry would keep this auxiliary loop alive after its
@@ -124,6 +168,11 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
         if result.get("status") == "lost":
             raise ApplicationError("GitHub issue claim lease lost", non_retryable=True)
         if result.get("status") != "renewed":
+            if result.get("reasonCode") == "rate_limited" and rate_limit_hold():
+                limit_wait = _rate_limit_wait(result)
+                held_until = workflow.now() + timedelta(
+                    seconds=limit_wait + RENEW_SECONDS
+                )
             return False
         if any(result.get(key) != lease.get(key) for key in ("owner", "attemptId")):
             raise ApplicationError(
@@ -135,6 +184,7 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
                 "GitHub issue claim lease deadline invalid", non_retryable=True
             )
         expires = deadline
+        held_until = None
         return True
 
     # No agent launch before a confirmed lease. Nothing writes before launch,
@@ -155,7 +205,7 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
                 break
             remaining = (window_ends - workflow.now()).total_seconds()
             if remaining > 0:
-                await workflow.sleep(min(RETRY_SECONDS, remaining))
+                await workflow.sleep(min(limit_wait or RETRY_SECONDS, remaining))
         if expires <= workflow.now() + timedelta(seconds=STOP_MARGIN_SECONDS):
             raise ApplicationError(
                 "GitHub issue claim lease unavailable before launch",
@@ -167,7 +217,10 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
         raise ApplicationError("GitHub issue claim lease unavailable before launch")
 
     def authority_remaining():
-        return (expires - workflow.now()).total_seconds() - STOP_MARGIN_SECONDS
+        remaining = (expires - workflow.now()).total_seconds() - STOP_MARGIN_SECONDS
+        if held_until is not None:
+            remaining = max(remaining, (held_until - workflow.now()).total_seconds())
+        return remaining
 
     async def maintain():
         # Fast backoff: a run queued behind unavailable capacity never held
@@ -222,7 +275,12 @@ async def execute_with_issue_lease(*, lease, execute, renew, should_renew=None):
                 renewed = await refresh(timeout=remaining)
             else:
                 renewed = await refresh()
-            delay = RENEW_SECONDS if renewed else min(RETRY_SECONDS, remaining)
+            if renewed:
+                delay = RENEW_SECONDS
+            elif limit_wait is not None:
+                delay = limit_wait
+            else:
+                delay = min(RETRY_SECONDS, remaining)
 
     execution = asyncio.create_task(execute())
     renewal = asyncio.create_task(maintain())

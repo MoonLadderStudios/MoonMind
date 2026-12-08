@@ -226,6 +226,13 @@ class _FakeGitHubService(ClaimCommentFixture):
     def _github_permission_summary(self, response) -> str:
         return f"github status {response.status_code}"
 
+    async def get_issue(self, *, repo: str, issue_number: int, github_token=None):
+        return {
+            "ok": True,
+            "reasonCode": "read",
+            "issue": _fake_issue_payload_for(repo, issue_number),
+        }
+
     async def check_issue_label_readiness(
         self,
         *,
@@ -341,12 +348,14 @@ class _CommentReadTimeoutHttpClient(_FakeHttpClient):
 
 
 class _CommentHttpRejectedClient(_FakeHttpClient):
+    message = "Resource not accessible by integration"
+
     async def post(self, url: str, **kwargs):
         self.requests.append(("POST", url, kwargs))
         return story_tools.httpx.Response(
             403,
             request=story_tools.httpx.Request("POST", url),
-            json={"message": "secondary rate limit"},
+            json={"message": self.message},
         )
 
 
@@ -679,9 +688,17 @@ async def test_start_waits_for_claim_receipt_when_comment_times_out(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ("Resource not accessible by integration", "denied"),
+        ("You have exceeded a secondary rate limit.", "rate_limited"),
+    ],
+)
 async def test_update_github_issue_status_retries_confirmed_comment_rejection(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, message: str, reason: str
 ) -> None:
+    monkeypatch.setattr(_CommentHttpRejectedClient, "message", message)
     monkeypatch.setattr(
         story_tools.httpx,
         "AsyncClient",
@@ -689,7 +706,10 @@ async def test_update_github_issue_status_retries_confirmed_comment_rejection(
     )
     service = _FakeGitHubService()
     service._timeout = 15.0
-    service.create_issue_comment = story_tools.GitHubService.create_issue_comment.__get__(service)
+    real = story_tools.GitHubService
+    service.create_issue_comment = real.create_issue_comment.__get__(service)
+    service._issue_http_failure = real._issue_http_failure.__get__(service)
+    service._github_rate_limit_event = real._github_rate_limit_event
 
     result = await update_github_issue_status(
         {
@@ -702,7 +722,7 @@ async def test_update_github_issue_status_retries_confirmed_comment_rejection(
 
     assert result.status == "FAILED"
     assert result.outputs["appliedActions"] == []
-    assert result.outputs["reasonCode"] == "denied"
+    assert result.outputs["reasonCode"] == reason
 
 
 @pytest.mark.asyncio
