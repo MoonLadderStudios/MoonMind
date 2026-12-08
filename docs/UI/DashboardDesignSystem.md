@@ -320,7 +320,7 @@ A reduced-motion path is required. Pulses, shimmer, scanner effects, and highlig
 The reduced-motion path covers every non-essential dashboard effect, not only the segmented-control shimmer:
 
 - panel enter animation (the slide/fade-in is suppressed)
-- step type / settings control shimmer and scan border
+- segmented control shimmer and scan border
 - executing sweep effects and status-pill shimmer/glint
 - the masked conic border beam
 - submit arrow animation and click ring
@@ -395,7 +395,7 @@ Rules:
 - focus uses a visible ring and stronger border light
 - chevrons and affordance icons must be intentional, not tiny afterthoughts
 - a disclosure chevron is an indicator *inside* the field, not a nested control: it carries no background, border, radius, or hover surface of its own in any state, because the field's focus ring and the open list already report interaction. It may change only by rotating to report open state
-- searchable repository or entity fields should read like **combobox/search controls**, not generic selects
+- searchable repository, entity, and step Action fields should read like **combobox/search controls**, not generic selects; an option's kind badge is a quiet label, never a tab or filter
 
 Good candidates for leading icons:
 
@@ -545,7 +545,7 @@ The create page should feel like a guided launch flow.
 Desired composition:
 
 - matte/satin step cards for the primary workflow body
-- clear hierarchy across instructions, images, skill selection, presets, and action areas
+- clear hierarchy across each step's Action, instructions, images, and action areas
 - a floating launch rail at the bottom as the page’s hero premium surface
 
 Specific guidance:

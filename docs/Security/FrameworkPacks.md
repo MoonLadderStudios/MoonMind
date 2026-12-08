@@ -314,8 +314,10 @@ model and the document, so the accept step stays the operator's review.
 
 ## Organisational evidence requests and imports
 
-For `security.assess`, expand **Organisational evidence requests and review** in
-Create's selected Tool inputs. Declare requirements in `controlAssessment`, or
+For a `security.assess` step, expand **Organisational evidence requests and
+review** in its inputs in Create; applying an assessment preset or editing an
+existing assessment puts that step in the draft. Declare requirements in
+`controlAssessment`, or
 choices in `frameworkPack.requirementChoices`, then add requests to the selected
 requirement. Import a non-empty document or bounded structured JSON file (up to
 4 MiB) with the existing artifact upload service. Copy the completed `art_`

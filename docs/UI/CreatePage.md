@@ -16,7 +16,8 @@ This specification describes the long-term UI, not a claim that every current co
 ## Design Principles
 
 - One workflow-level source of truth for repository context, branch context, and publishing. Equivalent Skill/Preset fields are not separately editable, including in Advanced mode.
-- Steps remain the primary composition unit. Their type selects a capability and its task-specific schema, not another execution-context configuration.
+- Steps remain the primary composition unit. The user chooses what a step does from one optional Action list; the selected entry supplies the task-specific schema and the internal step type, not another execution-context configuration.
+- Agents and the preset API author reusable preset definitions. The page chooses, configures, and inspects them, with no creation, save, or delete controls.
 - Presets can be configured without expansion and are expanded authoritatively by the backend at submission.
 - One shared schema renderer serves Skills, Presets, and supported Tools. Reusable widgets are allowed; preset- or Skill-name branches in page code are not.
 - Defaults are executable, explainable behavior. Explicit choices survive composition changes until the user changes them or resolves an incompatibility.
@@ -37,11 +38,11 @@ Submission preserves defaulted, inherited, and explicitly selected intent. The A
 
 ### Simple Workflow
 
-The user enters instructions, chooses repository/source and branch when needed, accepts the initial **auto** Skill selection or selects another capability, reviews the single publishing selection and its explanation, and clicks **Start Workflow**. A goal without an explicit step, plan, tool/Skill, or preset can be conservatively mapped to a seeded preset by the backend. The same compiler then validates and admits it.
+The user enters instructions, chooses repository/source and branch when needed, reviews the single publishing selection and its explanation, and clicks **Start Workflow**. The step's Action is already **Custom instructions**, so no dropdown interaction is needed. The instructions run as written, with no preset picked on the user's behalf.
 
-### Preset Workflow
+### Skill or Preset Workflow
 
-The user selects Preset, chooses a catalog entry, and fills task-specific required inputs such as a Jira issue, issue range, or document directory. Repository, branch, and publication are supplied from workflow context. The user may Apply or leave the preset unexpanded. Start Workflow validates context/inputs, expands the definition, checks the final plan, and submits.
+The user searches the step's Action list and picks an entry such as Fix CI or Implement a GitHub issue. Its required task inputs, such as an issue picker, issue range, or document directory, appear immediately, with no earlier Skill-or-Preset choice. Start Workflow validates context/inputs, expands a preset's definition, checks the final plan, and submits.
 
 ### Batch Workflow
 
@@ -73,7 +74,7 @@ The information architecture has five regions. Their visual placement may vary, 
 | --- | --- |
 | Workflow overview | Title/generated title, workflow instructions, Harness and Provider Profile, shared model controls, dependencies/starting context |
 | Repository and publishing | One source/repository control, its applicable branch control or derived-target display, one publishing selector, effective outcome explanation |
-| Steps | Ordered steps, type/capability selectors, task-specific schema inputs, Apply/Reapply, validation and provenance |
+| Steps | Ordered steps, each with a title, Action, task-specific schema inputs, preset View steps, validation and provenance |
 | Context and attachments | Issue context, file/artifact references, additional task notes |
 | Review and submit | Final validation and output summary, expanded-plan summary when needed, Start Workflow |
 
@@ -89,47 +90,17 @@ Capabilities declaring assessment defaults use the shared input renderer's Apply
 
 ## Step Authoring Model
 
-A draft contains ordered typed steps. The canonical types remain those defined in [Step Types](../Steps/StepTypes.md):
+A draft contains ordered steps. Each has one optional, searchable **Action** dropdown that defaults to **Custom instructions**; there is no Skill/Tool/Preset selector. Skills and presets share one list under human-readable titles, each with a small badge such as Skill, Preset, or Preset · Batch, and the selected entry provides the initial step title. [Step Types](../Steps/StepTypes.md#7-schema-driven-step-editor-ux) owns the picker contract and the internal `tool | skill | preset` types, which the page derives from that selection.
 
-| Step type | Meaning |
-| --- | --- |
-| Tool | Invoke a typed, bounded, policy-checked operation |
-| Skill | Invoke a resolved portable Skill bundle |
-| Preset | Expand a reusable composition |
+A selected preset stays one compact card with its inputs and a short description, and **View steps** shows the work it includes. Raw Tools are not selectable: Tool steps arrive through presets, programmatic authoring, edit, and rerun, and the page shows them with a Tool badge and their typed inputs.
 
-Instructions, Managed Agent, and External Agent may be friendly shortcuts that normalize to Skill execution. A supported controlled script runner is a typed Tool, not another canonical Step Type. Harness, Provider Profile, and Backend remain configuration under the existing selection owner. Steps inherit the workflow selection unless explicitly specialized through a supported override. Viewing or saving an inherited value does not author a new override. Labels do not create alternate authoring authorities or additional repository, branch, or publishing selectors.
+Harness, Provider Profile, and Backend remain configuration under the existing selection owner. Steps inherit the workflow selection unless explicitly specialized through a supported override. Viewing or saving an inherited value does not author a new override.
 
-Example unexpanded preset:
-
-```json
-{
-  "type": "preset",
-  "presetId": "jira-implement",
-  "title": "Jira Implement",
-  "inputs": {"jira_issue": {"key": "PROJ-123"}},
-  "expansionState": "not_expanded"
-}
-```
-
-An ordinary chain such as Assess, Implement, Test, and Update Documentation uses one repository and publication intent. Read-only steps do not need None selectors. Incompatible publishing owners or unrelated repository targets require a compatible declared composition or separate workflows. No per-step publish override is offered as a universal escape hatch.
+A chain of steps shares one repository and publication intent, with no per-step publish override ([publication roles](../Steps/StepTypes.md#95-publication-roles-are-not-step-types)). Incompatible publishing owners or unrelated repository targets need a compatible declared composition or separate workflows.
 
 ## Schema-Driven Inputs and Bindings
 
-Capabilities expose a normalized contract:
-
-```json
-{
-  "id": "jira-implement",
-  "kind": "preset",
-  "label": "Jira Implement",
-  "description": "Implement a Jira issue and open a pull request.",
-  "inputSchema": {},
-  "uiSchema": {},
-  "defaults": {}
-}
-```
-
-The renderer supports standard types, titles, descriptions, defaults, required fields, properties, arrays, enums, required alternatives, formats, and registered semantic hints.
+Capabilities expose the [shared normalized contract](../Steps/StepTypes.md#5-shared-capability-input-contract). The renderer supports standard types, titles, descriptions, defaults, required fields, properties, arrays, enums, required alternatives, formats, and registered semantic hints.
 
 Before rendering editable fields it identifies authoritative `x-moonmind-context-binding` declarations. Bound repository, branch, and publication values are supplied by context, not copied into form state. The renderer shows their source or resolved target when useful and routes errors to the actual editable source control.
 
@@ -141,32 +112,9 @@ The binding contract is not inferred from names such as `repository` or `branch`
 
 ## UI Schema and Widgets
 
-Validation and binding semantics belong to normalized schema/execution contracts. UI schema supplies safe presentation only.
+Validation and binding semantics belong to normalized schema/execution contracts. UI schema supplies safe presentation only, such as `widget: jira.issue-picker` on a `jira_issue` object in the [preset catalog contract](../Workflows/WorkflowPresetsSystem.md#preset-catalog-contract). Equivalent safe semantic or colocated widget hints are supported. The page understands a reusable Jira picker, not a special Jira Implement page branch.
 
-```yaml
-inputSchema:
-  type: object
-  required: [jira_issue]
-  properties:
-    jira_issue:
-      type: object
-      title: Jira issue
-      required: [key]
-      properties:
-        key: {type: string}
-        summary: {type: string}
-        description: {type: string}
-        url: {type: string, format: uri}
-uiSchema:
-  jira_issue:
-    widget: jira.issue-picker
-    searchPlaceholder: Search Jira issues
-    allowManualKeyEntry: true
-```
-
-Equivalent safe semantic or colocated widget hints are supported. The page understands a reusable Jira picker, not a special Jira Implement page branch.
-
-The local widget registry provides text, textarea/markdown, numeric, boolean, select, multi-select, structured JSON, Jira/GitHub issue, repository/branch, profile/model, and file-reference controls. Unknown widgets use a safe standard field when possible; otherwise they show an unsupported-widget error while preserving entered values. Widget availability never overrides target authorization or an authoritative binding.
+The local widget registry provides the [shared registered controls](../Steps/StepTypes.md#73-generic-widget-registry). Unknown widgets use a safe standard field when possible; otherwise they show an unsupported-widget error while preserving entered values. Widget availability never overrides target authorization or an authoritative binding.
 
 ## Jira Issue Picker
 
@@ -255,31 +203,21 @@ Parallel independent children cannot all update one shared branch without a decl
 
 Merge automation is an extension of the selected PR policy, not a second parallel selection flag. Advanced review/wait/timeout settings remain visible when applicable and cannot broaden the selected policy. A gate's draft-publication option cannot override None or Branch to create a PR.
 
-## Preset Apply, Reapply, and Submission
+## Preset Preview, Apply, and Submission
 
-Selecting a preset loads its metadata and task fields. Required inputs and context must be valid enough for Apply. Configured values remain in the draft even while unexpanded.
+Selecting a preset loads its metadata and task fields. Configured values remain in the draft while it is unexpanded, its ordinary state. View steps shows, read-only, the steps backend expansion produces for the current inputs and context.
 
-Apply calls the backend expansion service and inserts generated steps with provenance. Reapply uses the selected definition and current task/context inputs, with clear notice that edited generated content may be replaced. Neither action resets the explicit publishing selection or revives stale repository/branch values in generated text.
+Apply is optional, for editing generated task content for this run. It inserts the generated steps with provenance. Reapply uses the selected definition and current task/context inputs, with clear notice that edited generated content may be replaced. Neither action resets the explicit publishing selection or revives stale repository/branch values in generated text.
 
-Start Workflow performs local feedback, then sends the authored draft to authoritative backend admission. The backend resolves bindings/defaults, validates inputs, recursively expands presets, compiles publication/target roles, validates the concrete plan and known child/handoff requirements, and starts the execution. It does not trust a client-supplied compiled mode or resolved provenance.
+Start Workflow performs local feedback, then sends the authored draft to authoritative backend admission, which owns [binding, expansion, and plan validation](../Workflows/WorkflowPresetsSystem.md#expansion-semantics). It does not trust a client-supplied compiled mode or resolved provenance.
 
-Goal-driven preset selection is not a separate UI mode. Explicit steps, selected tools/Skills, plans, and presets take precedence. Selected definition evidence and the resolution reason are retained.
+Goal-driven preset selection serves goal-only requests, not this form: a Custom instructions step is authored, and explicit steps, selected Skills, plans, and presets take precedence. Selected definition evidence and the resolution reason are retained.
 
 ## Validation UX
 
 Validation includes shape/type checks, context-binding validation, authorized target lookup, preset expansion, and final plan/policy compatibility.
 
-Errors identify the editable source and consuming step. For example:
-
-```json
-{
-  "path": "steps[0].inputs.jira_issue.key",
-  "message": "A Jira issue is required.",
-  "code": "required"
-}
-```
-
-A binding error identifies the workflow repository/branch or selected PR control, not a hidden Skill field the user cannot edit. A publication conflict identifies the single publishing selection and the incompatible objective. Values survive failures; a summary supplements rather than replaces inline errors.
+Errors identify the editable source and consuming step, for example path `steps[0].inputs.jira_issue.key` with code `required`. A binding error identifies the workflow repository/branch or selected PR control, not a hidden Skill field the user cannot edit. A publication conflict identifies the single publishing selection and the incompatible objective. Values survive failures; a summary supplements rather than replaces inline errors.
 
 A failed check before submission shows its reason in the submit bar beside Start. Focus moves to the control to correct, opening Advanced mode, a collapsed section, or the phone submit bar when that control is inside one, and the control is marked invalid until it is edited. A failure without a single control, such as a server rejection, focuses the reason itself. An accepted Create, Edit, or rerun opens its result and leaves the submitted form locked. Create retries keep the same admission key for unchanged submitted intent, including the original time for an uncertain or accepted relative delay. A proven rejection of the original admission refreshes that delay on retry; a rejection of a later replay does not erase the earlier uncertainty. A changed intent or new history entry gets a separate identity. Tab-scoped identity metadata survives reload when the same draft is reconstructed; it does not save or restore ordinary draft contents. If tab storage cannot be written, failed metadata writes remain available only for the current page lifetime, not a full reload. Uploaded attachment references survive reconstruction with the same file contents; changed contents use new references. Repeated references within one attachment target are normalized; assigning the same artifact to different targets is rejected without discarding either assignment. Fresh past schedules are rejected without new uploads. Confirmed Create results and completed links are retained across follow-up failures; uncertain links are checked against artifact metadata, never blindly reposted while their original outcome remains unconfirmed. Proven pre-handler authentication rejections permit a link-only retry; generic artifact 403/404 responses can follow a commit and remain uncertain. The accepted result remains available without another Create. A late accepted response shows a result link beside the changed draft; it cannot navigate away or appear over a newer route. Recurring definition creation has no admission-replay contract, so an uncertain acknowledgment requires checking Schedules instead of blindly retrying; proven pre-admission errors, including structured operator-admission outages, remain retryable, but a generic 4xx can also follow admission and does not establish rejection. Browser Back/Forward that would change the mode or execution, or leave Create, asks before discarding an edited draft; declining keeps the draft and its URL.
 
@@ -287,7 +225,7 @@ Static conflicts are rejected before parent launch, issue creation, or child enq
 
 ## Advanced Controls
 
-Advanced mode shows meaningful optional Skill inputs, required capabilities, worker routing, Priority, Max Attempts, host policy, and a Backend alternative only where supported. Opening or closing disclosure never changes supported authored values: hidden values are still validated and submitted, and the collapsed summary names the non-default values it holds (for example "Overrides: priority 7, max attempts 5"). The Advanced toggle sits at the bottom of the form, above the submission controls. Schedule, Dependencies, Report, and Preset management are collapsed groups with a one-line summary of their values; a group opens when it already holds a value or a validation error, and its fields stay mounted while closed. An exceptional Backend remains visible in the collapsed summary. Controls that are genuinely retired or inapplicable follow their owning intent-preserving normalization, not a blanket reset merely because they are hidden.
+Advanced mode shows meaningful optional Skill inputs, required capabilities, worker routing, Priority, Max Attempts, host policy, and a Backend alternative only where supported. Opening or closing disclosure never changes supported authored values: hidden values are still validated and submitted, and the collapsed summary names the non-default values it holds (for example "Overrides: priority 7, max attempts 5"). The Advanced toggle sits at the bottom of the form, above the submission controls. Schedule, Dependencies, and Report are collapsed groups with a one-line summary of their values; a group opens when it already holds a value or a validation error, and its fields stay mounted while closed. An exceptional Backend remains visible in the collapsed summary. Controls that are genuinely retired or inapplicable follow their owning intent-preserving normalization, not a blanket reset merely because they are hidden.
 
 MoonMind does not provide native retrieval, so Create has no context-retrieval/RAG controls in either mode. Edit and rerun never resubmit an inherited `rag` or `followUpRetrieval` value; the server rejects an explicit retired value with an actionable error. Supply context through explicit attachments, artifact refs, or scoped workspace access.
 
@@ -311,7 +249,7 @@ Rerun, schedule editing, and remediation use the same compiler and visible expla
 
 ## Provenance and Catalog Loading
 
-The catalog normalizes Presets, Skills, Tools, and supported runtime capabilities into shared schema metadata. Large schemas can be fetched by immutable reference. Empty schemas remain valid where allowed. Nested `uiSchema.<object>.<field>.advanced` hints place optional controls in a native disclosure, leaving required inputs visible. Saved values stay effective without opening the section; validation errors reveal it. Assessment presets keep target, authorization, scope and conditionally required inputs outside advanced tuning.
+The catalog normalizes Presets, Skills, Tools, and supported runtime capabilities into shared schema metadata, plus each Skill and Preset entry's title, description, and scope for the Action list. Large schemas can be fetched by immutable reference. Empty schemas remain valid where allowed. Nested `uiSchema.<object>.<field>.advanced` hints place optional controls in a native disclosure, leaving required inputs visible. Saved values stay effective without opening the section; validation errors reveal it. Assessment presets keep target, authorization, scope and conditionally required inputs outside advanced tuning.
 
 Generated steps show a compact source annotation. Provenance includes selected preset/Skill identity, definition/input-contract digest, task input snapshot, and context/policy derivation evidence. It distinguishes what the user entered from what the compiler bound, and never leaks credentials or unnecessary runtime handles.
 
@@ -323,9 +261,10 @@ Schemas and UI hints are data. Widget identifiers are allowlisted, markdown is s
 
 Required production-boundary coverage includes:
 
+- New steps default to Custom instructions; one Action list offers Skills and Presets with no type selector or raw Tools; existing Tool steps survive edit and rerun.
 - New supported schemas render without Skill/Preset-name page branches.
 - Guided/Advanced required alternatives remain usable without duplicate context fields.
-- Apply/Reapply and unexpanded Submit preserve explicit policy and current bindings.
+- View steps, Apply/Reapply, and unexpanded Submit preserve explicit policy and current bindings.
 - Auto and omission resolve identically; the explanation accurately shows child output and merge behavior.
 - Retired workspace fallback values do not become active hidden defaults; affected historical operator intent is preserved or explicitly reviewed.
 - Main Jira/GitHub batches, both breakdown families, PR/Dependabot batches, direct resolvers, and the review loop use the same control.

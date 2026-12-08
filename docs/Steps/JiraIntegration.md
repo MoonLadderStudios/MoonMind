@@ -369,7 +369,7 @@ Recommended Tool surface:
 
 Avoid a catch-all raw-request tool unless it is restricted to trusted operators.
 
-A Tool step may be authored directly:
+A Tool step may be authored directly in a preset definition or through the API; the Create page offers no raw Tool selection:
 
 ```json
 {
