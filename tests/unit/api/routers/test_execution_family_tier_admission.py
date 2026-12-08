@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -207,18 +209,101 @@ async def test_fresh_schedule_occurrence_follows_the_current_family_release(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("catalog", [(), ("gpt-6.1-sol",)])
+@pytest.mark.parametrize("entry_point", ["create", "occurrence"])
+async def test_schedule_admission_checks_the_catalog_before_selecting_latest_sol(
+    monkeypatch, catalog, entry_point
+):
+    from api_service.db import base
+    from api_service.services.provider_account_usage import ProviderAccountUsageService
+    from api_service.services.provider_account_usage_collection import (
+        TemporalAccountUsageDispatcher,
+    )
+    from moonmind.provider_profiles.account_usage import RefreshOutcome
+
+    profile = _codex_profile(
+        *catalog, credential_source="oauth_volume", credential_generation=1
+    )
+    if catalog:
+        profile.model_catalog_evidence_json.update(
+            credentialGeneration=1, validatedAt="2000-01-01T00:00:00+00:00"
+        )
+    catalog_seen = False
+
+    async def finish_observation():
+        nonlocal catalog_seen
+        catalog_seen = True
+
+    async def read_observation(_session, row, **_kwargs):
+        if catalog_seen:
+            row.model_catalog_evidence_json = {
+                "credentialGeneration": 1,
+                "models": [{"id": "gpt-6.1-sol"}, {"id": "gpt-6.2-sol"}],
+            }
+
+    @asynccontextmanager
+    async def usage_session():
+        yield object()
+
+    refresh = AsyncMock(
+        return_value=[
+            SimpleNamespace(outcome=RefreshOutcome.ACCEPTED, request_id="probe-id")
+        ]
+    )
+    handle = SimpleNamespace(result=finish_observation)
+    client = SimpleNamespace(get_workflow_handle=lambda _workflow_id: handle)
+    monkeypatch.setattr(base, "async_session_maker", usage_session)
+    monkeypatch.setattr(ProviderAccountUsageService, "request_refresh", refresh)
+    monkeypatch.setattr(
+        TemporalAccountUsageDispatcher, "_client", AsyncMock(return_value=client)
+    )
+    monkeypatch.setattr(_ProfileSession, "refresh", read_observation, raising=False)
+
+    if entry_point == "create":
+        select_runtime = AsyncMock(
+            return_value=(
+                {"targetRuntime": "omnigent", "profileId": profile.profile_id},
+                {},
+                profile,
+                {},
+                {},
+            )
+        )
+        monkeypatch.setattr(
+            executions, "_resolve_recurring_runtime_selection", select_runtime
+        )
+        compiled = await executions._resolve_recurring_runtime_metadata(
+            {}, session=_ProfileSession(profile)
+        )
+    else:
+        compiled = await _readmit_occurrence(monkeypatch, profile, _occurrence_parameters())
+
+    assert compiled["model"] == "gpt-6.2-sol"
+    resolution = compiled["modelTierResolution"]
+    assert resolution["familyResolutionSource"] == "profile_catalog"
+    refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_fresh_schedule_occurrence_keeps_pins_and_custom_models(monkeypatch):
+    from api_service.services.provider_account_usage import ProviderAccountUsageService
+
+    refresh = AsyncMock()
+    monkeypatch.setattr(ProviderAccountUsageService, "request_refresh", refresh)
     tiers, _ = first_party_family_tier_template("codex_cli", "openai")
     pinned = [dict(tier) for tier in tiers]
     pinned[1].update(model_mode="pinned", model="gpt-6.1-sol")
     catalog = ("gpt-6.1-sol", "gpt-7-sol")
+    oauth = {"credential_source": "oauth_volume", "credential_generation": 1}
 
     pin = await _readmit_occurrence(
-        monkeypatch, _codex_profile(*catalog, tiers=pinned), _occurrence_parameters()
+        monkeypatch,
+        _codex_profile(*catalog, tiers=pinned, **oauth),
+        _occurrence_parameters(),
     )
     custom = await _readmit_occurrence(
         monkeypatch,
-        _codex_profile(*catalog),
+        _codex_profile(*catalog, **oauth),
         _occurrence_parameters(
             workflow={"instructions": "Inspect", "runtime": {"model": "gpt-6-luna"}},
             model="gpt-6-luna",
@@ -228,3 +313,4 @@ async def test_fresh_schedule_occurrence_keeps_pins_and_custom_models(monkeypatc
 
     assert pin["model"] == "gpt-6.1-sol"
     assert custom["model"] == "gpt-6-luna"
+    refresh.assert_not_awaited()

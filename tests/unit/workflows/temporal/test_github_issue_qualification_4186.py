@@ -4,13 +4,14 @@ Proves the integrated label-first lifecycle through real production
 boundaries (design: docs/Workflows/GitHubIssueStatusStateMachineDesign.md,
 section 10) rather than a collection of helper or YAML assertions.
 
-Each of the design's 26 conformance rows maps to a named test below via
+Each retained design conformance row maps to a named test below via
 ``ROW_COVERAGE`` (row -> test function, production entrypoint, required
-evidence, owning child). The suite models three isolated deployment
-identities with separate local execution state, ownership tables,
+evidence, owning child). Rows 3, 7, 8, 14, 16 and 18 covered only the unwired
+continuation layer and were removed with it. The suite models three isolated
+deployment identities with separate local execution state, ownership tables,
 databases, and artifact stores; only the modeled GitHub service is shared.
 It exercises the actual selector and admission boundary, trusted
-continuation/finalization/reconciliation policy entrypoints, controllable
+finalization/reconciliation policy entrypoints, controllable
 interleavings and faults, the best-effort contract (including the
 explicitly unfenced delayed-write race), and authorization/side-effect
 boundaries — without creating a separate runtime implementation or a new
@@ -41,23 +42,6 @@ from moonmind.workflows.temporal.github_issue_admission import (
     contender_quiesce_decision,
     revalidate_for_mutation,
     should_stop_on_resume,
-)
-from moonmind.workflows.temporal.github_issue_continuation import (
-    ELIGIBILITY_BLOCKED,
-    ELIGIBILITY_CODE_SEEDED_CONTINUATION,
-    ELIGIBILITY_EXACT_RECOVERY,
-    ELIGIBILITY_OWNER_ONLY,
-    NEXT_CONTINUE_SAME_PR,
-    NEXT_FRESH_IMPLEMENT,
-    NEXT_NEEDS_ATTENTION,
-    NEXT_VERIFY_ONLY,
-    check_publication_scope,
-    classify_recovery_eligibility,
-    compare_saved_vs_pr,
-    discover_existing_work,
-    dispose_merged_closed,
-    resolve_lost_pr_creation,
-    route_continuation,
 )
 from moonmind.workflows.temporal.github_issue_finalization import (
     DISPOSITION_AVAILABLE,
@@ -100,32 +84,28 @@ ISSUE_NUMBER = 4186
 # Row coverage map: design section 10 row -> (test, entrypoint, evidence, owner)
 # ---------------------------------------------------------------------------
 
+RETAINED_ROWS = {1, 2, 4, 5, 6, 9, 10, 11, 12, 13, 15, 17, 19, 20, 21, 22, 23, 24, 25, 26}
+
 ROW_COVERAGE: dict[int, dict[str, str]] = {
     1: {"test": "test_row01_unlabelled_open_eligible_after_checks", "entrypoint": "admit_exact_issue(search)+interpret_issue", "evidence": "admitted/available", "owner": "#4186"},
     2: {"test": "test_row02_missing_label_with_active_attempt_blocks", "entrypoint": "admit_exact_issue+is_lifecycle_selectable_candidate", "evidence": "missing_label_with_active_attempt", "owner": "#4186"},
-    3: {"test": "test_row03_recovery_needed_adopts_same_pr", "entrypoint": "discover_existing_work+route_continuation", "evidence": "continue-implementation@validated-head", "owner": "#4180"},
     4: {"test": "test_row04_code_review_excluded_from_search", "entrypoint": "interpret_issue+admit_for_entrypoint", "evidence": "active_attempt_conflict/code_review", "owner": "#4186"},
     5: {"test": "test_row05_internal_retry_retains_attempt", "entrypoint": "should_finalize_controlling_attempt", "evidence": "internal_event_retains_attempt", "owner": "#4179"},
     6: {"test": "test_row06_terminal_no_work_failure_keeps_history", "entrypoint": "choose_disposition+admit_exact_issue", "evidence": "safe_no_work_retry/available", "owner": "#4179"},
-    7: {"test": "test_row07_lost_pr_number_recovered_by_branch_identity", "entrypoint": "resolve_lost_pr_creation", "evidence": "adopt_existing/exact-branch", "owner": "#4180"},
-    8: {"test": "test_row08_verified_work_routes_to_finalization_only", "entrypoint": "route_continuation+dispose_merged_closed", "evidence": "verify/finalize-status, no-reimplementation", "owner": "#4180"},
     9: {"test": "test_row09_unknown_writer_or_merge_blocks_takeover", "entrypoint": "confirm_writer_stop+settle_shared_mutations", "evidence": "writers_running/mutations_unsettled", "owner": "#4179"},
     10: {"test": "test_row10_silent_owner_surfaces_attention_without_age_release", "entrypoint": "decide_issue_reconciliation", "evidence": "surface_attention, no-age-clear", "owner": "#4182"},
     11: {"test": "test_row11_simultaneous_announces_quiesce_without_clearing", "entrypoint": "contender_quiesce_decision+admit_exact_issue", "evidence": "self-quiesce, shared-label-retained", "owner": "#4178"},
     12: {"test": "test_row12_stale_resume_makes_no_shared_mutation", "entrypoint": "revalidate_for_mutation+should_stop_on_resume", "evidence": "allowed=False/stop", "owner": "#4178"},
     13: {"test": "test_row13_delayed_mutation_exposes_unfenced_race", "entrypoint": "check_delayed_mutation_fenced", "evidence": "fenced=False/unfenced_race", "owner": "#4178"},
-    14: {"test": "test_row14_lost_response_reconciles_without_blind_repeat", "entrypoint": "resolve_lost_pr_creation+settle_shared_mutations", "evidence": "adopt-or-block, no-duplicate-effect", "owner": "#4180"},
     15: {"test": "test_row15_interrupted_transition_blocks_until_conclusive", "entrypoint": "interpret_issue+decide_issue_reconciliation", "evidence": "blocked_mixed/complete-only-when-conclusive", "owner": "#4182"},
-    16: {"test": "test_row16_human_changes_preserved_and_reassessed", "entrypoint": "compare_saved_vs_pr", "evidence": "reassess/no-force-push", "owner": "#4180"},
-    17: {"test": "test_row17_competing_or_closed_prs_need_decision", "entrypoint": "admit_exact_issue+dispose_merged_closed", "evidence": "ambiguous_pr_identity/no-silent-choice", "owner": "#4180"},
-    18: {"test": "test_row18_private_only_checkpoint_is_owner_only", "entrypoint": "classify_recovery_eligibility", "evidence": "owner_only/no-continuation", "owner": "#4180"},
+    17: {"test": "test_row17_competing_or_closed_prs_need_decision", "entrypoint": "admit_exact_issue", "evidence": "ambiguous_pr_identity/no-silent-choice", "owner": "#4180"},
     19: {"test": "test_row19_retry_history_survives_device_change", "entrypoint": "admit_exact_issue+attempt_evidence_blocks_admission", "evidence": "retry_exhausted/lineage_gap", "owner": "#4178"},
     20: {"test": "test_row20_intentional_cancellation_schedules_nothing", "entrypoint": "choose_disposition", "evidence": "cancellation_hold/schedulesReplacement=False", "owner": "#4179"},
     21: {"test": "test_row21_contradictory_evidence_requests_attention", "entrypoint": "admit_exact_issue+decide_issue_reconciliation", "evidence": "attention, sole-deletion-limitation-documented", "owner": "#4182"},
     22: {"test": "test_row22_outage_or_partial_scan_blocks_admission", "entrypoint": "merge_scan_results+attempt_evidence_blocks_admission", "evidence": "partial/unknown, no-local-only-claim", "owner": "#4182"},
     23: {"test": "test_row23_manual_label_without_owner_respected", "entrypoint": "admit_exact_issue", "evidence": "manual_in_progress_without_trusted_owner", "owner": "#4178"},
     24: {"test": "test_row24_unknown_format_fails_closed", "entrypoint": "interpret_issue+admit_exact_issue", "evidence": "blocked_unknown/unknown_format", "owner": "#4176"},
-    25: {"test": "test_row25_missing_permissions_fail_locally", "entrypoint": "check_publication_scope+check_reconciliation_readiness", "evidence": "explicit-None/no-GitHub-updated-claim", "owner": "#4180"},
+    25: {"test": "test_row25_missing_permissions_fail_locally", "entrypoint": "check_reconciliation_readiness", "evidence": "github_credentials_missing/no-GitHub-updated-claim", "owner": "#4180"},
     26: {"test": "test_row26_original_outcome_survives_auxiliary_failure", "entrypoint": "choose_disposition+render_terminal_comment", "evidence": "objective_satisfied/primary-outcome-retained", "owner": "#4179"},
 }
 
@@ -209,34 +189,8 @@ class ThreeDeployments:
         return len(tables) == len(dbs) == len(stores) == 3
 
 
-def _open_pr(number: int = 7, head: str = "feat-4186", base: str = "main") -> dict[str, Any]:
-    return {
-        "number": number,
-        "state": "open",
-        "merged": False,
-        "head": {"ref": head, "sha": "a" * 40, "repo": {"full_name": REPO}},
-        "base": {"ref": base},
-    }
-
-
-def _discover_pr(**overrides: Any) -> Any:
-    base: dict[str, Any] = {
-        "repository": REPO,
-        "issue_number": ISSUE_NUMBER,
-        "lineage_validated": True,
-        "lineage_pr_url": f"https://github.com/{REPO}/pull/7",
-        "lineage_pr_head": "feat-4186",
-        "lineage_pr_base": "main",
-        "lineage_saved_branch": "ckpt-4186",
-        "lineage_saved_sha": "b" * 40,
-        "github_pr": _open_pr(),
-    }
-    base.update(overrides)
-    return discover_existing_work(**base)
-
-
 def test_coverage_map_is_complete() -> None:
-    assert set(ROW_COVERAGE) == set(range(1, 27)), "every design row 1..26 must map"
+    assert set(ROW_COVERAGE) == RETAINED_ROWS, "every retained design row must map"
     for row, entry in ROW_COVERAGE.items():
         assert entry["test"] in globals(), f"row {row}: named test {entry['test']} missing"
         assert entry["entrypoint"] and entry["evidence"] and entry["owner"]
@@ -286,20 +240,6 @@ def test_row02_missing_label_with_active_attempt_blocks() -> None:
         {"state": "open", "labels": [], "number": 1},
         attempt_context={"has_unresolved_active_attempt": True},
     ) is False
-
-
-# -- Row 3 ---------------------------------------------------------------
-
-def test_row03_recovery_needed_adopts_same_pr() -> None:
-    interpretation = interpret_issue({"state": "open", "labels": ["status: recovery-needed"]})
-    assert interpretation.settled == SETTLED_RECOVERY_NEEDED
-    result = _discover_pr()
-    assert result.trusted is True
-    routing = route_continuation(result.existing_work)
-    assert routing.next_action == NEXT_CONTINUE_SAME_PR
-    assert routing.workspace_revision == "a" * 40
-    assert routing.must_not_duplicate_pr is True
-    assert routing.reassess_requirements is True
 
 
 # -- Row 4 ---------------------------------------------------------------
@@ -352,30 +292,6 @@ def test_row06_terminal_no_work_failure_keeps_history() -> None:
     )
     assert denied.allowed is False
     assert denied.reason_code == "retry_exhausted"
-
-
-# -- Row 7 ---------------------------------------------------------------
-
-def test_row07_lost_pr_number_recovered_by_branch_identity() -> None:
-    out = resolve_lost_pr_creation(
-        intended_head="feat-4186",
-        intended_base="main",
-        observed_prs=[{"number": 7, "head": {"ref": "feat-4186"}, "base": {"ref": "main"}}],
-        publication_record_saved=True,
-    )
-    assert out.outcome == "adopt_existing"
-    assert out.pr_number == 7
-
-
-# -- Row 8 ---------------------------------------------------------------
-
-def test_row08_verified_work_routes_to_finalization_only() -> None:
-    work = _discover_pr().existing_work
-    routing = route_continuation(work, implementation_complete=True, verification_current=False)
-    assert routing.next_action == NEXT_VERIFY_ONLY
-    done = dispose_merged_closed(pr_state="merged", objective_satisfied=True)
-    assert done.disposition == "complete"
-    assert done.implement_remaining_only is False
 
 
 # -- Row 9 ---------------------------------------------------------------
@@ -451,28 +367,6 @@ def test_row13_delayed_mutation_exposes_unfenced_race() -> None:
     assert clean["fenced"] is True
 
 
-# -- Row 14 --------------------------------------------------------------
-
-def test_row14_lost_response_reconciles_without_blind_repeat() -> None:
-    # Accepted on GitHub but response lost: exact branch identity adopts the
-    # observed PR instead of creating a duplicate.
-    out = resolve_lost_pr_creation(
-        intended_head="feat-4186",
-        intended_base="main",
-        observed_prs=[{"number": 7, "head": {"ref": "feat-4186"}, "base": {"ref": "main"}}],
-        publication_record_saved=True,
-    )
-    assert out.outcome == "adopt_existing"
-    # Without the exact record the attempt stays blocked rather than blindly repeating.
-    blocked = resolve_lost_pr_creation(
-        intended_head="feat-4186",
-        intended_base="main",
-        observed_prs=[],
-        publication_record_saved=False,
-    )
-    assert blocked.outcome != "adopt_existing"
-
-
 # -- Row 15 --------------------------------------------------------------
 
 def test_row15_interrupted_transition_blocks_until_conclusive() -> None:
@@ -508,21 +402,6 @@ def test_row15_interrupted_transition_blocks_until_conclusive() -> None:
     assert planned["mutation"]["labelsToRemove"] == ["status: in-progress"]
 
 
-# -- Row 16 --------------------------------------------------------------
-
-def test_row16_human_changes_preserved_and_reassessed() -> None:
-    out = compare_saved_vs_pr(
-        saved_sha="s1", pr_head_sha="p1", ancestry="identical", unexpected_remote_change=True
-    )
-    assert out.disposition == "reassess"
-    assert out.allow_force_push is False
-    diverged = compare_saved_vs_pr(
-        saved_sha="s1", pr_head_sha="p1", ancestry="diverged", explicit_lineage=True
-    )
-    assert diverged.allow_force_push is False
-    assert diverged.preserve_contributor_commits is True
-
-
 # -- Row 17 --------------------------------------------------------------
 
 def test_row17_competing_or_closed_prs_need_decision() -> None:
@@ -532,19 +411,6 @@ def test_row17_competing_or_closed_prs_need_decision() -> None:
     )
     assert denied.allowed is False
     assert denied.reason_code == "ambiguous_pr_identity"
-    competing = dispose_merged_closed(pr_state="open", competing_prs=2)
-    assert competing.disposition == "needs_attention"
-    closed = dispose_merged_closed(pr_state="closed_unmerged")
-    assert closed.disposition == "needs_attention"
-
-
-# -- Row 18 --------------------------------------------------------------
-
-def test_row18_private_only_checkpoint_is_owner_only() -> None:
-    out = classify_recovery_eligibility(private_only_checkpoint=True)
-    assert out.eligibility == ELIGIBILITY_OWNER_ONLY
-    assert out.may_start_continuation is False
-    assert out.may_claim_exact_resume is False
 
 
 # -- Row 19 --------------------------------------------------------------
@@ -646,14 +512,9 @@ def test_terminal_and_attention_states_excluded() -> None:
 # -- Row 25 --------------------------------------------------------------
 
 def test_row25_missing_permissions_fail_locally() -> None:
-    scoped = check_publication_scope(scope=None, requested=["push", "pr", "merge"])
-    assert list(scoped.allowed) == []
     readiness = recon.check_reconciliation_readiness(token_available=False, token_error="no token resolved")
     assert readiness["ready"] is False
     assert readiness["reasonCode"] == "github_credentials_missing"
-    # No claim that GitHub was updated: explicit None authorizes nothing.
-    assert scoped.qualified_local_save is True
-    assert scoped.owner_recovery_report is True
 
 
 # -- Row 26 --------------------------------------------------------------
@@ -681,7 +542,7 @@ def test_row26_original_outcome_survives_auxiliary_failure() -> None:
 
 
 def test_best_effort_contract_across_three_deployments() -> None:
-    """A fails on device A, B continues the same PR, C respects review state."""
+    """A fails on device A, B sees the recovery handoff, C respects review state."""
     topo = ThreeDeployments()
     assert topo.isolated()
 
@@ -733,23 +594,17 @@ def test_best_effort_contract_across_three_deployments() -> None:
         current_labels=list(topo.github.labels),
     )
     assert "status: recovery-needed" in list(mutation_plan.labels_to_add)
-    # The observed GitHub PR read comes from the trusted Activity boundary;
-    # discovery/routing below validates it rather than trusting local state.
-    topo.github.prs[7] = _open_pr()
     read_back = topo.github.apply_label_mutation(mutation_plan)
     outcome = classify_mutation_outcome(plan=mutation_plan, read_back=read_back)
     assert outcome.outcome == "applied", outcome.detail
     topo.deployments["a"].pending_sync.append({"effect": "terminal-handoff", "attempt": "a"})
 
-    # Device B: separate local state, same shared GitHub; continues the PR.
+    # Device B: separate local state, same shared GitHub; sees the handoff.
     assert topo.deployments["b"].ownership_table == {}
     assert topo.deployments["b"].database == {}
     interpretation = interpret_issue(topo.github.snapshot_issue())
     assert interpretation.settled == SETTLED_RECOVERY_NEEDED
     assert interpretation.eligible_for_continuation is True
-    routing = route_continuation(_discover_pr().existing_work)
-    assert routing.next_action == NEXT_CONTINUE_SAME_PR
-    assert routing.must_not_duplicate_pr is True
 
     # Device C: observes code-review state and does not start implementation.
     topo.github.labels = ["status: code-review"]
@@ -770,33 +625,6 @@ def test_no_hidden_todo_lease_or_second_resolver() -> None:
     # No per-device lock labels or claiming states: unknown claiming formats block.
     claiming = interpret_issue({"state": "open", "labels": ["status: claiming"]})
     assert claiming.settled == SETTLED_BLOCKED_UNKNOWN
-    # Publication scope introduces no second PR resolver: explicit None
-    # authorizes nothing and routes only through the existing boundary.
-    scoped = check_publication_scope(scope=None, requested=["push", "pr", "merge"])
-    assert list(scoped.allowed) == []
-    # Exact recovery is never claimed from labels alone.
-    out = classify_recovery_eligibility(github_code_available=True, sanitized_handoff_available=True)
-    assert out.eligibility in {ELIGIBILITY_CODE_SEEDED_CONTINUATION, ELIGIBILITY_BLOCKED}
-    exact = classify_recovery_eligibility(
-        checkpoint_compatible=True, runtime_compatible=True, immutable_inputs_compatible=True
-    )
-    assert exact.eligibility == ELIGIBILITY_EXACT_RECOVERY
-
-
-def test_recovery_eligibility_matrix() -> None:
-    assert classify_recovery_eligibility(private_only_checkpoint=True).eligibility == ELIGIBILITY_OWNER_ONLY
-    blocked = classify_recovery_eligibility()
-    assert blocked.eligibility == ELIGIBILITY_BLOCKED
-    assert blocked.may_start_continuation is False
-
-
-def test_verify_and_finalize_only_routes() -> None:
-    work = _discover_pr().existing_work
-    assert route_continuation(work, implementation_complete=True, verification_current=False).next_action == NEXT_VERIFY_ONLY
-    assert route_continuation(work, writable=False).next_action == NEXT_NEEDS_ATTENTION
-    fresh = _discover_pr(lineage_pr_url="", lineage_saved_branch="")
-    assert fresh.reason_code == "no_preserved_work"
-    assert fresh.existing_work.next_action == NEXT_FRESH_IMPLEMENT
 
 
 def test_required_ci_selects_production_journey() -> None:
@@ -806,7 +634,6 @@ def test_required_ci_selects_production_journey() -> None:
     journey_paths = [
         "moonmind/workflows/temporal/github_issue_lifecycle.py",
         "moonmind/workflows/temporal/github_issue_admission.py",
-        "moonmind/workflows/temporal/github_issue_continuation.py",
         "moonmind/workflows/temporal/github_issue_finalization.py",
         "moonmind/workflows/temporal/github_issue_reconciliation.py",
         "moonmind/workflows/temporal/github_issue_search.py",
@@ -824,7 +651,7 @@ def test_required_ci_selects_production_journey() -> None:
     assert own.reliability_journey is True
     # Guard against an all-skipped pass: the row map must bind every row to a
     # concrete test defined in this module.
-    assert len(ROW_COVERAGE) == 26
+    assert len(ROW_COVERAGE) == len(RETAINED_ROWS)
 
 
 def test_traceability_artifact_matches_row_map() -> None:
@@ -835,7 +662,7 @@ def test_traceability_artifact_matches_row_map() -> None:
     )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     mapped_rows = {int(item["row"]) for item in manifest["rows"]}
-    assert mapped_rows == set(range(1, 27))
+    assert mapped_rows == RETAINED_ROWS
     for item in manifest["rows"]:
         assert item["test"] == ROW_COVERAGE[int(item["row"])]["test"]
         assert item["evidence"] and item["entrypoint"] and item["owner"]

@@ -13302,6 +13302,17 @@ async def _resolve_recurring_runtime_metadata(
             runtime_id=canonical_target_runtime,
         )
 
+    if session is not None and provider_profile is not None:
+        from api_service.services.provider_account_usage_collection import (
+            refresh_schedule_model_catalog,
+        )
+
+        await refresh_schedule_model_catalog(
+            session,
+            provider_profile,
+            {"workflow": {"runtime": runtime_payload}, "model": raw_requested_model},
+        )
+
     (
         resolved_model,
         model_source,

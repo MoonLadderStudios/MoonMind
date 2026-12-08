@@ -3,8 +3,8 @@
 MoonMind no longer writes this format: current handoffs are owned by
 ``github_issue_attempts`` and published through ``issue_claim_store``. Open
 issues may still carry comments marked ``<!-- moonmind-github-attempt:``, so
-reconciliation, admission, finalization and legacy cutover keep this parser,
-its provenance/schema validator and the portable retry-history reader.
+reconciliation, admission and finalization keep this parser, its
+provenance/schema validator and the portable retry-history reader.
 
 Removal condition: delete this module and its readers once no open issue still
 carries the singular ``<!-- moonmind-github-attempt:`` marker.
