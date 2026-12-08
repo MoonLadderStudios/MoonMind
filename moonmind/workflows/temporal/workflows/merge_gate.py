@@ -14,6 +14,7 @@ from temporalio.common import RetryPolicy
 with workflow.unsafe.imports_passed_through():
     from moonmind.schemas.temporal_models import (
         MergeAutomationConfigModel,
+        MergeAutomationGateStateModel,
         MergeAutomationReviewLoopModel,
         MergeAutomationStartInput,
         PullRequestRefModel,
@@ -568,7 +569,16 @@ def build_continue_as_new_input(
     expire_at: str | None,
     review_cycles: list[Mapping[str, Any]] | None = None,
     active_review_request: Mapping[str, Any] | None = None,
+    gate_state: Mapping[str, Any] | MergeAutomationGateStateModel | None = None,
 ) -> dict[str, Any]:
+    """Build the input an idle gate continues as new with.
+
+    Identity, policy and the admitted configuration come from the start input
+    unchanged, so a rollover never refreshes defaults or widens authority. The
+    wait state replaces the start input's copy: a request settled during this
+    run must not come back as active.
+    """
+
     parsed = (
         start_input
         if isinstance(start_input, MergeAutomationStartInput)
@@ -595,11 +605,18 @@ def build_continue_as_new_input(
         )
         for ref in resolver_history
     ]
-    if review_cycles is not None:
-        payload["reviewCycles"] = [dict(cycle) for cycle in review_cycles]
-    if active_review_request is not None:
-        payload["activeReviewRequest"] = dict(active_review_request)
+    payload["reviewCycles"] = [dict(cycle) for cycle in review_cycles or []]
+    payload["activeReviewRequest"] = (
+        dict(active_review_request) if active_review_request else None
+    )
     payload["expireAt"] = expire_at
+    payload.pop("gateState", None)
+    if gate_state is not None:
+        payload["gateState"] = (
+            gate_state
+            if isinstance(gate_state, MergeAutomationGateStateModel)
+            else MergeAutomationGateStateModel.model_validate(gate_state)
+        ).model_dump(by_alias=True, mode="json")
     return payload
 
 def _parse_expire_at(value: str | None) -> datetime | None:

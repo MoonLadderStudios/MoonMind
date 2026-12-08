@@ -24,6 +24,7 @@ with workflow.unsafe.imports_passed_through():
     from moonmind.schemas.temporal_models import (
         AutomatedReviewFailureModel,
         AutomatedReviewRequestReceiptModel,
+        MergeAutomationGateStateModel,
         MergeAutomationStartInput,
         ReadinessBlockerModel,
     )
@@ -49,6 +50,7 @@ with workflow.unsafe.imports_passed_through():
         FINISH_MODE_REVIEW_ONLY,
         TERMINAL_BLOCKER_KINDS,
         _effective_expire_at,
+        build_continue_as_new_input,
         build_resolver_run_request,
         classify_readiness,
         deterministic_resolver_idempotency_key,
@@ -172,6 +174,22 @@ MAX_PUBLISHED_REVIEW_CYCLES = 20
 MERGE_AUTOMATION_IDLE_POLL_BACKOFF_PATCH = "merge-automation-idle-poll-backoff-v1"
 MERGE_AUTOMATION_IDLE_POLL_MAX_MULTIPLIER = 8
 MERGE_AUTOMATION_IDLE_POLL_MAX_SECONDS = 3600
+# A gate may wait on an open PR for as long as its expiry allows, but Temporal
+# terminates a run whose history passes its event or size limit. After an idle
+# poll the gate continues as new with its compact wait state once its history
+# reaches this length or the server suggests it. The patch ID carries the
+# history length so a retained history that passed the threshold before the
+# rollover existed replays its polls and still rolls over after the upgrade.
+MERGE_AUTOMATION_IDLE_ROLLOVER_PATCH_PREFIX = (
+    "merge-automation-idle-continue-as-new-v1:"
+)
+MERGE_AUTOMATION_IDLE_ROLLOVER_HISTORY_LENGTH = 2_000
+# A poll whose snapshot status, readiness, head and blockers match the last
+# written snapshot writes no new one. Guarded so histories recorded with a
+# snapshot on every poll replay their artifact Activities.
+MERGE_AUTOMATION_CHANGED_GATE_SNAPSHOT_PATCH = (
+    "merge-automation-changed-gate-snapshot-v1"
+)
 # Typed routing for validated pr-resolver terminal verdicts
 # (MoonLadderStudios/MoonMind#4223). Guarded so histories recorded before the
 # policy existed keep replaying the legacy immediate-fail gate decision.
@@ -240,8 +258,10 @@ class MoonMindMergeAutomationWorkflow:
         self._post_merge_jira_transition_artifact_ref: str | None = None
         self._post_merge_jira_result: dict[str, Any] | None = None
         self._post_merge_github_result: dict[str, Any] | None = None
-        self._idle_poll_signature: tuple[Any, ...] | None = None
+        self._idle_poll_signature: str | None = None
         self._idle_poll_seconds = 0
+        self._last_gate_snapshot_signature: str | None = None
+        self._changed_gate_snapshots_enabled = False
         self._required_check_policy: dict[str, Any] | None = None
         self._continuation_observability_enabled = False
         self._resolver_attempt_titles_enabled = False
@@ -530,6 +550,28 @@ class MoonMindMergeAutomationWorkflow:
             "artifacts/merge_automation/gate_snapshots/"
             f"{len(self._resolver_child_workflow_ids)}.json"
         )
+        pr = self._input.pull_request if self._input is not None else None
+        signature = hashlib.sha256(
+            json.dumps(
+                {
+                    "name": snapshot_name,
+                    "status": self._status,
+                    "ready": evidence_ready,
+                    "headSha": pr.head_sha if pr is not None else None,
+                    "blockers": [
+                        blocker.model_dump(by_alias=True, mode="json")
+                        for blocker in self._blockers
+                    ],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        if (
+            self._changed_gate_snapshots_enabled
+            and signature == self._last_gate_snapshot_signature
+        ):
+            return
         artifact_id = await self._write_json_artifact(
             name=snapshot_name,
             payload={
@@ -540,6 +582,8 @@ class MoonMindMergeAutomationWorkflow:
         )
         if artifact_id:
             self._gate_snapshot_artifact_refs.append(artifact_id)
+            # A failed write keeps the old signature so the next poll retries.
+            self._last_gate_snapshot_signature = signature
 
     async def _write_resolver_attempt(
         self, *, workflow_id: str, result: Any | None = None
@@ -641,14 +685,16 @@ class MoonMindMergeAutomationWorkflow:
         """Back the poll off while nothing the gate acts on has changed."""
 
         fallback = self._input.config.timeouts.fallback_poll_seconds
-        signature = (
-            head_sha,
-            tuple(
-                sorted((blocker.kind, blocker.summary) for blocker in self._blockers)
-            ),
-            len(self._resolver_child_workflow_ids),
-            len(self._review_cycles),
-            (self._active_review_request or {}).get("requestKey"),
+        # Text, so a rollover can carry it and keep backing off.
+        signature = json.dumps(
+            [
+                head_sha,
+                sorted([blocker.kind, blocker.summary] for blocker in self._blockers),
+                len(self._resolver_child_workflow_ids),
+                len(self._review_cycles),
+                (self._active_review_request or {}).get("requestKey"),
+            ],
+            separators=(",", ":"),
         )
         if signature == self._idle_poll_signature and self._idle_poll_seconds:
             cap = max(
@@ -675,6 +721,120 @@ class MoonMindMergeAutomationWorkflow:
             # Expected: no signal wakes the gate, so the bounded timer elapsing
             # is its only wake-up; poll readiness again on the next loop.
             pass
+
+    @staticmethod
+    def _idle_rollover_history_length() -> int | None:
+        """Return the history length when this idle gate should roll over."""
+
+        try:
+            info = workflow.info()
+        except Exception as exc:
+            # Direct unit-boundary tests run the gate without a Temporal loop.
+            if type(exc).__name__ != "_NotInWorkflowEventLoopError":
+                raise
+            return None
+        history_length = getattr(info, "get_current_history_length", None)
+        if not callable(history_length):
+            return None
+        length = int(history_length())
+        suggested = getattr(info, "is_continue_as_new_suggested", None)
+        if length >= MERGE_AUTOMATION_IDLE_ROLLOVER_HISTORY_LENGTH or (
+            callable(suggested) and suggested()
+        ):
+            return length
+        return None
+
+    @staticmethod
+    def _idle_rollover_patched(history_length: int) -> bool:
+        return workflow.patched(
+            f"{MERGE_AUTOMATION_IDLE_ROLLOVER_PATCH_PREFIX}{history_length}"
+        )
+
+    @staticmethod
+    def _changed_gate_snapshots_patched() -> bool:
+        return workflow.patched(MERGE_AUTOMATION_CHANGED_GATE_SNAPSHOT_PATCH)
+
+    def _gate_state(self) -> dict[str, Any]:
+        return {
+            "gateSnapshotRefs": self._published_artifact_refs(
+                self._gate_snapshot_artifact_refs
+            ),
+            "resolverAttemptRefs": self._published_artifact_refs(
+                self._resolver_attempt_artifact_refs
+            ),
+            "lastGateSnapshotSignature": self._last_gate_snapshot_signature,
+            "idlePollSignature": self._idle_poll_signature,
+            "idlePollSeconds": self._idle_poll_seconds,
+            "requiredCheckPolicy": self._required_check_policy,
+            "lastProgressSignature": self._last_progress_signature,
+            "noProgressCycles": self._no_progress_cycles,
+            "earlyReviewAdmission": self._early_review_admission,
+            "resolverVerdictCycles": self._resolver_verdict_cycles,
+            "remediationChildWorkflowIds": self._remediation_child_workflow_ids,
+            "continuationCounters": self._continuation_counters,
+            "summary": self._summary,
+        }
+
+    def _restore_gate_state(self, state: MergeAutomationGateStateModel) -> None:
+        """Resume the gate a previous run of this workflow rolled over."""
+
+        self._blockers = list(self._input.blockers)
+        # The next resolver attempt ordinal, and so its child ID, continues.
+        self._resolver_child_workflow_ids = [
+            ref.workflow_id for ref in self._input.resolver_history
+        ]
+        self._gate_snapshot_artifact_refs = list(state.gate_snapshot_refs)
+        self._resolver_attempt_artifact_refs = list(state.resolver_attempt_refs)
+        self._last_gate_snapshot_signature = state.last_gate_snapshot_signature
+        self._idle_poll_signature = state.idle_poll_signature
+        self._idle_poll_seconds = state.idle_poll_seconds
+        self._required_check_policy = (
+            dict(state.required_check_policy)
+            if state.required_check_policy is not None
+            else None
+        )
+        self._last_progress_signature = state.last_progress_signature
+        self._no_progress_cycles = state.no_progress_cycles
+        self._early_review_admission = state.early_review_admission
+        self._resolver_verdict_cycles = [
+            dict(cycle) for cycle in state.resolver_verdict_cycles
+        ]
+        self._remediation_child_workflow_ids = list(
+            state.remediation_child_workflow_ids
+        )
+        self._continuation_counters.update(state.continuation_counters)
+        self._summary = state.summary
+
+    def _continue_as_new_if_due(self, *, expire_at: datetime | None) -> None:
+        """Roll an idle gate over before its history reaches Temporal's limit.
+
+        Called only after an idle poll, so no resolver, remediation child or
+        review request Activity is in flight. The gate has no signal or update
+        handlers to drain.
+        """
+
+        if expire_at is not None and workflow.now() >= expire_at:
+            return
+        history_length = self._idle_rollover_history_length()
+        if history_length is None or not self._idle_rollover_patched(history_length):
+            return
+        workflow.continue_as_new(
+            build_continue_as_new_input(
+                start_input=self._input,
+                blockers=self._blockers,
+                cycle_count=len(self._resolver_child_workflow_ids),
+                resolver_history=[
+                    {"workflowId": workflow_id}
+                    for workflow_id in self._resolver_child_workflow_ids
+                ],
+                latest_head_sha=self._input.pull_request.head_sha,
+                # The original deadline, never recomputed from expireAfterSeconds.
+                expire_at=expire_at.isoformat() if expire_at is not None else None,
+                review_cycles=self._review_cycles,
+                active_review_request=self._active_review_request,
+                gate_state=self._gate_state(),
+            )
+        )
 
     @workflow.query
     def summary(self) -> dict[str, Any]:
@@ -2338,6 +2498,7 @@ class MoonMindMergeAutomationWorkflow:
                 None,
             )
         readiness_payload = self._input.model_dump(by_alias=True, mode="json")
+        readiness_payload.pop("gateState", None)
         if self._finish_mode() == FINISH_MODE_REVIEW_ONLY:
             # Review completion is independent of CI, including unavailable
             # check APIs under a deliberately limited repository connection.
@@ -2597,6 +2758,7 @@ class MoonMindMergeAutomationWorkflow:
                         timeout, max(timedelta(0), expire_at - workflow.now())
                     )
             await self._wait_for_next_poll(timeout)
+            self._continue_as_new_if_due(expire_at=expire_at)
 
     async def _recover_after_resolver_issue(
         self,
@@ -2681,6 +2843,7 @@ class MoonMindMergeAutomationWorkflow:
         self._verdict_routing_enabled = workflow.patched(
             MERGE_AUTOMATION_PR_RESOLVER_VERDICT_ROUTING_PATCH
         )
+        self._changed_gate_snapshots_enabled = self._changed_gate_snapshots_patched()
         self._review_cycles = [
             cycle.model_dump(by_alias=True, mode="json")
             for cycle in self._input.review_cycles
@@ -2690,6 +2853,8 @@ class MoonMindMergeAutomationWorkflow:
             if self._input.active_review_request is not None
             else None
         )
+        if self._input.gate_state is not None:
+            self._restore_gate_state(self._input.gate_state)
         self._status = STATE_WAITING
         expire_at = _effective_expire_at(self._input, started_at=workflow.now())
         self._publish_visibility()
@@ -3184,3 +3349,4 @@ class MoonMindMergeAutomationWorkflow:
                     seconds=self._input.config.timeouts.fallback_poll_seconds
                 )
             await self._wait_for_next_poll(timeout)
+            self._continue_as_new_if_due(expire_at=expire_at)

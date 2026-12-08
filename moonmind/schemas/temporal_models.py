@@ -2350,6 +2350,47 @@ class ResolverRunRefModel(BaseModel):
     run_id: str | None = Field(None, alias="runId")
     created: bool = Field(True, alias="created")
 
+
+class MergeAutomationGateStateModel(BaseModel):
+    """Gate progress a Continue-As-New rollover carries so it is not reset.
+
+    Present only on a run that continued from an idle gate. Budgets, backoff
+    and idempotency all count from this state rather than restarting.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    gate_snapshot_refs: list[str] = Field(
+        default_factory=list, alias="gateSnapshotRefs"
+    )
+    resolver_attempt_refs: list[str] = Field(
+        default_factory=list, alias="resolverAttemptRefs"
+    )
+    last_gate_snapshot_signature: str | None = Field(
+        None, alias="lastGateSnapshotSignature"
+    )
+    idle_poll_signature: str | None = Field(None, alias="idlePollSignature")
+    idle_poll_seconds: int = Field(0, alias="idlePollSeconds", ge=0)
+    required_check_policy: dict[str, Any] | None = Field(
+        None, alias="requiredCheckPolicy"
+    )
+    last_progress_signature: str | None = Field(None, alias="lastProgressSignature")
+    no_progress_cycles: int = Field(0, alias="noProgressCycles", ge=0)
+    early_review_admission: tuple[str, int | None] | None = Field(
+        None, alias="earlyReviewAdmission"
+    )
+    resolver_verdict_cycles: list[dict[str, Any]] = Field(
+        default_factory=list, alias="resolverVerdictCycles"
+    )
+    remediation_child_workflow_ids: list[str] = Field(
+        default_factory=list, alias="remediationChildWorkflowIds"
+    )
+    continuation_counters: dict[str, int] = Field(
+        default_factory=dict, alias="continuationCounters"
+    )
+    summary: str | None = Field(None, alias="summary")
+
+
 class MergeAutomationStartInput(BaseModel):
     """Start input for ``MoonMind.MergeAutomation``."""
 
@@ -2389,6 +2430,9 @@ class MergeAutomationStartInput(BaseModel):
     )
     expire_at: str | None = Field(None, alias="expireAt")
     idempotency_key: str | None = Field(None, alias="idempotencyKey")
+    gate_state: MergeAutomationGateStateModel | None = Field(
+        None, alias="gateState", exclude_if=lambda value: value is None
+    )
 
     @field_validator("parent_workflow_id", "publish_context_ref")
     @classmethod
