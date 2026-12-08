@@ -4822,6 +4822,9 @@ class TemporalIntegrationActivities:
         active_review_request = payload.get("activeReviewRequest")
         if not isinstance(active_review_request, Mapping):
             active_review_request = None
+        required_check_policy = payload.get("requiredCheckPolicy")
+        if not isinstance(required_check_policy, Mapping):
+            required_check_policy = None
 
         repository = str(pull_request.get("repo") or "")
         async with _merge_automation_github_access(
@@ -4837,6 +4840,7 @@ class TemporalIntegrationActivities:
                 review_request=dict(active_review_request)
                 if active_review_request
                 else None,
+                required_check_policy=required_check_policy,
             )
         evidence = readiness.model_dump(by_alias=True)
 

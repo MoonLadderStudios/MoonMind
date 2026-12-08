@@ -165,6 +165,13 @@ MERGE_AUTOMATION_REVIEW_REFUSAL_SETTLEMENT_PATCH_PREFIX = (
     "merge-automation-review-refusal-settlement-v1:"
 )
 MAX_PUBLISHED_REVIEW_CYCLES = 20
+# Nothing signals a waiting gate, so its poll is the only wake-up. While the
+# head and blockers stay the same the interval doubles from fallbackPollSeconds
+# up to this multiple (and one hour); any change resets it. Guarded so
+# histories recorded with the fixed poll replay their original timers.
+MERGE_AUTOMATION_IDLE_POLL_BACKOFF_PATCH = "merge-automation-idle-poll-backoff-v1"
+MERGE_AUTOMATION_IDLE_POLL_MAX_MULTIPLIER = 8
+MERGE_AUTOMATION_IDLE_POLL_MAX_SECONDS = 3600
 # Typed routing for validated pr-resolver terminal verdicts
 # (MoonLadderStudios/MoonMind#4223). Guarded so histories recorded before the
 # policy existed keep replaying the legacy immediate-fail gate decision.
@@ -233,7 +240,9 @@ class MoonMindMergeAutomationWorkflow:
         self._post_merge_jira_transition_artifact_ref: str | None = None
         self._post_merge_jira_result: dict[str, Any] | None = None
         self._post_merge_github_result: dict[str, Any] | None = None
-        self._external_event_count = 0
+        self._idle_poll_signature: tuple[Any, ...] | None = None
+        self._idle_poll_seconds = 0
+        self._required_check_policy: dict[str, Any] | None = None
         self._continuation_observability_enabled = False
         self._resolver_attempt_titles_enabled = False
         self._continuation_counters: dict[str, int] = {
@@ -622,9 +631,49 @@ class MoonMindMergeAutomationWorkflow:
             ]
         )
 
-    @workflow.signal(name="merge_automation.external_event")
-    def external_event(self, _payload: dict[str, Any]) -> None:
-        self._external_event_count += 1
+    @staticmethod
+    def _idle_poll_backoff_enabled() -> bool:
+        return workflow.patched(MERGE_AUTOMATION_IDLE_POLL_BACKOFF_PATCH)
+
+    def _next_poll_timeout(
+        self, *, head_sha: str, expire_at: datetime | None
+    ) -> timedelta:
+        """Back the poll off while nothing the gate acts on has changed."""
+
+        fallback = self._input.config.timeouts.fallback_poll_seconds
+        signature = (
+            head_sha,
+            tuple(
+                sorted((blocker.kind, blocker.summary) for blocker in self._blockers)
+            ),
+            len(self._resolver_child_workflow_ids),
+            len(self._review_cycles),
+            (self._active_review_request or {}).get("requestKey"),
+        )
+        if signature == self._idle_poll_signature and self._idle_poll_seconds:
+            cap = max(
+                fallback,
+                min(
+                    fallback * MERGE_AUTOMATION_IDLE_POLL_MAX_MULTIPLIER,
+                    MERGE_AUTOMATION_IDLE_POLL_MAX_SECONDS,
+                ),
+            )
+            self._idle_poll_seconds = min(self._idle_poll_seconds * 2, cap)
+        else:
+            self._idle_poll_seconds = fallback
+        self._idle_poll_signature = signature
+        timeout = timedelta(seconds=self._idle_poll_seconds)
+        if expire_at is not None:
+            timeout = min(timeout, max(timedelta(0), expire_at - workflow.now()))
+        return timeout
+
+    @staticmethod
+    async def _wait_for_next_poll(timeout: timedelta) -> None:
+        # No signal wakes the gate; the bounded timer is its only wake-up.
+        try:
+            await workflow.wait_condition(lambda: False, timeout=timeout)
+        except TimeoutError:
+            pass
 
     @workflow.query
     def summary(self) -> dict[str, Any]:
@@ -2302,6 +2351,8 @@ class MoonMindMergeAutomationWorkflow:
         readiness_payload["activeReviewRequest"] = (
             dict(self._active_review_request) if self._active_review_request else None
         )
+        if self._required_check_policy is not None:
+            readiness_payload["requiredCheckPolicy"] = dict(self._required_check_policy)
         evaluation = await workflow.execute_activity(
             "merge_automation.evaluate_readiness",
             readiness_payload,
@@ -2310,6 +2361,11 @@ class MoonMindMergeAutomationWorkflow:
             retry_policy=DEFAULT_ACTIVITY_RETRY_POLICY,
             cancellation_type=ActivityCancellationType.TRY_CANCEL,
         )
+        if isinstance(evaluation, Mapping) and isinstance(
+            evaluation.get("requiredCheckPolicy"), Mapping
+        ):
+            # Head-bound: the activity ignores it once the head or base moves.
+            self._required_check_policy = dict(evaluation["requiredCheckPolicy"])
         receipt_rejected = False
         if (
             isinstance(evaluation, Mapping)
@@ -2527,20 +2583,19 @@ class MoonMindMergeAutomationWorkflow:
                     return terminal
             self._status = STATE_WAITING
             self._publish_visibility()
-            timeout = timedelta(
-                seconds=self._input.config.timeouts.fallback_poll_seconds
-            )
-            if expire_at is not None:
-                timeout = min(timeout, max(timedelta(0), expire_at - workflow.now()))
-            target_event_count = self._external_event_count
-            try:
-                await workflow.wait_condition(
-                    lambda count=target_event_count: self._external_event_count > count,
-                    timeout=timeout,
+            if self._idle_poll_backoff_enabled():
+                timeout = self._next_poll_timeout(
+                    head_sha=evidence.head_sha, expire_at=expire_at
                 )
-            except TimeoutError:
-                # The bounded wait elapsed; poll readiness again on the next loop.
-                pass
+            else:
+                timeout = timedelta(
+                    seconds=self._input.config.timeouts.fallback_poll_seconds
+                )
+                if expire_at is not None:
+                    timeout = min(
+                        timeout, max(timedelta(0), expire_at - workflow.now())
+                    )
+            await self._wait_for_next_poll(timeout)
 
     async def _recover_after_resolver_issue(
         self,
@@ -3119,14 +3174,12 @@ class MoonMindMergeAutomationWorkflow:
 
             self._status = STATE_WAITING
             self._publish_visibility()
-            try:
-                target_event_count = self._external_event_count
-                await workflow.wait_condition(
-                    lambda: self._external_event_count > target_event_count,
-                    timeout=timedelta(
-                        seconds=self._input.config.timeouts.fallback_poll_seconds
-                    ),
+            if self._idle_poll_backoff_enabled():
+                timeout = self._next_poll_timeout(
+                    head_sha=evidence.head_sha, expire_at=expire_at
                 )
-            except TimeoutError:
-                # Expected fallback poll wake-up when no external signal arrives.
-                pass
+            else:
+                timeout = timedelta(
+                    seconds=self._input.config.timeouts.fallback_poll_seconds
+                )
+            await self._wait_for_next_poll(timeout)

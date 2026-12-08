@@ -39,6 +39,11 @@ _LAST_RUN_FILENAME = "last_run.json"
 # primary window is one hour, so no reported reset holds longer.
 _RATE_LIMITED_UNTIL = "rateLimitedUntil"
 _MAX_RATE_LIMIT_HOLD_SECONDS = 3600
+# Proven access per repository and token fingerprint (never the token). An
+# idle five-minute schedule would otherwise re-read the account and re-run the
+# access probe every run. Failed, throttled or inconclusive probes are not kept.
+_ACCESS_READINESS = "accessReadiness"
+_ACCESS_READINESS_TTL_SECONDS = 3600
 
 _PR_URL_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9]\d*)$"
@@ -179,6 +184,53 @@ def _rate_limit_seconds(result: Mapping[str, Any]) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return 60
+
+
+def _token_fingerprint(token: str) -> str:
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+
+
+def _remembered_access(
+    state: dict[str, Any], repository: str, fingerprint: str
+) -> dict[str, Any] | None:
+    """The unexpired access proof for this repository and token, if any."""
+    entries = state.get(_ACCESS_READINESS)
+    entry = entries.get(repository.casefold()) if isinstance(entries, Mapping) else None
+    if not isinstance(entry, Mapping) or entry.get("tokenFingerprint") != fingerprint:
+        return None
+    try:
+        expires = datetime.fromisoformat(_string(entry.get("expiresAt")))
+    except ValueError:
+        return None
+    if expires.utcoffset() is None or expires <= _utc_now():
+        return None
+    return dict(entry)
+
+
+def _remember_access(
+    state: dict[str, Any],
+    repository: str,
+    *,
+    fingerprint: str,
+    login: str,
+    expires_at: str,
+) -> None:
+    entries = state.get(_ACCESS_READINESS)
+    if not isinstance(entries, dict):
+        entries = state[_ACCESS_READINESS] = {}
+    entries[repository.casefold()] = {
+        "tokenFingerprint": fingerprint,
+        "login": login,
+        "expiresAt": expires_at,
+    }
+
+
+def _forget_access(state: dict[str, Any], repository: str) -> None:
+    entries = state.get(_ACCESS_READINESS)
+    if isinstance(entries, dict):
+        entries.pop(repository.casefold(), None)
 
 
 def _rate_limit_hold(state: dict[str, Any], repository: str) -> str:
@@ -1130,15 +1182,56 @@ async def reconcile_github_issue_handoffs(
     token, token_error = await service.resolve_github_token(
         repo=_string(repository), operations=ISSUE_OPERATIONS
     )
-    authenticated_login = await _resolve_authenticated_login(service=service, token=token)
-    (
-        permission_ok,
-        permission_detail,
-        repository_authorized,
-        probe_wait,
-    ) = await _probe_reconciliation_access(
-        service=service, repository=_string(repository), token=token
+    fingerprint = _token_fingerprint(token) if _string(token) else ""
+    remembered = (
+        _remembered_access(state, _string(repository), fingerprint)
+        if fingerprint
+        else None
     )
+    authenticated_login = _string(remembered.get("login")) if remembered else ""
+    if not authenticated_login:
+        authenticated_login = await _resolve_authenticated_login(
+            service=service, token=token
+        )
+    if remembered is not None:
+        permission_ok, permission_detail, repository_authorized, probe_wait = (
+            True,
+            "",
+            True,
+            None,
+        )
+        if authenticated_login != _string(remembered.get("login")):
+            _remember_access(
+                state,
+                _string(repository),
+                fingerprint=fingerprint,
+                login=authenticated_login,
+                expires_at=_string(remembered.get("expiresAt")),
+            )
+    else:
+        (
+            permission_ok,
+            permission_detail,
+            repository_authorized,
+            probe_wait,
+        ) = await _probe_reconciliation_access(
+            service=service, repository=_string(repository), token=token
+        )
+        if (
+            fingerprint
+            and permission_ok
+            and probe_wait is None
+            and callable(getattr(service, "probe_token", None))
+        ):
+            _remember_access(
+                state,
+                _string(repository),
+                fingerprint=fingerprint,
+                login=authenticated_login,
+                expires_at=(
+                    _utc_now() + timedelta(seconds=_ACCESS_READINESS_TTL_SECONDS)
+                ).isoformat(),
+            )
     if probe_wait is not None:
         until = _hold_for_rate_limit(state, _string(repository), probe_wait)
         _save_json(pending_path, state)
@@ -1338,6 +1431,10 @@ async def reconcile_github_issue_handoffs(
             state["scanCursor"] = cursor_map
         else:
             state.pop("scanCursor", None)
+        _save_json(pending_path, state)
+    if transport_error:
+        # A failed listing may mean revoked access: prove it again next run.
+        _forget_access(state, _string(repository))
         _save_json(pending_path, state)
     if transport_error or rate_limited:
         failures.append({"reasonCode": scan["reasonCode"], "summary": scan["summary"]})

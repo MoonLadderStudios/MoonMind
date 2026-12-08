@@ -38,6 +38,41 @@ from pr_resolver_core.review_providers import (
 
 logger = logging.getLogger(__name__)
 
+# A readiness poll shares the account's REST limit with every other workflow,
+# so each paginated readiness read stops here (1,000 items at 100 per page).
+GITHUB_READINESS_MAX_PAGES = 10
+
+
+class GitHubCollectionIncomplete(ValueError):
+    """A paginated read reached ``GITHUB_READINESS_MAX_PAGES`` with more pages."""
+
+
+def _capped_next_page(response: httpx.Response, pages_read: int) -> str | None:
+    """Follow ``Link: next`` only while the readiness page cap allows it."""
+
+    url = response.links.get("next", {}).get("url")
+    if url and pages_read >= GITHUB_READINESS_MAX_PAGES:
+        raise GitHubCollectionIncomplete(
+            f"more than {GITHUB_READINESS_MAX_PAGES} pages"
+        )
+    return url
+
+
+def _incomplete_evidence_blocker(source: str) -> dict[str, Any]:
+    """A truncated collection is unknown evidence, never an empty one."""
+
+    return {
+        "kind": "external_state_unavailable",
+        "summary": (
+            f"GitHub {source} evidence is incomplete: it has more than "
+            f"{GITHUB_READINESS_MAX_PAGES} pages."
+        ),
+        "retryable": False,
+        "source": "github",
+        "evidenceSource": source,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Result models
 # ---------------------------------------------------------------------------
@@ -108,6 +143,11 @@ class PullRequestReadinessResult(BaseModel):
     )
     policy_allowed: bool | None = Field(True, alias="policyAllowed")
     blockers: list[dict[str, Any]] = Field(default_factory=list, alias="blockers")
+    # Required check contexts settled for one head and base branch. The gate
+    # carries it to its next poll so protection is read once per head.
+    required_check_policy: dict[str, Any] | None = Field(
+        None, alias="requiredCheckPolicy", exclude_if=lambda value: value is None
+    )
 
 
 class AutomatedReviewRequestResult(BaseModel):
@@ -3276,8 +3316,14 @@ class GitHubService:
         review_loop_enabled: bool = False,
         review_request: Mapping[str, Any] | None = None,
         admitted_workflow_id: str | None = None,
+        required_check_policy: Mapping[str, Any] | None = None,
     ) -> PullRequestReadinessResult:
-        """Evaluate GitHub readiness for a tracked pull request revision."""
+        """Evaluate GitHub readiness for a tracked pull request revision.
+
+        ``required_check_policy`` is the ``requiredCheckPolicy`` an earlier
+        evaluation returned; it replaces the branch protection reads while the
+        observed head and base branch still match it.
+        """
 
         headers, resolution_error = await self._operation_headers(
             github_token,
@@ -3326,6 +3372,7 @@ class GitHubService:
         automated_review_completed_at: str | None = None
         automated_review_request_failure: dict[str, Any] | None = None
         automated_review_request_stale: bool | None = None
+        settled_check_policy: dict[str, Any] | None = None
         merge_conflicted = False
 
         async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -3426,7 +3473,9 @@ class GitHubService:
                     base_branch=(
                         str(base.get("ref") or "") if isinstance(base, dict) else None
                     ),
+                    known_policy=required_check_policy,
                 )
+                settled_check_policy = check_evidence.get("requiredCheckPolicy")
                 checks_active_for_review = check_evidence.get("activeForReview") is True
                 checks_reported = check_evidence.get("reported")
                 checks_complete = check_evidence["complete"]
@@ -3533,6 +3582,7 @@ class GitHubService:
             automatedReviewRequestFailure=automated_review_request_failure,
             policyAllowed=True,
             blockers=blockers,
+            requiredCheckPolicy=settled_check_policy,
         )
 
     async def _evaluate_github_checks(
@@ -3544,6 +3594,7 @@ class GitHubService:
         headers: dict[str, str],
         base_branch: str | None = None,
         observe_active_ci: bool = False,
+        known_policy: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         from pr_resolver_core.github_checks import (
             has_active_head_ci,
@@ -3557,9 +3608,11 @@ class GitHubService:
         async def fetch_collection(url: str, field: str) -> dict[str, Any]:
             first = None
             items = []
+            pages = 0
             while url:
                 response = await client.get(url, headers=headers)
                 response.raise_for_status()
+                pages += 1
                 data = response.json()
                 if not isinstance(data, Mapping) or (
                     data.get(field) is not None
@@ -3569,9 +3622,10 @@ class GitHubService:
                 if first is None:
                     first = data
                 items.extend(data.get(field) or [])
-                url = response.links.get("next", {}).get("url")
+                url = _capped_next_page(response, pages)
             return {**first, field: items}
 
+        source = "commit status"
         try:
             status_data = await fetch_collection(
                 f"https://api.github.com/repos/{repo}/commits/{head_sha}/status?per_page=100",
@@ -3579,11 +3633,18 @@ class GitHubService:
             )
             commit_statuses = status_data.get("statuses") or []
 
+            source = "check run"
             checks_data = await fetch_collection(
                 f"https://api.github.com/repos/{repo}/commits/{head_sha}/check-runs?filter=latest&per_page=100",
                 "check_runs",
             )
             check_runs = checks_data.get("check_runs") or []
+        except GitHubCollectionIncomplete:
+            return {
+                "complete": None,
+                "passing": None,
+                "blockers": [_incomplete_evidence_blocker(source)],
+            }
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 403:
                 accepted = str(
@@ -3654,11 +3715,15 @@ class GitHubService:
                 ],
             }
 
-        required_contexts = await self._required_github_check_contexts(
-            client=client,
-            repo=repo,
-            base_branch=base_branch,
-            headers=headers,
+        required_contexts, required_check_policy = (
+            await self._required_github_check_contexts(
+                client=client,
+                repo=repo,
+                base_branch=base_branch,
+                head_sha=head_sha,
+                headers=headers,
+                known_policy=known_policy,
+            )
         )
         commit_statuses, advisory_statuses = partition_commit_statuses(
             commit_statuses, required_contexts
@@ -3777,6 +3842,7 @@ class GitHubService:
             "passing": not has_running_checks and not has_failed_checks,
             "blockers": blockers,
             "advisoryStatuses": advisory_statuses,
+            "requiredCheckPolicy": required_check_policy,
         }
 
     async def _required_github_check_contexts(
@@ -3785,32 +3851,80 @@ class GitHubService:
         client: httpx.AsyncClient,
         repo: str,
         base_branch: str | None,
+        head_sha: str,
         headers: dict[str, str],
-    ) -> list[str] | None:
+        known_policy: Mapping[str, Any] | None = None,
+    ) -> tuple[list[str] | None, dict[str, Any] | None]:
+        """Return required contexts and, when settled, the policy to carry.
+
+        A carried policy for the same head and base replaces the three
+        protection reads. Only answers GitHub settled (a body, or a denial that
+        is not a rate limit) are carried; an outage or throttle is re-read.
+        """
         from urllib.parse import quote
 
         from pr_resolver_core.github_checks import required_check_contexts
 
         if not base_branch:
-            return None
+            return None, None
+        known_contexts = (
+            known_policy.get("contexts") if isinstance(known_policy, Mapping) else ()
+        )
+        if (
+            isinstance(known_policy, Mapping)
+            and known_policy.get("headSha") == head_sha
+            and known_policy.get("baseRef") == base_branch
+            and "contexts" in known_policy
+            and (
+                known_contexts is None
+                or (
+                    isinstance(known_contexts, list)
+                    and all(isinstance(name, str) for name in known_contexts)
+                )
+            )
+        ):
+            contexts = None if known_contexts is None else list(known_contexts)
+            return contexts, {
+                "headSha": head_sha,
+                "baseRef": base_branch,
+                "contexts": contexts,
+            }
         branch = quote(base_branch, safe="")
+        settled = True
 
         async def optional_read(path: str):
+            nonlocal settled
             try:
                 response = await client.get(
                     f"https://api.github.com/repos/{repo}/{path}", headers=headers
                 )
                 response.raise_for_status()
                 return response.json()
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in {
+                    401,
+                    403,
+                    404,
+                } or self._github_rate_limit_event(exc.response):
+                    settled = False
+                return None
             except (httpx.HTTPError, ValueError):
+                settled = False
                 return None
 
         branch_data = await optional_read(f"branches/{branch}")
         if isinstance(branch_data, Mapping) and branch_data.get("protected") is False:
-            return required_check_contexts(branch_data, None, None)
-        protection = await optional_read(f"branches/{branch}/protection")
-        rules = await optional_read(f"rules/branches/{branch}")
-        return required_check_contexts(branch_data, protection, rules)
+            contexts = required_check_contexts(branch_data, None, None)
+        else:
+            protection = await optional_read(f"branches/{branch}/protection")
+            rules = await optional_read(f"rules/branches/{branch}")
+            contexts = required_check_contexts(branch_data, protection, rules)
+        policy = (
+            {"headSha": head_sha, "baseRef": base_branch, "contexts": contexts}
+            if settled
+            else None
+        )
+        return contexts, policy
 
     def _review_evidence_read_failure(
         self, exc: Exception, *, source: str
@@ -3823,6 +3937,8 @@ class GitHubService:
                 "source": "github",
                 "evidenceSource": source,
             }
+        if isinstance(exc, GitHubCollectionIncomplete):
+            return _incomplete_evidence_blocker(source)
         status = (
             exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
         )
@@ -4146,17 +4262,19 @@ class GitHubService:
         review_url: str | None = (
             f"https://api.github.com/repos/{repo}/pulls/{pr_number}/reviews?per_page=100"
         )
+        pages = 0
         try:
             while review_url:
                 response = await client.get(review_url, headers=headers)
                 response.raise_for_status()
+                pages += 1
                 page = response.json()
                 if not isinstance(page, list) or any(
                     not isinstance(item, dict) for item in page
                 ):
                     raise TypeError("GitHub review collection is malformed")
                 reviews.extend(page)
-                review_url = response.links.get("next", {}).get("url")
+                review_url = _capped_next_page(response, pages)
         except (httpx.HTTPError, TypeError, ValueError) as exc:
             review_blocker = self._review_evidence_read_failure(exc, source="reviews")
         try:
@@ -4361,16 +4479,18 @@ class GitHubService:
             "?per_page=100"
         )
         comments: list[Any] = []
+        pages = 0
         while comments_url:
             response = await client.get(comments_url, headers=headers)
             response.raise_for_status()
+            pages += 1
             page = response.json()
             if not isinstance(page, list) or any(
                 not isinstance(item, dict) for item in page
             ):
                 raise TypeError("GitHub issue comment collection is malformed")
             comments.extend(page)
-            comments_url = response.links.get("next", {}).get("url")
+            comments_url = _capped_next_page(response, pages)
         return comments
 
     async def _find_request_clean_review_reaction(
@@ -4424,10 +4544,12 @@ class GitHubService:
         )
         read_blockers = []
         for url, enforce_not_before in urls:
+            pages = 0
             try:
                 while url:
                     response = await client.get(url, headers=headers)
                     response.raise_for_status()
+                    pages += 1
                     reactions = response.json()
                     if not isinstance(reactions, list) or any(
                         not isinstance(item, dict) for item in reactions
@@ -4436,7 +4558,7 @@ class GitHubService:
                     for reaction in reactions:
                         if _matches(reaction, enforce_not_before=enforce_not_before):
                             return reaction, None
-                    url = response.links.get("next", {}).get("url")
+                    url = _capped_next_page(response, pages)
             except (httpx.HTTPError, TypeError, ValueError) as exc:
                 read_blockers.append(
                     self._review_evidence_read_failure(exc, source="issue_reactions")
@@ -4582,10 +4704,12 @@ class GitHubService:
             f"https://api.github.com/repos/{repo}/issues/{pr_number}/reactions"
             "?per_page=100"
         )
+        pages = 0
         try:
             while reaction_url:
                 response = await client.get(reaction_url, headers=headers)
                 response.raise_for_status()
+                pages += 1
                 reactions = response.json()
                 for reaction in reactions:
                     if not isinstance(reaction, dict):
@@ -4601,7 +4725,12 @@ class GitHubService:
                         and self._is_codex_connector_reviewer(reviewer)
                     ):
                         return {"complete": True, "blockers": []}
-                reaction_url = response.links.get("next", {}).get("url")
+                reaction_url = _capped_next_page(response, pages)
+        except GitHubCollectionIncomplete:
+            return {
+                "complete": None,
+                "blockers": [_incomplete_evidence_blocker("review reaction")],
+            }
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 403:
                 return {
