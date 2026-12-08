@@ -76,41 +76,6 @@ def _comment_author(comment: Mapping[str, Any]) -> str:
     return ""
 
 
-async def _fetch_issue(*, service: Any, repository: str, issue_number: int) -> dict[str, Any]:
-    if hasattr(service, "get_issue"):
-        try:
-            result = await service.get_issue(repo=repository, issue_number=issue_number)
-            if isinstance(result, Mapping):
-                return dict(result)
-        except Exception as exc:  # noqa: BLE001 - transport shape mapped below
-            return {"ok": False, "reasonCode": "outcome_unknown", "summary": f"Issue read unknown: {exc.__class__.__name__}."}
-    from moonmind.workflows.adapters.github_service import ISSUE_OPERATIONS
-
-    token, resolution_error = await service.resolve_github_token(
-        repo=repository, operations=ISSUE_OPERATIONS
-    )
-    if not token:
-        return {"ok": False, "reasonCode": "auth_unavailable", "summary": resolution_error or "GitHub read unavailable."}
-    import httpx
-
-    headers = service._github_headers(token)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        try:
-            response = await client.get(
-                f"https://api.github.com/repos/{repository}/issues/{issue_number}",
-                headers=headers,
-            )
-            response.raise_for_status()
-            return {"ok": True, "reasonCode": "read", "issue": response.json()}
-        except Exception as exc:  # noqa: BLE001 - mapped to pending/unknown
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {401, 403, 404}:
-                return {"ok": False, "reasonCode": "denied", "summary": f"Issue read denied with HTTP {status}."}
-            if status == 429:
-                return {"ok": False, "reasonCode": "rate_limited", "summary": "Issue read rate limited (HTTP 429)."}
-            return {"ok": False, "reasonCode": "outcome_unknown", "summary": f"Issue read unknown: {exc.__class__.__name__}."}
-
-
 async def assess_legacy_cutover_issue(
     *,
     repository: str,
@@ -135,7 +100,9 @@ async def assess_legacy_cutover_issue(
         from moonmind.workflows.adapters.github_service import GitHubService
 
         service = GitHubService()
-    fetched = await _fetch_issue(service=service, repository=_string(repository), issue_number=int(issue_number))
+    fetched = await service.get_issue(
+        repo=_string(repository), issue_number=int(issue_number)
+    )
     if not fetched.get("ok"):
         return {
             "ok": False,

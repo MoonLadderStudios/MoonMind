@@ -619,12 +619,24 @@ async def publish_claim_comment(
             if not acknowledged:
                 detail = f"{result.get('reasonCode') or 'update_failed'}: {result.get('summary') or 'GitHub rejected the owned comment update'}"
                 status = result.get("httpStatus")
+                if result.get("reasonCode") == "rate_limited":
+                    # GitHub applied nothing, and a repeat within seconds only
+                    # spends the exhausted budget: the intent stays pending
+                    # for the next update after the reported reset.
+                    raise ValueError(
+                        f"claim_update_pending: {detail}"
+                        + (
+                            f"; first update outcome: {first_update_failure}"
+                            if first_update_failure
+                            else ""
+                        )
+                    )
                 # A later rejection cannot disprove an earlier uncertain write.
                 outcome_unknown = (
                     outcome_unknown or result.get("reasonCode") == "outcome_unknown"
                 )
                 retryable = result.get("reasonCode") == "outcome_unknown" or (
-                    isinstance(status, int) and (status == 429 or 500 <= status < 600)
+                    isinstance(status, int) and 500 <= status < 600
                 )
                 if not retryable:
                     if outcome_unknown:

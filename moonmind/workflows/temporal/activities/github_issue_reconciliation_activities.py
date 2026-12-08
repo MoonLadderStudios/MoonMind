@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -33,6 +34,11 @@ from moonmind.workflows.temporal.github_issue_attempts import (
 
 _PENDING_FILENAME = "pending_sync.json"
 _LAST_RUN_FILENAME = "last_run.json"
+# Per-repository time GitHub's reported rate limit lifts. Runs before then
+# make no GitHub requests: the budget is shared with running agents. GitHub's
+# primary window is one hour, so no reported reset holds longer.
+_RATE_LIMITED_UNTIL = "rateLimitedUntil"
+_MAX_RATE_LIMIT_HOLD_SECONDS = 3600
 
 _PR_URL_RE = re.compile(
     r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9]\d*)$"
@@ -159,51 +165,77 @@ def _remember_observation(
             observations.pop(stale, None)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _is_rate_limit(result: Mapping[str, Any]) -> bool:
-    code = _string(result.get("reasonCode") or result.get("reason_code")).lower()
-    summary = _string(result.get("summary")).lower()
-    return (
-        code in {"rate_limited", "rate_limit", "secondary_rate_limit"}
-        or "rate limit" in summary
-        or "secondary rate" in summary
-        or "http 429" in summary
-        or "http 403" in summary and "rate" in summary
+    """GitHubService classifies limits from GitHub's headers, not prose."""
+    return result.get("reasonCode") == "rate_limited"
+
+
+def _rate_limit_seconds(result: Mapping[str, Any]) -> int:
+    value = result.get("retryAfterSeconds")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return 60
+
+
+def _rate_limit_hold(state: dict[str, Any], repository: str) -> str:
+    """The persisted reset for *repository* while it is still ahead, else ""."""
+    holds = state.get(_RATE_LIMITED_UNTIL)
+    until = (
+        _string(holds.get(repository.casefold())) if isinstance(holds, Mapping) else ""
     )
+    try:
+        ends = datetime.fromisoformat(until)
+    except ValueError:
+        return ""
+    return until if ends.utcoffset() is not None and ends > _utc_now() else ""
 
 
-async def _fetch_issue(*, service: Any, repository: str, issue_number: int) -> dict[str, Any]:
-    if hasattr(service, "get_issue"):
-        try:
-            result = await service.get_issue(repo=repository, issue_number=issue_number)
-            if isinstance(result, Mapping):
-                return dict(result)
-        except Exception as exc:  # noqa: BLE001 - transport shape mapped below
-            return {"ok": False, "reasonCode": "outcome_unknown", "summary": f"Issue read unknown: {exc.__class__.__name__}."}
-    from moonmind.workflows.adapters.github_service import ISSUE_OPERATIONS
+def _hold_for_rate_limit(state: dict[str, Any], repository: str, seconds: int) -> str:
+    until = (
+        _utc_now() + timedelta(seconds=min(seconds, _MAX_RATE_LIMIT_HOLD_SECONDS))
+    ).isoformat()
+    holds = state.get(_RATE_LIMITED_UNTIL)
+    if not isinstance(holds, dict):
+        holds = state[_RATE_LIMITED_UNTIL] = {}
+    holds[repository.casefold()] = until
+    return until
 
-    token, resolution_error = await service.resolve_github_token(
-        repo=repository, operations=ISSUE_OPERATIONS
-    )
-    if not token:
-        return {"ok": False, "reasonCode": "auth_unavailable", "summary": resolution_error or "GitHub read unavailable."}
-    import httpx
 
-    headers = service._github_headers(token)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        try:
-            response = await client.get(
-                f"https://api.github.com/repos/{repository}/issues/{issue_number}",
-                headers=headers,
-            )
-            response.raise_for_status()
-            return {"ok": True, "reasonCode": "read", "issue": response.json()}
-        except Exception as exc:  # noqa: BLE001 - mapped to pending/unknown
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {401, 403, 404}:
-                return {"ok": False, "reasonCode": "denied", "summary": f"Issue read denied with HTTP {status}."}
-            if status == 429:
-                return {"ok": False, "reasonCode": "rate_limited", "summary": "Issue read rate limited (HTTP 429)."}
-            return {"ok": False, "reasonCode": "outcome_unknown", "summary": f"Issue read unknown: {exc.__class__.__name__}."}
+def _rate_limited_result(
+    *,
+    repository: str,
+    until: str,
+    state: Mapping[str, Any],
+    last_run_path: Path,
+    started: float,
+) -> dict[str, Any]:
+    """Report a held repository without a GitHub request."""
+    scan = recon.merge_scan_results(examined=0, rate_limited=True)
+    scan["rateLimitedUntil"] = until
+    summary = f"GitHub rate limit for {repository} lasts until {until}; no GitHub requests before then."
+    pending = state.get("pendingEffects")
+    return {
+        "ok": False,
+        "reasonCode": scan["reasonCode"],
+        "summary": scan["summary"],
+        "readiness": {"ready": False, "reasonCode": "rate_limited", "summary": summary},
+        "admissionAllowed": False,
+        "results": [],
+        "scan": scan,
+        "diagnostics": recon.build_reconciliation_diagnostics(
+            last_success_at=_string(
+                _load_json(last_run_path).get("lastSuccessfulReconciliation")
+            ),
+            pending_effects=pending if isinstance(pending, list) else [],
+            failures=[{"reasonCode": "rate_limited", "summary": summary}],
+            scan=scan,
+        ),
+        "elapsedSeconds": round(time.time() - started, 3),
+    }
 
 
 async def _fetch_pr_state(*, service: Any, pr_url: str) -> dict[str, Any]:
@@ -494,9 +526,7 @@ async def _reconcile_one_issue(
             summary="API request budget exhausted; deferred with pending evidence.",
         )
         return outcome
-    fetched = await _fetch_issue(
-        service=service, repository=repository, issue_number=issue_number
-    )
+    fetched = await service.get_issue(repo=repository, issue_number=issue_number)
     if not fetched.get("ok"):
         if _is_rate_limit(fetched) or fetched.get("reasonCode") == "outcome_unknown":
             outcome.update(
@@ -505,6 +535,8 @@ async def _reconcile_one_issue(
                 summary=f"Issue re-read inconclusive: {fetched.get('summary')}. Deferred, not assumed.",
                 rateLimited=_is_rate_limit(fetched),
             )
+            if _is_rate_limit(fetched):
+                outcome["retryAfterSeconds"] = _rate_limit_seconds(fetched)
         else:
             outcome.update(
                 action=recon.ACTION_DEFERRED_UNKNOWN,
@@ -551,6 +583,7 @@ async def _reconcile_one_issue(
             reasonCode="rate_limited",
             summary="Comment read rate limited; deferred with explicit uncertainty.",
             rateLimited=True,
+            retryAfterSeconds=_rate_limit_seconds(listed),
         )
         return outcome
     else:
@@ -732,9 +765,7 @@ async def _reconcile_one_issue(
             if not _spend():
                 outcome.update(action=recon.ACTION_DEFERRED_UNKNOWN, reasonCode="request_budget_exhausted", summary="Budget exhausted before repair; deferred.")
                 return outcome
-            reread = await _fetch_issue(
-                service=service, repository=repository, issue_number=issue_number
-            )
+            reread = await service.get_issue(repo=repository, issue_number=issue_number)
             if reread.get("ok"):
                 r_state, r_names = _label_names(reread.get("issue"))
                 r_observed = lifecycle.interpret_issue({"state": r_state, "labels": r_names})
@@ -799,9 +830,7 @@ async def _reconcile_one_issue(
                     summary="Repair writes sent but read-back budget exhausted; pending evidence retained.",
                 )
                 return outcome
-            verify = await _fetch_issue(
-                service=service, repository=repository, issue_number=issue_number
-            )
+            verify = await service.get_issue(repo=repository, issue_number=issue_number)
             if verify.get("ok"):
                 v_state, v_names = _label_names(verify.get("issue"))
                 classified = recon.classify_repair_readback(
@@ -855,9 +884,7 @@ async def _reconcile_one_issue(
             )
             return outcome
         _spend()
-        current = await _fetch_issue(
-            service=service, repository=repository, issue_number=issue_number
-        )
+        current = await service.get_issue(repo=repository, issue_number=issue_number)
         if not current.get("ok"):
             outcome.update(
                 action=recon.ACTION_DEFERRED_UNKNOWN,
@@ -921,26 +948,29 @@ async def _reconcile_one_issue(
 
 async def _probe_reconciliation_access(
     *, service: Any, repository: str, token: str
-) -> tuple[bool, str, bool]:
+) -> tuple[bool, str, bool, int | None]:
     """Derive permission/repository inputs from the trusted GitHub boundary.
 
     Uses ``GitHubService.probe_token`` when available so an expired token, a
     token without issue-write access, or a repository outside the automation
-    scope fails readiness instead of being reported ready. Test doubles
-    without a probe method keep the previous permissive default so hermetic
-    unit tests stay deterministic.
+    scope fails readiness instead of being reported ready. A throttled probe
+    proves nothing about permissions: its wait is returned instead. Test
+    doubles without a probe method keep the previous permissive default so
+    hermetic unit tests stay deterministic.
     """
     probe = getattr(service, "probe_token", None)
     if not callable(probe):
-        return True, "", True
+        return True, "", True, None
     if not token:
-        return True, "", True
+        return True, "", True, None
     try:
         result = await probe(repo=repository, mode="publish")
     except Exception as exc:  # noqa: BLE001 - probe failure fails closed
-        return False, f"permission probe failed: {exc.__class__.__name__}", False
+        return False, f"permission probe failed: {exc.__class__.__name__}", False, None
     if not isinstance(result, Mapping):
-        return False, "permission probe returned malformed evidence", False
+        return False, "permission probe returned malformed evidence", False, None
+    if result.get("retryAfterSeconds") is not None:
+        return False, "permission probe rate limited", True, _rate_limit_seconds(result)
     diagnostics = result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else []
     checklist = result.get("permissionChecklist") if isinstance(result.get("permissionChecklist"), list) else []
     denied = [
@@ -951,18 +981,18 @@ async def _probe_reconciliation_access(
     repository_accessible = result.get("repositoryAccessible")
     if repository_accessible is False:
         detail = "; ".join(str(item.get("message") or "") for item in diagnostics if isinstance(item, Mapping))
-        return False, detail or "repository not accessible", False
+        return False, detail or "repository not accessible", False, None
     if denied:
         detail = "; ".join(str(item.get("message") or "") for item in diagnostics if isinstance(item, Mapping))
-        return False, detail or f"missing permissions: {', '.join(denied)}", True
+        return False, detail or f"missing permissions: {', '.join(denied)}", True, None
     if diagnostics:
         # Transport-level probe failures leave authorization unknown: fail
         # closed rather than assuming GitHub is writable.
         retryable = any(bool(item.get("retryable")) for item in diagnostics if isinstance(item, Mapping))
         if retryable:
             detail = "; ".join(str(item.get("message") or "") for item in diagnostics if isinstance(item, Mapping))
-            return False, detail or "permission probe inconclusive", True
-    return True, "", True
+            return False, detail or "permission probe inconclusive", True, None
+    return True, "", True, None
 
 
 async def reconcile_local_github_issue_claims(*, state_dir=None):
@@ -1078,16 +1108,47 @@ async def reconcile_github_issue_handoffs(
         ISSUE_OPERATIONS,
         GitHubService,
     )
+    from moonmind.workflows.provider_failures import resolve_provider_cooldown_seconds
 
     if service is None:
         service = GitHubService()
+    root = _state_dir(state_dir)
+    pending_path = root / _PENDING_FILENAME
+    last_run_path = root / _LAST_RUN_FILENAME
+    state = _load_json(pending_path)
+    held_until = _rate_limit_hold(state, _string(repository))
+    if held_until:
+        return _rate_limited_result(
+            repository=_string(repository),
+            until=held_until,
+            state=state,
+            last_run_path=last_run_path,
+            started=started,
+        )
+    if isinstance(state.get(_RATE_LIMITED_UNTIL), dict):
+        state[_RATE_LIMITED_UNTIL].pop(_string(repository).casefold(), None)
     token, token_error = await service.resolve_github_token(
         repo=_string(repository), operations=ISSUE_OPERATIONS
     )
     authenticated_login = await _resolve_authenticated_login(service=service, token=token)
-    permission_ok, permission_detail, repository_authorized = await _probe_reconciliation_access(
+    (
+        permission_ok,
+        permission_detail,
+        repository_authorized,
+        probe_wait,
+    ) = await _probe_reconciliation_access(
         service=service, repository=_string(repository), token=token
     )
+    if probe_wait is not None:
+        until = _hold_for_rate_limit(state, _string(repository), probe_wait)
+        _save_json(pending_path, state)
+        return _rate_limited_result(
+            repository=_string(repository),
+            until=until,
+            state=state,
+            last_run_path=last_run_path,
+            started=started,
+        )
     readiness = recon.check_reconciliation_readiness(
         token_available=bool(token),
         token_error=_string(token_error),
@@ -1106,16 +1167,13 @@ async def reconcile_github_issue_handoffs(
             "scan": {"status": recon.SCAN_UNKNOWN},
             "diagnostics": recon.build_reconciliation_diagnostics(failures=[{"reasonCode": readiness["reasonCode"], "summary": readiness["summary"]}]),
         }
-    root = _state_dir(state_dir)
-    pending_path = root / _PENDING_FILENAME
-    last_run_path = root / _LAST_RUN_FILENAME
-    state = _load_json(pending_path)
     budget = {"requests": 0}
     results: list[dict[str, Any]] = []
     ambiguous: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     rate_limited = False
+    limit_wait = 0
     transport_error = ""
     pages_exhausted = False
     requests_exhausted = False
@@ -1160,9 +1218,20 @@ async def reconcile_github_issue_handoffs(
                     response.raise_for_status()
                     payload = response.json()
                 except Exception as exc:  # noqa: BLE001 - explicit unknown
-                    status = getattr(getattr(exc, "response", None), "status_code", None)
-                    if status == 429 or "RateLimit" in exc.__class__.__name__:
+                    response = getattr(exc, "response", None)
+                    limit = (
+                        GitHubService._github_rate_limit_event(response)
+                        if isinstance(response, httpx.Response)
+                        else None
+                    )
+                    if limit is not None:
                         rate_limited = True
+                        limit_wait = max(
+                            limit_wait,
+                            resolve_provider_cooldown_seconds(
+                                limit, now=_utc_now(), default_seconds=60
+                            ),
+                        )
                     else:
                         transport_error = f"{exc.__class__.__name__}"
                     break
@@ -1223,10 +1292,13 @@ async def reconcile_github_issue_handoffs(
             state.setdefault("scanCursor", {})[_string(repository)] = number
             state.setdefault("scanPage", {})[_string(repository)] = target_pages[number]
         _save_json(pending_path, state)
-        if item.get("rateLimited"):
-            rate_limited = True
         if item.get("reasonCode") == "unresponsive_owner_uncertain":
             ambiguous.append({"repository": repository, "issueNumber": number, "reasonCode": item.get("reasonCode"), "summary": item.get("summary")})
+        if item.get("rateLimited"):
+            # Later issues would only spend the exhausted budget.
+            rate_limited = True
+            limit_wait = max(limit_wait, _rate_limit_seconds(item))
+            break
 
     _save_json(pending_path, state)
     examined = len(results)
@@ -1243,6 +1315,11 @@ async def reconcile_github_issue_handoffs(
         transport_error=transport_error,
         rate_limited=rate_limited,
     )
+    if rate_limited:
+        scan["rateLimitedUntil"] = _hold_for_rate_limit(
+            state, _string(repository), limit_wait or 60
+        )
+        _save_json(pending_path, state)
     # Persist the rotation cursor: on a partial run the next scan resumes
     # after the last examined issue; on a complete run the cursor clears.
     if issue_numbers is None:

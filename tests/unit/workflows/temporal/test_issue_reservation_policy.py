@@ -491,6 +491,187 @@ async def test_recorded_histories_keep_the_single_pre_launch_observation(monkeyp
     assert not caught.value.non_retryable
 
 
+# -- A GitHub rate limit is a wait, not lost authority (#5488) ---------------
+
+
+def _rate_limited(seconds):
+    def outcome(_clock):
+        return {
+            "status": "retry",
+            "reasonCode": "rate_limited",
+            "retryAfterSeconds": seconds,
+        }
+
+    return outcome
+
+
+async def _hold_owner(monkeypatch, clock, results):
+    """Run accepted work that finishes only on the scripted final confirmation.
+
+    Records each observation's time and payload, and whether the work was
+    ever cancelled. As in ``_run_owner``, the maintainer may observe once
+    more after the final confirmation before the owner cancels it.
+    """
+    monkeypatch.setattr(owner, "workflow", clock)
+    finished = asyncio.Event()
+    calls, payloads, cancelled = [], [], []
+
+    async def renew(payload):
+        calls.append(clock.now_value)
+        payloads.append(payload)
+        outcome = results[min(len(calls), len(results)) - 1]
+        result = outcome(clock)
+        if len(calls) >= len(results) and result.get("status") == "renewed":
+            finished.set()
+        return result
+
+    async def execute():
+        try:
+            await finished.wait()
+        except asyncio.CancelledError:
+            cancelled.append(clock.now_value)
+            raise
+        return "accepted work"
+
+    try:
+        result = await owner.execute_with_issue_lease(
+            lease=LEASE, execute=execute, renew=renew
+        )
+    except ApplicationError as exc:
+        result = exc
+    return result, calls, payloads, cancelled
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_longer_than_the_lease_neither_expires_nor_cancels(
+    monkeypatch,
+):
+    """GitHub's hourly window outlasts the 30-minute lease; the run survives."""
+    clock = _LeaseClock()
+    start = clock.now_value
+    reset = start + timedelta(minutes=65)
+
+    def github(c):
+        # Every observation before the reset is throttled, as on GitHub.
+        if c.now_value < reset:
+            return _rate_limited(int((reset - c.now_value).total_seconds()))(c)
+        return _renewed(c)
+
+    result, calls, payloads, cancelled = await _hold_owner(
+        monkeypatch, clock, [_renewed, github]
+    )
+
+    assert result == "accepted work"
+    assert cancelled == []
+    confirmed_deadline = start + leases.LEASE_DURATION
+    # One throttled observation, then the next one just after the reset: the
+    # hold neither spins every 30 seconds nor expires at the old deadline.
+    assert calls[1] < confirmed_deadline < reset < calls[2]
+    assert calls[2] - calls[1] > leases.LEASE_DURATION
+    assert calls[2] - reset == timedelta(seconds=1)
+    # Renewal after the deadline asks the Activity to revive the lapsed
+    # lease; it never asked before the deadline passed.
+    assert payloads[:2] == [LEASE, LEASE]
+    assert payloads[2] == {**LEASE, owner.REVIVE_AFTER_RATE_LIMIT: True}
+
+
+@pytest.mark.asyncio
+async def test_repeated_rate_limits_rearm_the_hold_without_spinning(monkeypatch):
+    clock = _LeaseClock()
+    hour = owner.RATE_LIMIT_MAX_WAIT_SECONDS
+
+    result, calls, payloads, cancelled = await _hold_owner(
+        monkeypatch,
+        clock,
+        [_renewed, _rate_limited(hour), _rate_limited(10 * hour), _renewed],
+    )
+
+    assert result == "accepted work" and cancelled == []
+    assert [b - a for a, b in zip(calls[1:3], calls[2:4])] == [
+        timedelta(seconds=hour + 1),
+        timedelta(seconds=hour + 1),  # capped at GitHub's hourly window
+    ]
+    assert payloads[3] == {**LEASE, owner.REVIVE_AFTER_RATE_LIMIT: True}
+
+
+@pytest.mark.asyncio
+async def test_refused_revival_after_a_hold_stops_the_run(monkeypatch):
+    """A successor or hold seen after the reset still ends this attempt."""
+    clock = _LeaseClock()
+
+    def lost(_clock):
+        return {"status": "lost", "reasonCode": "claim_lease_lost"}
+
+    result, calls, _payloads, cancelled = await _hold_owner(
+        monkeypatch, clock, [_renewed, _rate_limited(3600), lost]
+    )
+
+    assert isinstance(result, ApplicationError)
+    assert "lease lost" in str(result) and result.non_retryable
+    assert cancelled == [calls[2]]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_hold_expires_one_renew_interval_after_the_reset(
+    monkeypatch,
+):
+    """Transient failures after the reset get one renew interval, no more."""
+    clock = _LeaseClock()
+
+    result, calls, _payloads, cancelled = await _hold_owner(
+        monkeypatch, clock, [_renewed, _rate_limited(3600), _retry]
+    )
+
+    assert isinstance(result, ApplicationError)
+    assert "lease expired" in str(result) and result.non_retryable
+    held_until = calls[1] + timedelta(seconds=3601 + owner.RENEW_SECONDS)
+    assert cancelled == [held_until]
+    assert all(
+        b - a == timedelta(seconds=owner.RETRY_SECONDS)
+        for a, b in zip(calls[2:], calls[3:])
+    )
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_before_launch_waits_on_its_reset_within_the_window(
+    monkeypatch,
+):
+    clock = _LeaseClock()
+    launches = []
+
+    async def execute():
+        launches.append(clock.now_value)
+        return "accepted work"
+
+    result, calls = await _run_owner(
+        monkeypatch, clock, [_rate_limited(90), _renewed], execute=execute
+    )
+
+    assert result == "accepted work"
+    assert calls[1] - calls[0] == timedelta(seconds=91)
+    assert launches == [calls[1]]
+
+
+@pytest.mark.asyncio
+async def test_recorded_histories_retry_a_rate_limit_like_any_transient(monkeypatch):
+    """Without the hold patch, the recorded transient sequence is replayed."""
+    clock = _LeaseClock(
+        patched=lambda patch_id: patch_id != owner.RATE_LIMIT_HOLD_PATCH_ID
+    )
+
+    result, calls, payloads, cancelled = await _hold_owner(
+        monkeypatch, clock, [_renewed, _rate_limited(3600)]
+    )
+
+    assert isinstance(result, ApplicationError) and "lease expired" in str(result)
+    assert calls[2] - calls[1] == timedelta(seconds=owner.RETRY_SECONDS)
+    assert all(payload is LEASE for payload in payloads)
+    stop_at = (
+        calls[0] + leases.LEASE_DURATION - timedelta(seconds=owner.STOP_MARGIN_SECONDS)
+    )
+    assert cancelled == [stop_at]
+
+
 # -- Relinquishment is independent of contention ----------------------------
 
 

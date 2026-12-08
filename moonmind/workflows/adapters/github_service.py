@@ -1502,6 +1502,47 @@ class GitHubService:
         )
         return event if event and event.provider_error_class == PROVIDER_ERROR_CLASS_RATE_LIMIT else None
 
+    def _issue_http_failure(
+        self,
+        response: httpx.Response,
+        *,
+        flag: str,
+        operation: str,
+        fallback: str,
+        denied_statuses: frozenset[int],
+        target: str = "",
+    ) -> dict[str, Any]:
+        """Map one rejected issue request; an exhausted limit is never a denial.
+
+        Every issue read and write shares this mapping so renewal,
+        reconciliation and finalization can wait for GitHub's reset instead
+        of treating a throttled issue as forbidden.
+        """
+        status = response.status_code
+        detail = self._github_permission_summary(response)
+        rate_limit = self._github_rate_limit_event(response)
+        if rate_limit is None:
+            return {
+                flag: False,
+                "reasonCode": "denied" if status in denied_statuses else fallback,
+                "httpStatus": status,
+                "summary": f"{operation} failed with HTTP {status}{target}. {detail}".strip(),
+            }
+        retry_after = resolve_provider_cooldown_seconds(
+            rate_limit, now=datetime.now(timezone.utc), default_seconds=60
+        )
+        return {
+            flag: False,
+            "reasonCode": "rate_limited",
+            "httpStatus": status,
+            "retryAfterSeconds": retry_after,
+            **({"resetAt": rate_limit.reset_at} if rate_limit.reset_at else {}),
+            "summary": (
+                f"{operation} rate limited with HTTP {status}{target}; "
+                f"retry after {retry_after} seconds. {detail}"
+            ).strip(),
+        }
+
     @staticmethod
     def _github_permission_summary(response: httpx.Response | None) -> str:
         if response is None:
@@ -4669,15 +4710,14 @@ class GitHubService:
                 )
                 issue_response.raise_for_status()
             except httpx.HTTPStatusError as exc:
-                return {
-                    "ready": False,
-                    "reasonCode": "denied" if exc.response.status_code in {403, 404} else "read_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Issue read failed with HTTP {exc.response.status_code} "
-                        f"for {repo}#{issue_number}. {self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ready",
+                    operation="Issue read",
+                    target=f" for {repo}#{issue_number}",
+                    fallback="read_failed",
+                    denied_statuses=frozenset({403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ready": False,
@@ -4696,15 +4736,14 @@ class GitHubService:
                     if exc.response.status_code == 404:
                         missing.append(label)
                     else:
-                        return {
-                            "ready": False,
-                            "reasonCode": "denied" if exc.response.status_code == 403 else "read_failed",
-                            "httpStatus": exc.response.status_code,
-                            "summary": (
-                                f"Label check failed with HTTP {exc.response.status_code} "
-                                f"for {label}. {self._github_permission_summary(exc.response)}"
-                            ).strip(),
-                        }
+                        return self._issue_http_failure(
+                            exc.response,
+                            flag="ready",
+                            operation="Label check",
+                            target=f" for {label}",
+                            fallback="read_failed",
+                            denied_statuses=frozenset({403}),
+                        )
                 except (httpx.TransportError, httpx.TimeoutException) as exc:
                     return {
                         "ready": False,
@@ -4762,15 +4801,14 @@ class GitHubService:
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 422:
                     return {"ready": True, "reasonCode": "already_exists", "summary": f"Label {label} already exists in {repo}."}
-                return {
-                    "ready": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "create_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Label creation failed with HTTP {exc.response.status_code} "
-                        f"for {label}. {self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ready",
+                    operation="Label creation",
+                    target=f" for {label}",
+                    fallback="create_failed",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ready": False,
@@ -4811,15 +4849,13 @@ class GitHubService:
                 response.raise_for_status()
                 return {"ok": True, "reasonCode": "added", "summary": f"Added {', '.join(labels)}.", "labels": response.json()}
             except httpx.HTTPStatusError as exc:
-                return {
-                    "ok": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "add_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Label add failed with HTTP {exc.response.status_code}. "
-                        f"{self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Label add",
+                    fallback="add_failed",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ok": False,
@@ -4859,21 +4895,71 @@ class GitHubService:
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     return {"ok": True, "reasonCode": "already_absent", "summary": f"Label {label} already absent."}
-                return {
-                    "ok": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403} else "remove_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Label remove failed with HTTP {exc.response.status_code}. "
-                        f"{self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Label remove",
+                    fallback="remove_failed",
+                    denied_statuses=frozenset({401, 403}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ok": False,
                     "reasonCode": "outcome_unknown",
                     "summary": f"Label remove result unknown: {exc.__class__.__name__}.",
                 }
+
+    async def get_issue(
+        self,
+        *,
+        repo: str,
+        issue_number: int,
+        github_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one issue; an unreadable issue is unknown, never absent."""
+        token, resolution_error = await self.resolve_github_token(
+            github_token,
+            repo=repo,
+            operations=ISSUE_OPERATIONS,
+        )
+        if not token:
+            return {
+                "ok": False,
+                "reasonCode": "auth_unavailable",
+                "summary": resolution_error
+                or self._missing_auth_summary("read issues"),
+            }
+        headers = self._github_headers(token)
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            try:
+                response = await client.get(
+                    f"https://api.github.com/repos/{repo}/issues/{issue_number}",
+                    headers=headers,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except httpx.HTTPStatusError as exc:
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Issue read",
+                    target=f" for {repo}#{issue_number}",
+                    fallback="outcome_unknown",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
+            except (httpx.TransportError, httpx.TimeoutException, ValueError) as exc:
+                return {
+                    "ok": False,
+                    "reasonCode": "outcome_unknown",
+                    "summary": f"Issue read result unknown: {exc.__class__.__name__}.",
+                }
+        if not isinstance(payload, dict):
+            return {
+                "ok": False,
+                "reasonCode": "outcome_unknown",
+                "summary": "Issue read returned malformed evidence.",
+            }
+        return {"ok": True, "reasonCode": "read", "issue": payload}
 
     async def close_issue(
         self,
@@ -4909,15 +4995,13 @@ class GitHubService:
                     "summary": f"Closed {repo}#{issue_number}.",
                 }
             except httpx.HTTPStatusError as exc:
-                return {
-                    "ok": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "close_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Issue close failed with HTTP {exc.response.status_code}. "
-                        f"{self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Issue close",
+                    fallback="close_failed",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ok": False,
@@ -4996,10 +5080,10 @@ class GitHubService:
     ) -> dict[str, Any]:
         """List GitHub-visible issue comments for attempt-handoff reads.
 
-        Bounded to five pages of 100 comments. An unreadable page (transport
-        loss, rate limit, or malformed payload) returns ``outcome_unknown``
-        instead of an empty list: callers must never interpret unreadable
-        comments as no owner. A full final page exhausts the bounded budget
+        Bounded to five pages of 100 comments. An unreadable page returns
+        ``outcome_unknown`` (transport loss or malformed payload) or
+        ``rate_limited`` instead of an empty list: callers must never
+        interpret unreadable comments as no owner. A full final page exhausts the bounded budget
         with newer comments possibly unread, so it returns an explicit
         ``incomplete_evidence`` failure rather than a truncated list reported
         as complete.
@@ -5028,15 +5112,13 @@ class GitHubService:
                     response.raise_for_status()
                     payload = response.json()
                 except httpx.HTTPStatusError as exc:
-                    return {
-                        "ok": False,
-                        "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "list_failed",
-                        "httpStatus": exc.response.status_code,
-                        "summary": (
-                            f"Issue comment list failed with HTTP {exc.response.status_code}. "
-                            f"{self._github_permission_summary(exc.response)}"
-                        ).strip(),
-                    }
+                    return self._issue_http_failure(
+                        exc.response,
+                        flag="ok",
+                        operation="Issue comment list",
+                        fallback="list_failed",
+                        denied_statuses=frozenset({401, 403, 404}),
+                    )
                 except (httpx.TransportError, httpx.TimeoutException) as exc:
                     return {
                         "ok": False,
@@ -5101,15 +5183,13 @@ class GitHubService:
                 response.raise_for_status()
                 payload = response.json()
             except httpx.HTTPStatusError as exc:
-                return {
-                    "ok": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "create_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Issue comment create failed with HTTP {exc.response.status_code}. "
-                        f"{self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Issue comment create",
+                    fallback="create_failed",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 # A lost response is an unknown result, not proof of failure:
                 # the caller reconciles by the stable attempt marker.
@@ -5158,15 +5238,13 @@ class GitHubService:
                 response.raise_for_status()
                 payload = response.json()
             except httpx.HTTPStatusError as exc:
-                return {
-                    "ok": False,
-                    "reasonCode": "denied" if exc.response.status_code in {401, 403, 404} else "update_failed",
-                    "httpStatus": exc.response.status_code,
-                    "summary": (
-                        f"Issue comment update failed with HTTP {exc.response.status_code}. "
-                        f"{self._github_permission_summary(exc.response)}"
-                    ).strip(),
-                }
+                return self._issue_http_failure(
+                    exc.response,
+                    flag="ok",
+                    operation="Issue comment update",
+                    fallback="update_failed",
+                    denied_statuses=frozenset({401, 403, 404}),
+                )
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 return {
                     "ok": False,
