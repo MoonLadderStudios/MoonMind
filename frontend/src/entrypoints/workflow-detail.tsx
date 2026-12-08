@@ -59,7 +59,6 @@ import {
   recordTemporalTaskEditingClientEvent,
   taskCompareHref,
   taskEditForRerunHref,
-  taskEditHref,
 } from '../lib/temporalTaskEditing';
 import { navigateTo as navigateToDashboardRoute } from '../lib/navigation';
 import {
@@ -140,9 +139,7 @@ type SegmentedNavItem<T extends string> = {
   href: string;
   badge?: ReactNode;
 };
-type WorkflowDialogKind =
-  | 'rename'
-  | 'send-message';
+type WorkflowDialogKind = 'rename';
 
 function useWorkflowDetailSubroute(
   pathname: string,
@@ -9603,11 +9600,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     retryFromStepMutation.mutate({ stepId });
   };
 
-  const onApprove = () => {
-    setActionError(null);
-    signalMutation.mutate({ signalName: 'Approve', payload: {} });
-  };
-
   const onBypassDependencies = () => {
     setActionError(null);
     setActionNotice(null);
@@ -9716,11 +9708,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     createRemediationMutation.isPending ||
     remediationApprovalMutation.isPending ||
     checkpointBranchMutation.isPending;
-  const editHref = workflowId
-    ? actions?.canEditForRerun
-      ? taskEditForRerunHref(workflowId)
-      : taskEditHref(workflowId)
-    : '';
+  const editHref = workflowId ? taskEditForRerunHref(workflowId) : '';
   const compareHref =
     workflowId && actions?.canEditForRerun ? taskCompareHref(workflowId) : '';
   const detailHref =
@@ -9753,12 +9741,10 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     );
   };
   const canCreateRemediation = Boolean(execution && isRemediationEligibleTarget(execution));
-  const canShowEditWorkflow = Boolean(actions?.canUpdateInputs || actions?.canEditForRerun);
+  const canShowEditWorkflow = Boolean(actions?.canEditForRerun);
   const editTaskUnavailableReason = canShowEditWorkflow
     ? null
-    : actions?.disabledReasons?.canEditForRerun ||
-      actions?.disabledReasons?.canUpdateInputs ||
-      null;
+    : actions?.disabledReasons?.canEditForRerun || null;
   const rerunUnavailableReason = actions?.disabledReasons?.canRerun || null;
   const taskInstructions = execution?.taskInstructions?.trim() || '';
   const hasTaskInstructions = taskInstructions.length > 0;
@@ -9773,11 +9759,9 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       (
         actions.canPause ||
         actions.canResume ||
-        actions.canApprove ||
         actions.canCancel ||
         actions.canForceCancel ||
         actions.canReject ||
-        actions.canSendMessage ||
         (execution?.interventionAudit?.length ?? 0) > 0
       ),
   );
@@ -9821,14 +9805,9 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       },
       onPause,
       onResume,
-      onApprove,
       onReject,
       onCancel,
       onForceCancel,
-      onSendMessage: () => {
-        setActionError(null);
-        setActiveWorkflowDialog('send-message');
-      },
       onBypassDependencies,
       onCreateRemediation: () => {
         setActionError(null);
@@ -9869,12 +9848,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       case 'rename':
         updateMutation.mutate(
           { updateName: 'SetTitle', title: value },
-          closeOnSuccess,
-        );
-        break;
-      case 'send-message':
-        signalMutation.mutate(
-          { signalName: 'SendMessage', payload: { message: value } },
           closeOnSuccess,
         );
         break;
@@ -10044,22 +10017,6 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
         confirmPending={updateMutation.isPending}
         disabledReason={actionDisabledReason('canSetTitle')}
         error={activeWorkflowDialog === 'rename' ? actionError : null}
-        onCancel={closeWorkflowDialog}
-        onConfirm={confirmWorkflowDialog}
-      />
-      <DashboardActionDialog
-        open={activeWorkflowDialog === 'send-message'}
-        title="Send operator message"
-        subject={workflowDialogSubject}
-        compactId={workflowDialogId}
-        consequence="Send a message into the workflow's operator intervention channel."
-        valueLabel="Message"
-        valueRequired
-        valueMultiline
-        confirmLabel={signalMutation.isPending ? 'Sending' : 'Send message'}
-        confirmPending={signalMutation.isPending}
-        disabledReason={actionDisabledReason('canSendMessage')}
-        error={activeWorkflowDialog === 'send-message' ? actionError : null}
         onCancel={closeWorkflowDialog}
         onConfirm={confirmWorkflowDialog}
       />

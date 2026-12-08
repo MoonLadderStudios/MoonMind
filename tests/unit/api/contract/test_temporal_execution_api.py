@@ -789,6 +789,8 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                 "refreshedAt": update_body["refresh"]["refreshedAt"],
             }
 
+            # A rerun starts a new workflow from a finished one, so a running
+            # workflow refuses it and keeps its run.
             rerun_response = await client.post(
                 f"/api/executions/{workflow_id}/update",
                 json={
@@ -796,22 +798,17 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
                     "idempotencyKey": "rerun-1",
                 },
             )
-            assert rerun_response.status_code == 200, rerun_response.text
-            assert rerun_response.json()["accepted"] is True
-            assert rerun_response.json()["applied"] == "continue_as_new"
-            latest_rerun_run_id = rerun_response.json()["execution"]["runId"]
-            query_state[workflow_id]["get_progress"]["runId"] = latest_rerun_run_id
-            query_state[workflow_id]["get_step_ledger"]["runId"] = latest_rerun_run_id
+            assert rerun_response.status_code == 422, rerun_response.text
+            assert rerun_response.json()["detail"]["code"] == "invalid_update_request"
 
-            rerun_detail = await client.get(f"/api/executions/{workflow_id}")
-            assert rerun_detail.status_code == 200, rerun_detail.text
-            rerun_execution = rerun_detail.json()
-            assert "taskId" not in rerun_execution
-            assert rerun_execution["workflowId"] == workflow_id
-            assert rerun_execution["detailHref"] == f"/workflows/{workflow_id}"
-            assert rerun_execution["runId"] != original_run_id
-            assert rerun_execution["runId"] == latest_rerun_run_id
-            state_before_pause = rerun_execution["state"]
+            running_detail = await client.get(f"/api/executions/{workflow_id}")
+            assert running_detail.status_code == 200, running_detail.text
+            running_execution = running_detail.json()
+            assert "taskId" not in running_execution
+            assert running_execution["workflowId"] == workflow_id
+            assert running_execution["detailHref"] == f"/workflows/{workflow_id}"
+            assert running_execution["runId"] == original_run_id
+            state_before_pause = running_execution["state"]
 
             pause_response = await client.post(
                 f"/api/executions/{workflow_id}/signal",
@@ -825,8 +822,8 @@ async def test_execution_lifecycle_endpoints_report_projection_contract(
             assert pause_body["attentionRequired"] is True
             # An accepted Pause is not yet a safe paused point, so the
             # dashboard status keeps following the underlying state.
-            assert pause_body["dashboardStatus"] == rerun_execution["dashboardStatus"]
-            assert pause_body["status"] == rerun_execution["status"]
+            assert pause_body["dashboardStatus"] == running_execution["dashboardStatus"]
+            assert pause_body["status"] == running_execution["status"]
 
             resume_response = await client.post(
                 f"/api/executions/{workflow_id}/signal",
@@ -982,7 +979,7 @@ async def test_step_execution_api_degraded_manifest_values_fail_closed(
         db_base.async_session_maker = original_session_maker
 
 @pytest.mark.asyncio
-async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(
+async def test_request_rerun_of_finished_workflow_starts_new_execution(
     tmp_path, query_state, monkeypatch
 ):
     original_db_url = db_base.DATABASE_URL
@@ -1021,6 +1018,15 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(
             assert create_response.status_code == 201, create_response.text
             created = create_response.json()
 
+            # Only a finished workflow can be rerun; the rerun is a new
+            # execution seeded from it, and the source stays finished.
+            cancel_response = await client.post(
+                f"/api/executions/{created['workflowId']}/cancel",
+                json={"reason": "stop before rerun"},
+            )
+            assert cancel_response.status_code == 202, cancel_response.text
+            assert cancel_response.json()["state"] == "canceled"
+
             rerun_response = await client.post(
                 f"/api/executions/{created['workflowId']}/update",
                 json={
@@ -1031,16 +1037,12 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(
             assert rerun_response.status_code == 200, rerun_response.text
             rerun_body = rerun_response.json()
             assert rerun_body["accepted"] is True
-            assert rerun_body["applied"] == "continue_as_new"
-            assert (
-                rerun_body["message"]
-                == "Rerun requested. Execution continued as new run."
-            )
+            assert rerun_body["message"] == "Rerun requested. New execution created."
             assert rerun_body["continueAsNewCause"] == "manual_rerun"
-            assert rerun_body["execution"]["workflowId"] == created["workflowId"]
+            rerun_workflow_id = rerun_body["execution"]["workflowId"]
+            assert rerun_workflow_id != created["workflowId"]
             assert rerun_body["execution"]["runId"] != created["runId"]
             assert "temporalRunId" not in rerun_body["execution"]
-            assert rerun_body["execution"]["continueAsNewCause"] == "manual_rerun"
             assert rerun_body["refresh"] == {
                 "uiQueryModel": "compatibility_adapter",
                 "patchedExecution": True,
@@ -1049,20 +1051,19 @@ async def test_request_rerun_keeps_workflow_id_and_rotates_run_id(
                 "refreshedAt": rerun_body["refresh"]["refreshedAt"],
             }
 
-            describe_response = await client.get(
-                f"/api/executions/{created['workflowId']}"
-            )
+            describe_response = await client.get(f"/api/executions/{rerun_workflow_id}")
             assert describe_response.status_code == 200, describe_response.text
             described = describe_response.json()
-            assert described["workflowId"] == created["workflowId"]
+            assert described["workflowId"] == rerun_workflow_id
             assert "taskId" not in described
-            assert described["runId"] != created["runId"]
             assert "temporalRunId" not in described
-            assert described["latestRunView"] is True
-            assert described["continueAsNewCause"] == "manual_rerun"
-            if created["startedAt"] is not None:
-                assert described["startedAt"] == created["startedAt"]
-            assert described["state"] == "executing"
+            assert described["state"] == "initializing"
+
+            source_response = await client.get(
+                f"/api/executions/{created['workflowId']}"
+            )
+            assert source_response.status_code == 200, source_response.text
+            assert source_response.json()["state"] == "canceled"
     finally:
         db_base.DATABASE_URL = original_db_url
         db_base.engine = original_engine

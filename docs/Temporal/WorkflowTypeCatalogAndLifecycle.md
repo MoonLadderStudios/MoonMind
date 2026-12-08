@@ -13,7 +13,7 @@ Define the **Workflow Types** that constitute MoonMind’s Temporal application 
 
 - the **lifecycle** of each workflow execution
 - the canonical **domain state model** exposed to the UI through Temporal Visibility
-- the **Update** and **Signal** contracts used for edits, approvals, and external events
+- the **Update** and **Signal** contracts used for operator controls and workflow coordination
 - lifecycle **invariants**, **timeouts**, **retry posture**, and **history management**
 - the minimal **Search Attribute** and **Memo** fields required for list, filtering, and totals
 
@@ -35,8 +35,8 @@ This document defines the **Temporal-side contract**. Product-facing APIs and UI
 4. **True agent execution is a child-workflow concern.** 
  `MoonMind.AgentRun` is the durable lifecycle wrapper for one true agent execution. Workflow-scoped managed sessions are represented separately by `MoonMind.AgentSession` when a runtime uses the managed-session plane.
 
-5. **Edits are modeled as Updates.** 
- Signals are used for asynchronous events such as approvals, webhooks, and external notifications.
+5. **Operator controls are modeled as Updates.** 
+ Signals carry asynchronous events such as dependency and workflow-to-workflow notifications. A running workflow keeps the inputs it started with, so edits become reruns.
 
 6. **Large payloads live outside workflow history.** 
  Workflows reference artifacts and compact contracts rather than inlining large content.
@@ -258,29 +258,7 @@ Rules:
 
 ## 6.1 Updates
 
-Updates are the primary way to support edit-like semantics because they provide request/response behavior and acceptance decisions.
-
-### Update: `UpdateInputs`
-
-Purpose: replace or modify references to inputs, plans, or parameters.
-
-Request:
-
-- `input_ref?`
-- `plan_ref?`
-- `parameters_patch?`
-
-Response:
-
-- `accepted: bool`
-- `applied: "immediate" | "next_safe_point" | "continue_as_new"`
-- `message: string`
-
-Rules:
-
-- must be idempotent
-- must reject invalid or unauthorized changes
-- must reject changes when the workflow is terminal or policy forbids them
+Updates carry acknowledged operator controls because they provide request/response behavior and acceptance decisions. `MoonMind.UserWorkflow` keeps `UpdateInputs`, `Approve`, and `SendMessage` handlers only so retained histories replay; their validators reject every new request ([Temporal Signals System §6.1](TemporalSignalsSystem.md#61-moonminduserworkflow)).
 
 ### Update: `SetTitle`
 
@@ -300,7 +278,7 @@ Rules:
 
 ### Update: `RequestRerun`
 
-Purpose: request a clean re-execution.
+Purpose: rerun a finished workflow, optionally with edited inputs.
 
 Request:
 
@@ -315,42 +293,14 @@ Response:
 
 Semantics follow [Workflow Run History and New Run Semantics](WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics):
 
-- a supported active workflow may Continue-As-New, retaining Workflow ID and allocating a new Run ID; unsupported workflow types reject the control explicitly
-- terminal rerun is a service-owned fresh start with a new Workflow ID and Run ID linked to the pinned source; the closed source remains unchanged and receives no ordinary update
+- the execution service handles `RequestRerun`; no workflow Update handler receives it, and a running workflow rejects it (wait for it to finish or cancel it first)
+- a rerun is a fresh start with a new Workflow ID and Run ID linked to the pinned source; the closed source remains unchanged
 - exact rerun preserves immutable source intent under current validation; edited inputs require a supported new admission, including a newly compiled plan when the source plan is immutable
-- the public API returns the actual destination execution; callers follow its identity and redirect rather than infer identity retention from the existing `applied = continue_as_new` wire value, which also covers terminal fresh starts; response fields and errors belong to [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution)
+- the public API returns the actual destination execution; callers follow its identity and redirect rather than infer identity retention from the `applied = continue_as_new` wire value; response fields and errors belong to [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution)
 
 ## 6.2 Signals
 
-Signals are used for asynchronous external events.
-
-### Signal: `ExternalEvent`
-
-Examples:
-
-- GitHub callback
-- external provider callback
-- integration completion event
-- async external status transition
-
-Payload:
-
-- `source: string`
-- `event_type: string`
-- `payload_ref?`
-- `payload_inline?`
-
-Rules:
-
-- authenticity verification belongs in an Activity if external verification is required
-- workflows should not do cryptographic or network verification inline
-
-### Signal: `Approve`
-
-Payload:
-
-- `approval_type: string`
-- `note?`
+Signals carry asynchronous events, such as `DependencyResolved` and `BypassDependencies` on `MoonMind.UserWorkflow`. Workflows consume no `ExternalEvent`; external runs observe provider status by polling.
 
 ### Update: `Pause` / `Resume` (+ Query `control_state`)
 
@@ -371,7 +321,7 @@ Per-workflow-type control surface (verified against handler definitions):
 
 | Workflow type | `Pause` Update | `Resume` Update | `control_state` Query | Ack / completion semantics |
 |---|---|---|---|---|
-| `MoonMind.UserWorkflow` (`workflows/run.py`) | `@workflow.update(name="Pause")`, optional payload `{controlGeneration?: int}`; validator rejects invalid generation, in-progress transition, already-paused (no-generation path), or terminal state; forwards to the active `MoonMind.AgentRun` child and rolls back on forward failure | `@workflow.update(name="Resume")`, same payload shape; validator rejects invalid generation, in-progress transition, not-paused-and-not-awaiting-external (no-generation path), or terminal state; forwards to the active child | Yes: returns `{runId, paused, controlGeneration, safePoint, resumed}`; `safePoint` is true only while paused at the safe boundary with no active agent child and no transition in progress | Accepted ≠ paused. Safe-point completion requires a follow-up `control_state` Query on the same run observing `safePoint: true` (see `WorkerPauseSystem.md`) |
+| `MoonMind.UserWorkflow` (`workflows/run.py`) | `@workflow.update(name="Pause")`, optional payload `{controlGeneration?: int}`; validator rejects invalid generation, in-progress transition, already-paused (no-generation path), or terminal state; forwards to the active `MoonMind.AgentRun` child and rolls back on forward failure | `@workflow.update(name="Resume")`, same payload shape; validator rejects invalid generation, in-progress transition, a message payload, not-paused (no-generation path), or terminal state; forwards to the active child | Yes: returns `{runId, paused, controlGeneration, safePoint, resumed}`; `safePoint` is true only while paused at the safe boundary with no active agent child and no transition in progress | Accepted ≠ paused. Safe-point completion requires a follow-up `control_state` Query on the same run observing `safePoint: true` (see `WorkerPauseSystem.md`) |
 | `MoonMind.AgentRun` (`workflows/agent_run.py`) | `@workflow.update(name="Pause")`, no payload; handler sets the local `_paused` flag; validator rejects already-paused or terminal runs | `@workflow.update(name="Resume")`, no payload; handler clears the flag; validator rejects not-paused or terminal runs | No | Temporal `ACCEPTED` only means the validator admitted the Update; the flag flips on handler completion (returned result). Reached only via parent forwarding or a direct Update; the system quiesce fan-out (`client.py`) does not enumerate this type |
 
 `MoonMind.ManifestIngest` is intentionally absent from the table above: the
@@ -456,7 +406,6 @@ Use Continue-As-New when:
 
 - a workflow has executed many steps or activities
 - a polling/wait loop has grown large enough to justify a fresh run
-- an Update requests a major reconfiguration best handled as a clean restart
 - managed-runtime cooldown/orchestration loops have repeated enough times to justify a history reset
 
 ## 8.3 Preservation rules
@@ -506,8 +455,7 @@ General rules:
 
 For external work:
 
-- prefer callback-first when reliable
-- use timer-based polling as fallback
+- observe provider status by timer-based polling; MoonMind has no callback ingress
 - keep polling bounded
 - Continue-As-New periodically for long-lived waits when needed
 
@@ -765,7 +713,6 @@ All Updates, Signals, and Cancels must be authorized by the MoonMind API layer a
 Minimum requirements:
 
 * only owners or admins may Update/Cancel where product policy requires
-* external event signals must include enough verification context for activity-boundary authenticity checks
 * internal workflow-to-workflow signals should not bypass domain-policy invariants
 
 ---
@@ -819,7 +766,7 @@ List executions via Visibility with:
 
 Representative actions:
 
-* `UpdateInputs`
+* `Pause` / `Resume`
 * `Cancel`
-* optional `RequestRerun`
+* `RequestRerun` for finished workflows
 * detail queries for live current state where applicable

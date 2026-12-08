@@ -30,7 +30,7 @@ The registered external adapters are Omnigent, MoonMind's agent backend, and Ope
 | Configuration and runtime gate | Enablement, endpoints, auth references, transport and timeout defaults, gate helpers such as `is_openclaw_enabled()` | Workflow lifecycle |
 | Provider transport | Native request/response shapes, auth headers, transport retries, scrubbed transport errors | MoonMind lifecycle or canonical contracts |
 | External agent adapter | Request validation, correlation metadata, idempotency, status normalization, canonical result shaping, truthful cancel | Durable waiting or workflow state |
-| `MoonMind.AgentRun` orchestration | Start, durable wait, callbacks, polling, timeouts, cancellation cleanup, artifact publication, result handoff | Provider payload parsing |
+| `MoonMind.AgentRun` orchestration | Start, durable wait, polling, timeouts, cancellation cleanup, artifact publication, result handoff | Provider payload parsing |
 | Optional tooling | MCP tools, REST helpers, dashboard and debugging surfaces | Provider lifecycle semantics |
 
 Tooling consumes the same transport and adapter boundaries rather than redefining provider behavior.
@@ -78,16 +78,16 @@ Omnigent and OpenClaw declare `execution_style="streaming_gateway"`. `MoonMind.A
 `MoonMind.AgentRun` also keeps the generic poll lifecycle for providers that run work asynchronously behind an external id:
 
 1. `integration.<provider>.start(...) -> AgentRunHandle`
-2. durable wait on callbacks with a polling timer as fallback
+2. durable timer wait between status polls, bounded by the run budget
 3. `integration.<provider>.status(...) -> AgentRunStatus`
 4. `integration.<provider>.fetch_result(...) -> AgentRunResult`
 5. `integration.<provider>.cancel(...) -> AgentRunStatus` when needed
 
 No registered provider currently uses this style. A provider that does extends `BaseExternalAgentAdapter` and registers the activity family on the integrations fleet.
 
-### 4.3 Callback ingress
+### 4.3 No callback ingress
 
-Poll-style providers that support callbacks post to `POST /api/integrations/{integrationName}/callbacks/{callbackCorrelationKey}`; `GET /api/integrations/callbacks` describes the contract. The API checks the optional shared token, payload size, and rate limit (`MOONMIND_INTEGRATION_CALLBACK_*` settings), resolves the target through a durable correlation record rather than a Visibility scan (so the target survives Continue-As-New), optionally captures the raw payload as an artifact, and signals the execution with `ExternalEvent`. Callbacks for an execution already in a terminal state are accepted without a signal. Polling remains armed as the fallback when callbacks are absent or late.
+MoonMind exposes no provider callback endpoint, and workflows consume no `ExternalEvent` signal: polling is how an external run observes provider status. No registered provider needs callbacks, and an unused ingress would still need its own authentication, payload, and rate limits.
 
 ---
 

@@ -10,7 +10,6 @@ import { workflowDetailHref } from '../lib/workflowListContext';
 import {
   taskCompareHref,
   taskEditForRerunHref,
-  taskEditHref,
 } from '../lib/temporalTaskEditing';
 import {
   buildWorkflowActionMenuItems,
@@ -63,9 +62,7 @@ const RowActionsExecutionSchema = z
   .passthrough();
 
 type RowActionsExecution = z.infer<typeof RowActionsExecutionSchema>;
-type RowActionDialogKind =
-  | 'rename'
-  | 'send-message';
+type RowActionDialogKind = 'rename';
 
 const KEBAB_ICON = (
   <svg
@@ -292,19 +289,13 @@ export function WorkflowRowActionsMenu({
     retryPublicationMutation.isPending ||
     createRemediationMutation.isPending;
 
-  const editHref = workflowId
-    ? actions?.canEditForRerun
-      ? taskEditForRerunHref(workflowId)
-      : taskEditHref(workflowId)
-    : '';
+  const editHref = workflowId ? taskEditForRerunHref(workflowId) : '';
   const compareHref =
     workflowId && actions?.canEditForRerun ? taskCompareHref(workflowId) : '';
-  const canShowEditWorkflow = Boolean(actions?.canUpdateInputs || actions?.canEditForRerun);
+  const canShowEditWorkflow = Boolean(actions?.canEditForRerun);
   const editTaskUnavailableReason = canShowEditWorkflow
     ? null
-    : actions?.disabledReasons?.canEditForRerun ||
-      actions?.disabledReasons?.canUpdateInputs ||
-      null;
+    : actions?.disabledReasons?.canEditForRerun || null;
   const rerunUnavailableReason = actions?.disabledReasons?.canRerun || null;
   const canCreateRemediation = Boolean(execution && isRemediationEligibleTarget(execution));
   const workflowSubject = execution?.title?.trim() || workflowId;
@@ -372,10 +363,6 @@ export function WorkflowRowActionsMenu({
           setActionError(null);
           signalMutation.mutate({ signalName: 'Resume', payload: {} });
         },
-        onApprove: () => {
-          setActionError(null);
-          signalMutation.mutate({ signalName: 'Approve', payload: {} });
-        },
         onReject: () => {
           setActionError(null);
           cancelMutation.mutate({ action: 'reject', graceful: true });
@@ -387,10 +374,6 @@ export function WorkflowRowActionsMenu({
         onForceCancel: () => {
           setActionError(null);
           cancelMutation.mutate({ action: 'cancel', graceful: false });
-        },
-        onSendMessage: () => {
-          setActionError(null);
-          setActiveDialog('send-message');
         },
         onBypassDependencies: () => {
           setActionError(null);
@@ -462,12 +445,6 @@ export function WorkflowRowActionsMenu({
       case 'rename':
         updateMutation.mutate({ updateName: 'SetTitle', title: value }, closeOnSuccess);
         break;
-      case 'send-message':
-        signalMutation.mutate(
-          { signalName: 'SendMessage', payload: { message: value } },
-          closeOnSuccess,
-        );
-        break;
       default:
         break;
     }
@@ -505,22 +482,6 @@ export function WorkflowRowActionsMenu({
         confirmPending={updateMutation.isPending}
         disabledReason={disabledReason('canSetTitle')}
         error={activeDialog === 'rename' ? actionError : null}
-        onCancel={closeDialog}
-        onConfirm={confirmDialog}
-      />
-      <DashboardActionDialog
-        open={activeDialog === 'send-message'}
-        title="Send operator message"
-        subject={subject}
-        compactId={workflowId}
-        consequence="Send a message into the workflow's operator intervention channel."
-        valueLabel="Message"
-        valueRequired
-        valueMultiline
-        confirmLabel={signalMutation.isPending ? 'Sending' : 'Send message'}
-        confirmPending={signalMutation.isPending}
-        disabledReason={disabledReason('canSendMessage')}
-        error={activeDialog === 'send-message' ? actionError : null}
         onCancel={closeDialog}
         onConfirm={confirmDialog}
       />

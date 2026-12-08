@@ -41,6 +41,7 @@ def _surface(cls: type) -> dict[str, set[str]]:
         (MoonMindUserWorkflow, "updates", "update_title"),
         (MoonMindUserWorkflow, "updates", "update_parameters"),
         (MoonMindUserWorkflow, "updates", "Cancel"),
+        (MoonMindUserWorkflow, "signals", "ExternalEvent"),
         (MoonMindProviderProfileManagerWorkflow, "updates", "AcquireSlot"),
         (MoonMindAgentSessionWorkflow, "updates", "SteerTurn"),
         (MoonMindOmnigentSessionWorkflow, "signals", "provider_observation_available"),
@@ -73,7 +74,10 @@ def test_handler_without_a_sender_is_not_registered(
 def test_user_workflow_keeps_the_controls_the_api_sends() -> None:
     surface = _surface(MoonMindUserWorkflow)
 
-    assert {"SetTitle", "UpdateInputs", "Pause", "Resume"} <= surface["updates"]
+    assert {"SetTitle", "Pause", "Resume", "SkipDependencyWait"} <= surface["updates"]
+    # The API refuses these; retained histories that accepted them still
+    # replay, so their handlers stay registered behind rejecting validators.
+    assert {"Approve", "SendMessage", "UpdateInputs"} <= surface["updates"]
 
 
 def test_provider_profile_manager_keeps_lease_v2_and_recorded_shutdown() -> None:

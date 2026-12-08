@@ -50,7 +50,7 @@ function recordedExecution(workflowId: string) {
         publish: { mode: "pr" },
       },
     },
-    actions: { canUpdateInputs: true, canRerun: true, canEditForRerun: true },
+    actions: { canRerun: true, canEditForRerun: true },
   };
 }
 
@@ -59,9 +59,13 @@ function response(body: unknown): Response {
 }
 
 const modes = [
-  { label: "edit", parameter: "editExecutionId", button: "Save Changes", update: "UpdateInputs" },
-  { label: "rerun", parameter: "rerunExecutionId", button: "Start New Run", update: "RequestRerun" },
+  { label: "edit for rerun", modeQuery: "&mode=edit", button: "Run edited workflow" },
+  { label: "rerun", modeQuery: "", button: "Start New Run" },
 ];
+
+function rerunRoute(workflowSlug: string, modeQuery: string): string {
+  return `/workflows/new?rerunExecutionId=mm%3A${workflowSlug}${modeQuery}`;
+}
 
 describe("Edit and rerun submission route ownership", () => {
   let updates: Array<{ body: { updateName: string }; finish: (result: Response) => void; fail: (error: Error) => void }>;
@@ -100,10 +104,10 @@ describe("Edit and rerun submission route ownership", () => {
     return update;
   }
 
-  function renderMode(parameter: string) {
+  function renderMode(modeQuery: string) {
     let navigate!: NavigateFunction;
     function CaptureNavigation() { navigate = useNavigate(); return null; }
-    const initial = `/workflows/new?${parameter}=mm%3Afirst`;
+    const initial = rerunRoute("first", modeQuery);
     renderWithClient(
       <MemoryRouter initialEntries={[initial]}>
         <CaptureNavigation />
@@ -119,11 +123,11 @@ describe("Edit and rerun submission route ownership", () => {
     await waitFor(() => expect(updates).toHaveLength(count));
   }
 
-  it.each(modes)("ignores a late $label success without unlocking the newer request", async ({ parameter, button, update }) => {
-    const { navigate } = renderMode(parameter);
+  it.each(modes)("ignores a late $label success without unlocking the newer request", async ({ modeQuery, button }) => {
+    const { navigate } = renderMode(modeQuery);
     await submitLoaded(button, "mm:first", 1);
-    expect(updateAt(0).body.updateName).toBe(update);
-    await act(async () => navigate(`/workflows/new?${parameter}=mm%3Asecond`));
+    expect(updateAt(0).body.updateName).toBe("RequestRerun");
+    await act(async () => navigate(rerunRoute("second", modeQuery)));
     await submitLoaded(button, "mm:second", 2);
 
     await act(async () => updateAt(0).finish(response({ accepted: true, applied: "continue_as_new", execution: { workflowId: "mm:old-result" } })));
@@ -136,10 +140,10 @@ describe("Edit and rerun submission route ownership", () => {
     expect(navigateTo).toHaveBeenCalledExactlyOnceWith("/workflows/mm%3Anew-result?source=temporal");
   });
 
-  it.each(modes)("ignores a late $label failure without replacing the newer draft status", async ({ parameter, button }) => {
-    const { navigate } = renderMode(parameter);
+  it.each(modes)("ignores a late $label failure without replacing the newer draft status", async ({ modeQuery, button }) => {
+    const { navigate } = renderMode(modeQuery);
     await submitLoaded(button, "mm:first", 1);
-    await act(async () => navigate(`/workflows/new?${parameter}=mm%3Asecond`));
+    await act(async () => navigate(rerunRoute("second", modeQuery)));
     await submitLoaded(button, "mm:second", 2);
 
     await act(async () => updateAt(0).fail(new Error("Failure from the old route.")));
@@ -152,7 +156,7 @@ describe("Edit and rerun submission route ownership", () => {
     expect(screen.getByRole("button", { name: button }).getAttribute("aria-disabled")).toBe("false");
   });
 
-  it.each(modes)("does not send a stale $label update after input artifact preparation", async ({ parameter, button }) => {
+  it.each(modes)("does not send a stale $label update after input artifact preparation", async ({ modeQuery, button }) => {
     const original = vi.mocked(window.fetch).getMockImplementation()!;
     let finishArtifact!: (result: Response) => void;
     vi.mocked(window.fetch).mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
@@ -161,12 +165,12 @@ describe("Edit and rerun submission route ownership", () => {
       }
       return original(input, init);
     });
-    const { navigate } = renderMode(parameter);
+    const { navigate } = renderMode(modeQuery);
     await waitFor(() => expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Instructions for mm:first."));
     fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Large edited input. ".repeat(10000) } });
     fireEvent.click(screen.getByRole("button", { name: button }));
     await waitFor(() => expect(finishArtifact).toBeDefined());
-    await act(async () => navigate(`/workflows/new?${parameter}=mm%3Asecond`));
+    await act(async () => navigate(rerunRoute("second", modeQuery)));
     await waitFor(() => expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Instructions for mm:second."));
 
     await act(async () => finishArtifact(response({ artifact_ref: { artifact_id: "old-input" } })));
@@ -175,8 +179,40 @@ describe("Edit and rerun submission route ownership", () => {
     expect(screen.getByRole("button", { name: button }).getAttribute("aria-disabled")).toBe("false");
   });
 
-  it.each(modes)("does not revive a stale $label request after returning to its URL", async ({ parameter, button }) => {
-    const { navigate } = renderMode(parameter);
+  function renderRoute(route: string) {
+    renderWithClient(
+      <MemoryRouter initialEntries={[route]}>
+        <WorkflowStartPage payload={payload} />
+      </MemoryRouter>,
+    );
+  }
+
+  it("reruns a retired in-place edit link's own workflow, never new work", async () => {
+    renderRoute("/workflows/new?editExecutionId=mm%3Afirst");
+    await submitLoaded("Run edited workflow", "mm:first", 1);
+
+    expect(updateAt(0).body.updateName).toBe("RequestRerun");
+    expect(vi.mocked(window.fetch).mock.calls.map(([input]) => String(input))).toContain("/api/executions/mm%3Afirst/update");
+    expect(vi.mocked(window.fetch).mock.calls.some(([input, init]) => String(input) === "/api/executions" && init?.method === "POST")).toBe(false);
+  });
+
+  it("refuses a retired in-place edit link while its workflow is running", async () => {
+    const original = vi.mocked(window.fetch).getMockImplementation()!;
+    vi.mocked(window.fetch).mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/executions/mm%3Arunning?source=temporal") {
+        return Promise.resolve(response({ ...recordedExecution("mm:running"), state: "executing", actions: { canRerun: false, canEditForRerun: false } }));
+      }
+      return original(input, init);
+    });
+    renderRoute("/workflows/new?editExecutionId=mm%3Arunning");
+
+    expect((await screen.findByRole("alert")).textContent).toBe("This execution does not currently allow editing for rerun.");
+    expect(screen.getByRole("button", { name: "Run edited workflow" }).getAttribute("aria-disabled")).toBe("true");
+    expect(updates).toHaveLength(0);
+  });
+
+  it.each(modes)("does not revive a stale $label request after returning to its URL", async ({ modeQuery, button }) => {
+    const { navigate } = renderMode(modeQuery);
     await submitLoaded(button, "mm:first", 1);
     await act(async () => navigate("/workflows/new"));
     await act(async () => navigate(-1));

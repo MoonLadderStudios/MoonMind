@@ -470,6 +470,6 @@ The earlier live-workflow-management model blended live output and terminal hand
 
 - **Live Logs** is passive only.
 - **Session Continuity** shows read-only continuity artifacts plus the session controls that `interventionCapabilities` allow.
-- **Workflow actions** (pause, resume, approve or reject, cancel, operator messages) come from the workflow actions menu; the Intervention panel shows their audit history.
+- **Workflow actions** (pause, resume, reject, cancel) come from the workflow actions menu; the Intervention panel shows their audit history.
 
 Controls map to workflow signals, updates, or provider-native control channels, never to terminal access. Any debug session for managed runs must be opt-in, secondary, capability-gated, and never the source of truth for logs, continuity, or diagnosis.

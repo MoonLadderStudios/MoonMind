@@ -257,16 +257,14 @@ A blocked execution shows its exact `rawState`, `waitingReason`, and whether `at
 | Console action | API | Contract |
 | --- | --- | --- |
 | Start workflow | `POST /api/executions` | Start workflow |
-| Edit inputs | `POST /api/executions/{workflowId}/update` | `UpdateInputs` |
 | Rename / retitle | `POST /api/executions/{workflowId}/update` | `SetTitle` |
-| Start new run | `POST /api/executions/{workflowId}/update` | `RequestRerun`; follow the returned destination |
-| Approve | `POST /api/executions/{workflowId}/signal` | `Approve` |
+| Rerun or edit for rerun (finished workflows) | `POST /api/executions/{workflowId}/update` | `RequestRerun`; follow the returned destination |
 | Pause | `POST /api/executions/{workflowId}/signal` | `Pause` |
 | Resume paused workflow | `POST /api/executions/{workflowId}/signal` | `Resume` |
 | Retry from failed step | `POST /api/executions/{workflowId}/retry-from-step` | Temporal reset to the step's start; same `workflowId`, new `runId` |
 | Cancel | `POST /api/executions/{workflowId}/cancel` | Graceful cancel by default |
 
-An active rerun may keep its `workflowId` through Continue-As-New, while a terminal rerun creates a new linked `workflowId`/`runId` and preserves the closed source. The console therefore follows `execution.workflowId` and `execution.redirectPath` from the update response rather than assuming from `applied = continue_as_new`. [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution) describes admission and response details. `ExternalEvent` is part of the execution contract but normally arrives through system or integration paths rather than a button.
+A rerun always creates a new linked `workflowId`/`runId` and preserves the closed source, so the console follows `execution.workflowId` and `execution.redirectPath` from the update response rather than assuming from `applied = continue_as_new`. A running workflow keeps the inputs it started with, and nothing waits for approval or operator messages, so the console offers no in-place edit, Approve, or Send Message; [Executions API Contract, section 12](../Api/ExecutionsApiContract.md#12-update-execution) describes admission, responses, and the refused controls.
 
 ### 12.2 Actions by state
 
@@ -274,7 +272,7 @@ An active rerun may keep its `workflowId` through Continue-As-New, while a termi
 | --- | --- |
 | `scheduled`, `initializing`, `waiting_on_dependencies`, `awaiting_slot`, `planning` | cancel, set title |
 | `executing` | cancel, pause, set title |
-| `awaiting_external` | cancel, pause, resume, approve when applicable |
+| `awaiting_external` | cancel, pause, reject; resume only after an operator pause |
 | `finalizing` | cancel only if policy allows |
 | `completed`, `failed`, `canceled` | new run or recovery per policy, view/download artifacts |
 

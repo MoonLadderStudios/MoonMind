@@ -12,10 +12,8 @@ import { z } from 'zod';
 export const ExecutionActionsSchema = z
   .object({
     canSetTitle: z.boolean().optional(),
-    canUpdateInputs: z.boolean().optional(),
     canEditForRerun: z.boolean().optional(),
     canRerun: z.boolean().optional(),
-    canApprove: z.boolean().optional(),
     canPause: z.boolean().optional(),
     canResume: z.boolean().optional(),
     canRetryFromStep: z.boolean().optional(),
@@ -32,7 +30,6 @@ export const ExecutionActionsSchema = z
     canCancel: z.boolean().optional(),
     canForceCancel: z.boolean().optional(),
     canReject: z.boolean().optional(),
-    canSendMessage: z.boolean().optional(),
     canBypassDependencies: z.boolean().optional(),
     disabledReasons: z.record(z.string(), z.string()).optional(),
   })
@@ -114,7 +111,7 @@ const CANCEL_CONFIRMATION: WorkflowActionConfirmation = {
 const REJECT_CONFIRMATION: WorkflowActionConfirmation = {
   title: 'Reject workflow?',
   consequence:
-    'The pending approval is rejected and the workflow ends as canceled. This cannot be undone.',
+    'The workflow is rejected, stops gracefully, and ends as canceled. This cannot be undone.',
   confirmLabel: 'Reject workflow',
 };
 const FORCE_CANCEL_CONFIRMATION: WorkflowActionConfirmation = {
@@ -132,11 +129,9 @@ export type WorkflowActionHandlers = {
   onRetryPublication: () => void;
   onPause: () => void;
   onResume: () => void;
-  onApprove: () => void;
   onReject: () => void;
   onCancel: () => void;
   onForceCancel: () => void;
-  onSendMessage: () => void;
   onBypassDependencies: () => void;
   onCreateRemediation: () => void;
 };
@@ -379,13 +374,6 @@ export function buildWorkflowActionMenuItems(
     onSelect: handlers.onResume,
   });
   addButton({
-    id: 'approve',
-    label: 'Approve',
-    available: Boolean(actions.canApprove),
-    disabledReason: disabledReason('canApprove'),
-    onSelect: handlers.onApprove,
-  });
-  addButton({
     id: 'reject',
     label: 'Reject',
     available: Boolean(actions.canReject),
@@ -394,23 +382,15 @@ export function buildWorkflowActionMenuItems(
     confirmation: REJECT_CONFIRMATION,
     onSelect: handlers.onReject,
   });
-  addButton({
-    id: 'send-message',
-    label: 'Send Message',
-    available: Boolean(actions.canSendMessage),
-    disabledReason: disabledReason('canSendMessage'),
-    onSelect: handlers.onSendMessage,
-  });
   const sectionOrder = (item: WorkflowActionMenuItem) =>
     WORKFLOW_ACTION_MENU_SECTIONS.indexOf(item.section ?? 'primary');
   return items.sort((left, right) => sectionOrder(left) - sectionOrder(right));
 }
 
 // The actions that move a workflow forward from its current state, best first:
-// answer a pending approval, resume a pause, recover a failure, then control a
-// running workflow. Rename, Edit, Remediate and troubleshooting stay in the menu.
+// resume a pause, recover a failure, then control a running workflow. Rename,
+// Edit, Remediate and troubleshooting stay in the menu.
 const PRIMARY_WORKFLOW_ACTION_PRIORITY = [
-  'approve',
   'resume',
   'retry-from-failed-step',
   'retry-publication',

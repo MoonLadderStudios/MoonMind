@@ -186,26 +186,6 @@ _CONTRACTS: tuple[TemporalBoundaryContract, ...] = (
     ),
     TemporalBoundaryContract(
         kind="update",
-        name="UpdateInputs",
-        owner="MoonMind.UserWorkflow",
-        requestModel=_model(
-            module=_TEMPORAL_MODELS,
-            name="UpdateExecutionRequest",
-            role="request",
-        ),
-        responseModel=_model(
-            module=_TEMPORAL_MODELS,
-            name="UpdateExecutionResponse",
-            role="response",
-        ),
-        status="compatibility_shim",
-        schemaHome=_TEMPORAL_MODELS,
-        coverageIds=("DESIGN-REQ-001", "DESIGN-REQ-002", "DESIGN-REQ-008"),
-        rationale="Existing API-facing update model still carries bounded patch fields while workflow call sites migrate.",
-        metadataFields=("parametersPatch",),
-    ),
-    TemporalBoundaryContract(
-        kind="update",
         name="SetTitle",
         owner="MoonMind.UserWorkflow",
         requestModel=_model(

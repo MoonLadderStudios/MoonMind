@@ -55,9 +55,7 @@ from api_service.services.provider_profile_runtime import (
 from moonmind.config.settings import settings
 from moonmind.core.artifacts import temporal_artifact_id
 from moonmind.schemas.temporal_models import (
-    AGENT_RUN_ID_MEMO_KEYS,
     AGENT_RUN_ID_PARAM_KEYS,
-    AGENT_RUN_ID_SEARCH_ATTR_KEYS,
     SUPPORTED_FAILURE_POLICIES,
     SUPPORTED_SIGNAL_NAMES,
     SUPPORTED_UPDATE_NAMES,
@@ -65,7 +63,6 @@ from moonmind.schemas.temporal_models import (
     DependencyResolvedSignalPayload,
     has_user_workflow_plan_source,
 )
-from moonmind.security import scan_outbound_text
 from moonmind.services.skill_step_inputs import validate_skill_step_inputs
 from moonmind.statuses.compat import (
     canonicalize_finish_outcome_code_alias,
@@ -113,6 +110,20 @@ from moonmind.workflows.temporal.workflow_registry import (
 RETIRED_MANIFEST_UPDATE_NAMES: frozenset[str] = frozenset(
     {"UpdateManifest", "SetConcurrency", "CancelNodes", "RetryNodes"}
 )
+# Controls a running MoonMind.UserWorkflow has no effect for. They are refused
+# before dispatch, so no projection change or intervention audit claims an
+# effect that reached nobody (MoonLadderStudios/MoonMind#5485). The workflow
+# keeps their handlers registered, with rejecting validators, only so retained
+# histories that accepted them still replay.
+UNSUPPORTED_CONTROL_REASONS: dict[str, str] = {
+    "UpdateInputs": (
+        "a workflow runs with the inputs it was started with. Edit and rerun "
+        "it once it finishes, or cancel it and start a new workflow."
+    ),
+    "Approve": "no workflow step waits for operator approval.",
+    "SendMessage": "no workflow step reads operator messages.",
+    "ExternalEvent": "workflows do not consume external events.",
+}
 
 from moonmind.schemas.managed_session_models import canonical_managed_session_runtime_id
 from moonmind.statuses.integration import (
@@ -164,7 +175,6 @@ if TYPE_CHECKING:
     )
 
 TERMINAL_STATES: frozenset[MoonMindWorkflowState] = TERMINAL_WORKFLOW_STATES
-SEND_MESSAGE_SCAN_LOCATION = "execution.send_message.message"
 CREATE_IDEMPOTENCY_KEY_MAX_LENGTH = 128
 _BEST_EFFORT_SESSION_TERMINATION_TIMEOUT_SECONDS = 5.0
 _CREATE_START_RPC_TIMEOUT_SECONDS = 10.0
@@ -197,22 +207,6 @@ def _merge_parameters_patch(
         if key in patch and patch[key] is None:
             merged.pop(key, None)
     return merged
-
-
-def _sync_repository_search_attribute(
-    record: TemporalExecutionCanonicalRecord, parameters_patch: Mapping[str, Any]
-) -> None:
-    """Keep repository-filtered lists in step with an edited source."""
-
-    if "repository" not in parameters_patch:
-        return
-    attrs = dict(record.search_attributes or {})
-    repository = repository_name_from_value(parameters_patch["repository"])
-    if repository:
-        attrs["mm_repo"] = repository
-    else:
-        attrs.pop("mm_repo", None)
-    record.search_attributes = attrs
 
 
 def _mapping_payload(value: object) -> Mapping[str, Any]:
@@ -298,12 +292,6 @@ def _truthy_enabled(value: object) -> bool:
     if isinstance(value, (int, float)):
         return value != 0
     return False
-
-
-def _blocked_send_message_reason(diagnostics: list[str]) -> str:
-    if diagnostics:
-        return "; ".join(diagnostics)
-    return f"Blocked outbound content at {SEND_MESSAGE_SCAN_LOCATION}"
 
 
 _MERGE_AUTOMATION_PR_TARGET_KEYS = (
@@ -471,9 +459,7 @@ ALLOWED_OWNER_TYPES: set[str] = {item.value for item in TemporalExecutionOwnerTy
 ALLOWED_ENTRY_VALUES: set[str] = set(WORKFLOW_ENTRY_BY_TYPE.values())
 ALLOWED_UPDATE_NAMES: frozenset[str] = frozenset(SUPPORTED_UPDATE_NAMES)
 ALLOWED_SIGNAL_NAMES: frozenset[str] = frozenset(SUPPORTED_SIGNAL_NAMES)
-RUN_INTERVENTION_UPDATE_NAMES: frozenset[str] = frozenset(
-    {"Pause", "Resume", "Approve", "Cancel"}
-)
+RUN_INTERVENTION_UPDATE_NAMES: frozenset[str] = frozenset({"Pause", "Resume", "Cancel"})
 INTERVENTION_AUDIT_MEMO_KEY = "intervention_audit"
 INTERVENTION_AUDIT_LIMIT = 50
 ALLOWED_FAILURE_POLICIES: frozenset[str] = frozenset(SUPPORTED_FAILURE_POLICIES)
@@ -493,20 +479,8 @@ ALLOWED_WAITING_REASONS: set[str] = {
 }
 ALLOWED_INTEGRATION_STATUSES: frozenset[str] = INTEGRATION_STATUS_VALUES
 TERMINAL_INTEGRATION_STATUSES: frozenset[str] = TERMINAL_INTEGRATION_STATUS_VALUES
-_SEEN_PROVIDER_EVENT_LIMIT = 50
 _CORRELATION_EXPIRY_DAYS = 30
 PAGINATION_ORDERING = "mm_updated_at_desc__workflow_id_desc"
-CONTINUE_AS_NEW_CAUSES: set[str] = {
-    "manual_rerun",
-    "lifecycle_threshold",
-    "major_reconfiguration",
-}
-_TERMINAL_WORKFLOW_UPDATE_ERROR_PATTERNS: tuple[str, ...] = (
-    "workflow execution already completed",
-    "execution already completed",
-    "already completed",
-    "workflow execution already closed",
-)
 
 
 class TemporalExecutionError(RuntimeError):
@@ -877,6 +851,40 @@ async def reconcile_pending_execution_intents(
     }
 
 
+def ensure_update_supported(
+    update_name: str,
+    *,
+    record: TemporalExecutionCanonicalRecord | TemporalExecutionRecord | None = None,
+) -> None:
+    """Refuse an update the target cannot apply, before any side effect."""
+
+    if update_name in RETIRED_MANIFEST_UPDATE_NAMES:
+        raise TemporalExecutionValidationError(
+            f"Update {update_name} was retired with MoonMind.ManifestIngest "
+            "(MoonLadderStudios/MoonMind#4192) and is no longer supported."
+        )
+    reason = UNSUPPORTED_CONTROL_REASONS.get(update_name)
+    if reason is not None:
+        raise TemporalExecutionValidationError(
+            f"{update_name} is not supported: {reason}"
+        )
+    if update_name not in ALLOWED_UPDATE_NAMES:
+        raise TemporalExecutionValidationError(
+            f"Unsupported update name: {update_name}"
+        )
+    if (
+        record is not None
+        and update_name == "RequestRerun"
+        and record.state not in TERMINAL_STATES
+    ):
+        # A rerun starts a new workflow from a finished one; nothing restarts
+        # a running workflow in place.
+        raise TemporalExecutionValidationError(
+            "RequestRerun is not supported while the workflow is running. "
+            "Wait for it to finish or cancel it, then rerun it."
+        )
+
+
 class TemporalExecutionService:
     """Canonical execution store for Temporal workflows."""
 
@@ -896,32 +904,9 @@ class TemporalExecutionService:
         *,
         client_adapter: TemporalClientAdapter | None = None,
         namespace: str = "default",
-        integration_task_queue: str = "mm.activity.integrations",
-        integration_poll_initial_seconds: int = 5,
-        integration_poll_max_seconds: int = 300,
-        integration_poll_jitter_ratio: float = 0.2,
-        run_continue_as_new_step_threshold: int = 500,
-        run_continue_as_new_wait_cycle_threshold: int = 200,
     ) -> None:
         self._session = session
         self._namespace = namespace
-        self._integration_task_queue = str(integration_task_queue).strip() or (
-            "mm.activity.integrations"
-        )
-        self._integration_poll_initial_seconds = max(
-            1, int(integration_poll_initial_seconds)
-        )
-        self._integration_poll_max_seconds = max(
-            self._integration_poll_initial_seconds,
-            int(integration_poll_max_seconds),
-        )
-        self._integration_poll_jitter_ratio = min(
-            1.0, max(0.0, float(integration_poll_jitter_ratio))
-        )
-        self._run_continue_as_new_step_threshold = run_continue_as_new_step_threshold
-        self._run_continue_as_new_wait_cycle_threshold = (
-            run_continue_as_new_wait_cycle_threshold
-        )
         self._client_adapter = client_adapter or TemporalClientAdapter()
 
     def _remediation_context_builder(
@@ -3934,16 +3919,7 @@ class TemporalExecutionService:
         expected_run_id: str | None = None,
         request_digest: str | None = None,
     ) -> dict[str, Any]:
-        if update_name in RETIRED_MANIFEST_UPDATE_NAMES:
-            raise TemporalExecutionValidationError(
-                f"Update {update_name} was retired with MoonMind.ManifestIngest "
-                "(MoonLadderStudios/MoonMind#4192) and is no longer supported."
-            )
-
-        if update_name not in ALLOWED_UPDATE_NAMES:
-            raise TemporalExecutionValidationError(
-                f"Unsupported update name: {update_name}"
-            )
+        ensure_update_supported(update_name)
 
         if parameters_patch is not None:
             # Attribution and repository connection admissions are
@@ -3963,6 +3939,7 @@ class TemporalExecutionService:
         record = await self._require_source_execution(workflow_id)
         if expected_run_id is not None:
             await self._session.refresh(record)
+        ensure_update_supported(update_name, record=record)
 
         if (
             record.workflow_type is TemporalWorkflowType.USER_WORKFLOW
@@ -3999,24 +3976,10 @@ class TemporalExecutionService:
             )
 
         if update_name == "RequestRerun":
-            if (
-                record.state not in TERMINAL_STATES
-                and self._integration_state(record) is not None
-            ):
-                self._require_integration_state(record)
             rerun_parameters = _merge_parameters_patch(
                 record.parameters, parameters_patch or {}
             )
             self._validate_rerun_execution_targets(record, rerun_parameters)
-
-        if update_name == "RequestRerun" and record.state not in TERMINAL_STATES:
-            await self.validate_exact_rerun_execution_plan(
-                parameters=rerun_parameters,
-            )
-            await self.validate_exact_rerun_skill_snapshot(
-                source_record=record,
-                parameters=rerun_parameters,
-            )
 
         if record.state in TERMINAL_STATES and update_name != "RequestRerun":
             return {
@@ -4064,59 +4027,16 @@ class TemporalExecutionService:
                     record.workflow_id, update_name, update_arg, **control_options
                 )
             except Exception as exc:
-                if update_name == "RequestRerun" and self._is_terminal_update_error(
-                    exc
-                ):
-                    if expected_run_id is not None:
-                        raise TemporalExecutionTargetRunChangedError(
-                            "The admitted target run closed before rerun dispatch"
-                        ) from exc
-                    logger.info(
-                        "Temporal rerun update found closed workflow %s; creating fresh rerun: %s",
-                        record.workflow_id,
-                        exc,
-                    )
-                    response = await self._create_fresh_rerun_execution(
-                        record,
-                        input_artifact_ref=input_artifact_ref,
-                        plan_artifact_ref=plan_artifact_ref,
-                        parameters_patch=parameters_patch,
-                        idempotency_key=idempotency_key,
-                    )
-                    await self._session.refresh(record)
-                    if idempotency_key:
-                        record.last_update_idempotency_key = idempotency_key
-                        record.last_update_response = _update_response_receipt(
-                            response, request_digest
-                        )
-                    await self._session.commit()
-                    await self._session.refresh(record)
-                    return response
-                else:
-                    raise TemporalExecutionValidationError(
-                        f"Temporal update failed: {exc}"
-                    ) from exc
+                raise TemporalExecutionValidationError(
+                    f"Temporal update failed: {exc}"
+                ) from exc
 
-        if update_name == "UpdateInputs":
-            response = self._apply_update_inputs(
-                record,
-                input_artifact_ref=input_artifact_ref,
-                plan_artifact_ref=plan_artifact_ref,
-                parameters_patch=parameters_patch,
-            )
-        elif update_name == "SetTitle":
+        if update_name == "SetTitle":
             if not title:
                 raise TemporalExecutionValidationError(
                     "title is required when updateName is SetTitle"
                 )
             response = self._apply_set_title(record, title)
-        elif update_name == "RequestRerun":
-            response = self._apply_request_rerun(
-                record,
-                input_artifact_ref=input_artifact_ref,
-                plan_artifact_ref=plan_artifact_ref,
-                parameters_patch=parameters_patch,
-            )
         elif update_name == "Pause":
             record.paused = True
             self._set_waiting_metadata(
@@ -4137,12 +4057,6 @@ class TemporalExecutionService:
             self._clear_wait_metadata(record)
             self._touch(record)
             self._update_summary(record, "Execution resumed.")
-            response = {"accepted": True, "applied": "async"}
-        elif update_name == "Approve":
-            record.paused = False
-            self._clear_waiting_metadata(record)
-            self._set_state(record, MoonMindWorkflowState.EXECUTING)
-            self._update_summary(record, "Approval update received.")
             response = {"accepted": True, "applied": "async"}
         elif update_name == "Cancel":
             self._set_state(record, MoonMindWorkflowState.CANCELED)
@@ -4574,15 +4488,6 @@ class TemporalExecutionService:
                 exc,
             )
 
-    @staticmethod
-    def _is_terminal_update_error(exc: Exception) -> bool:
-        message = str(exc).strip().lower()
-        if not message:
-            return False
-        return any(
-            pattern in message for pattern in _TERMINAL_WORKFLOW_UPDATE_ERROR_PATTERNS
-        )
-
     async def signal_execution(
         self,
         *,
@@ -4593,9 +4498,20 @@ class TemporalExecutionService:
         expected_run_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> TemporalExecutionRecord | TemporalExecutionCanonicalRecord:
+        reason = UNSUPPORTED_CONTROL_REASONS.get(signal_name)
+        if reason is not None:
+            raise TemporalExecutionValidationError(
+                f"{signal_name} is not supported: {reason}"
+            )
         if signal_name not in ALLOWED_SIGNAL_NAMES:
             raise TemporalExecutionValidationError(
                 f"Unsupported signal name: {signal_name}"
+            )
+        operator_message = self._extract_operator_message(payload)
+        if signal_name == "Resume" and operator_message is not None:
+            raise TemporalExecutionValidationError(
+                "Resume does not deliver a message: no workflow step reads "
+                "operator messages. Resume without one."
             )
         record = await (
             self._require_cancel_target_execution(workflow_id)
@@ -4612,39 +4528,11 @@ class TemporalExecutionService:
             self._validate_execution_targets(record.parameters or {})
             if self._integration_state(record) is not None:
                 self._require_integration_state(record)
-        if (
-            signal_name == "ExternalEvent"
-            and self._integration_state(record) is not None
-        ):
-            if record.state not in TERMINAL_STATES:
-                self._require_integration_state(record)
 
-        if signal_name in {
-            "Pause",
-            "Resume",
-            "Approve",
-            "SkipDependencyWait",
-            "SendMessage",
-        }:
+        if signal_name in {"Pause", "Resume", "SkipDependencyWait"}:
             self._ensure_state_allows_operator_signal(record)
-            operator_message = self._extract_operator_message(payload)
             update_arg: dict[str, Any] = {}
-            if signal_name == "SendMessage":
-                if operator_message is None:
-                    raise TemporalExecutionValidationError(
-                        "message is required when signal_name is SendMessage"
-                    )
-                scan_result = scan_outbound_text(
-                    operator_message,
-                    location=SEND_MESSAGE_SCAN_LOCATION,
-                    settings=settings,
-                )
-                if not scan_result.allowed:
-                    raise TemporalExecutionValidationError(
-                        _blocked_send_message_reason(scan_result.sanitized_diagnostics)
-                    )
-                update_arg = {"message": operator_message}
-            elif operator_message is not None:
+            if operator_message is not None:
                 update_arg = {"message": operator_message}
             try:
                 control_options = {}
@@ -4694,12 +4582,8 @@ class TemporalExecutionService:
                     action="resume",
                     transport="temporal_update",
                     summary="Resume requested.",
-                    detail=operator_message,
                 )
-                if operator_message is not None:
-                    self._update_summary(record, "Clarification reply sent to agent.")
-                else:
-                    self._update_summary(record, "Execution resumed.")
+                self._update_summary(record, "Execution resumed.")
                 # A pending integration wait survives the operator-pause
                 # overlay: resuming clears operator_paused but must restore
                 # the underlying integration wait reason (e.g.
@@ -4725,7 +4609,7 @@ class TemporalExecutionService:
                         attention_required=False,
                     )
                     self._set_state(record, MoonMindWorkflowState.AWAITING_EXTERNAL)
-            elif signal_name == "SkipDependencyWait":
+            else:
                 record.paused = False
                 self._clear_waiting_metadata(record)
                 self._clear_wait_metadata(record)
@@ -4738,28 +4622,6 @@ class TemporalExecutionService:
                     detail=operator_message,
                 )
                 self._update_summary(record, "Dependency wait skipped by operator.")
-            else:
-                if signal_name == "Approve":
-                    record.paused = False
-                    self._clear_waiting_metadata(record)
-                    self._set_state(record, MoonMindWorkflowState.EXECUTING)
-                    self._append_intervention_audit(
-                        record,
-                        action="approve",
-                        transport="temporal_update",
-                        summary="Approval requested.",
-                        detail=operator_message,
-                    )
-                    self._update_summary(record, "Approval signal received.")
-                else:
-                    self._append_intervention_audit(
-                        record,
-                        action="send_message",
-                        transport="temporal_update",
-                        summary="Operator message sent.",
-                        detail=operator_message,
-                    )
-                    self._update_summary(record, "Operator message sent.")
 
             await self._sync_integration_correlation_record(record)
             await self._session.commit()
@@ -4798,48 +4660,6 @@ class TemporalExecutionService:
                     transport="temporal_signal",
                     summary="Dependency wait bypass ignored outside dependency wait.",
                     detail=bypass_reason,
-                )
-        elif signal_name == "ExternalEvent":
-            source_raw = signal_payload.get("source")
-            event_type_raw = signal_payload.get("event_type")
-            if not source_raw or not event_type_raw:
-                raise TemporalExecutionValidationError(
-                    "ExternalEvent requires payload.source and payload.event_type"
-                )
-            source = str(source_raw)
-            event_type = str(event_type_raw)
-            if payload_artifact_ref:
-                refs = list(record.artifact_refs or [])
-                if payload_artifact_ref not in refs:
-                    refs.append(payload_artifact_ref)
-                record.artifact_refs = refs
-            integration_state = self._integration_state(record)
-            if integration_state is None:
-                self._clear_waiting_metadata(record)
-                if not record.paused:
-                    self._set_state(record, MoonMindWorkflowState.EXECUTING)
-                    self._clear_wait_metadata(record)
-                else:
-                    self._set_waiting_metadata(
-                        record,
-                        waiting_reason="operator_paused",
-                        attention_required=True,
-                    )
-                    self._set_wait_metadata(
-                        record,
-                        waiting_reason="operator_paused",
-                        attention_required=True,
-                    )
-                self._update_summary(
-                    record,
-                    f"Processed external event '{event_type}' from '{source}'.",
-                )
-            else:
-                self._apply_external_event(
-                    record,
-                    source=source,
-                    event_type=event_type,
-                    payload=signal_payload,
                 )
 
         await self._sync_integration_correlation_record(record)
@@ -4885,58 +4705,6 @@ class TemporalExecutionService:
             and _visibility_runtime_from_parameters(parameters) is None
         ):
             self._require_integration_state(record)
-
-    async def ingest_integration_callback(
-        self,
-        *,
-        integration_name: str,
-        callback_correlation_key: str,
-        payload: dict[str, Any] | None,
-        payload_artifact_ref: str | None,
-    ) -> TemporalExecutionRecord | TemporalExecutionCanonicalRecord:
-        correlation, record = await self.resolve_integration_callback_target(
-            integration_name=integration_name,
-            callback_correlation_key=callback_correlation_key,
-        )
-        if record.state in TERMINAL_STATES:
-            return record
-
-        callback_payload = dict(payload or {})
-        callback_payload.setdefault("source", integration_name)
-        callback_payload.setdefault(
-            "external_operation_id",
-            correlation.external_operation_id,
-        )
-        return await self.signal_execution(
-            workflow_id=correlation.workflow_id,
-            signal_name="ExternalEvent",
-            payload=callback_payload,
-            payload_artifact_ref=payload_artifact_ref,
-        )
-
-    async def resolve_integration_callback_target(
-        self,
-        *,
-        integration_name: str,
-        callback_correlation_key: str,
-    ) -> tuple[
-        TemporalIntegrationCorrelationRecord,
-        TemporalExecutionRecord | TemporalExecutionCanonicalRecord,
-    ]:
-        """Return the durable correlation row and current execution for one callback."""
-
-        correlation = await self._find_integration_correlation(
-            integration_name=integration_name,
-            callback_correlation_key=callback_correlation_key,
-        )
-        if correlation is None:
-            raise TemporalExecutionNotFoundError(
-                f"Integration callback target for '{integration_name}' was not found"
-            )
-        record = await self.describe_execution(correlation.workflow_id)
-        if record.state not in TERMINAL_STATES:
-            self._supported_integration_name(integration_name)
-        return correlation, record
 
     async def _require_processable_graceful_cancellation(
         self,
@@ -5759,42 +5527,6 @@ class TemporalExecutionService:
         await self._session.refresh(record)
         return await self._sync_projection_best_effort(record)
 
-    async def record_progress(
-        self,
-        *,
-        workflow_id: str,
-        completed_steps: int = 0,
-        completed_wait_cycles: int = 0,
-    ) -> TemporalExecutionRecord | TemporalExecutionCanonicalRecord:
-        if completed_steps < 0 or completed_wait_cycles < 0:
-            raise TemporalExecutionValidationError(
-                "Progress increments must be non-negative."
-            )
-
-        record = await self._require_source_execution(workflow_id)
-        self._ensure_non_terminal(record)
-
-        if completed_steps:
-            record.step_count = int(record.step_count or 0) + completed_steps
-        if completed_wait_cycles:
-            record.wait_cycle_count = (
-                int(record.wait_cycle_count or 0) + completed_wait_cycles
-            )
-        if not completed_steps and not completed_wait_cycles:
-            return await self._sync_projection_best_effort(record)
-        self._touch(record)
-
-        if self._should_continue_as_new(record):
-            self._continue_as_new(
-                record,
-                summary="Execution continued as new after lifecycle threshold.",
-                cause="lifecycle_threshold",
-            )
-        await self._sync_integration_correlation_record(record)
-        await self._session.commit()
-        await self._session.refresh(record)
-        return await self._sync_projection_best_effort(record)
-
     async def mark_execution_failed(
         self,
         *,
@@ -5952,98 +5684,6 @@ class TemporalExecutionService:
         await self._session.refresh(record)
         return record
 
-    def _apply_update_inputs(
-        self,
-        record: TemporalExecutionCanonicalRecord,
-        *,
-        input_artifact_ref: str | None,
-        plan_artifact_ref: str | None,
-        parameters_patch: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        updated = False
-        major_reconfiguration = False
-        strip_recovery_references = False
-
-        if input_artifact_ref and input_artifact_ref != record.input_ref:
-            record.input_ref = input_artifact_ref
-            updated = True
-            refs = list(record.artifact_refs or [])
-            if input_artifact_ref not in refs:
-                refs.append(input_artifact_ref)
-                record.artifact_refs = refs
-
-        if plan_artifact_ref and plan_artifact_ref != record.plan_ref:
-            major_reconfiguration = bool(record.plan_ref)
-            strip_recovery_references = major_reconfiguration
-            record.plan_ref = plan_artifact_ref
-            updated = True
-            refs = list(record.artifact_refs or [])
-            if plan_artifact_ref not in refs:
-                refs.append(plan_artifact_ref)
-                record.artifact_refs = refs
-
-        if parameters_patch:
-            record.parameters = _merge_parameters_patch(
-                record.parameters, parameters_patch
-            )
-            _sync_repository_search_attribute(record, parameters_patch)
-            updated = True
-            if parameters_patch.get("request_continue_as_new") is True:
-                major_reconfiguration = True
-                patch_without_rollover_flag = {
-                    key: value
-                    for key, value in parameters_patch.items()
-                    if key != "request_continue_as_new"
-                }
-                strip_recovery_references = strip_recovery_references or bool(
-                    patch_without_rollover_flag
-                )
-
-        if major_reconfiguration:
-            if strip_recovery_references:
-                record.parameters = self._strip_recovery_reference_parameters(
-                    record.parameters
-                )
-            self._continue_as_new(
-                record,
-                summary="Applied input update via Continue-As-New.",
-                cause="major_reconfiguration",
-            )
-            return {
-                "accepted": True,
-                "applied": "continue_as_new",
-                "message": "Update applied via Continue-As-New.",
-                "continue_as_new_cause": "major_reconfiguration",
-            }
-
-        if not updated:
-            return {
-                "accepted": True,
-                "applied": "immediate",
-                "message": "No changes were requested.",
-            }
-
-        if record.state in {
-            MoonMindWorkflowState.EXECUTING,
-            MoonMindWorkflowState.AWAITING_EXTERNAL,
-        }:
-            record.pending_parameters_patch = dict(parameters_patch or {})
-            self._touch(record)
-            self._update_summary(record, "Update accepted for next safe point.")
-            return {
-                "accepted": True,
-                "applied": "next_safe_point",
-                "message": "Update accepted and will be applied at the next safe point.",
-            }
-
-        self._touch(record)
-        self._update_summary(record, "Inputs updated.")
-        return {
-            "accepted": True,
-            "applied": "immediate",
-            "message": "Update applied immediately.",
-        }
-
     def _apply_set_title(
         self,
         record: TemporalExecutionCanonicalRecord,
@@ -6114,59 +5754,6 @@ class TemporalExecutionService:
             "accepted": True,
             "applied": "immediate",
             "message": "Title updated.",
-        }
-
-    def _apply_request_rerun(
-        self,
-        record: TemporalExecutionCanonicalRecord,
-        *,
-        input_artifact_ref: str | None,
-        plan_artifact_ref: str | None,
-        parameters_patch: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        if input_artifact_ref:
-            record.input_ref = input_artifact_ref
-        if plan_artifact_ref:
-            record.plan_ref = plan_artifact_ref
-        if input_artifact_ref or plan_artifact_ref:
-            refs = list(record.artifact_refs or [])
-            for ref in (input_artifact_ref, plan_artifact_ref):
-                if ref and ref not in refs:
-                    refs.append(ref)
-            record.artifact_refs = refs
-        if parameters_patch:
-            _sync_repository_search_attribute(record, parameters_patch)
-            record.parameters = self._full_rerun_parameters(
-                _merge_parameters_patch(record.parameters, parameters_patch),
-                recovery_provenance=self._full_retry_recovery_from_patch(
-                    parameters_patch,
-                    source_workflow_id=record.workflow_id,
-                    source_run_id=record.run_id,
-                ),
-            )
-        else:
-            recovery_provenance = None
-            if input_artifact_ref is None and plan_artifact_ref is None:
-                recovery_provenance = self._exact_full_rerun_recovery(
-                    source_workflow_id=record.workflow_id,
-                    source_run_id=record.run_id,
-                )
-            record.parameters = self._full_rerun_parameters(
-                record.parameters,
-                recovery_provenance=recovery_provenance,
-            )
-        self._continue_as_new(
-            record,
-            summary="Rerun requested via Continue-As-New.",
-            cause="manual_rerun",
-        )
-        return {
-            "accepted": True,
-            "applied": "continue_as_new",
-            "message": "Rerun requested. Execution continued as new run.",
-            "continue_as_new_cause": "manual_rerun",
-            "workflow_id": record.workflow_id,
-            "run_id": record.run_id,
         }
 
     async def _create_fresh_rerun_execution(
@@ -6393,66 +5980,6 @@ class TemporalExecutionService:
         digest = hashlib.sha256(derived_key.encode("utf-8")).hexdigest()
         return f"resume:{digest}"
 
-    def _continue_as_new(
-        self,
-        record: TemporalExecutionCanonicalRecord,
-        *,
-        summary: str,
-        cause: str,
-    ) -> None:
-        if cause not in CONTINUE_AS_NEW_CAUSES:
-            raise TemporalExecutionValidationError(
-                f"Unsupported Continue-As-New cause: {cause}"
-            )
-        integration_state = self._integration_state(record)
-        integration_wait_active = False
-        if integration_state is not None:
-            integration_wait_active = (
-                self._parse_integration_status(integration_state["normalized_status"])
-                not in TERMINAL_INTEGRATION_STATUSES
-            )
-        record.run_id = str(uuid4())
-        record.rerun_count = int(record.rerun_count or 0) + 1
-        record.step_count = 0
-        record.wait_cycle_count = 0
-        record.paused = False
-        self._clear_waiting_metadata(record)
-        if integration_wait_active:
-            self._set_waiting_metadata(
-                record,
-                waiting_reason="external_completion",
-                attention_required=False,
-            )
-        memo = dict(record.memo or {})
-        for key in AGENT_RUN_ID_MEMO_KEYS:
-            memo.pop(key, None)
-        record.memo = memo
-        attrs = dict(record.search_attributes or {})
-        for key in AGENT_RUN_ID_SEARCH_ATTR_KEYS:
-            attrs.pop(key, None)
-        record.search_attributes = attrs
-        params = dict(record.parameters or {})
-        for key in AGENT_RUN_ID_PARAM_KEYS:
-            params.pop(key, None)
-        record.parameters = params
-        record.closed_at = None
-        record.close_status = None
-        record.pending_parameters_patch = None
-
-        if integration_wait_active:
-            next_state = MoonMindWorkflowState.AWAITING_EXTERNAL
-        elif record.workflow_type is TemporalWorkflowType.USER_WORKFLOW:
-            next_state = (
-                MoonMindWorkflowState.EXECUTING
-                if record.plan_ref
-                else MoonMindWorkflowState.PLANNING
-            )
-        else:
-            next_state = MoonMindWorkflowState.EXECUTING
-
-        self._set_state(record, next_state)
-        self._update_summary(record, summary, continue_as_new_cause=cause)
-
     def _set_state(
         self,
         record: TemporalExecutionCanonicalRecord | TemporalExecutionRecord,
@@ -6513,7 +6040,6 @@ class TemporalExecutionService:
         *,
         error_category: str | None = None,
         external_url: str | None = None,
-        continue_as_new_cause: str | None = None,
     ) -> None:
         memo = dict(record.memo or {})
         memo["summary"] = summary
@@ -6521,12 +6047,6 @@ class TemporalExecutionService:
             memo["error_category"] = error_category
         elif "error_category" in memo and "integration_error:" not in summary:
             memo.pop("error_category", None)
-        if continue_as_new_cause:
-            memo["continue_as_new_cause"] = continue_as_new_cause
-            memo["latest_temporal_run_id"] = record.run_id
-            attrs = dict(record.search_attributes or {})
-            attrs["mm_continue_as_new_cause"] = continue_as_new_cause
-            record.search_attributes = attrs
         if record.input_ref:
             memo["input_ref"] = record.input_ref
         if record.manifest_ref:
@@ -6869,140 +6389,6 @@ class TemporalExecutionService:
             return None
         return self._clean_text(payload.get("message"))
 
-    def _set_poll_schedule(
-        self,
-        state: dict[str, Any],
-        *,
-        observed_at: datetime,
-        recommended_poll_seconds: int | None,
-        status_changed: bool = False,
-    ) -> None:
-        normalized_status = state.get("normalized_status")
-        if normalized_status in TERMINAL_INTEGRATION_STATUSES:
-            state["poll_interval_seconds"] = None
-            state["next_poll_at"] = None
-            return
-        previous_interval = int(state.get("poll_interval_seconds") or 0)
-        if recommended_poll_seconds is not None:
-            base_interval = int(recommended_poll_seconds)
-        elif previous_interval <= 0 or status_changed:
-            base_interval = self._integration_poll_initial_seconds
-        else:
-            base_interval = min(
-                previous_interval * 2,
-                self._integration_poll_max_seconds,
-            )
-
-        jitter_bucket = (int(state.get("monitor_attempt_count", 0)) % 3) - 1
-        jitter_multiplier = 1.0 + (
-            self._integration_poll_jitter_ratio * 0.25 * jitter_bucket
-        )
-        interval = max(
-            self._integration_poll_initial_seconds,
-            min(
-                self._integration_poll_max_seconds,
-                int(round(base_interval * jitter_multiplier)),
-            ),
-        )
-        state["poll_interval_seconds"] = interval
-        state["next_poll_at"] = (observed_at + timedelta(seconds=interval)).isoformat()
-
-    def _apply_external_event(
-        self,
-        record: TemporalExecutionCanonicalRecord | TemporalExecutionRecord,
-        *,
-        source: str,
-        event_type: str,
-        payload: dict[str, Any],
-    ) -> None:
-        state = self._require_integration_state(record)
-        integration_name = state["integration_name"]
-        if self._normalize_integration_name(source) != integration_name:
-            raise TemporalExecutionValidationError(
-                f"ExternalEvent source '{source}' does not match active integration '{integration_name}'."
-            )
-
-        external_operation_id = self._clean_text(payload.get("external_operation_id"))
-        if (
-            external_operation_id is not None
-            and external_operation_id != state["external_operation_id"]
-        ):
-            raise TemporalExecutionValidationError(
-                "ExternalEvent external_operation_id does not match active integration state."
-            )
-
-        provider_event_id = self._clean_text(payload.get("provider_event_id"))
-        seen_ids = list(state.get("provider_event_ids_seen", []))
-        if provider_event_id and provider_event_id in seen_ids:
-            self._update_summary(
-                record,
-                f"Ignored duplicate external event '{event_type}' from '{integration_name}'.",
-                external_url=state.get("external_url"),
-            )
-            record.integration_state = state
-            return
-
-        observed_at = payload.get("observed_at")
-        observed = observed_at if isinstance(observed_at, datetime) else _utc_now()
-        incoming_status_raw = payload.get("normalized_status")
-        current_status = self._parse_integration_status(state["normalized_status"])
-        incoming_status = (
-            self._parse_integration_status(incoming_status_raw)
-            if incoming_status_raw is not None
-            else current_status
-        )
-        status_changed = incoming_status != current_status
-        if (
-            current_status in TERMINAL_INTEGRATION_STATUSES
-            and incoming_status not in TERMINAL_INTEGRATION_STATUSES
-        ):
-            self._update_summary(
-                record,
-                f"Ignored late non-terminal external event '{event_type}' from '{integration_name}'.",
-                external_url=state.get("external_url"),
-            )
-            record.integration_state = state
-            return
-
-        if provider_event_id:
-            seen_ids.append(provider_event_id)
-            state["provider_event_ids_seen"] = seen_ids[-_SEEN_PROVIDER_EVENT_LIMIT:]
-        state["normalized_status"] = incoming_status
-        state["provider_status"] = self._clean_text(payload.get("provider_status"))
-        state["last_observed_at"] = observed.isoformat()
-        if payload.get("provider_summary"):
-            state["provider_summary"] = dict(payload["provider_summary"])
-        if payload.get("external_url") is not None:
-            state["external_url"] = self._clean_text(payload.get("external_url"))
-        self._set_poll_schedule(
-            state,
-            observed_at=observed,
-            recommended_poll_seconds=None,
-            status_changed=status_changed,
-        )
-        record.integration_state = state
-
-        if incoming_status in TERMINAL_INTEGRATION_STATUSES:
-            self._clear_waiting_metadata(record)
-            if not record.paused:
-                self._set_state(record, MoonMindWorkflowState.EXECUTING)
-        else:
-            self._set_waiting_metadata(
-                record,
-                waiting_reason=self._integration_waiting_reason(state),
-                attention_required=False,
-            )
-            self._set_state(record, MoonMindWorkflowState.AWAITING_EXTERNAL)
-
-        self._update_summary(
-            record,
-            f"Processed external event '{event_type}' from '{integration_name}'.",
-            error_category=(
-                "integration_error" if incoming_status == "failed" else None
-            ),
-            external_url=state.get("external_url"),
-        )
-
     async def _sync_integration_correlation_record(
         self,
         record: TemporalExecutionCanonicalRecord | TemporalExecutionRecord,
@@ -7056,24 +6442,6 @@ class TemporalExecutionService:
         if normalized_status in TERMINAL_INTEGRATION_STATUSES:
             return normalized_status
         return "active"
-
-    async def _find_integration_correlation(
-        self,
-        *,
-        integration_name: str,
-        callback_correlation_key: str,
-    ) -> TemporalIntegrationCorrelationRecord | None:
-        stmt = (
-            select(TemporalIntegrationCorrelationRecord)
-            .where(
-                TemporalIntegrationCorrelationRecord.integration_name
-                == self._normalize_integration_name(integration_name),
-                TemporalIntegrationCorrelationRecord.callback_correlation_key
-                == str(callback_correlation_key).strip(),
-            )
-            .limit(1)
-        )
-        return (await self._session.execute(stmt)).scalars().first()
 
     def _parse_workflow_type(self, raw: str) -> TemporalWorkflowType:
         try:
@@ -7333,15 +6701,6 @@ class TemporalExecutionService:
             raise TemporalExecutionValidationError(
                 "Workflow is in a terminal state and cannot be progressed."
             )
-
-    def _should_continue_as_new(self, record: TemporalExecutionCanonicalRecord) -> bool:
-        if record.workflow_type is TemporalWorkflowType.USER_WORKFLOW:
-            return (
-                int(record.step_count or 0) >= self._run_continue_as_new_step_threshold
-                or int(record.wait_cycle_count or 0)
-                >= self._run_continue_as_new_wait_cycle_threshold
-            )
-        return False
 
     async def _sync_projection_best_effort(
         self,

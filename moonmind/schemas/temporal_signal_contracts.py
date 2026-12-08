@@ -1,43 +1,13 @@
 """Shared Temporal signal payload contracts."""
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from moonmind.schemas.temporal_payload_policy import validate_compact_temporal_mapping
+from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------------------------------------------------------------------
 # Public Execution Signals
 # ---------------------------------------------------------------------------
-
-class ExternalEventSignal(BaseModel):
-    """Payload for ExternalEvent signals.
-
-    Carries asynchronous external integration progress or completion into the workflow.
-    """
-    model_config = ConfigDict(populate_by_name=True)
-
-    source: str = Field(..., alias="source")
-    event_type: str = Field(..., alias="eventType")
-    external_operation_id: Optional[str] = Field(None, alias="externalOperationId")
-    provider_event_id: Optional[str] = Field(None, alias="providerEventId")
-    normalized_status: Optional[str] = Field(None, alias="normalizedStatus")
-    provider_status: Optional[str] = Field(None, alias="providerStatus")
-    observed_at: Optional[datetime] = Field(None, alias="observedAt")
-    external_url: Optional[str] = Field(None, alias="externalUrl")
-    provider_summary: dict[str, Any] = Field(
-        default_factory=dict,
-        alias="providerSummary",
-    )
-
-    @field_validator("provider_summary", mode="after")
-    @classmethod
-    def _validate_provider_summary(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_compact_temporal_mapping(
-            value,
-            field_name="providerSummary",
-        )
 
 class RescheduleSignal(BaseModel):
     """Payload for reschedule signals.

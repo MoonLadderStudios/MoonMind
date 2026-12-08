@@ -85,9 +85,9 @@ class MoonMindRunWorkflow:
         return {"status": "success"}
 ```
 
-The workflow also has update handlers such as `Pause`, `Resume`, `Approve`,
-`SetTitle`, and `UpdateInputs`. Cancellation is Temporal workflow cancellation,
-not an update.
+The workflow also has update handlers such as `Pause`, `Resume`,
+`SkipDependencyWait`, and `SetTitle`. Cancellation is Temporal workflow
+cancellation, not an update.
 
 ### 2.3 Planning stage
 

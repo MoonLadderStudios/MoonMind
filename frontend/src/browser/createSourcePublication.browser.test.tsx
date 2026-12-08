@@ -69,11 +69,12 @@ let createRequests: Array<Record<string, unknown>>;
 let rejectNextCreate: boolean;
 let updateRequests: Array<Record<string, unknown>>;
 
-// A recorded anonymous public-repository run opened for edit.
+// A finished anonymous public-repository run opened for edit and rerun.
 const RECORDED_EDIT = {
   workflowId: 'mm:recorded-edit',
+  runId: 'recorded-run',
   workflowType: 'MoonMind.UserWorkflow',
-  state: 'executing',
+  state: 'completed',
   targetRuntime: 'codex_cli',
   publishMode: 'none',
   inputParameters: {
@@ -89,7 +90,7 @@ const RECORDED_EDIT = {
       publish: { mode: 'none' },
     },
   },
-  actions: { canUpdateInputs: true, canRerun: false },
+  actions: { canEditForRerun: true, canRerun: true },
 };
 
 beforeEach(() => {
@@ -317,7 +318,7 @@ describe('Create workspace source and publication intent', () => {
   for (const viewport of [DESKTOP, MOBILE]) {
     it(`keeps an edited anonymous source and focuses a rejection at ${viewport.width}px`, async () => {
       await page.viewport(viewport.width, viewport.height);
-      window.history.replaceState({}, '', '/workflows/new?editExecutionId=mm%3Arecorded-edit');
+      window.history.replaceState({}, '', '/workflows/new?rerunExecutionId=mm%3Arecorded-edit&mode=edit');
       const { unmount } = renderWithClient(<DashboardApp payload={payload} />);
       cleanupRender = unmount;
 
@@ -331,7 +332,7 @@ describe('Create workspace source and publication intent', () => {
         'Read without credentials (public repository)',
       ) as HTMLInputElement;
       const publish = screen.getByLabelText('Publish Mode') as HTMLSelectElement;
-      const save = screen.getByRole('button', { name: 'Save Changes' });
+      const save = screen.getByRole('button', { name: 'Run edited workflow' });
       expect(anonymous.checked).toBe(true);
       expect(publish.value).toBe('none');
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 2);

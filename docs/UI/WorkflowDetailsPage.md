@@ -103,13 +103,13 @@ The status badge stays visible and uses the shared [workflow status vocabulary](
 
 ## Primary action bar
 
-Up to two of the state's main actions appear as buttons beside the **Workflow actions** menu, chosen in this order: Approve, Resume, Retry from failed step, Retry publication, Rerun, Pause, Cancel. They also stay in the menu, keep the menu's confirmations, and wrap with the header on small screens. Rename, Edit, Remediate, and troubleshooting actions stay in the menu.
+Up to two of the state's main actions appear as buttons beside the **Workflow actions** menu, chosen in this order: Resume, Retry from failed step, Retry publication, Rerun, Pause, Cancel. They also stay in the menu, keep the menu's confirmations, and wrap with the header on small screens. Rename, Edit, Remediate, and troubleshooting actions stay in the menu.
 
 Actions are additive. Showing one action never hides another valid action. In particular, **Remediate** does not replace **Edit Workflow**, **Rerun**, or **Retry from failed step** on failed Workflows.
 
 ### Failed Workflow actions
 
-For a failed Workflow, expose every recovery action the backend permits. `canRetryFromStep` is true for a closed UserWorkflow run that no parent workflow owns; terminal editing uses `canEditForRerun`, not `canUpdateInputs`.
+For a failed Workflow, expose every recovery action the backend permits. `canRetryFromStep` is true for a closed UserWorkflow run that no parent workflow owns; editing uses `canEditForRerun`. A running Workflow keeps the inputs it started with and is never edited in place.
 
 Failed Workflows are terminal executions. The user may inspect, remediate, edit for a new run, rerun, or retry from a step. Retry starts a new run of the same Workflow; the failed run stays in Temporal history and is not mutated.
 
@@ -129,43 +129,28 @@ The button is usually the primary action for failed Workflows when remediation i
 
 ### Edit Workflow button
 
-The **Edit Workflow** button is present when either of the following is true:
+The **Edit Workflow** button is present when:
 
 ```ts
 capabilities.canEditForRerun === true
-capabilities.canUpdateInputs === true
 ```
 
-For failed Workflows, **Edit Workflow** opens the Create page in edit-for-rerun mode. The page loads the original Workflow setup exactly, including all steps, selected choices, instructions, inputs, attachments, tool selections, model settings, scheduling choices, and advanced configuration.
+**Edit Workflow** opens the Create page in edit-for-rerun mode for a finished Workflow. The page loads the original Workflow setup exactly, including all steps, selected choices, instructions, inputs, attachments, tool selections, model settings, scheduling choices, and advanced configuration.
 
-Failed-Workflow edit destination:
+Edit destination:
 
 ```text
 /workflows/new?rerunExecutionId={workflowId}&mode=edit
 ```
 
-Failed-Workflow edit behavior:
+Edit behavior:
 
 - The Create page title is `Edit Workflow`.
 - The page displays a banner explaining that editing creates a new run.
-- The original failed execution remains unchanged.
+- The original execution remains unchanged.
 - The user can modify the loaded Workflow configuration.
 - Submitting the form creates a new Workflow run using the edited configuration.
 - The submit button label is `Run edited workflow`.
-
-For non-terminal Workflows that support live input updates, **Edit Workflow** opens the Create page in update-inputs mode.
-
-Running-Workflow edit destination:
-
-```text
-/workflows/new?editExecutionId={workflowId}
-```
-
-Running-Workflow edit behavior:
-
-- The Create page title is `Edit Workflow`.
-- The original Workflow Execution may be updated according to product rules.
-- The submit button label is `Save changes`.
 
 ### Rerun button
 

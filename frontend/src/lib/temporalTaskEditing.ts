@@ -1,7 +1,7 @@
 import { copyAssessmentReview, type AssessmentEngagementReview } from "./assessmentEngagement";
 import { readModelSelection, type ModelSelection } from "./modelSelection";
 import { copyAssessmentSnapshot, type AssessmentProjectSnapshot } from "./assessmentProjects";
-export type TaskSubmitPageMode = 'create' | 'edit' | 'rerun';
+export type TaskSubmitPageMode = 'create' | 'rerun';
 const PR_WITH_MERGE_AUTOMATION_PUBLISH_MODE = 'pr_with_merge_automation';
 
 function isPrPublishMode(value: string | null | undefined): boolean {
@@ -11,7 +11,6 @@ function isPrPublishMode(value: string | null | undefined): boolean {
 
 export type TaskSubmitPageIntent =
   | 'create'
-  | 'edit'
   | 'rerun'
   | 'edit-for-rerun'
   | 'comparison';
@@ -23,7 +22,6 @@ export type TaskSubmitPageModeResolution = {
 };
 
 export type TemporalTaskEditingActions = {
-  canUpdateInputs?: boolean;
   canEditForRerun?: boolean;
   canRerun?: boolean;
   disabledReasons?: Record<string, string>;
@@ -187,7 +185,7 @@ export type TemporalSubmissionDraft = {
   }>;
 };
 
-export type TemporalTaskEditUpdateName = 'UpdateInputs' | 'RequestRerun';
+export type TemporalTaskEditUpdateName = 'RequestRerun';
 
 export type TemporalTaskEditingTelemetryEvent =
   | 'detail_edit_click'
@@ -195,8 +193,6 @@ export type TemporalTaskEditingTelemetryEvent =
   | 'detail_rerun_click'
   | 'draft_reconstruction_success'
   | 'draft_reconstruction_failure'
-  | 'update_submit_attempt'
-  | 'update_submit_result'
   | 'rerun_submit_attempt'
   | 'rerun_submit_result';
 
@@ -299,10 +295,6 @@ export function taskCreateHref(): string {
   return '/workflows/new';
 }
 
-export function taskEditHref(workflowId: string): string {
-  return `${taskCreateHref()}?editExecutionId=${encodeURIComponent(workflowId)}`;
-}
-
 export function taskEditForRerunHref(workflowId: string): string {
   return `${taskCreateHref()}?rerunExecutionId=${encodeURIComponent(workflowId)}&mode=edit`;
 }
@@ -335,9 +327,16 @@ export function resolveTaskSubmitPageMode(
     }
     return { mode: 'rerun', intent: 'rerun', executionId: rerunExecutionId };
   }
-  const editExecutionId = String(params.get('editExecutionId') || '').trim();
-  if (editExecutionId) {
-    return { mode: 'edit', intent: 'edit', executionId: editExecutionId };
+  // A link bookmarked before in-place editing was retired keeps its source
+  // workflow instead of opening unrelated new work. A workflow that cannot be
+  // edited for rerun yet, such as a running one, refuses the draft with a reason.
+  const retiredEditExecutionId = String(params.get('editExecutionId') || '').trim();
+  if (retiredEditExecutionId) {
+    return {
+      mode: 'rerun',
+      intent: 'edit-for-rerun',
+      executionId: retiredEditExecutionId,
+    };
   }
   return { mode: 'create', intent: 'create', executionId: null };
 }

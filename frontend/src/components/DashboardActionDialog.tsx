@@ -29,7 +29,6 @@ type DashboardActionDialogProps = {
   valueLabel?: string;
   valuePlaceholder?: string;
   valueRequired?: boolean;
-  valueMultiline?: boolean;
   nonDestructiveEscapeClose?: boolean;
   onCancel: () => void;
   onConfirm: (value: string) => void;
@@ -94,7 +93,6 @@ export function DashboardActionDialog({
   valueLabel,
   valuePlaceholder,
   valueRequired = false,
-  valueMultiline = false,
   nonDestructiveEscapeClose = true,
   onCancel,
   onConfirm,
@@ -199,22 +197,12 @@ export function DashboardActionDialog({
           {valueLabel ? (
             <label className="dashboard-dialog-field">
               <span>{valueLabel}</span>
-              {valueMultiline ? (
-                <textarea
-                  value={value}
-                  placeholder={valuePlaceholder}
-                  onChange={(event) => setValue(event.currentTarget.value)}
-                  rows={4}
-                  required={valueRequired}
-                />
-              ) : (
-                <input
-                  value={value}
-                  placeholder={valuePlaceholder}
-                  onChange={(event) => setValue(event.currentTarget.value)}
-                  required={valueRequired}
-                />
-              )}
+              <input
+                value={value}
+                placeholder={valuePlaceholder}
+                onChange={(event) => setValue(event.currentTarget.value)}
+                required={valueRequired}
+              />
             </label>
           ) : null}
           {destructive && expectedConfirmation ? (

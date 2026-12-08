@@ -276,7 +276,7 @@ for the same execution.
 Ordinary starts use a new `mm:<uuid>` unless an API idempotency key resolves
 to an existing accepted start; singleton managers use stable IDs with an
 ensure/start-or-signal pattern; schedule runs get a fresh Workflow ID per run
-(§15.1); rerun uses Continue-As-New only where the rerun contract permits; and
+(§15.1); a rerun of a finished workflow gets a fresh linked Workflow ID; and
 retry from a step resets the closed run's history, keeping its Workflow ID. The
 per-type matrix is
 in `WorkflowTypeCatalogAndLifecycle.md` and
@@ -344,7 +344,6 @@ return results to workflows, which own Search Attribute updates.
 | Managed runtime launch | `{namespace}:{workflowId}:{logicalStepId}:{sessionId or runHandle}` |
 | Artifact write | deterministic artifact ID, content hash, or create-intent key |
 | Projection write | upsert by `workflowId` plus monotonic source version/event time |
-| Provider callback | `{provider}:{providerEventId}:{workflowId or providerRunId}` |
 | Repo / PR mutation | `{workflowId}:{stepId}:{operation}:{targetRepo}:{branch or prRef}` |
 | Merge automation | `{mergeAutomationWorkflowId}:{prRef}:{gateName}` |
 | Cleanup/cancel | naturally idempotent target identity plus operation name |
@@ -453,12 +452,12 @@ store components, artifact-first log capture, and optional
 `MoonMind.AgentSession` continuity; external providers use adapters that
 return canonical runtime contracts.
 
-### 13.1 Async callback pattern
+### 13.1 Inbound provider events
 
-External provider callbacks are authenticated before workflow delivery,
-correlated to a known run or workflow, deduplicated by provider event ID or
-equivalent, normalized into typed compact payloads, and delivered by Signal or
-Update according to caller semantics. Verification happens at the API or
+External providers do not call back into workflows: external runs poll
+provider status through Activities. The GitHub event webhook is authenticated,
+deduplicated by delivery, and dispatched once through the execution service,
+never delivered as a workflow Signal. Verification happens at the API or
 Activity boundary, because workflow code cannot perform cryptographic
 verification or provider network calls deterministically.
 
@@ -657,8 +656,7 @@ surface, and follow-up executions link provenance to the failed source.
 
 Rerun posture:
 
-- active `RequestRerun` may Continue-As-New only where the workflow type supports the [run-history/rerun contract](WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics)
-- terminal `RequestRerun` starts a fresh linked execution (new Workflow ID and Run ID) and leaves the closed source unchanged; clients follow the returned destination
+- `RequestRerun` of a finished workflow starts a fresh linked execution (new Workflow ID and Run ID) and leaves the closed source unchanged; clients follow the returned destination, and a running workflow rejects it ([run-history/rerun contract](WorkflowRunHistoryAndNewRunSemantics.md#7-new-run-semantics))
 - retry from a step resets a closed run's Temporal history to the step's start under the same Workflow ID; earlier steps are replayed, not repeated
 
 ---

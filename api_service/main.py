@@ -38,9 +38,6 @@ from api_service.api.routers.container_jobs import router as container_jobs_rout
 from api_service.api.routers.deployment_operations import (
     router as deployment_operations_router,
 )
-from api_service.api.routers.execution_integrations import (
-    router as execution_integrations_router,
-)
 from api_service.api.routers.executions import router as executions_router
 from api_service.api.routers.github_event_webhook import (
     router as github_event_webhook_router,
@@ -1139,7 +1136,6 @@ app.include_router(system_operations_router)
 app.include_router(deployment_operations_router)
 app.include_router(executions_router)
 app.include_router(issue_lifecycle_router)
-app.include_router(execution_integrations_router)
 app.include_router(automation_router)
 
 app.include_router(recurring_workflows_router)

@@ -22,11 +22,9 @@ function noopHandlers(): WorkflowActionHandlers {
     onRetryPublication: vi.fn(),
     onPause: vi.fn(),
     onResume: vi.fn(),
-    onApprove: vi.fn(),
     onReject: vi.fn(),
     onCancel: vi.fn(),
     onForceCancel: vi.fn(),
-    onSendMessage: vi.fn(),
     onBypassDependencies: vi.fn(),
     onCreateRemediation: vi.fn(),
   };
@@ -78,11 +76,9 @@ describe('buildWorkflowActionMenuItems', () => {
           canSetTitle: true,
           canPause: true,
           canResume: true,
-          canApprove: true,
           canReject: true,
           canCancel: true,
           canForceCancel: true,
-          canSendMessage: true,
           canBypassDependencies: true,
         },
         canCreateRemediation: true,
@@ -93,8 +89,6 @@ describe('buildWorkflowActionMenuItems', () => {
       'rename',
       'pause',
       'resume',
-      'approve',
-      'send-message',
       'bypass-dependency-wait',
       'cancel',
       'reject',
@@ -115,10 +109,10 @@ describe('buildWorkflowActionMenuItems', () => {
           canCancel: true,
           canForceCancel: true,
           canReject: true,
-          canApprove: false,
-          disabledReasons: { canApprove: 'state_not_eligible' },
+          canResume: false,
+          disabledReasons: { canResume: 'state_not_eligible' },
         },
-        disabledReason: (key) => (key === 'canApprove' ? 'state_not_eligible' : null),
+        disabledReason: (key) => (key === 'canResume' ? 'state_not_eligible' : null),
       }),
     );
     expect(items.map((item) => [item.id, item.section])).toEqual([
@@ -127,7 +121,7 @@ describe('buildWorkflowActionMenuItems', () => {
       ['cancel', 'destructive'],
       ['reject', 'destructive'],
       ['force-cancel', 'troubleshooting'],
-      ['approve', 'unavailable'],
+      ['resume', 'unavailable'],
     ]);
     expect(items.find((item) => item.id === 'force-cancel')?.description).toMatch(
       /without cleanup.*stuck/i,
@@ -175,6 +169,27 @@ describe('buildWorkflowActionMenuItems', () => {
     for (const item of unavailable) {
       expect(item.disabledReason).toBe("Not available in the workflow's current state.");
     }
+  });
+
+  it('never offers Approve or Send Message, even if a payload still reports them', () => {
+    // Nothing in a running workflow waits for approval or reads operator
+    // messages, and the API rejects both, so the menu must not offer them.
+    const staleActions = {
+      canApprove: true,
+      canSendMessage: true,
+      canReject: true,
+    } as ExecutionActionCapabilities;
+    const items = buildWorkflowActionMenuItems(
+      buildParams({
+        actions: staleActions,
+        disabledReason: (key) => `${key} unavailable`,
+      }),
+    );
+    const ids = items.map((item) => item.id);
+    expect(ids).not.toContain('approve');
+    expect(ids).not.toContain('send-message');
+    expect(items.filter((item) => /approve|send message/i.test(item.label))).toEqual([]);
+    expect(ids).toContain('reject');
   });
 
   it('includes the task-editing options only when task editing is enabled', () => {

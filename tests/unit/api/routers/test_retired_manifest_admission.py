@@ -306,40 +306,6 @@ async def test_retry_from_step_on_historical_row_rejects_before_reset(
         service._client_adapter.reset_workflow_execution.assert_not_awaited()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
-async def test_integration_callback_signals_historical_row_without_new_work(
-    tmp_path: Path,
-) -> None:
-    from api_service.db.models import MoonMindWorkflowState
-    from moonmind.workflows.temporal.service import TemporalExecutionService
-
-    async with _temporal_db(tmp_path) as session:
-        # Non-terminal, so the callback reaches the signal path.
-        record = await _insert_historical_manifest_record(
-            session, state=MoonMindWorkflowState.EXECUTING
-        )
-        service = TemporalExecutionService(session)
-        service.create_execution = AsyncMock()  # type: ignore[method-assign]
-        service.signal_execution = AsyncMock(return_value=record)  # type: ignore[method-assign]
-        service.resolve_integration_callback_target = AsyncMock(  # type: ignore[method-assign]
-            return_value=(
-                SimpleNamespace(
-                    workflow_id=record.workflow_id,
-                    external_operation_id="ext-op-1",
-                ),
-                record,
-            )
-        )
-        await service.ingest_integration_callback(
-            integration_name="github",
-            callback_correlation_key="key-1",
-            payload={"status": "done"},
-            payload_artifact_ref=None,
-        )
-        service.create_execution.assert_not_awaited()  # type: ignore[attr-defined]
-        service.signal_execution.assert_awaited_once()  # type: ignore[attr-defined]
-
-
 # ---------------------------------------------------------------------------
 # Ordinary work and ordinary "manifest" content stay supported
 # ---------------------------------------------------------------------------

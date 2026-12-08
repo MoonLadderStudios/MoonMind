@@ -1806,7 +1806,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._title_source: Optional[str] = None
         self._title_confidence: Optional[str] = None
         self._summary: str = "Execution initialized."
-        self._correlation_id: Optional[str] = None
         self._pull_request_url: Optional[str] = None
         self._publish_status: Optional[str] = None
         self._publish_reason: Optional[str] = None
@@ -2033,11 +2032,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
         # Action flags
         self._cancel_requested = False
-        self._approve_requested = False
-        self._recovery_requested = False
-        self._parameters_updated = False
-        self._updated_parameters: dict[str, Any] = {}
-        self._external_status: Optional[str] = None
 
         # Internal state
         self._wait_cycle_count = 0
@@ -27041,7 +27035,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 workflow_id=workflow.info().workflow_id,
                 run_id=workflow.info().run_id,
                 created_at=workflow.now(),
-                external_correlation_id=self._correlation_id,
                 policy_ref=self._resilience_policy_ref,
                 provider_profile_id=self._run_resilience_profile_id,
                 runtime_id=self._target_runtime,
@@ -28846,8 +28839,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 raise RuntimeError(
                     "Failed to forward Resume update to active child workflow."
                 )
-            if self._awaiting_external:
-                self._recovery_requested = True
             self._system_control_generation = max(self._system_control_generation, generation)
             self._update_search_attributes()
         finally:
@@ -28863,21 +28854,29 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             return
         if self._pause_resume_transition_in_progress:
             raise ValueError("Pause/Resume transition already in progress.")
-        if not self._paused and not self._awaiting_external and not generation:
-            raise ValueError("Workflow is not paused or awaiting external completion.")
+        if self._extract_operator_message(payload) is not None:
+            raise ValueError(
+                "Resume does not deliver a message: no workflow step reads operator messages."
+            )
+        if not self._paused and not generation:
+            raise ValueError("Workflow is not paused.")
         if self._state in (STATE_COMPLETED, STATE_CANCELED, STATE_FAILED):
             raise ValueError("Cannot resume a completed workflow.")
 
+    # Approve, SendMessage and UpdateInputs have no effect on a running
+    # workflow, so their validators refuse every new request. The handlers
+    # stay registered, with the bodies earlier releases ran, because
+    # validators do not run on replay: a retained history that accepted one
+    # of these updates still replays them (MoonLadderStudios/MoonMind#5485).
     @workflow.update(name="Approve")
     async def approve(self, payload: dict[str, Any] | None = None) -> None:
-        self._approve_requested = True
-        if self._awaiting_external:
-            self._recovery_requested = True
+        return None
 
     @approve.validator
     def validate_approve(self, payload: dict[str, Any] | None = None) -> None:
-        if self._state in (STATE_COMPLETED, STATE_CANCELED, STATE_FAILED):
-            raise ValueError("Cannot approve a completed workflow.")
+        raise ValueError(
+            "Approve is not supported: no workflow step waits for approval."
+        )
 
     @workflow.update(name="SkipDependencyWait")
     def skip_dependency_wait(self) -> None:
@@ -28920,11 +28919,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
     @send_message.validator
     def validate_send_message(self, payload: dict[str, Any] | None = None) -> None:
-        if self._state in (STATE_COMPLETED, STATE_CANCELED, STATE_FAILED):
-            raise ValueError("Cannot send a message to a completed workflow.")
-        message = self._extract_operator_message(payload)
-        if message is None:
-            raise ValueError("message is required when sending an operator message.")
+        raise ValueError(
+            "SendMessage is not supported: no workflow step reads operator messages."
+        )
 
     # No API sends this signal any more. It stays registered because a deferred
     # run started while POST /api/executions/{id}/reschedule existed may have
@@ -28938,52 +28935,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             STATE_SCHEDULED, summary=f"Execution rescheduled for {self._scheduled_for}."
         )
         self._update_search_attributes()
-
-    @workflow.signal(name="ExternalEvent")
-    def external_event(self, payload: dict[str, Any]) -> None:
-        if (
-            self._correlation_id is None
-            or payload.get("correlation_id") != self._correlation_id
-        ):
-            self._get_logger().warning(
-                "ExternalEvent signal rejected: missing or mismatched correlation_id"
-            )
-            return
-
-        event_type = payload.get("event_type")
-        normalized_status = payload.get("normalized_status")
-
-        if event_type == "completed" or normalized_status in (
-            "completed",
-            "failed",
-            "canceled",
-            "awaiting_feedback",
-        ):
-            if normalized_status:
-                self._external_status = (
-                    "completed"
-                    if normalized_status == "awaiting_feedback"
-                    else normalized_status
-                )
-            elif event_type == "completed":
-                self._external_status = "completed"
-
-            if normalized_status == "failed":
-                safe_payload = {
-                    key: value
-                    for key, value in payload.items()
-                    if key
-                    in (
-                        "event_type",
-                        "normalized_status",
-                        "error_message",
-                        "correlation_id",
-                    )
-                }
-                self._get_logger().warning(f"Integration failed: {safe_payload}")
-            elif normalized_status == "canceled":
-                self._cancel_requested = True
-            self._recovery_requested = True
 
     @staticmethod
     def _extract_operator_message(payload: Mapping[str, Any] | None) -> str | None:
@@ -29232,6 +29183,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._update_search_attributes()
         return {"accepted": True, "applied": "immediate", "title": self._title}
 
+    # Kept only to replay retained histories; see the note above Approve.
     @workflow.update(name="UpdateInputs")
     async def update_inputs(
         self, payload: dict[str, Any] | None = None
@@ -29241,8 +29193,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "parametersPatch"
         )
         if isinstance(parameters_patch, Mapping):
-            self._parameters_updated = True
-            self._updated_parameters = dict(parameters_patch)
             if workflow.patched(RUN_UPDATE_INPUTS_VISIBILITY_REFRESH_PATCH):
                 self._apply_visibility_from_parameters_patch(parameters_patch)
         forwarded_runtime_update = (
@@ -29252,6 +29202,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "accepted": True,
             "forwardedRuntimeSelectionUpdate": forwarded_runtime_update,
         }
+
+    @update_inputs.validator
+    def validate_update_inputs(self, payload: dict[str, Any] | None = None) -> None:
+        raise ValueError(
+            "UpdateInputs is not supported: a workflow runs with the inputs it was started with."
+        )
 
     @workflow.query
     def get_status(self) -> dict[str, Any]:

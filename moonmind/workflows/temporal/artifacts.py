@@ -7327,52 +7327,6 @@ class TemporalArtifactService:
         preview = await self._repository.get_artifact(str(preview_id))
         return build_artifact_ref(preview)
 
-    async def write_integration_event_artifact(
-        self,
-        *,
-        principal: str,
-        execution: ExecutionRef,
-        integration_name: str,
-        correlation_id: str,
-        payload: bytes,
-        content_type: str = "application/json",
-        event_type: str | None = None,
-        metadata_json: dict[str, Any] | None = None,
-        redaction_level: db_models.TemporalArtifactRedactionLevel = db_models.TemporalArtifactRedactionLevel.RESTRICTED,
-    ) -> ArtifactRef:
-        """Persist one raw integration callback/event payload as an artifact."""
-
-        metadata = dict(metadata_json or {})
-        metadata.update(
-            {
-                "integration_name": integration_name,
-                "correlation_id": correlation_id,
-                "event_type": event_type,
-                "artifact_kind": "integration_event",
-            }
-        )
-        artifact, _upload = await self.create(
-            principal=principal,
-            content_type=content_type,
-            size_bytes=len(payload),
-            link=ExecutionRef(
-                namespace=execution.namespace,
-                workflow_id=execution.workflow_id,
-                run_id=execution.run_id,
-                link_type="debug.trace",
-                label=execution.label or f"{integration_name}:callback",
-            ),
-            metadata_json=metadata,
-            redaction_level=redaction_level,
-        )
-        artifact = await self.write_complete(
-            artifact_id=artifact.artifact_id,
-            principal=principal,
-            payload=payload,
-            content_type=content_type,
-        )
-        return build_artifact_ref(artifact)
-
     async def write_integration_result_artifact(
         self,
         *,
