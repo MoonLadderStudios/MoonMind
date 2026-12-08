@@ -459,6 +459,25 @@ def _scanner_observation(
     )
 
 
+def _admitted_input_names(request, summary: ImageAssessmentSummary) -> dict[str, str]:
+    """The scope's name for an archive or SBOM subject, when it names the input.
+
+    Such a subject is exactly the bytes of the job's one input artifact,
+    identified by digest. A saved environment and a security plan admit that
+    artifact by reference, so its findings belong to that reference.
+    """
+    subject, artifact = summary.subject, summary.admission.input_artifact_ref
+    if (
+        subject is None
+        or artifact is None
+        or subject.kind != summary.admission.target
+        or subject.asset in request.scope.assets
+        or artifact not in request.scope.assets
+    ):
+        return {}
+    return {subject.asset: artifact}
+
+
 def _image_observation(
     request, summary: ImageAssessmentSummary, ref: str, created_at: datetime
 ) -> Observation:
@@ -466,7 +485,11 @@ def _image_observation(
     result, subject, execution = summary.result, summary.subject, summary.execution
     if result is None or summary.admission.operation == "sbom-generate":
         raise ValueError("SBOM generation is inventory, not a vulnerability result")
-    findings = result.findings
+    names = _admitted_input_names(request, summary)
+    findings = [
+        f.model_copy(update={"asset": names[f.asset]}) if f.asset in names else f
+        for f in result.findings
+    ]
     if any(not set(f.evidence_refs) <= {summary.native_ref} for f in findings):
         raise ValueError("finding evidence differs from retained native records")
     if any(f.asset not in request.scope.assets for f in findings):
@@ -482,7 +505,11 @@ def _image_observation(
         and result.execution == "succeeded"
         and subject.asset in result.examined_assets
     )
-    assets = [a for a in result.examined_assets if a in request.scope.assets]
+    assets = [
+        names.get(a, a)
+        for a in result.examined_assets
+        if names.get(a, a) in request.scope.assets
+    ]
     version = execution.version if execution else "unavailable"
     return Observation(
         scope=request.scope,
