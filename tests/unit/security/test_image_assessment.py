@@ -549,6 +549,88 @@ def test_report_findings_are_attributed_to_the_examined_subject():
     assert malformed.coverage == "partial"
 
 
+def archive_summary(subject_asset):
+    """An admitted archive assessment's summary with one known finding."""
+    from moonmind.security.assessments import Finding
+    from moonmind.security.image_assessments import (
+        ImageAssessmentSummary,
+        ImageExecution,
+        ImageSubject,
+    )
+    from moonmind.security.repository_scanners import NativeResult
+
+    return ImageAssessmentSummary(
+        admission=ImageAssessment(
+            operation="assess",
+            target="archive",
+            inputArtifactRef="art_imagearchive",
+            databaseCacheRef="scanner-db",
+            databaseDigest=DB,
+        ),
+        execution=ImageExecution(
+            operation="assess",
+            target="archive",
+            version="0.58.0",
+            exitCode=0,
+            state="succeeded",
+        ),
+        subject=ImageSubject(
+            kind="archive", asset=subject_asset, inputDigest=subject_asset[-64:]
+        ),
+        result=NativeResult(
+            execution="succeeded",
+            coverage="complete",
+            examinedAssets=[subject_asset],
+            findings=[
+                Finding(
+                    source="image",
+                    tool="trivy",
+                    ruleId="CVE-2024-0001",
+                    asset=subject_asset,
+                    nativeId="openssl:CVE-2024-0001",
+                    evidenceRefs=["art_report"],
+                )
+            ],
+        ),
+        nativeRef="art_report",
+        coverage="complete",
+        limitations=[],
+    )
+
+
+@pytest.mark.parametrize(
+    "scope, expected",
+    [
+        # A saved environment and a security plan name the archive artifact.
+        (["app", "art_imagearchive"], "art_imagearchive"),
+        # A scope that names the examined subject keeps it.
+        (["image-archive@sha256:" + "c" * 64], "image-archive@sha256:" + "c" * 64),
+        (["app"], None),
+    ],
+)
+def test_archive_findings_belong_to_the_admitted_input_artifact(scope, expected):
+    """The archive subject is that artifact's bytes, identified by digest (#5442)."""
+    from types import SimpleNamespace
+
+    from moonmind.security.assessments import AssessmentScope
+    from moonmind.workflows.skills.security_assessment import _image_observation
+
+    subject = "image-archive@sha256:" + "c" * 64
+    request = SimpleNamespace(scope=AssessmentScope(assets=scope))
+    summary = archive_summary(subject)
+    if expected is None:
+        with pytest.raises(ValueError, match="outside admitted assessment scope"):
+            _image_observation(request, summary, "art_summary", datetime.now(UTC))
+        return
+    observed = _image_observation(request, summary, "art_summary", datetime.now(UTC))
+    assert [f.asset for f in observed.findings] == [expected]
+    (coverage,) = observed.coverage
+    assert (coverage.assets, coverage.status) == ([expected], "complete")
+    assert coverage.evidence_method == "deterministic_check"
+    # The examined subject's digest identity stays in the evidence.
+    assert observed.provenance["imageSubject"] == subject
+
+
 # ------------------------------------------------------------ runner bounds
 
 
