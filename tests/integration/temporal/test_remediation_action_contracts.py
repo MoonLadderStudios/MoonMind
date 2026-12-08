@@ -605,12 +605,16 @@ async def test_fresh_rerun_retry_recovers_result_after_source_run_advances(
         mock_client_adapter.start_workflow.assert_not_awaited()
 
 
-async def test_same_workflow_rerun_rechecks_and_pins_persisted_source(
+async def test_same_workflow_rerun_of_running_target_is_refused_before_dispatch(
     tmp_path, mock_client_adapter
 ):
-    from moonmind.workflows.temporal.service import (
-        TemporalExecutionTargetRunChangedError,
-    )
+    """A running target cannot be rerun in place (MoonLadderStudios/MoonMind#5485).
+
+    No workflow handler ever applied RequestRerun, so the service refuses it
+    before any Temporal call instead of starting or updating anything.
+    """
+
+    from moonmind.workflows.temporal.service import TemporalExecutionValidationError
 
     async with temporal_db(tmp_path) as session:
         target, _remediation = await _create_target_and_remediation(
@@ -618,62 +622,21 @@ async def test_same_workflow_rerun_rechecks_and_pins_persisted_source(
         )
         service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
         source_run = target.run_id
-        response = await service.update_execution(
-            workflow_id=target.workflow_id,
-            update_name="RequestRerun",
-            idempotency_key="rerun-1",
-            expected_run_id=source_run,
-        )
-        assert response["accepted"]
-        assert mock_client_adapter.update_workflow.await_args.kwargs == {
-            "run_id": source_run,
-            "idempotency_key": "rerun-1",
-        }
-        replay = await service.update_execution(
-            workflow_id=target.workflow_id,
-            update_name="RequestRerun",
-            idempotency_key="rerun-1",
-            expected_run_id=source_run,
-        )
-        assert replay == response
-        assert mock_client_adapter.update_workflow.await_count == 1
-        with pytest.raises(TemporalExecutionTargetRunChangedError):
+        mock_client_adapter.update_workflow.reset_mock()
+        mock_client_adapter.start_workflow.reset_mock()
+        with pytest.raises(
+            TemporalExecutionValidationError,
+            match="RequestRerun is not supported while the workflow is running",
+        ):
             await service.update_execution(
                 workflow_id=target.workflow_id,
                 update_name="RequestRerun",
-                idempotency_key="rerun-new",
+                idempotency_key="rerun-1",
                 expected_run_id=source_run,
             )
-        assert mock_client_adapter.update_workflow.await_count == 1
-
-
-async def test_pinned_same_workflow_rerun_never_falls_back_after_run_closes(
-    tmp_path, mock_client_adapter
-):
-    from moonmind.workflows.temporal.service import (
-        TemporalExecutionTargetRunChangedError,
-    )
-
-    async with temporal_db(tmp_path) as session:
-        target, _remediation = await _create_target_and_remediation(
-            session, mock_client_adapter, authority_mode="admin_auto"
-        )
-        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
-        mock_client_adapter.start_workflow.reset_mock()
-        mock_client_adapter.start_workflow.side_effect = None
-        from types import SimpleNamespace
-
-        mock_client_adapter.start_workflow.return_value = SimpleNamespace(
-            run_id="unexpected-fresh"
-        )
-        mock_client_adapter.update_workflow.side_effect = RuntimeError(
-            "workflow execution already completed"
-        )
-        with pytest.raises(TemporalExecutionTargetRunChangedError):
-            await service.update_execution(
-                workflow_id=target.workflow_id,
-                update_name="RequestRerun",
-                idempotency_key="closed-1",
-                expected_run_id=target.run_id,
-            )
+        mock_client_adapter.update_workflow.assert_not_awaited()
         mock_client_adapter.start_workflow.assert_not_awaited()
+        record = await session.get(TemporalExecutionCanonicalRecord, target.workflow_id)
+        await session.refresh(record)
+        assert record.run_id == source_run
+        assert record.last_update_idempotency_key != "rerun-1"
