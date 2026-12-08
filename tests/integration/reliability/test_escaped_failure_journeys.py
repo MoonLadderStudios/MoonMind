@@ -5055,13 +5055,17 @@ async def test_codex_session_record_uses_step_workflow_checkpoint_authority(
     )
 
     run_store = ManagedRunStore(tmp_path / "managed_runs")
+    activities = TemporalAgentRuntimeActivities(
+        run_store=run_store,
+        artifact_service=SimpleNamespace(link_artifact=AsyncMock()),
+        client_adapter=object(),
+    )
     adapter = CodexSessionAdapter.__new__(CodexSessionAdapter)
-    adapter._run_store = run_store
     adapter._runtime_id = manifest["runtime"]
     adapter._workflow_id = manifest["agentRunWorkflowId"]
     adapter._task_workflow_id = manifest["incidentWorkflowId"]
     now = datetime.now(timezone.utc)
-    adapter._persist_managed_run_record(
+    update = adapter._run_record_update(
         run_id="session-turn-1",
         agent_id=manifest["runtime"],
         managed_run_id=manifest["incidentWorkflowId"],
@@ -5080,17 +5084,14 @@ async def test_codex_session_record_uses_step_workflow_checkpoint_authority(
         finished_at=now,
         step_execution=step_execution,
     )
+    await activities.agent_runtime_save_session_run_record(
+        update.model_dump(mode="json", by_alias=True)
+    )
 
     record = run_store.load(manifest["incidentWorkflowId"])
     assert record is not None
     assert record.workflow_id == expected["persistedWorkflowId"]
     assert record.session_id is not None
-
-    activities = TemporalAgentRuntimeActivities(
-        run_store=run_store,
-        artifact_service=SimpleNamespace(link_artifact=AsyncMock()),
-        client_adapter=object(),
-    )
 
     async def put(
         payload: bytes, _content_type: str, kind: str, link: object = None

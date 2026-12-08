@@ -29,8 +29,11 @@ from moonmind.schemas.managed_session_models import (
     PublishCodexManagedSessionArtifactsRequest,
     SendCodexManagedSessionTurnRequest,
 )
+from moonmind.workflows.temporal.activity_runtime import TemporalAgentRuntimeActivities
+from moonmind.workflows.temporal.runtime.store import ManagedRunStore
 from moonmind.workflows.temporal.workflows import agent_run as agent_run_module
 from moonmind.workflows.temporal.workflows.agent_run import MoonMindAgentRun
+from tests.support.temporal_guards import forbid_run_store_io_in_workflow_tasks
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
 
@@ -315,13 +318,20 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
         "_MANAGED_RUNTIME_STORE_ROOT",
         str(managed_runtime_root),
     )
-    monkeypatch.setattr(
-        agent_run_module,
-        "_MANAGED_RUN_STORE_ROOT",
-        str(managed_run_root),
+    rejected_store_calls = forbid_run_store_io_in_workflow_tasks(monkeypatch)
+    run_store = ManagedRunStore(managed_run_root)
+    runtime_activities = TemporalAgentRuntimeActivities(
+        run_store=run_store,
+        client_adapter=object(),
     )
+    saved_run_records: list[dict[str, Any]] = []
     controller = FakeCodexSessionController()
     bridge_event_payloads: list[dict[str, Any]] = []
+
+    @_activity.defn(name="agent_runtime.save_session_run_record")
+    async def save_session_run_record(payload: dict[str, Any]) -> dict[str, Any]:
+        saved_run_records.append(dict(payload))
+        return await runtime_activities.agent_runtime_save_session_run_record(payload)
 
     @_activity.defn(name="agent_runtime.build_launch_context")
     async def build_launch_context(payload: dict[str, Any]) -> dict[str, Any]:
@@ -471,6 +481,7 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
 
     original_patched = agent_run_module.workflow.patched
     legacy_history = None
+    cutover_history = None
 
     async with await WorkflowEnvironment.start_time_skipping() as env:
         # This scenario advances through signals and immediate Activities, not
@@ -511,6 +522,7 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
                             fetch_session_summary,
                             publish_session_artifacts,
                             publish_bridge_events,
+                            save_session_run_record,
                             fetch_result,
                         ],
                     ):
@@ -538,6 +550,8 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
                             def patched_without_bridge_activity(patch_id: str) -> bool:
                                 if patch_id in {
                                     agent_run_module.MANAGED_SESSION_BRIDGE_EVENTS_ACTIVITY_PATCH_ID,
+                                    agent_run_module.MANAGED_SESSION_RUN_RECORD_ACTIVITY_PATCH_ID,
+                                    agent_run_module.MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID,
                                     "agent-run-supported-runtime-admission-v1",
                                 }:
                                     return False
@@ -561,6 +575,51 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
                             assert (await manager_handle.describe()).status == WorkflowExecutionStatus.RUNNING
                             assert (await session_handle.describe()).status == WorkflowExecutionStatus.RUNNING
                             assert bridge_event_payloads == []
+                            # Histories from before the record Activity neither
+                            # schedule it nor write the record from workflow code.
+                            assert saved_run_records == []
+                            assert run_store.load("agent-run-codex-rollout") is None
+
+                            # A run already past its first record save when the
+                            # save moved to an Activity still records its outcome.
+                            cutover_request = request.model_copy(deep=True)
+                            cutover_request.correlation_id = "corr-codex-rollout-cutover"
+                            cutover_request.idempotency_key = "idem-codex-rollout-cutover"
+
+                            def patched_mid_flight(patch_id: str) -> bool:
+                                if (
+                                    patch_id
+                                    == agent_run_module.MANAGED_SESSION_TERMINAL_RUN_RECORD_ACTIVITY_PATCH_ID
+                                ):
+                                    return original_patched(patch_id)
+                                return patched_without_bridge_activity(patch_id)
+
+                            monkeypatch.setattr(
+                                agent_run_module.workflow,
+                                "patched",
+                                patched_mid_flight,
+                            )
+                            cutover_handle = await env.client.start_workflow(
+                                MoonMindAgentRun.run,
+                                cutover_request,
+                                id="test-agent-run-managed-codex-rollout-cutover",
+                                task_queue="agent-run-task-queue",
+                            )
+                            cutover_result = await asyncio.wait_for(
+                                cutover_handle.result(), timeout=30
+                            )
+                            assert cutover_result.failure_class is None
+                            cutover_history = await cutover_handle.fetch_history()
+                            assert [item["status"] for item in saved_run_records] == [
+                                "completed"
+                            ]
+                            cutover_record = run_store.load("agent-run-codex-rollout")
+                            assert cutover_record is not None
+                            assert cutover_record.status == "completed"
+                            assert cutover_record.workflow_id == (
+                                "test-agent-run-managed-codex-rollout-cutover"
+                            )
+                            saved_run_records.clear()
                             monkeypatch.setattr(
                                 agent_run_module.workflow,
                                 "patched",
@@ -612,12 +671,35 @@ async def test_agent_run_managed_codex_session_recovers_terminal_rollout_without
                         assert bridge_payload["turnResponse"]["metadata"][
                             "assistantText"
                         ] == "Recovered final answer without vendor turn id"
+                        assert [item["status"] for item in saved_run_records] == [
+                            "running",
+                            "completed",
+                        ]
+                        record = run_store.load("agent-run-codex-rollout")
+                        assert record is not None
+                        assert record.status == "completed"
+                        assert record.workflow_id == (
+                            "test-agent-run-managed-codex-rollout-recovery"
+                        )
+                        assert record.session_id == "sess:test-codex-session-workflow"
+                        assert record.container_id == "ctr-test-codex"
+                        assert record.thread_id == "thread-test-codex"
+                        assert record.workspace_path == str(
+                            managed_runtime_root.resolve()
+                            / "agent-run-codex-rollout"
+                            / "repo"
+                        )
+                        assert record.live_stream_capable is True
+                        assert record.finished_at is not None
 
     assert legacy_history is not None
-    await Replayer(
+    replayer = Replayer(
         workflows=[MoonMindAgentRun],
         workflow_runner=UnsandboxedWorkflowRunner(),
-    ).replay_workflow(legacy_history)
+    )
+    await replayer.replay_workflow(legacy_history)
+    await replayer.replay_workflow(cutover_history)
+    assert rejected_store_calls == []
 
 
 def test_agent_execution_request_rejects_top_level_communication_field() -> None:

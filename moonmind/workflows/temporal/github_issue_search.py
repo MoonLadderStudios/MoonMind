@@ -796,9 +796,13 @@ async def resolve_issue(
     writers_settled: bool | None = None,
     reserve_candidate: Callable[[int], Awaitable[bool]] | None = None,
     include_all_authors: bool = False,
+    newest_first: bool = False,
     project_source: Mapping[str, Any] | None = None,
 ) -> tuple[int | None, dict[str, Any]]:
-    """Select the best search match, or first unblocked open issue, within 500 rows.
+    """Select the first eligible open issue by creation date within 500 rows.
+
+    Candidates are scanned oldest first unless ``newest_first`` is set, for
+    queries and blank searches alike; a project source keeps its own order.
 
     The default selector admits only Available and Recovery-needed lifecycle
     states and skips issues already marked with an in-progress status label so
@@ -830,6 +834,9 @@ async def resolve_issue(
         raise ValueError(
             "GitHub issue search requires include_all_authors to be a boolean."
         )
+    if not isinstance(newest_first, bool):
+        raise ValueError("GitHub issue search requires newest_first to be a boolean.")
+    direction = "desc" if newest_first else "asc"
     normalized_query = query if isinstance(query, str) else ""
     is_blank_search = not normalized_query.strip()
     # Req 4 recandidate gate (issue #4178): a search may consider another
@@ -863,6 +870,8 @@ async def resolve_issue(
         }
     }
     counts = evidence["searchEvidence"]
+    if not project_source:
+        counts["issueOrder"] = "newest_first" if newest_first else "oldest_first"
     project_queue = None
     if project_source:
         from moonmind.workflows.temporal.github_project import ProjectError, discover_project_queue
@@ -930,6 +939,8 @@ async def resolve_issue(
                     )
                 params = {
                     "q": scoped_q,
+                    "sort": "created",
+                    "order": direction,
                     "per_page": 100,
                     "page": page,
                 }
@@ -938,7 +949,7 @@ async def resolve_issue(
                 params = {
                     "state": "open",
                     "sort": "created",
-                    "direction": "desc",
+                    "direction": direction,
                     "per_page": 100,
                     "page": page,
                 }
