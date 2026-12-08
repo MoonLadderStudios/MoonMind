@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from api_service.api.routers import executions as executions_module
 from api_service.api.schemas import CreateJobRequest
 from api_service.db.models import (
+    AgentSkillDefinition,
     Base,
     ManagedAgentProviderProfile,
     Preset,
@@ -68,6 +69,36 @@ def _write_seed_template(seed_dir, seed_data: dict) -> None:
     seed_file = seed_dir / f"{seed_data['slug']}.yaml"
     with open(seed_file, "w") as f:
         yaml.dump(seed_data, f)
+
+
+async def _insert_retained_preset(
+    session,
+    *,
+    slug: str,
+    steps: list[dict],
+    release_status: PresetReleaseStatus = PresetReleaseStatus.ACTIVE,
+    seed_source: str | None = None,
+) -> None:
+    """Store a definition as retained data, bypassing authoring validation."""
+    session.add(
+        Preset(
+            id=uuid4(),
+            slug=slug,
+            scope_type=None,
+            title=slug,
+            description=f"Retained {slug}",
+            tags=[],
+            required_capabilities=[],
+            inputs_schema=[],
+            steps=steps,
+            annotations={},
+            max_step_count=25,
+            release_status=release_status,
+            seed_source=seed_source,
+            is_active=True,
+        )
+    )
+    await session.commit()
 
 
 async def test_create_and_expand_template_deterministic_ids(tmp_path):
@@ -608,7 +639,7 @@ async def test_create_template_strips_tool_version_identity(tmp_path):
                         "title": "Fetch issue",
                         "instructions": "Fetch issue.",
                         "tool": {
-                            "id": "jira.get_issue",
+                            "id": "jira.load_preset_brief",
                             "version": "1.0.0",
                             "inputs": {"issueKey": "MM-916"},
                         },
@@ -619,7 +650,7 @@ async def test_create_template_strips_tool_version_identity(tmp_path):
             )
 
     assert created["steps"][0]["tool"] == {
-        "id": "jira.get_issue",
+        "id": "jira.load_preset_brief",
         "inputs": {"issueKey": "MM-916"},
     }
 
@@ -1492,12 +1523,11 @@ async def test_expand_template_rejects_missing_include_target(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
             service = PresetCatalogService(session)
-            await service.create_template(
+            # Retained data predating authoring validation still expands
+            # through the same include checks.
+            await _insert_retained_preset(
+                session,
                 slug="missing-target-parent",
-                title="Missing Target Parent",
-                description="Invalid include target",
-                tags=[],
-                inputs_schema=[],
                 steps=[
                     {
                         "kind": "include",
@@ -1505,8 +1535,6 @@ async def test_expand_template_rejects_missing_include_target(tmp_path):
                         "alias": "missing",
                     }
                 ],
-                annotations={},
-                required_capabilities=[],
             )
 
             with pytest.raises(
@@ -1578,6 +1606,9 @@ async def test_create_template_strips_templated_include_version(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
             service = PresetCatalogService(session)
+            await _create_definition(
+                service, slug="child-checks", steps=[{"instructions": "child"}]
+            )
 
             created = await service.create_template(
                 slug="runtime-selected-parent",
@@ -1665,37 +1696,15 @@ async def test_expand_template_rejects_include_cycles_with_path(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
             service = PresetCatalogService(session)
-            await service.create_template(
+            await _insert_retained_preset(
+                session,
                 slug="preset-a",
-                title="Preset A",
-                description="Starts cycle",
-                tags=[],
-                inputs_schema=[],
-                steps=[
-                    {
-                        "kind": "include",
-                        "slug": "preset-b",
-                        "alias": "b",
-                    }
-                ],
-                annotations={},
-                required_capabilities=[],
+                steps=[{"kind": "include", "slug": "preset-b", "alias": "b"}],
             )
-            await service.create_template(
+            await _insert_retained_preset(
+                session,
                 slug="preset-b",
-                title="Preset B",
-                description="Completes cycle",
-                tags=[],
-                inputs_schema=[],
-                steps=[
-                    {
-                        "kind": "include",
-                        "slug": "preset-a",
-                        "alias": "a",
-                    }
-                ],
-                annotations={},
-                required_capabilities=[],
+                steps=[{"kind": "include", "slug": "preset-a", "alias": "a"}],
             )
 
             with pytest.raises(
@@ -1744,12 +1753,9 @@ async def test_expand_template_rejects_inactive_and_incompatible_includes(tmp_pa
                 annotations={},
                 required_capabilities=[],
             )
-            await service.create_template(
+            await _insert_retained_preset(
+                session,
                 slug="bad-parent",
-                title="Bad Parent",
-                description="Invalid children",
-                tags=[],
-                inputs_schema=[],
                 steps=[
                     {
                         "kind": "include",
@@ -1757,8 +1763,6 @@ async def test_expand_template_rejects_inactive_and_incompatible_includes(tmp_pa
                         "alias": "inactive",
                     }
                 ],
-                annotations={},
-                required_capabilities=[],
             )
             await service.create_template(
                 slug="input-parent",
@@ -1803,6 +1807,371 @@ async def test_expand_template_rejects_inactive_and_incompatible_includes(tmp_pa
     assert input_excinfo.value.errors[0]["code"] == (
         "preset_include_input_mapping_invalid"
     )
+
+
+async def _create_definition(service, *, slug: str, steps: list[dict], **kwargs):
+    return await service.create_template(
+        slug=slug,
+        title=slug.replace("-", " ").title(),
+        description=f"{slug} definition",
+        tags=[],
+        inputs_schema=kwargs.pop("inputs_schema", []),
+        steps=steps,
+        annotations={},
+        required_capabilities=[],
+        **kwargs,
+    )
+
+
+async def test_create_template_rejects_unresolvable_references_before_listing(
+    tmp_path,
+):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            with pytest.raises(
+                PresetValidationError, match="Skill 'not-a-real-skill'"
+            ) as excinfo:
+                await _create_definition(
+                    service,
+                    slug="unresolvable-refs",
+                    steps=[
+                        {
+                            "title": "Agent work",
+                            "instructions": "Work",
+                            "skill": {"id": "not-a-real-skill"},
+                        },
+                        tool_step(tool_id="jira.get_issue"),
+                        {"kind": "include", "slug": "missing-child", "alias": "gone"},
+                    ],
+                )
+            listed = await service.list_templates(include_inactive=True)
+
+    assert [(error["path"], error["code"]) for error in excinfo.value.errors] == [
+        ("steps[0].skill.id", "skill_not_found"),
+        ("steps[1].tool.id", "tool_not_found"),
+        ("steps[2].slug", "preset_include_missing"),
+    ]
+    assert excinfo.value.errors[2]["includePath"] == [
+        "unresolvable-refs",
+        "gone:missing-child",
+    ]
+    assert listed == []
+
+
+async def test_create_template_accepts_resolvable_and_dynamic_references(tmp_path):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            session.add(
+                AgentSkillDefinition(
+                    slug="operator-triage",
+                    title="Operator triage",
+                    artifact_ref="art_operator_triage",
+                    content_digest="sha256:" + "0" * 64,
+                )
+            )
+            await session.commit()
+            service = PresetCatalogService(session)
+            await _create_definition(
+                service, slug="shared-child", steps=[{"instructions": "child"}]
+            )
+            created = await _create_definition(
+                service,
+                slug="resolvable-refs",
+                inputs_schema=[{"name": "skill", "label": "Skill", "type": "text"}],
+                steps=[
+                    {"title": "Automatic", "instructions": "Work"},
+                    skill_step(skill_id="moonspec-implement"),
+                    skill_step(step_id="triage", skill_id="operator-triage"),
+                    {
+                        "title": "Chosen",
+                        "instructions": "Run the chosen Skill",
+                        "skill": {"id": "{{ inputs.skill }}"},
+                    },
+                    {
+                        "title": "Create issues",
+                        "instructions": "Create issues",
+                        "skill": {"id": "story.create_jira_issues"},
+                    },
+                    tool_step(tool_id="jira.load_preset_brief"),
+                    tool_step(step_id="status", tool_id="github.update_issue_status"),
+                    {"kind": "include", "slug": "shared-child", "alias": "shared"},
+                    preset_step(slug="shared-child"),
+                ],
+            )
+            listed = [item["slug"] for item in await service.list_templates()]
+
+    assert created["slug"] == "resolvable-refs"
+    assert "resolvable-refs" in listed
+
+
+async def test_create_template_diagnoses_nested_composition_with_ancestry(tmp_path):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            await _insert_retained_preset(
+                session,
+                slug="middle-flow",
+                steps=[{"kind": "include", "slug": "deep-missing", "alias": "deep"}],
+            )
+            await _insert_retained_preset(
+                session,
+                slug="cycle-child",
+                steps=[{"kind": "include", "slug": "cycle-root", "alias": "back"}],
+            )
+            await _insert_retained_preset(
+                session,
+                slug="retired-child",
+                steps=[{"instructions": "retired"}],
+                release_status=PresetReleaseStatus.INACTIVE,
+            )
+
+            with pytest.raises(PresetValidationError) as nested:
+                await _create_definition(
+                    service,
+                    slug="nested-root",
+                    steps=[
+                        {"instructions": "first"},
+                        {"kind": "include", "slug": "middle-flow", "alias": "middle"},
+                    ],
+                )
+            with pytest.raises(PresetValidationError) as cycle:
+                await _create_definition(
+                    service,
+                    slug="cycle-root",
+                    steps=[preset_step(slug="cycle-child")],
+                )
+            with pytest.raises(PresetValidationError) as inactive:
+                await _create_definition(
+                    service,
+                    slug="inactive-root",
+                    steps=[
+                        {"kind": "include", "slug": "retired-child", "alias": "old"}
+                    ],
+                )
+            stored = set((await session.execute(select(Preset.slug))).scalars().all())
+
+    assert nested.value.errors == [
+        {
+            "path": "steps[1].slug",
+            "message": nested.value.errors[0]["message"],
+            "code": "preset_include_missing",
+            "includePath": ["nested-root", "middle:middle-flow", "deep:deep-missing"],
+            "recoverable": True,
+        }
+    ]
+    assert cycle.value.errors[0]["path"] == "steps[0].preset.slug"
+    assert cycle.value.errors[0]["code"] == "preset_include_cycle"
+    assert cycle.value.errors[0]["includePath"] == [
+        "cycle-root",
+        "run-preset:cycle-child",
+        "back:cycle-root",
+    ]
+    assert inactive.value.errors[0]["code"] == "preset_include_inactive"
+    assert stored == {"middle-flow", "cycle-child", "retired-child"}
+
+
+async def test_save_from_workflow_rejects_unresolvable_skill_without_saving(tmp_path):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            with pytest.raises(PresetValidationError) as excinfo:
+                await PresetSaveService(session).save_from_workflow(
+                    title="Saved Flow",
+                    description="Saved from a workflow",
+                    steps=[
+                        {
+                            "instructions": "Do the work",
+                            "skill": {"id": "unknown-saved-skill"},
+                        }
+                    ],
+                )
+            stored = (await session.execute(select(Preset.slug))).scalars().all()
+
+    assert excinfo.value.errors[0]["path"] == "steps[0].skill.id"
+    assert excinfo.value.errors[0]["code"] == "skill_not_found"
+    assert stored == []
+
+
+async def test_seed_sync_resolves_forward_references_independent_of_file_order(
+    tmp_path,
+):
+    seed_dir = tmp_path / "seeds"
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "a-parent",
+            "title": "A Parent",
+            "description": "Includes a seed defined in a later file",
+            "steps": [{"kind": "include", "slug": "z-child", "alias": "child"}],
+        },
+    )
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "z-child",
+            "title": "Z Child",
+            "description": "Defined after its parent",
+            "steps": [{"instructions": "child work"}],
+        },
+    )
+
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            result = await PresetCatalogService(session).sync_seed_templates(
+                seed_dir=seed_dir
+            )
+        async with session_maker() as session:
+            imported = await PresetCatalogService(session).import_seed_templates(
+                seed_dir=seed_dir
+            )
+
+    assert (result.created, result.updated) == (2, 0)
+    assert imported == 0
+
+
+async def test_import_seed_templates_resolves_forward_references(tmp_path):
+    seed_dir = tmp_path / "seeds"
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "a-parent",
+            "title": "A Parent",
+            "description": "Includes a later seed",
+            "steps": [
+                {
+                    "title": "Child",
+                    "type": "preset",
+                    "instructions": "Apply the child",
+                    "preset": {"slug": "z-child"},
+                }
+            ],
+        },
+    )
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "z-child",
+            "title": "Z Child",
+            "description": "Later seed",
+            "steps": [{"instructions": "child work"}],
+        },
+    )
+
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            assert await service.import_seed_templates(seed_dir=seed_dir) == 2
+            expanded = await service.expand_template(
+                slug="a-parent", inputs={}, context={}
+            )
+
+    assert [step["instructions"] for step in expanded["steps"]] == ["child work"]
+
+
+async def test_invalid_seed_change_preserves_stored_and_operator_rows(tmp_path):
+    seed_dir = tmp_path / "seeds"
+    valid_child = {
+        "slug": "seed-child",
+        "title": "Seed Child",
+        "description": "Child seed",
+        "steps": [{"instructions": "child v1"}],
+    }
+    valid_parent = {
+        "slug": "seed-parent",
+        "title": "Seed Parent",
+        "description": "Parent seed",
+        "steps": [{"kind": "include", "slug": "seed-child", "alias": "child"}],
+    }
+    _write_seed_template(seed_dir, valid_child)
+    _write_seed_template(seed_dir, valid_parent)
+
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            await service.sync_seed_templates(seed_dir=seed_dir)
+            await _create_definition(
+                service, slug="operator-flow", steps=[{"instructions": "mine"}]
+            )
+
+        # One seed changes validly; the other now names a missing include.
+        _write_seed_template(
+            seed_dir, {**valid_child, "steps": [{"instructions": "child v2"}]}
+        )
+        _write_seed_template(
+            seed_dir,
+            {
+                **valid_parent,
+                "description": "Broken parent",
+                "steps": [
+                    {"kind": "include", "slug": "seed-child", "alias": "child"},
+                    {"kind": "include", "slug": "no-such-seed", "alias": "gone"},
+                ],
+            },
+        )
+        async with session_maker() as session:
+            with pytest.raises(
+                PresetValidationError, match="Preset seed 'seed-parent' is invalid"
+            ) as excinfo:
+                await PresetCatalogService(session).sync_seed_templates(
+                    seed_dir=seed_dir
+                )
+
+        async with session_maker() as session:
+            rows = {
+                row.slug: row
+                for row in (await session.execute(select(Preset))).scalars().all()
+            }
+
+    assert excinfo.value.errors == [
+        {
+            "path": "steps[1].slug",
+            "message": excinfo.value.errors[0]["message"],
+            "code": "preset_include_missing",
+            "includePath": ["seed-parent", "gone:no-such-seed"],
+            "recoverable": True,
+            "preset": "seed-parent",
+        }
+    ]
+    assert rows["seed-child"].steps[0]["instructions"] == "child v1"
+    assert rows["seed-parent"].description == "Parent seed"
+    assert rows["seed-parent"].steps == [
+        {"kind": "include", "slug": "seed-child", "alias": "child"}
+    ]
+    assert rows["operator-flow"].steps[0]["instructions"] == "mine"
+
+
+async def test_seed_change_into_a_cycle_is_rejected(tmp_path):
+    seed_dir = tmp_path / "seeds"
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "loop-a",
+            "title": "Loop A",
+            "description": "First",
+            "steps": [{"kind": "include", "slug": "loop-b", "alias": "b"}],
+        },
+    )
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "loop-b",
+            "title": "Loop B",
+            "description": "Second",
+            "steps": [{"kind": "include", "slug": "loop-a", "alias": "a"}],
+        },
+    )
+
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            with pytest.raises(PresetValidationError) as excinfo:
+                await PresetCatalogService(session).sync_seed_templates(
+                    seed_dir=seed_dir
+                )
+            stored = (await session.execute(select(Preset.slug))).scalars().all()
+
+    assert {error["code"] for error in excinfo.value.errors} == {"preset_include_cycle"}
+    assert excinfo.value.errors[0]["includePath"] == ["loop-a", "b:loop-b", "a:loop-a"]
+    assert stored == []
 
 
 async def test_expand_template_enforces_flattened_limit_with_include_path(tmp_path):
@@ -3449,6 +3818,15 @@ async def test_sync_seed_templates_preserves_default_expansion_limit_for_include
         "annotations": {"sourceSkill": "composed-seed"},
     }
     _write_seed_template(seed_dir, seed_data)
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "shared-child",
+            "title": "Shared Child",
+            "description": "Included child seed",
+            "steps": [{"instructions": "child"}],
+        },
+    )
 
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
@@ -3479,10 +3857,22 @@ async def test_sync_seed_templates_updates_existing_include_limit_default(tmp_pa
         "annotations": {"sourceSkill": "composed-seed"},
     }
     _write_seed_template(seed_dir, seed_data)
+    _write_seed_template(
+        seed_dir,
+        {
+            "slug": "shared-child",
+            "title": "Shared Child",
+            "description": "Included child seed",
+            "steps": [{"instructions": "child"}],
+        },
+    )
 
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
             service = PresetCatalogService(session)
+            await _create_definition(
+                service, slug="shared-child", steps=[{"instructions": "child"}]
+            )
             await service.create_template(
                 slug="composed-seed",
                 title="Composed Seed",
@@ -3749,7 +4139,7 @@ async def test_mm557_accepts_and_expands_jira_transition_tool_step(tmp_path):
                         "title": "Move Jira issue",
                         "instructions": "Move MM-557 to In Progress.",
                         "tool": {
-                            "id": "jira.transition_issue",
+                            "id": "jira.update_issue_status",
                             "inputs": {
                                 "issueKey": "MM-557",
                                 "targetStatus": "In Progress",
@@ -3772,11 +4162,11 @@ async def test_mm557_accepts_and_expands_jira_transition_tool_step(tmp_path):
 
     step = created["steps"][0]
     assert step["type"] == "tool"
-    assert step["tool"]["id"] == "jira.transition_issue"
+    assert step["tool"]["id"] == "jira.update_issue_status"
     assert step["tool"]["inputs"]["issueKey"] == "MM-557"
     assert step["tool"]["requiredCapabilities"] == ["jira"]
     assert expanded["steps"][0]["type"] == "tool"
-    assert expanded["steps"][0]["tool"]["id"] == "jira.transition_issue"
+    assert expanded["steps"][0]["tool"]["id"] == "jira.update_issue_status"
 
 
 async def test_mm557_accepts_explicit_and_legacy_skill_steps(tmp_path):
@@ -3795,7 +4185,7 @@ async def test_mm557_accepts_explicit_and_legacy_skill_steps(tmp_path):
                         "title": "Triage Jira issue",
                         "instructions": "Read MM-557 and decide next action.",
                         "skill": {
-                            "id": "jira-triage",
+                            "id": "jira-verify",
                             "args": {"issueKey": "MM-557"},
                             "requiredCapabilities": ["jira"],
                             "context": {"repository": "MoonLadderStudios/MoonMind"},
@@ -3818,7 +4208,7 @@ async def test_mm557_accepts_explicit_and_legacy_skill_steps(tmp_path):
 
     explicit, legacy = created["steps"]
     assert explicit["type"] == "skill"
-    assert explicit["skill"]["id"] == "jira-triage"
+    assert explicit["skill"]["id"] == "jira-verify"
     assert explicit["skill"]["context"]["repository"] == "MoonLadderStudios/MoonMind"
     assert explicit["skill"]["permissions"] == {"jira": "read"}
     assert explicit["skill"]["autonomy"] == {"mode": "bounded"}
@@ -3917,31 +4307,27 @@ async def test_mm557_rejects_shell_snippets_unless_bounded_typed_tool(tmp_path):
                     required_capabilities=[],
                 )
 
-            created = await service.create_template(
-                slug="bounded-command-tool",
-                title="Bounded Command Tool",
-                description="Approved typed command",
-                tags=[],
-                inputs_schema=[],
-                steps=[
-                    {
-                        "type": "tool",
-                        "instructions": "Run a bounded test command.",
-                        "tool": {
-                            "name": "command.run_typed",
-                            "inputs": {"commandId": "unit-tests"},
-                            "requiredCapabilities": ["command-runner"],
-                            "sideEffectPolicy": "bounded",
-                            "validation": {"schema": "registered"},
-                        },
-                    }
-                ],
-                annotations={},
-                required_capabilities=[],
-            )
+            bounded_command = {
+                "type": "tool",
+                "instructions": "Run a bounded test command.",
+                "tool": {
+                    "name": "command.run_typed",
+                    "inputs": {"commandId": "unit-tests"},
+                    "requiredCapabilities": ["command-runner"],
+                    "sideEffectPolicy": "bounded",
+                    "validation": {"schema": "registered"},
+                },
+            }
+            # The bounded typed command shape passes the step contract; the
+            # catalog still requires a registered Tool before storing it.
+            validated = service._validate_template_steps([bounded_command])
+            with pytest.raises(PresetValidationError, match="not a registered Tool"):
+                await _create_definition(
+                    service, slug="bounded-command-tool", steps=[bounded_command]
+                )
 
-    assert created["steps"][0]["tool"]["id"] == "command.run_typed"
-    assert created["steps"][0]["tool"]["inputs"] == {"commandId": "unit-tests"}
+    assert validated[0]["tool"]["id"] == "command.run_typed"
+    assert validated[0]["tool"]["inputs"] == {"commandId": "unit-tests"}
 
 
 async def test_mm557_tool_args_survive_empty_schema_inputs(tmp_path):
@@ -3960,7 +4346,7 @@ async def test_mm557_tool_args_survive_empty_schema_inputs(tmp_path):
                         "type": "tool",
                         "instructions": "Fetch Jira issue.",
                         "tool": {
-                            "name": "jira.get_issue",
+                            "name": "jira.load_preset_brief",
                             "inputs": {},
                             "args": {"issueKey": "MM-557"},
                         },
@@ -4039,7 +4425,7 @@ async def test_mm569_accepts_valid_tool_skill_and_preset_draft_steps(tmp_path):
                 tags=["mm-569"],
                 inputs_schema=[],
                 steps=[
-                    tool_step(),
+                    tool_step(tool_id="jira.load_preset_brief"),
                     skill_step(),
                     preset_step(slug="mm569-child-preset"),
                 ],
@@ -4056,7 +4442,7 @@ async def test_mm569_accepts_valid_tool_skill_and_preset_draft_steps(tmp_path):
     assert tool["id"] == "fetch-issue"
     assert tool["title"] == "Fetch issue"
     assert tool["type"] == "tool"
-    assert tool["tool"]["id"] == "jira.get_issue"
+    assert tool["tool"]["id"] == "jira.load_preset_brief"
     assert skill["id"] == "implement"
     assert skill["title"] == "Implement story"
     assert skill["type"] == "skill"

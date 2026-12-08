@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from api_service.api.routers.presets import (
     _get_catalog_service,
@@ -15,6 +16,11 @@ from api_service.api.routers.presets import (
     router,
 )
 from api_service.auth_providers import get_artifact_access, get_instance_access
+from api_service.db.models import Base
+from api_service.services.presets.catalog import (
+    PresetCatalogService,
+    PresetValidationError,
+)
 from moonmind.config.settings import settings
 from tests.artifact_access import access_for_test
 
@@ -256,6 +262,88 @@ def test_save_from_workflow_success() -> None:
 
     assert response.status_code == 201
     assert response.json()["slug"] == "saved-template"
+
+
+_INCLUDE_ERROR = {
+    "path": "steps[1].slug",
+    "message": "Preset include target unavailable at root > gone:missing.",
+    "code": "preset_include_missing",
+    "includePath": ["root", "gone:missing"],
+    "recoverable": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "service_method"),
+    [
+        ("/api/presets", "create_template"),
+        ("/api/presets/save-from-workflow", "save_from_workflow"),
+    ],
+)
+def test_authoring_validation_errors_keep_structured_diagnostics(
+    path: str, service_method: str
+) -> None:
+    client, catalog, saver = _build_app()
+    service = catalog if service_method == "create_template" else saver
+    getattr(service, service_method).side_effect = PresetValidationError(
+        _INCLUDE_ERROR["message"], errors=[_INCLUDE_ERROR]
+    )
+
+    response = client.post(
+        path,
+        json={"title": "Root", "description": "Root", "steps": [{"instructions": "x"}]},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "code": "template_validation_error",
+        "message": _INCLUDE_ERROR["message"],
+        "errors": [_INCLUDE_ERROR],
+    }
+
+
+def test_create_preset_returns_reference_errors_from_the_catalog(tmp_path) -> None:
+    app = FastAPI()
+    app.include_router(router)
+
+    async def real_catalog():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/presets.db")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                yield PresetCatalogService(session)
+        finally:
+            await engine.dispose()
+
+    app.dependency_overrides[_get_catalog_service] = real_catalog
+    app.dependency_overrides[get_instance_access] = lambda: None
+    settings.feature_flags.preset_catalog = True
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    response = client.post(
+        "/api/presets",
+        json={
+            "title": "Broken Root",
+            "description": "Names what does not exist",
+            "steps": [
+                {"instructions": "Work", "skill": {"id": "no-such-skill"}},
+                {
+                    "type": "tool",
+                    "instructions": "Fetch",
+                    "tool": {"id": "no.such_tool", "inputs": {"key": "MM-1"}},
+                },
+            ],
+        },
+    )
+
+    assert response.status_code == 422
+    errors = response.json()["detail"]["errors"]
+    assert [(error["path"], error["code"]) for error in errors] == [
+        ("steps[0].skill.id", "skill_not_found"),
+        ("steps[1].tool.id", "tool_not_found"),
+    ]
+    assert client.get("/api/presets").json()["items"] == []
 
 
 def test_list_templates_returns_404_when_catalog_disabled() -> None:

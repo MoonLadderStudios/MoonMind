@@ -69,12 +69,17 @@ def _map_service_error(exc: Exception) -> HTTPException:
             },
         )
     if isinstance(exc, PresetValidationError):
+        detail: dict[str, object] = {
+            "code": "template_validation_error",
+            "message": str(exc),
+        }
+        if exc.errors:
+            # Field paths and include ancestry let an agent correct the
+            # definition without parsing the message.
+            detail["errors"] = exc.errors
         return HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "code": "template_validation_error",
-                "message": str(exc),
-            },
+            detail=detail,
         )
     logger.exception("Unhandled preset error")
     return HTTPException(

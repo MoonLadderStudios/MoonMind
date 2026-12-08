@@ -315,7 +315,7 @@ async def test_malformed_dependent_default_rule_is_rejected_at_seed_time(
                     {
                         "title": "Do nothing",
                         "instructions": "Do nothing.",
-                        "skill": {"id": "noop"},
+                        "skill": {"id": "auto"},
                     }
                 ],
             }
@@ -385,7 +385,7 @@ def _write_schema_dependent_default_preset(seed_dir: Path, ui_schema: dict) -> N
                     {
                         "title": "Do nothing",
                         "instructions": "Do nothing.",
-                        "skill": {"id": "noop"},
+                        "skill": {"id": "auto"},
                     }
                 ],
             }
