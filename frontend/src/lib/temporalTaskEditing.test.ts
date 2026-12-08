@@ -682,13 +682,13 @@ describe("resolveTaskSubmitPageMode", () => {
     });
   });
 
-  it("opens Create for a retired in-place edit link", () => {
-    // A running workflow keeps the inputs it started with, so an old
-    // ?editExecutionId= link no longer loads that workflow for editing.
+  it("opens a retired in-place edit link as that workflow's edit for rerun", () => {
+    // A bookmarked ?editExecutionId= link keeps its source workflow, so it can
+    // never submit unrelated new work; a running workflow refuses the draft.
     expect(resolveTaskSubmitPageMode("?editExecutionId=mm%3Arunning")).toEqual({
-      mode: "create",
-      intent: "create",
-      executionId: null,
+      mode: "rerun",
+      intent: "edit-for-rerun",
+      executionId: "mm:running",
     });
   });
 });

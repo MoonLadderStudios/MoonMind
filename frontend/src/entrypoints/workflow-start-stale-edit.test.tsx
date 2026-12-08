@@ -179,6 +179,38 @@ describe("Edit and rerun submission route ownership", () => {
     expect(screen.getByRole("button", { name: button }).getAttribute("aria-disabled")).toBe("false");
   });
 
+  function renderRoute(route: string) {
+    renderWithClient(
+      <MemoryRouter initialEntries={[route]}>
+        <WorkflowStartPage payload={payload} />
+      </MemoryRouter>,
+    );
+  }
+
+  it("reruns a retired in-place edit link's own workflow, never new work", async () => {
+    renderRoute("/workflows/new?editExecutionId=mm%3Afirst");
+    await submitLoaded("Run edited workflow", "mm:first", 1);
+
+    expect(updateAt(0).body.updateName).toBe("RequestRerun");
+    expect(vi.mocked(window.fetch).mock.calls.map(([input]) => String(input))).toContain("/api/executions/mm%3Afirst/update");
+    expect(vi.mocked(window.fetch).mock.calls.some(([input, init]) => String(input) === "/api/executions" && init?.method === "POST")).toBe(false);
+  });
+
+  it("refuses a retired in-place edit link while its workflow is running", async () => {
+    const original = vi.mocked(window.fetch).getMockImplementation()!;
+    vi.mocked(window.fetch).mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/executions/mm%3Arunning?source=temporal") {
+        return Promise.resolve(response({ ...recordedExecution("mm:running"), state: "executing", actions: { canRerun: false, canEditForRerun: false } }));
+      }
+      return original(input, init);
+    });
+    renderRoute("/workflows/new?editExecutionId=mm%3Arunning");
+
+    expect((await screen.findByRole("alert")).textContent).toBe("This execution does not currently allow editing for rerun.");
+    expect(screen.getByRole("button", { name: "Run edited workflow" }).getAttribute("aria-disabled")).toBe("true");
+    expect(updates).toHaveLength(0);
+  });
+
   it.each(modes)("does not revive a stale $label request after returning to its URL", async ({ modeQuery, button }) => {
     const { navigate } = renderMode(modeQuery);
     await submitLoaded(button, "mm:first", 1);

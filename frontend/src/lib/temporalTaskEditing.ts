@@ -327,6 +327,17 @@ export function resolveTaskSubmitPageMode(
     }
     return { mode: 'rerun', intent: 'rerun', executionId: rerunExecutionId };
   }
+  // A link bookmarked before in-place editing was retired keeps its source
+  // workflow instead of opening unrelated new work. A workflow that cannot be
+  // edited for rerun yet, such as a running one, refuses the draft with a reason.
+  const retiredEditExecutionId = String(params.get('editExecutionId') || '').trim();
+  if (retiredEditExecutionId) {
+    return {
+      mode: 'rerun',
+      intent: 'edit-for-rerun',
+      executionId: retiredEditExecutionId,
+    };
+  }
   return { mode: 'create', intent: 'create', executionId: null };
 }
 

@@ -89,11 +89,11 @@ UI availability follows backend capability flags, not inferred state alone. Reru
 
 ### 5.2 Deprecated routes and params
 
-New authoring never uses `/tasks/queue/new`, editJobId, editExecutionId, queue-job updates, or queue resubmit terminology.
+New authoring never uses `/tasks/queue/new`, editJobId, editExecutionId, queue-job updates, or queue resubmit terminology. A bookmarked editExecutionId link opens that execution in Edit for rerun.
 
 ### 5.3 Mode resolution order
 
-Resolve rerunExecutionId and its mode, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes without remounting the editor; switching between modes of the same execution keeps the current draft instead of reloading it.
+Resolve rerunExecutionId and its mode, then a retired editExecutionId as Edit for rerun, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes without remounting the editor; switching between modes of the same execution keeps the current draft instead of reloading it.
 
 ## 6. Entry points
 
