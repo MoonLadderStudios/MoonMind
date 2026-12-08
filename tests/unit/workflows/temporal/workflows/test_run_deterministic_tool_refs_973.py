@@ -637,30 +637,54 @@ def test_step_execution_idempotency_key_is_stable_for_lost_ack() -> None:
 
 
 @pytest.mark.asyncio
-async def test_execute_container_job_tool_cancellation_is_request_not_stop_proof(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("cancellation_patched", [True, False])
+async def test_execute_container_job_tool_cancellation_cancels_the_job(
+    monkeypatch: pytest.MonkeyPatch, cancellation_patched: bool
 ) -> None:
-    """Cancellation requests container_job.cancel; CANCELLED is not stop proof."""
+    """Run cancellation during a status poll requests container_job.cancel.
+
+    The cancellation still propagates, so CANCELLED is never reported as stop
+    proof. Histories recorded before the marker propagated without the cancel.
+    """
 
     from datetime import datetime, timezone
+
+    from temporalio.exceptions import ActivityError, CancelledError, RetryState
 
     from moonmind.workflows.temporal.workflows import run as run_module
     from moonmind.workflows.temporal.workflows.run import MoonMindRunWorkflow
 
     calls: list[str] = []
+    cancellation = ActivityError(
+        "activity cancelled",
+        scheduled_event_id=5,
+        started_event_id=6,
+        identity="worker",
+        activity_type="container_job.status",
+        activity_id="2",
+        retry_state=RetryState.CANCEL_REQUESTED,
+    )
+    cancellation.__cause__ = CancelledError("run canceled")
 
     async def fake_execute_activity(activity_type: str, payload: Any, **_kwargs: Any) -> Any:
         calls.append(activity_type)
         if activity_type == "container_job.submit":
             return {"jobId": "container-job:0123456789abcdef0123456789abcdef"}
+        if activity_type == "container_job.status":
+            raise cancellation
         if activity_type == "container_job.cancel":
             return {"jobId": "container-job:0123456789abcdef0123456789abcdef"}
-        raise AssertionError(f"status must not be polled after cancel: {activity_type}")
+        raise AssertionError(f"unexpected activity: {activity_type}")
 
     workflow = MoonMindRunWorkflow()
     workflow._owner_id = "owner-1"
-    workflow._cancel_requested = True
     monkeypatch.setattr(run_module.workflow, "execute_activity", fake_execute_activity)
+    monkeypatch.setattr(
+        run_module.workflow,
+        "patched",
+        lambda patch_id: cancellation_patched
+        or patch_id != run_module.RUN_CAUSE_AWARE_CANCELLATION_PATCH,
+    )
     monkeypatch.setattr(
         run_module.workflow,
         "info",
@@ -680,25 +704,133 @@ async def test_execute_container_job_tool_cancellation_is_request_not_stop_proof
         run_module.workflow, "now", lambda: datetime.now(timezone.utc)
     )
 
-    result = await workflow._execute_container_job_tool(
-        node_inputs={
-            "idempotencyKey": "wf-973:cancel-step:1",
-            "spec": {
-                "image": "docker.io/library/qualification-fixture:1.0.0",
-                "command": ["sh", "-lc", "probe"],
-                "workspaceRef": {"kind": "sandbox", "workspaceId": "run"},
-                "resources": {"cpuMillis": 1000, "memoryMiB": 512},
+    with pytest.raises(ActivityError) as raised:
+        await workflow._execute_container_job_tool(
+            node_inputs={
+                "idempotencyKey": "wf-973:cancel-step:1",
+                "spec": {
+                    "image": "docker.io/library/qualification-fixture:1.0.0",
+                    "command": ["sh", "-lc", "probe"],
+                    "workspaceRef": {"kind": "sandbox", "workspaceId": "run"},
+                    "resources": {"cpuMillis": 1000, "memoryMiB": 512},
+                },
             },
-        },
-        node_id="cancel-step",
-        execution_ordinal=1,
+            node_id="cancel-step",
+            execution_ordinal=1,
+        )
+
+    assert raised.value is cancellation
+    assert calls == [
+        "container_job.submit",
+        "container_job.status",
+        *(["container_job.cancel"] if cancellation_patched else []),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_failure", ["timeout", "failure"])
+async def test_execute_container_job_tool_cancellation_survives_failed_job_cancel(
+    monkeypatch: pytest.MonkeyPatch, cleanup_failure: str
+) -> None:
+    """A failed container_job.cancel never replaces the run's cancellation.
+
+    Otherwise the step handler would see an ordinary step failure, run failed
+    finalization, and under CONTINUE start the next step of a canceled run.
+    """
+
+    import asyncio
+    from datetime import timedelta
+
+    from temporalio.exceptions import ActivityError, ApplicationError, RetryState
+    from temporalio.exceptions import TimeoutError as TemporalTimeoutError
+    from temporalio.exceptions import TimeoutType
+
+    from moonmind.workflows.temporal.workflows import run as run_module
+    from moonmind.workflows.temporal.workflows.run import MoonMindRunWorkflow
+
+    calls: list[str] = []
+    cancellation = asyncio.CancelledError("run canceled")
+    cleanup_error = ActivityError(
+        "activity failed",
+        scheduled_event_id=9,
+        started_event_id=10,
+        identity="worker",
+        activity_type="container_job.cancel",
+        activity_id="3",
+        retry_state=(
+            RetryState.TIMEOUT
+            if cleanup_failure == "timeout"
+            else RetryState.MAXIMUM_ATTEMPTS_REACHED
+        ),
+    )
+    cleanup_error.__cause__ = (
+        TemporalTimeoutError(
+            "activity start-to-close timeout",
+            type=TimeoutType.START_TO_CLOSE,
+            last_heartbeat_details=[],
+        )
+        if cleanup_failure == "timeout"
+        else ApplicationError("container backend unavailable")
     )
 
-    assert calls[0] == "container_job.submit"
-    assert "container_job.cancel" in calls
-    assert "container_job.status" not in calls
-    assert result["status"] == "CANCELLED"
-    assert result["outputs"]["state"] == "canceling"
+    async def fake_execute_activity(
+        activity_type: str, payload: Any, **_kwargs: Any
+    ) -> Any:
+        calls.append(activity_type)
+        if activity_type == "container_job.submit":
+            return {"jobId": "container-job:0123456789abcdef0123456789abcdef"}
+        if activity_type == "container_job.status":
+            return {"state": "running"}
+        if activity_type == "container_job.cancel":
+            raise cleanup_error
+        raise AssertionError(f"unexpected activity: {activity_type}")
+
+    async def canceled_sleep(_duration: timedelta) -> None:
+        raise cancellation
+
+    workflow = MoonMindRunWorkflow()
+    workflow._owner_id = "owner-1"
+    monkeypatch.setattr(run_module.workflow, "execute_activity", fake_execute_activity)
+    monkeypatch.setattr(run_module.workflow, "sleep", canceled_sleep)
+    monkeypatch.setattr(run_module.workflow, "patched", lambda _patch_id: True)
+    monkeypatch.setattr(
+        run_module.workflow,
+        "info",
+        type(
+            "WorkflowInfo",
+            (),
+            {
+                "task_queue": "mm.workflow.user.v2",
+                "namespace": "default",
+                "workflow_id": "wf-973",
+                "run_id": "run-1",
+                "search_attributes": {},
+            },
+        ),
+    )
+    monkeypatch.setattr(run_module.workflow, "now", lambda: datetime.now(timezone.utc))
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await workflow._execute_container_job_tool(
+            node_inputs={
+                "idempotencyKey": "wf-973:cancel-step:1",
+                "spec": {
+                    "image": "docker.io/library/qualification-fixture:1.0.0",
+                    "command": ["sh", "-lc", "probe"],
+                    "workspaceRef": {"kind": "sandbox", "workspaceId": "run"},
+                    "resources": {"cpuMillis": 1000, "memoryMiB": 512},
+                },
+            },
+            node_id="cancel-step",
+            execution_ordinal=1,
+        )
+
+    assert raised.value is cancellation
+    assert calls == [
+        "container_job.submit",
+        "container_job.status",
+        "container_job.cancel",
+    ]
 
 
 def test_generic_skill_resolves_through_real_catalog_without_agent_run() -> None:

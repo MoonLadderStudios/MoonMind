@@ -507,6 +507,13 @@ AGENT_RUN_MANAGED_NO_PROGRESS_RECONCILIATION_PATCH_ID = (
 AGENT_RUN_MANAGED_NO_PROGRESS_CANCEL_FETCH_PATCH_ID = (
     "agent-run-managed-no-progress-cancel-fetch-v1"
 )
+# Cancellation that lands mid-Activity arrives as ActivityError with a
+# CancelledError cause. Histories recorded before this marker sent it to the
+# generic failure handler, which released capacity but never stopped the
+# launched runtime.
+AGENT_RUN_WRAPPED_CANCELLATION_CLEANUP_PATCH_ID = (
+    "agent-run-wrapped-cancellation-cleanup-v1"
+)
 AGENT_RUN_MANAGED_NO_PROGRESS_EXPIRY_RECOVERY_PATCH_ID = (
     "agent-run-managed-no-progress-expiry-recovery-v1"
 )
@@ -10274,67 +10281,15 @@ class MoonMindAgentRun:
             )
 
         except (CancelledError, asyncio.CancelledError):
-            tasks = []
-            if self._pool_native_request is not None:
-                tasks.append(asyncio.shield(self._release_omnigent_provider_capacity(request=request)))
-
-            if request.agent_kind == "managed" and getattr(request, "execution_profile_ref", None):
-                runtime_mapping = {"claude": "claude_code", "codex": "codex_cli"}
-                runtime_id = runtime_mapping.get(request.agent_id, request.agent_id)
-                manager_id = self._manager_workflow_id(runtime_id)
-
-                async def _release_slot():
-                    try:
-                        manager_handle = workflow.get_external_workflow_handle(manager_id)
-                        await manager_handle.signal(
-                            "release_slot",
-                            self._release_slot_payload(
-                                profile_id=request.execution_profile_ref,
-                                request=request,
-                            ),
-                        )
-                    except Exception:
-                        # Errors are intentionally ignored to avoid masking the original cancellation
-                        self._get_logger().warning("Failed to release slot on cancellation, which may lead to a leak.", exc_info=True)
-
-                tasks.append(asyncio.shield(_release_slot()))
-
-            if self.run_id is not None and self.agent_kind is not None:
-                async def _cancel_agent():
-                    try:
-                        if (
-                            self.agent_kind == "external"
-                            and self._external_agent_id is not None
-                            and self._omnigent_session_workflow_id is None
-                        ):
-                            # Route external cancel through integration activity.
-                            act_name = f"integration.{self._external_agent_id}.cancel"
-                            await self._execute_routed_activity(
-                                act_name,
-                                ExternalAgentRunInput(runId=str(self.run_id or "")),
-                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-
-                            )
-                        elif self._omnigent_session_workflow_id is None:
-                            await self._execute_routed_activity(
-                                "agent_runtime.cancel",
-                                AgentRuntimeCancelInput(
-                                    agentKind=self.agent_kind,
-                                    runId=str(self.run_id or ""),
-                                ),
-                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-
-                            )
-                    except Exception:
-                        self._get_logger().warning("Failed to cancel agent runtime on cancellation.", exc_info=True)
-
-                tasks.append(asyncio.shield(_cancel_agent()))
-
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            await self._clean_up_after_cancellation(request)
             raise
 
-        except Exception:
+        except Exception as exc:
+            if is_cancelled_exception(exc) and workflow.patched(
+                AGENT_RUN_WRAPPED_CANCELLATION_CLEANUP_PATCH_ID
+            ):
+                await self._clean_up_after_cancellation(request)
+                raise
             if self._pool_native_request is not None:
                 await self._release_omnigent_provider_capacity(request=request)
             if request.agent_kind == "managed" and getattr(request, "execution_profile_ref", None):
@@ -10353,3 +10308,76 @@ class MoonMindAgentRun:
                 except Exception:
                     self._get_logger().warning("Failed to release slot on unexpected exception, which may lead to a leak.", exc_info=True)
             raise
+
+    async def _clean_up_after_cancellation(
+        self, request: AgentExecutionRequest
+    ) -> None:
+        """Release capacity and stop the launched runtime of a canceled run."""
+        tasks = []
+        if self._pool_native_request is not None:
+            tasks.append(
+                asyncio.shield(
+                    self._release_omnigent_provider_capacity(request=request)
+                )
+            )
+
+        if request.agent_kind == "managed" and getattr(
+            request, "execution_profile_ref", None
+        ):
+            runtime_mapping = {"claude": "claude_code", "codex": "codex_cli"}
+            runtime_id = runtime_mapping.get(request.agent_id, request.agent_id)
+            manager_id = self._manager_workflow_id(runtime_id)
+
+            async def _release_slot():
+                try:
+                    manager_handle = workflow.get_external_workflow_handle(manager_id)
+                    await manager_handle.signal(
+                        "release_slot",
+                        self._release_slot_payload(
+                            profile_id=request.execution_profile_ref,
+                            request=request,
+                        ),
+                    )
+                except Exception:
+                    # Errors are intentionally ignored to avoid masking the original cancellation
+                    self._get_logger().warning(
+                        "Failed to release slot on cancellation, which may lead to a leak.",
+                        exc_info=True,
+                    )
+
+            tasks.append(asyncio.shield(_release_slot()))
+
+        if self.run_id is not None and self.agent_kind is not None:
+
+            async def _cancel_agent():
+                try:
+                    if (
+                        self.agent_kind == "external"
+                        and self._external_agent_id is not None
+                        and self._omnigent_session_workflow_id is None
+                    ):
+                        # Route external cancel through integration activity.
+                        act_name = f"integration.{self._external_agent_id}.cancel"
+                        await self._execute_routed_activity(
+                            act_name,
+                            ExternalAgentRunInput(runId=str(self.run_id or "")),
+                            cancellation_type=ActivityCancellationType.TRY_CANCEL,
+                        )
+                    elif self._omnigent_session_workflow_id is None:
+                        await self._execute_routed_activity(
+                            "agent_runtime.cancel",
+                            AgentRuntimeCancelInput(
+                                agentKind=self.agent_kind,
+                                runId=str(self.run_id or ""),
+                            ),
+                            cancellation_type=ActivityCancellationType.TRY_CANCEL,
+                        )
+                except Exception:
+                    self._get_logger().warning(
+                        "Failed to cancel agent runtime on cancellation.", exc_info=True
+                    )
+
+            tasks.append(asyncio.shield(_cancel_agent()))
+
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

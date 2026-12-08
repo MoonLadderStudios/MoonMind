@@ -189,7 +189,6 @@ class _InterruptedStepFixture:
     git_checkpoint = False
     shared_child_save = False
     explicit_scratch = False
-    cancel_after_child = False
     child_save_failure = None
 
     @workflow.run
@@ -231,13 +230,6 @@ class _InterruptedStepFixture:
                 assert boundary != "after_execution", "the shared worker was already cleaned"
                 return None
             run._capture_canonical_step_checkpoint_workspace = no_worker_capture
-            if self.cancel_after_child:
-                record_primary = run._record_primary_execution_outcome
-                def cancel_after_result(logical_step_id, **kwargs):
-                    record_primary(logical_step_id, **kwargs)
-                    if kwargs["result_status"] != "COMPLETED":
-                        run._cancel_requested = True
-                run._record_primary_execution_outcome = cancel_after_result
         else:
             run._record_canonical_step_checkpoint = record_checkpoint
         run._record_step_execution_manifest = record_manifest
@@ -438,19 +430,17 @@ async def test_interrupted_git_checkpoint_child_payloads_survive_real_replay(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [
-    "successor", "cancelled", "unavailable", "identity",
+    "successor", "unavailable", "identity",
     "scratch-retained", "scratch-successor",
 ])
 @pytest.mark.parametrize("recorded_configuration", [False, True], ids=["retained-request", "frozen-configuration"])
 async def test_selected_pool_child_save_drives_the_existing_step_owner_and_replays(monkeypatch, mode, recorded_configuration):
-    cancel = mode == "cancelled"
     blocked = mode in {"unavailable", "identity"}
     explicit_scratch = mode.startswith("scratch-")
-    expected_count = 1 if cancel or blocked else 2
+    expected_count = 1 if blocked else 2
     _patch_environment(monkeypatch)
     monkeypatch.setattr(_InterruptedStepFixture, "shared_child_save", True)
     monkeypatch.setattr(_InterruptedStepFixture, "explicit_scratch", explicit_scratch)
-    monkeypatch.setattr(_InterruptedStepFixture, "cancel_after_child", cancel)
     monkeypatch.setattr(_InterruptedStepFixture, "child_save_failure", mode if blocked else None)
     monkeypatch.setattr(_InterruptedAgentRun, "shared_child_save", True)
     _ADMISSION_RESULT.clear()

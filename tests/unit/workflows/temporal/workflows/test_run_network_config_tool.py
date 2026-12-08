@@ -32,13 +32,12 @@ async def test_network_config_tool_step_submits_without_workspace_or_runtime(
         if activity_type == "container_job.submit":
             submitted.append(payload)
             return {"jobId": "container-job:0123456789abcdef0123456789abcdef"}
-        if activity_type == "container_job.cancel":
-            return {"jobId": "container-job:0123456789abcdef0123456789abcdef"}
+        if activity_type == "container_job.status":
+            return {"state": "succeeded"}
         raise AssertionError(activity_type)
 
     workflow = MoonMindRunWorkflow()
     workflow._owner_id = "owner-1"
-    workflow._cancel_requested = True
     workflow._target_runtime = ""
     monkeypatch.setattr(run_module.workflow, "execute_activity", fake_execute_activity)
     monkeypatch.setattr(

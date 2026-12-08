@@ -2841,6 +2841,97 @@ async def test_cancellation_releases_provider_profile_slot():
             assert "default-managed" not in manager_state["leases"], manager_state
 
 
+async def test_cancellation_during_a_status_activity_cancels_the_launched_agent():
+    """A cancellation that lands mid-Activity still stops the launched runtime.
+
+    Temporal resolves the in-flight ``agent_runtime.status`` Activity as
+    ``ActivityError`` with a ``CancelledError`` cause. It must reach the
+    cancellation cleanup that calls ``agent_runtime.cancel``, not the generic
+    failure handler (MoonLadderStudios/MoonMind#5484).
+    """
+    global _managed_cancel_count
+    _managed_launch_requests.clear()
+    _managed_cancel_count = 0
+    status_entered = asyncio.Event()
+
+    @_activity.defn(name="agent_runtime.status")
+    async def hold_status(request: dict) -> dict:
+        # Keep the post-launch status poll in flight until cancellation. The
+        # heartbeat lets the worker observe its server-side cancellation.
+        status_entered.set()
+        while True:
+            _activity.heartbeat()
+            await asyncio.sleep(0.01)
+
+    activities = [
+        hold_status if item is mock_agent_runtime_status else item
+        for item in _COMMON_AGENT_RUN_ACTIVITIES
+    ]
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with (
+            Worker(
+                env.client,
+                task_queue="agent-run-task-queue",
+                workflows=[MoonMindAgentRun, MockProviderProfileManager],
+                activities=activities,
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "provider_profile.list"
+                ).task_queue,
+                activities=activities,
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "agent_runtime.launch"
+                ).task_queue,
+                activities=activities,
+            ),
+            Worker(
+                env.client,
+                task_queue=DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                    "agent_runtime.cancel"
+                ).task_queue,
+                activities=[mock_cancel],
+            ),
+        ):
+            request = AgentExecutionRequest(
+                agent_kind="managed",
+                agent_id="claude_code",
+                execution_profile_ref="default-managed",
+                correlation_id="corr-cancel-status",
+                idempotency_key="idem-cancel-status",
+            )
+            await env.client.start_workflow(
+                MockProviderProfileManager.run,
+                {"runtime_id": request.agent_id, "assign_slots": True},
+                id="provider-profile-manager:claude_code",
+                task_queue="agent-run-task-queue",
+            )
+            handle = await env.client.start_workflow(
+                MoonMindAgentRun.run,
+                request,
+                id="test-workflow-cancel-during-status",
+                task_queue="agent-run-task-queue",
+            )
+
+            await asyncio.wait_for(status_entered.wait(), timeout=15)
+            assert _managed_launch_requests
+            await handle.cancel()
+            with pytest.raises(WorkflowFailureError):
+                await asyncio.wait_for(handle.result(), timeout=15)
+
+            assert _managed_cancel_count == 1
+            history = await handle.fetch_history()
+    await Replayer(
+        workflows=[MoonMindAgentRun],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ).replay_workflow(history)
+
+
 # ── OpenRouter-specific integration tests (Phase 2) ──
 
 
