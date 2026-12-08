@@ -576,8 +576,9 @@ async def _reconcile_one_issue(
         outcome.update(action=recon.ACTION_NO_ACTION, reasonCode="claim_lease_active",
             summary="A live GitHub claim lease retains ownership; no foreign runtime observation is required.")
         return outcome
-    # A stale advisory label with no attempt evidence at all is bookkeeping
-    # left behind, not ownership: announcement always posts its comment first.
+    # An advisory label with no attempt evidence at all is bookkeeping left
+    # behind, not ownership, whoever applied it: announcement always posts its
+    # comment first, and operators hold work with manual-only or needs-attention.
     stale_status_label = not attempts_seen and "status: in-progress" in names
     if (expired_claims or stale_status_label) and not active_claims:
         if not _spend(9):
@@ -699,7 +700,6 @@ async def _reconcile_one_issue(
         mutation_evidence=mutation_evidence,
         preservation_evidence=preservation_evidence,
         proposed_disposition=proposed_disposition,
-        trusted_handoff_present=bool(trusted),
         operator_hold=bool(retry_history.get("operatorHold")),
         contradiction_observed=(malformed or pr_contradiction),
         pr_state=pr_state,
@@ -1225,7 +1225,7 @@ async def reconcile_github_issue_handoffs(
         _save_json(pending_path, state)
         if item.get("rateLimited"):
             rate_limited = True
-        if item.get("reasonCode") in {"unresponsive_owner_uncertain", "manual_in_progress_surfaced"}:
+        if item.get("reasonCode") == "unresponsive_owner_uncertain":
             ambiguous.append({"repository": repository, "issueNumber": number, "reasonCode": item.get("reasonCode"), "summary": item.get("summary")})
 
     _save_json(pending_path, state)

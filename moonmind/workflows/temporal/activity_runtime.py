@@ -8276,8 +8276,24 @@ class TemporalAgentRuntimeActivities:
         )
 
         request = ContainerJobActivityRequest.model_validate(payload)
+        heartbeat_timeout = (
+            temporal_activity.info().heartbeat_timeout
+            if temporal_activity.in_activity()
+            else None
+        )
         try:
-            result = await getattr(self._container_job_backend, operation)(request)
+            pending = getattr(self._container_job_backend, operation)(request)
+            if heartbeat_timeout:
+                # A cold pull, build, or launch preparation heartbeats so a
+                # hard-killed worker is noticed within its heartbeat timeout
+                # instead of the whole start-to-close window.
+                result = await _await_with_activity_heartbeats(
+                    pending,
+                    heartbeat_payload={"operation": operation},
+                    interval_seconds=min(10.0, heartbeat_timeout.total_seconds() / 3),
+                )
+            else:
+                result = await pending
         except ContainerJobBackendError as exc:
             # Preserve the specific failure class across the activity boundary
             # and fail fast on deterministic authority-sensitive denials so a
