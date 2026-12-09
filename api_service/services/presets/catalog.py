@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -52,6 +53,8 @@ from moonmind.workflows.checkpoint_branches import (
 from moonmind.workflows.executions.preset_readiness import SavedPresetCapabilitiesInput
 from moonmind.workflows.temporal.remediation_loop import (
     RemediationLoopSpec,
+    ToolDescriptor,
+    tool_descriptor_selected_skill,
     validate_remediation_loop_agent_instructions,
 )
 
@@ -554,6 +557,164 @@ def _preset_step_to_include(
     if annotations is not None:
         include_payload["annotations"] = annotations
     return include_payload
+
+
+def _declared_include(
+    step: Mapping[str, Any], *, index: int
+) -> tuple[Mapping[str, Any] | None, str]:
+    """Return a stored step's include and the field that names its target."""
+    kind = str(step.get("kind") or _STEP_KIND).strip().lower()
+    if kind == _INCLUDE_KIND:
+        return step, "slug"
+    if (
+        kind == _STEP_KIND
+        and str(step.get("type") or "").strip().lower() == _STEP_TYPE_PRESET
+    ):
+        return _preset_step_to_include(step, index=index), "preset.slug"
+    return None, ""
+
+
+def _is_dynamic_reference(name: str) -> bool:
+    # A templated name is a dynamic declaration that expansion resolves.
+    return "{{" in name or "{%" in name
+
+
+def _remediation_loop_skills(step: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(field, name)`` for each Skill a remediation loop selects.
+
+    Admission collects both loop descriptors' selected Skills (except
+    ``auto`` and native story Tools), so authoring checks the same names.
+    Malformed loops are left to the loop contract's own validation.
+    """
+    from moonmind.workflows.skills.tool_definitions import STORY_OUTPUT_TASK_TOOLS
+
+    annotations = step.get("annotations")
+    loop = (
+        annotations.get("remediationLoop") if isinstance(annotations, Mapping) else None
+    )
+    if not isinstance(loop, Mapping) or loop.get("kind") != "remediation_loop":
+        return []
+    skills: list[tuple[str, str]] = []
+    for descriptor_field in ("remediationTool", "verificationTool"):
+        try:
+            descriptor = ToolDescriptor.model_validate(loop.get(descriptor_field))
+        except ValueError:
+            continue
+        name = tool_descriptor_selected_skill(descriptor)
+        if (
+            not name
+            or _is_dynamic_reference(name)
+            or name.lower() == "auto"
+            or name.lower() in STORY_OUTPUT_TASK_TOOLS
+        ):
+            continue
+        source = (
+            "inputs.selectedSkill" if "selectedSkill" in descriptor.inputs else "name"
+        )
+        skills.append(
+            (f"annotations.remediationLoop.{descriptor_field}.{source}", name)
+        )
+    return skills
+
+
+def _step_references(definition: Preset) -> list[tuple[int, str, str, bool]]:
+    """Return ``(step index, field, name, is_skill)`` for each named reference.
+
+    Statically disabled steps, includes, templated names, and ``auto`` Skills
+    resolve during expansion instead.
+    """
+    from moonmind.workflows.executions.execution_contract import (
+        workflow_step_tool_name,
+        workflow_step_tool_type,
+    )
+
+    references: list[tuple[int, str, str, bool]] = []
+    for index, step in enumerate(definition.steps or [], start=1):
+        if not _preset_step_enabled(step.get("enabled", True)):
+            continue
+        kind = str(step.get("kind") or _STEP_KIND).strip().lower()
+        step_type = str(step.get("type") or "").strip().lower()
+        if kind != _STEP_KIND or step_type == _STEP_TYPE_PRESET:
+            continue
+        name = workflow_step_tool_name(step)
+        # Follow the planner: native Tools named in a skill block dispatch
+        # as Tools, everything else launches an agent Skill.
+        is_skill = workflow_step_tool_type(step) == "agent_runtime"
+        if (
+            name
+            and not _is_dynamic_reference(name)
+            and not (is_skill and name.lower() == "auto")
+        ):
+            field = "tool.id" if step_type == _STEP_TYPE_TOOL else "skill.id"
+            references.append((index, field, name, is_skill))
+        references.extend(
+            (index, field, skill, True)
+            for field, skill in _remediation_loop_skills(step)
+        )
+    return references
+
+
+@functools.cache
+def _native_tool_dispatcher() -> Any:
+    """Collect worker Tool handlers through their own registration functions.
+
+    Only names registered here, or a container job, dispatch: the worker has
+    no fallback handler. Registering builds handlers without running them.
+    """
+    from moonmind.workflows.skills.deployment_execution import (
+        register_deployment_update_tool_handler,
+    )
+    from moonmind.workflows.skills.deployment_overview import (
+        register_deployment_overview_tool_handler,
+    )
+    from moonmind.workflows.skills.gitlab_merge_request import (
+        register_gitlab_merge_request_tool_handler,
+    )
+    from moonmind.workflows.skills.ops_diagnostics_execution import (
+        register_ops_diagnose_stack_tool_handler,
+    )
+    from moonmind.workflows.skills.security_assessment import (
+        register_security_assessment_tool_handler,
+    )
+    from moonmind.workflows.skills.security_plan_tool import (
+        register_security_plan_tool_handler,
+    )
+    from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
+    from moonmind.workflows.temporal.story_output_tools import (
+        register_story_output_tool_handlers,
+    )
+
+    dispatcher = ToolActivityDispatcher()
+    for register in (
+        register_story_output_tool_handlers,
+        register_security_assessment_tool_handler,
+        register_security_plan_tool_handler,
+        register_gitlab_merge_request_tool_handler,
+        register_deployment_update_tool_handler,
+        register_ops_diagnose_stack_tool_handler,
+        register_deployment_overview_tool_handler,
+    ):
+        register(dispatcher)
+    return dispatcher
+
+
+def _is_dispatchable_tool(name: str) -> bool:
+    from moonmind.workloads.tool_bridge import is_container_job_tool
+
+    return (
+        is_container_job_tool(name)
+        or _native_tool_dispatcher().registered_skill_handler(skill_name=name)
+        is not None
+    )
+
+
+def _definition_validation_error(
+    errors: list[dict[str, Any]], *, subject: str = ""
+) -> PresetValidationError:
+    message = str(errors[0]["message"])
+    if remaining := len(errors) - 1:
+        message = f"{message} ({remaining} more error{'s' if remaining > 1 else ''})"
+    return PresetValidationError(f"{subject}{message}", errors=errors)
 
 
 def _apply_security_plan_job_overlay(
@@ -2350,7 +2511,46 @@ class PresetCatalogService:
         seed_source: str | None = None,
         auto_commit: bool = True,
     ) -> dict[str, Any]:
+        template = await self._new_template(
+            slug=slug,
+            title=title,
+            description=description,
+            tags=tags,
+            inputs_schema=inputs_schema,
+            steps=steps,
+            annotations=annotations,
+            required_capabilities=required_capabilities,
+            release_status=release_status,
+            seed_source=seed_source,
+        )
+        errors = await self._definition_reference_errors(
+            {template.slug: template}, candidates={template.slug: template}
+        )
+        if errors[template.slug]:
+            raise _definition_validation_error(errors[template.slug])
+        await self._add_template(template, auto_commit=auto_commit)
+        return _serialize_template(
+            template=template,
+            is_favorite=False,
+            recent_applied_at=None,
+            include_detail=True,
+        )
 
+    async def _new_template(
+        self,
+        *,
+        slug: str,
+        title: str,
+        description: str,
+        tags: list[Any] | None,
+        inputs_schema: list[dict[str, Any]],
+        steps: list[dict[str, Any]],
+        annotations: dict[str, Any] | None,
+        required_capabilities: list[Any] | None,
+        release_status: PresetReleaseStatus,
+        seed_source: str | None,
+    ) -> Preset:
+        """Build a structurally valid, unsaved definition for a new slug."""
         normalized_slug = _normalize_slug(slug)
         existing = await self._session.execute(
             select(Preset.id).where(
@@ -2382,7 +2582,7 @@ class PresetCatalogService:
                 for cap in _extract_step_capabilities(step)
             ]
         )
-        template = Preset(
+        return Preset(
             id=uuid4(),
             slug=normalized_slug,
             scope_type=None,
@@ -2398,6 +2598,8 @@ class PresetCatalogService:
             seed_source=seed_source,
             is_active=True,
         )
+
+    async def _add_template(self, template: Preset, *, auto_commit: bool) -> None:
         try:
             async with self._session.begin_nested():
                 self._session.add(template)
@@ -2416,15 +2618,173 @@ class PresetCatalogService:
             logger.info(
                 "preset_catalog.create",
                 extra={
-                    "slug": normalized_slug,
+                    "slug": template.slug,
                 },
             )
-        return _serialize_template(
-            template=template,
-            is_favorite=False,
-            recent_applied_at=None,
-            include_detail=True,
+
+    async def _unresolvable_skills(self, names: set[str]) -> dict[str, str | None]:
+        """Return the named Skills product admission cannot resolve.
+
+        Admission resolves selected Skills and their required Skills from
+        built-in and deployment sources only (no repository is checked out
+        yet), so authoring runs the same resolver, without consulting worker
+        or provider readiness. A missing Skill maps to ``None``; a present
+        Skill whose requirements fail maps to the resolver's reason.
+        """
+        from moonmind.schemas.agent_skill_models import (
+            SkillSelector,
+            SkillSelectorEntry,
         )
+        from moonmind.services.skill_resolution import (
+            AgentSkillResolver,
+            SkillResolutionContext,
+        )
+
+        resolver = AgentSkillResolver()
+        context = SkillResolutionContext(
+            snapshot_id="preset-authoring", db_session=self._session
+        )
+
+        def selector(selected: list[str]) -> SkillSelector:
+            return SkillSelector(
+                include=[SkillSelectorEntry(name=name) for name in selected]
+            )
+
+        # A versioned selector is refused by admission, so it never resolves.
+        selectable = sorted(name for name in names if ":" not in name)
+        available = (
+            {
+                entry.skill_name.lower()
+                for entry in await resolver.query_catalog(selector(selectable), context)
+            }
+            if selectable
+            else set()
+        )
+        unresolvable: dict[str, str | None] = {
+            name: None for name in names if name not in available
+        }
+        present = [name for name in selectable if name in available]
+        if present:
+            try:
+                await resolver.resolve(selector(present), context)
+            except ValueError:
+                # Resolve each Skill alone to attribute the failure.
+                for name in present:
+                    try:
+                        await resolver.resolve(selector([name]), context)
+                    except ValueError as exc:
+                        unresolvable[name] = str(exc)
+        return unresolvable
+
+    async def _definition_reference_errors(
+        self,
+        definitions: Mapping[str, Preset],
+        *,
+        candidates: Mapping[str, Preset],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Resolve each definition's named Skills, Tools, and composition.
+
+        ``candidates`` are definitions being created or changed together;
+        includes resolve to them before the stored catalog, so a batch may
+        reference its own members in any order. Every included definition's
+        Skills and Tools are checked too: a failure there addresses the
+        editable root include field, and ``includePath`` keeps the nested
+        ancestry. Statically disabled steps, templated names, and security
+        plan runs resolve during expansion.
+        """
+        # (definition slug, root step index, error path, include path,
+        # step index, name, is_skill)
+        references: list[tuple[str, int, str, list[str] | None, int, str, bool]] = []
+        # Errors keyed by their root step index, so each definition reports
+        # in step order.
+        found: dict[str, list[tuple[int, dict[str, Any]]]] = {
+            slug: [] for slug in definitions
+        }
+        for slug, definition in definitions.items():
+            references.extend(
+                (
+                    slug,
+                    index,
+                    f"steps[{index - 1}].{field}",
+                    None,
+                    index,
+                    name,
+                    is_skill,
+                )
+                for index, field, name, is_skill in _step_references(definition)
+            )
+            root_path = [_template_path_label(slug=slug)]
+            for index, step in enumerate(definition.steps or [], start=1):
+                if not _preset_step_enabled(step.get("enabled", True)):
+                    continue
+                include, field = _declared_include(step, index=index)
+                if include is None:
+                    continue
+                error_path = f"steps[{index - 1}].{field}"
+                try:
+                    child, _alias, child_path = await self._resolve_include_target(
+                        include, path=root_path, visited={slug}, candidates=candidates
+                    )
+                    reached = [
+                        (child, child_path),
+                        *await self._declared_descendants(
+                            child,
+                            path=child_path,
+                            visited={slug, child.slug},
+                            candidates=candidates,
+                        ),
+                    ]
+                except PresetValidationError as exc:
+                    found[slug].extend(
+                        (index, {**error, "path": error_path})
+                        for error in exc.errors
+                        or [
+                            {
+                                "message": str(exc),
+                                "code": "invalid",
+                                "recoverable": True,
+                            }
+                        ]
+                    )
+                    continue
+                references.extend(
+                    (slug, index, error_path, include_path, step_index, name, is_skill)
+                    for included, include_path in reached
+                    for step_index, _field, name, is_skill in _step_references(included)
+                )
+        unresolvable_skills = await self._unresolvable_skills(
+            {name.lower() for *_rest, name, is_skill in references if is_skill}
+        )
+
+        for slug, root_index, path, include_path, index, name, is_skill in references:
+            if is_skill and name.lower() in unresolvable_skills:
+                reason = unresolvable_skills[name.lower()]
+                if reason is None:
+                    message = (
+                        f"Step {index} Skill '{name}' is not a built-in or "
+                        "deployment Skill."
+                    )
+                    code = "skill_not_found"
+                else:
+                    message = f"Step {index} Skill '{name}' cannot resolve: {reason}"
+                    code = "skill_dependency_unresolved"
+            elif not is_skill and not _is_dispatchable_tool(name):
+                message = f"Step {index} Tool '{name}' is not a registered Tool."
+                code = "tool_not_found"
+            else:
+                continue
+            error: dict[str, Any] = {"path": path, "code": code, "recoverable": True}
+            if include_path is not None:
+                message = (
+                    f"Included preset at {_format_include_path(include_path)}: "
+                    f"{message}"
+                )
+                error["includePath"] = list(include_path)
+            found[slug].append((root_index, {**error, "message": message}))
+        return {
+            slug: [error for _index, error in sorted(errors, key=lambda item: item[0])]
+            for slug, errors in found.items()
+        }
 
     def _validate_inputs_schema(
         self, inputs_schema: list[dict[str, Any]] | None
@@ -2677,8 +3037,13 @@ class PresetCatalogService:
         *,
         path: list[str],
         visited: set[str],
+        candidates: Mapping[str, Preset] | None = None,
     ) -> tuple[Preset, str, list[str]]:
-        """Resolve one include using the same authority rules for every reader."""
+        """Resolve one include using the same authority rules for every reader.
+
+        Authoring passes the definitions it is about to store as
+        ``candidates``; they take the place of their stored rows.
+        """
         include_slug = _normalize_slug(str(include.get("slug") or ""))
         include_alias = _normalize_slug(str(include.get("alias") or ""))
         include_path = [
@@ -2699,10 +3064,10 @@ class PresetCatalogService:
                 code="preset_include_cycle",
                 include_path=include_path,
             )
+        child_template = (candidates or {}).get(include_slug)
         try:
-            child_template = await self._get_instance_template(
-                slug=include_slug,
-            )
+            if child_template is None:
+                child_template = await self._get_instance_template(slug=include_slug)
         except PresetError as exc:
             message = (
                 f"Preset include target unavailable at "
@@ -2839,6 +3204,43 @@ class PresetCatalogService:
             for index, overlay in enumerate(overlays)
         ]
 
+    async def _declared_descendants(
+        self,
+        template: Preset,
+        *,
+        path: list[str],
+        visited: set[str],
+        candidates: Mapping[str, Preset] | None = None,
+    ) -> list[tuple[Preset, list[str]]]:
+        """Resolve the enabled include graph below ``template``, depth first.
+
+        Reads the current declared graph without rendering or mutating a
+        plan, and returns each reached definition with its include path.
+        """
+        reached: list[tuple[Preset, list[str]]] = []
+        for index, step in enumerate(template.steps or [], start=1):
+            if not _preset_step_enabled(step.get("enabled", True)):
+                continue
+            include, _field = _declared_include(step, index=index)
+            if include is None:
+                continue
+            child, _alias, child_path = await self._resolve_include_target(
+                include,
+                path=path,
+                visited=visited,
+                candidates=candidates,
+            )
+            reached.append((child, child_path))
+            reached.extend(
+                await self._declared_descendants(
+                    child,
+                    path=child_path,
+                    visited={*visited, child.slug},
+                    candidates=candidates,
+                )
+            )
+        return reached
+
     async def _current_declared_capabilities(
         self,
         template: Preset,
@@ -2847,32 +3249,14 @@ class PresetCatalogService:
         visited: set[str],
     ) -> list[str]:
         """Read the current declared graph without rendering or mutating a plan."""
-        capabilities = list(template.required_capabilities or [])
-        for index, step in enumerate(template.steps or [], start=1):
-            if not _preset_step_enabled(step.get("enabled", True)):
-                continue
-            kind = str(step.get("kind") or _STEP_KIND).strip().lower()
-            if (
-                kind == _STEP_KIND
-                and str(step.get("type") or "").strip().lower() == _STEP_TYPE_PRESET
-            ):
-                include = _preset_step_to_include(step, index=index)
-            elif kind == _INCLUDE_KIND:
-                include = step
-            else:
-                continue
-            child, _alias, child_path = await self._resolve_include_target(
-                include,
-                path=path,
-                visited=visited,
-            )
-            child_key = child.slug
-            capabilities.extend(
-                await self._current_declared_capabilities(
-                    child, path=child_path, visited={*visited, child_key}
-                )
-            )
-        return _normalize_capabilities(capabilities)
+        reached = await self._declared_descendants(template, path=path, visited=visited)
+        return _normalize_capabilities(
+            [
+                capability
+                for definition in (template, *(child for child, _path in reached))
+                for capability in definition.required_capabilities or []
+            ]
+        )
 
     async def _expand_preset_steps(
         self,
@@ -3627,7 +4011,7 @@ class PresetCatalogService:
         await self._require_instance_seed_sync_ready()
         loaded = load_seed_template_definitions(seed_dir)
 
-        created = 0
+        created: dict[str, Preset] = {}
         for item in loaded:
             item = dict(item)
             item.pop("version", None)
@@ -3639,7 +4023,7 @@ class PresetCatalogService:
             # stamps its own marker.
             seed_source = item.get("seedSource") or "seed-catalog"
             try:
-                await self.create_template(
+                template = await self._new_template(
                     slug=str(
                         item.get("slug") or _slugify_from_title(item.get("title", ""))
                     ),
@@ -3653,26 +4037,64 @@ class PresetCatalogService:
                     required_capabilities=item.get("requiredCapabilities") or [],
                     release_status=PresetReleaseStatus.ACTIVE,
                     seed_source=seed_source,
-                    auto_commit=False,
                 )
-                created += 1
             except PresetConflictError:
                 # Seed templates are idempotent; an existing conflicting row is skipped.
                 continue
-        if created > 0:
+            created.setdefault(template.slug, template)
+        await self._require_valid_seed_candidates(created, candidates=created)
+        for template in created.values():
+            await self._add_template(template, auto_commit=False)
+        if created:
             await self._session.commit()
-        return created
+        return len(created)
+
+    async def _require_valid_seed_candidates(
+        self,
+        definitions: Mapping[str, Preset],
+        *,
+        candidates: Mapping[str, Preset],
+    ) -> None:
+        """Reject the seed batch, before any row changes, if any seed is invalid."""
+        errors = await self._definition_reference_errors(
+            definitions, candidates=candidates
+        )
+        invalid = [
+            {**error, "preset": slug}
+            for slug, seed_errors in errors.items()
+            for error in seed_errors
+        ]
+        if invalid:
+            raise _definition_validation_error(
+                invalid, subject=f"Preset seed '{invalid[0]['preset']}' is invalid: "
+            )
 
     async def sync_seed_templates(
         self,
         *,
         seed_dir: Path,
     ) -> SeedSyncResult:
-        """Create or refresh seeded templates from YAML definitions."""
+        """Create or refresh seeded templates from YAML definitions.
+
+        Every seed is checked first, with includes resolved against the whole
+        candidate set, so forward references need no file order and an invalid
+        seed leaves every stored row unchanged.
+        """
 
         await self._require_instance_seed_sync_ready()
         loaded = load_seed_template_definitions(seed_dir)
-        result = SeedSyncResult()
+        created: dict[str, Preset] = {}
+        changes: dict[str, tuple[Preset, dict[str, Any]]] = {}
+
+        def stored(template: Preset, field: str) -> Any:
+            value = getattr(template, field)
+            if field in {"tags", "required_capabilities", "inputs_schema", "steps"}:
+                return list(value or [])
+            if field == "annotations":
+                return dict(value or {})
+            if field == "max_step_count":
+                return int(value or 0)
+            return value
 
         for item in loaded:
             item = dict(item)
@@ -3708,7 +4130,7 @@ class PresetCatalogService:
             template = existing.scalar_one_or_none()
 
             if template is None:
-                await self.create_template(
+                created[normalized_slug] = await self._new_template(
                     slug=normalized_slug,
                     title=title,
                     description=description,
@@ -3719,9 +4141,7 @@ class PresetCatalogService:
                     required_capabilities=derived_capabilities,
                     release_status=PresetReleaseStatus.ACTIVE,
                     seed_source=seed_source,
-                    auto_commit=False,
                 )
-                result.created += 1
                 continue
 
             if not _is_deployment_seed(template):
@@ -3734,39 +4154,51 @@ class PresetCatalogService:
             except RuntimeIntentValidationError as exc:
                 raise PresetValidationError(str(exc)) from exc
 
-            updated = False
-            normalized_tags = _normalize_tag_list(item.get("tags") or [])
-            if template.title != title:
-                template.title = title
-                updated = True
-            if template.description != description:
-                template.description = description
-                updated = True
-            if list(template.tags or []) != normalized_tags:
-                template.tags = normalized_tags
-                updated = True
-            if list(template.required_capabilities or []) != list(derived_capabilities):
-                template.required_capabilities = list(derived_capabilities)
-                updated = True
-            if list(template.inputs_schema or []) != validated_inputs:
-                template.inputs_schema = validated_inputs
-                updated = True
-            if list(template.steps or []) != validated_steps:
-                template.steps = validated_steps
-                updated = True
-            if dict(template.annotations or {}) != annotations:
-                template.annotations = annotations
-                updated = True
-            max_step_count = _template_max_step_count(validated_steps)
-            if int(template.max_step_count or 0) != max_step_count:
-                template.max_step_count = max_step_count
-                updated = True
-            if template.seed_source != seed_source:
-                template.seed_source = seed_source
-                updated = True
-            if updated:
-                result.updated += 1
+            refreshed = {
+                "title": title,
+                "description": description,
+                "tags": _normalize_tag_list(item.get("tags") or []),
+                "required_capabilities": list(derived_capabilities),
+                "inputs_schema": validated_inputs,
+                "steps": validated_steps,
+                "annotations": annotations,
+                "max_step_count": _template_max_step_count(validated_steps),
+                "seed_source": seed_source,
+            }
+            changed = {
+                field: value
+                for field, value in refreshed.items()
+                if stored(template, field) != value
+            }
+            if changed:
+                changes[normalized_slug] = (template, changed)
 
+        candidates: dict[str, Preset] = dict(created)
+        definitions: dict[str, Preset] = dict(created)
+        for slug, (template, changed) in changes.items():
+            # An unsaved view of the refreshed row; the stored row changes
+            # only after the whole batch is valid.
+            definitions[slug] = Preset(
+                slug=slug,
+                scope_type=None,
+                steps=changed.get("steps", template.steps),
+                required_capabilities=changed.get(
+                    "required_capabilities", template.required_capabilities
+                ),
+                release_status=template.release_status,
+                is_active=template.is_active,
+            )
+            if template.is_active:
+                # A soft-deleted row stays unavailable to includes.
+                candidates[slug] = definitions[slug]
+        await self._require_valid_seed_candidates(definitions, candidates=candidates)
+
+        for template in created.values():
+            await self._add_template(template, auto_commit=False)
+        for template, changed in changes.values():
+            for field, value in changed.items():
+                setattr(template, field, value)
+        result = SeedSyncResult(created=len(created), updated=len(changes))
         if result.created > 0 or result.updated > 0:
             await self._session.commit()
 

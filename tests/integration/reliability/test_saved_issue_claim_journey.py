@@ -140,6 +140,9 @@ async def test_saved_default_claim_survives_lost_ack_and_worker_replacement(
         staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "blobs")),
     )
     required = {
+        # Seed sync resolves each preset's named Skills from the deployment
+        # catalog as well as built-ins, the same sources admission uses.
+        models.AgentSkillDefinition.__table__,
         models.Preset.__table__,
         models.PresetFavorite.__table__,
         models.PresetRecent.__table__,

@@ -95,7 +95,7 @@ Tools represent explicit bounded operations such as fetching/transitioning an is
   "title": "Move Jira issue to In Progress",
   "type": "tool",
   "tool": {
-    "name": "jira.transition_issue",
+    "name": "jira.update_issue_status",
     "inputs": {"issueKey": "PROJ-123", "targetStatus": "In Progress"}
   }
 }
