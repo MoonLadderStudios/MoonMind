@@ -2770,13 +2770,17 @@ def test_settings_registry_default_uses_catalog_key_ledger():
     assert "workflow.default_runtime" in _CATALOG_KEY_LEDGER
     assert "security.assessment_projects" in _CATALOG_KEY_LEDGER
     assert "security.assessment_authorizations" in _CATALOG_KEY_LEDGER
-    assert len(_CATALOG_KEY_LEDGER) == 10
+    assert "omnigent.generic_host_capacity" in _CATALOG_KEY_LEDGER
+    assert len(_CATALOG_KEY_LEDGER) == 11
 
 
 def test_settings_registry_default_registry_passes_ledger_check():
     registry = SettingsRegistry(_REGISTRY)
-    assert len(registry.entries) == 7
+    assert len(registry.entries) == 8
     assert "security.assessment_authorizations" in {
+        entry.key for entry in registry.entries
+    }
+    assert "omnigent.generic_host_capacity" in {
         entry.key for entry in registry.entries
     }
 
@@ -3160,3 +3164,81 @@ async def test_removed_skill_setting_override_does_not_block_settings(
                 expected_versions={removed_key: 3},
             )
         assert exc.value.issues[0].code == "setting_not_exposed"
+
+
+@pytest.mark.asyncio
+async def test_omnigent_generic_host_capacity_catalog_lifecycle_and_validation(
+    settings_session_maker,
+):
+    from moonmind.omnigent.settings import (
+        OMNIGENT_GENERIC_HOST_CAPACITY_ENV,
+        OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+        OMNIGENT_GENERIC_HOST_MAX_CAPACITY,
+    )
+
+    async with settings_session_maker() as session:
+        service = SettingsCatalogService(env={}, session=session)
+        catalog = await service.catalog_async(section="user-workspace")
+        descriptors = {
+            descriptor.key: descriptor
+            for items in catalog.categories.values()
+            for descriptor in items
+        }
+        descriptor = descriptors[OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY]
+        assert descriptor.type == "integer"
+        assert descriptor.ui == "number"
+        assert descriptor.default_value == 1
+        assert descriptor.effective_value == 1
+        assert descriptor.source == "default"
+        assert descriptor.apply_mode == "next_launch"
+        assert descriptor.active is True
+        assert descriptor.constraints is not None
+        assert descriptor.constraints.minimum == 1
+        assert descriptor.constraints.maximum == OMNIGENT_GENERIC_HOST_MAX_CAPACITY
+
+        # Blank env var falls back to default rather than producing a type_mismatch.
+        blank_env_service = SettingsCatalogService(
+            env={OMNIGENT_GENERIC_HOST_CAPACITY_ENV: "   "}, session=session
+        )
+        blank_effective = await blank_env_service.effective_value_async(
+            OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY
+        )
+        assert blank_effective.value == 1
+        assert blank_effective.source == "default"
+        assert blank_effective.diagnostics == []
+
+        # Explicit env var provides inherited baseline before override.
+        env_service = SettingsCatalogService(
+            env={OMNIGENT_GENERIC_HOST_CAPACITY_ENV: "2"}, session=session
+        )
+        inherited = await env_service.effective_value_async(
+            OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY
+        )
+        assert inherited.value == 2
+        assert inherited.source == "environment"
+
+        # Invalid values (0, negative, float, bool, None, above maximum) are rejected.
+        for invalid_value in (0, -2, 2.5, True, None, OMNIGENT_GENERIC_HOST_MAX_CAPACITY + 1):
+            with pytest.raises(SettingsValidationError):
+                await env_service.apply_overrides(
+                    changes={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: invalid_value},
+                    expected_versions={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: 1},
+                )
+
+        # Valid instance override takes precedence over env and resets back to env.
+        saved = await env_service.apply_overrides(
+            changes={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: 4},
+            expected_versions={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: 1},
+        )
+        updated = saved.values[OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY]
+        assert updated.value == 4
+        assert updated.source == "instance_override"
+        assert updated.active is True
+        assert updated.value_version == 2
+
+        reset = await env_service.reset_override(
+            OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY
+        )
+        assert reset.value == 2
+        assert reset.source == "environment"
+        assert reset.value_version == 3

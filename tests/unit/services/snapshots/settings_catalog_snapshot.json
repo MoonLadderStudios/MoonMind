@@ -3,6 +3,10 @@
     "section": "providers-secrets",
     "type": "secret_ref"
   },
+  "omnigent.generic_host_capacity": {
+    "section": "user-workspace",
+    "type": "integer"
+  },
   "security.assessment_authorizations": {
     "section": "user-workspace",
     "type": "object"

@@ -735,3 +735,95 @@ def test_full_agent_host_does_not_consume_container_job_slot() -> None:
         OMNIGENT_GENERIC_HOST_CAPACITY_ENV
         != "MOONMIND_CONTAINER_BACKEND_MAX_ACTIVE_JOBS"
     )
+
+
+@pytest.mark.asyncio
+async def test_from_environment_honors_live_settings_override_and_reset(
+    lease_session_factory,
+) -> None:
+    """Raising or resetting the aggregate host limit in Settings takes effect live."""
+
+    from api_service.db.models import SettingsOverride
+    from api_service.services.settings_catalog import SettingsCatalogService
+    from moonmind.omnigent.settings import OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY
+
+    await _add_host_lease(
+        lease_session_factory,
+        lease_id="active-codex",
+        status="ready",
+        expires_at=datetime.now(UTC) + timedelta(minutes=15),
+    )
+
+    admission = GenericHostCapacityAdmission.from_environment(
+        session_factory=lease_session_factory,
+        env={OMNIGENT_GENERIC_HOST_CAPACITY_ENV: "1"},
+    )
+
+    # Baseline env=1 blocks a second host.
+    blocked = await admission.evaluate()
+    assert blocked.admitted is False
+    assert blocked.host_capacity == 1
+    assert blocked.limiting_layer == LIMITING_LAYER_HOST_CAPACITY
+
+    # Saving an instance override in Settings raises live capacity for both
+    # advisory evaluate() and transactional evaluate_within() without recreating
+    # the admission instance or restarting workers.
+    async with lease_session_factory() as session:
+        service = SettingsCatalogService(
+            env={OMNIGENT_GENERIC_HOST_CAPACITY_ENV: "1"},
+            session=session,
+        )
+        await service.apply_overrides(
+            changes={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: 2},
+            expected_versions={OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY: 1},
+        )
+
+    admitted = await admission.evaluate()
+    assert admitted.admitted is True
+    assert admitted.active_hosts == 1
+    assert admitted.host_capacity == 2
+
+    async with lease_session_factory() as session:
+        tx_decision = await admission.evaluate_within(session)
+    assert tx_decision.admitted is True
+    assert tx_decision.host_capacity == 2
+
+    # Non-instance predecessor scoped rows are ignored; only scope=None governs.
+    async with lease_session_factory() as session:
+        service = SettingsCatalogService(
+            env={OMNIGENT_GENERIC_HOST_CAPACITY_ENV: "1"},
+            session=session,
+        )
+        await service.reset_override(OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY)
+        session.add(
+            SettingsOverride(
+                scope="user",
+                key=OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+                value_json=8,
+                is_reset=False,
+            )
+        )
+        await session.commit()
+
+    after_reset = await admission.evaluate()
+    assert after_reset.admitted is False
+    assert after_reset.host_capacity == 1
+    assert after_reset.limiting_layer == LIMITING_LAYER_HOST_CAPACITY
+
+    # Corrupt out-of-range DB override conservatively falls back to env baseline.
+    async with lease_session_factory() as session:
+        from sqlalchemy import update
+
+        await session.execute(
+            update(SettingsOverride)
+            .where(
+                SettingsOverride.scope.is_(None),
+                SettingsOverride.key == OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+            )
+            .values(value_json=0, is_reset=False)
+        )
+        await session.commit()
+
+    corrupt_fallback = await admission.evaluate()
+    assert corrupt_fallback.admitted is False
+    assert corrupt_fallback.host_capacity == 1

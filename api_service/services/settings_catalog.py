@@ -25,6 +25,12 @@ from api_service.db.models import (
 )
 from moonmind.config.settings import AppSettings
 from moonmind.config.settings import settings as app_settings
+from moonmind.omnigent.settings import (
+    OMNIGENT_GENERIC_HOST_CAPACITY_ENV,
+    OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+    OMNIGENT_GENERIC_HOST_DEFAULT_CAPACITY,
+    OMNIGENT_GENERIC_HOST_MAX_CAPACITY,
+)
 from moonmind.runtime_identity import normalize_runtime_id
 from moonmind.security.secret_shapes import (
     PROVIDER_TOKEN_PREFIX_PATTERN,
@@ -375,6 +381,7 @@ _CATALOG_KEY_LEDGER: frozenset[str] = frozenset(
         "skills.policy_mode",
         "skills.canary_percent",
         "integrations.github.token_ref",
+        OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
     }
 )
 
@@ -507,6 +514,30 @@ _REGISTRY: tuple[SettingRegistryEntry, ...] = (
         options=(("none", "None"), ("branch", "Branch"), ("pr", "Pull Request")),
         applies_to=("workflow_creation", "publishing"),
         order=20,
+    ),
+    SettingRegistryEntry(
+        key=OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+        title="Aggregate Host Limit",
+        description=(
+            "Maximum on-demand Omnigent agent hosts that may run at once across all "
+            "harnesses (Codex, Claude Code, and OpenCode). Each host runs in its own "
+            "container (default 2 CPUs, 4 GiB RAM). Raising this lets different "
+            "harnesses or profiles run simultaneously; lowering it queues new launches "
+            "without stopping active hosts."
+        ),
+        category="Runtime",
+        section="user-workspace",
+        value_type="integer",
+        ui="number",
+        default_value=OMNIGENT_GENERIC_HOST_DEFAULT_CAPACITY,
+        env_aliases=(OMNIGENT_GENERIC_HOST_CAPACITY_ENV,),
+        constraints=SettingConstraints(
+            minimum=1,
+            maximum=OMNIGENT_GENERIC_HOST_MAX_CAPACITY,
+        ),
+        apply_mode="next_launch",
+        applies_to=("omnigent_host_admission", "agent_runtime"),
+        order=50,
     ),
     SettingRegistryEntry(
         key="integrations.github.token_ref",
@@ -1855,7 +1886,10 @@ class SettingsCatalogService:
             return entry.operator_locked_value, "operator_lock"
         for alias in entry.env_aliases:
             if alias in self._env:
-                return self._parse_env_value(entry, self._env[alias]), "environment"
+                raw_env = self._env[alias]
+                if entry.value_type in {"integer", "number"} and not str(raw_env).strip():
+                    continue
+                return self._parse_env_value(entry, raw_env), "environment"
         if entry.settings_path is not None:
             current: Any = self._settings
             try:
@@ -2703,6 +2737,13 @@ class SettingsCatalogService:
                 )
             ]
         if value is None:
+            if (
+                entry.value_type in {"integer", "number"}
+                and entry.default_value is not None
+            ):
+                return [
+                    self._type_mismatch_issue(entry, boundary, entry.value_type)
+                ]
             return issues
         if entry.value_type == "enum":
             allowed = {option for option, _label in entry.options}

@@ -301,6 +301,9 @@ function coerceInputValue(descriptor: SettingDescriptor, raw: string | boolean):
       value = String(raw);
       valid = false;
       message = 'Enter a number.';
+    } else if (descriptor.type === 'integer' && !Number.isInteger(numeric)) {
+      valid = false;
+      message = 'Enter a whole number.';
     } else if (descriptor.constraints?.minimum !== null && descriptor.constraints?.minimum !== undefined && numeric < descriptor.constraints.minimum) {
       valid = false;
       message = `Minimum is ${descriptor.constraints.minimum}.`;
@@ -1031,6 +1034,7 @@ function renderControl(
         aria-label={descriptor.title}
         className={commonClassName}
         type="number"
+        step={descriptor.type === 'integer' ? 1 : undefined}
         min={descriptor.constraints?.minimum ?? undefined}
         max={descriptor.constraints?.maximum ?? undefined}
         value={inputValue(value, descriptor)}

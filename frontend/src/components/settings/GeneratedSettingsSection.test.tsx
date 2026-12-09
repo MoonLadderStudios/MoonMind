@@ -593,6 +593,19 @@ describe('GeneratedSettingsSection', () => {
     expect((within(preview).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('requires a whole number and step=1 for integer descriptors', async () => {
+    renderWithClient(<ControlledGeneratedSettingsSection />);
+
+    await screen.findByText('Default Publish Mode');
+    const retryLimit = screen.getByLabelText('Test Retry Limit') as HTMLInputElement;
+    expect(retryLimit.step).toBe('1');
+    fireEvent.change(retryLimit, { target: { value: '2.5' } });
+
+    const preview = screen.getByLabelText('Pending settings preview');
+    expect(within(preview).getByText('Enter a whole number.')).toBeTruthy();
+    expect((within(preview).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   describe('optional settings without a default', () => {
     const profileDescriptor = {
       ...workspaceCatalog.categories.Workflow[0],
