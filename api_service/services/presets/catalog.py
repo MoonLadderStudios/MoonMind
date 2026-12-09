@@ -53,6 +53,8 @@ from moonmind.workflows.checkpoint_branches import (
 from moonmind.workflows.executions.preset_readiness import SavedPresetCapabilitiesInput
 from moonmind.workflows.temporal.remediation_loop import (
     RemediationLoopSpec,
+    ToolDescriptor,
+    tool_descriptor_selected_skill,
     validate_remediation_loop_agent_instructions,
 )
 
@@ -577,6 +579,44 @@ def _is_dynamic_reference(name: str) -> bool:
     return "{{" in name or "{%" in name
 
 
+def _remediation_loop_skills(step: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(field, name)`` for each Skill a remediation loop selects.
+
+    Admission collects both loop descriptors' selected Skills (except
+    ``auto`` and native story Tools), so authoring checks the same names.
+    Malformed loops are left to the loop contract's own validation.
+    """
+    from moonmind.workflows.skills.tool_definitions import STORY_OUTPUT_TASK_TOOLS
+
+    annotations = step.get("annotations")
+    loop = (
+        annotations.get("remediationLoop") if isinstance(annotations, Mapping) else None
+    )
+    if not isinstance(loop, Mapping) or loop.get("kind") != "remediation_loop":
+        return []
+    skills: list[tuple[str, str]] = []
+    for descriptor_field in ("remediationTool", "verificationTool"):
+        try:
+            descriptor = ToolDescriptor.model_validate(loop.get(descriptor_field))
+        except ValueError:
+            continue
+        name = tool_descriptor_selected_skill(descriptor)
+        if (
+            not name
+            or _is_dynamic_reference(name)
+            or name.lower() == "auto"
+            or name.lower() in STORY_OUTPUT_TASK_TOOLS
+        ):
+            continue
+        source = (
+            "inputs.selectedSkill" if "selectedSkill" in descriptor.inputs else "name"
+        )
+        skills.append(
+            (f"annotations.remediationLoop.{descriptor_field}.{source}", name)
+        )
+    return skills
+
+
 def _step_references(definition: Preset) -> list[tuple[int, str, str, bool]]:
     """Return ``(step index, field, name, is_skill)`` for each named reference.
 
@@ -597,15 +637,20 @@ def _step_references(definition: Preset) -> list[tuple[int, str, str, bool]]:
         if kind != _STEP_KIND or step_type == _STEP_TYPE_PRESET:
             continue
         name = workflow_step_tool_name(step)
-        if not name or _is_dynamic_reference(name):
-            continue
-        field = "tool.id" if step_type == _STEP_TYPE_TOOL else "skill.id"
         # Follow the planner: native Tools named in a skill block dispatch
         # as Tools, everything else launches an agent Skill.
         is_skill = workflow_step_tool_type(step) == "agent_runtime"
-        if is_skill and name.lower() == "auto":
-            continue
-        references.append((index, field, name, is_skill))
+        if (
+            name
+            and not _is_dynamic_reference(name)
+            and not (is_skill and name.lower() == "auto")
+        ):
+            field = "tool.id" if step_type == _STEP_TYPE_TOOL else "skill.id"
+            references.append((index, field, name, is_skill))
+        references.extend(
+            (index, field, skill, True)
+            for field, skill in _remediation_loop_skills(step)
+        )
     return references
 
 

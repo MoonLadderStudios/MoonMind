@@ -1959,6 +1959,73 @@ async def test_create_template_rejects_skill_whose_required_skills_cannot_resolv
     assert listed == ["resolvable-closure"]
 
 
+def _remediation_loop_step(*, remediation: dict, verification: dict) -> dict:
+    """An ``auto`` controller step whose loop descriptors select Skills."""
+    return {
+        "title": "Remediation loop controller",
+        "instructions": "Run the remediation loop.",
+        "annotations": {
+            "remediationLoop": {
+                "kind": "remediation_loop",
+                "loopId": "authoring-loop",
+                "remediationTool": remediation,
+                "verificationTool": verification,
+            }
+        },
+    }
+
+
+async def test_create_template_validates_remediation_loop_descriptor_skills(
+    tmp_path,
+):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            with pytest.raises(PresetValidationError) as excinfo:
+                await _create_definition(
+                    service,
+                    slug="broken-loop",
+                    steps=[
+                        _remediation_loop_step(
+                            remediation={
+                                "type": "agent_runtime",
+                                "name": "auto",
+                                "inputs": {"selectedSkill": "missing-remediator"},
+                            },
+                            verification={"name": "missing-verifier"},
+                        )
+                    ],
+                )
+            created = await _create_definition(
+                service,
+                slug="resolvable-loop",
+                inputs_schema=[{"name": "skill", "label": "Skill", "type": "text"}],
+                steps=[
+                    _remediation_loop_step(
+                        remediation={
+                            "type": "agent_runtime",
+                            "name": "auto",
+                            "inputs": {"selectedSkill": "remediate-issue"},
+                        },
+                        verification={
+                            "type": "agent_runtime",
+                            "name": "auto",
+                            "inputs": {"selectedSkill": "{{ inputs.skill }}"},
+                        },
+                    )
+                ],
+            )
+
+    loop = "steps[0].annotations.remediationLoop"
+    assert [(error["path"], error["code"]) for error in excinfo.value.errors] == [
+        (f"{loop}.remediationTool.inputs.selectedSkill", "skill_not_found"),
+        (f"{loop}.verificationTool.name", "skill_not_found"),
+    ]
+    assert "missing-remediator" in excinfo.value.errors[0]["message"]
+    assert "missing-verifier" in excinfo.value.errors[1]["message"]
+    assert created["slug"] == "resolvable-loop"
+
+
 async def test_create_template_diagnoses_nested_composition_with_ancestry(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:
