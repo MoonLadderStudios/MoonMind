@@ -8663,7 +8663,7 @@ describe("Task Create governed Tool authoring", () => {
         system: { ...mockDashboardConfig.system, defaultRepository: "", defaultPublishMode: "none", ...(noAccounts ? { defaultAgentRuntime: "omnigent" } : {}) },
       } },
     };
-    renderWithClient(<WorkflowStartPage payload={unavailablePayload} />);
+    return renderWithClient(<WorkflowStartPage payload={unavailablePayload} />);
   }
 
   async function chooseKnownTool() {
@@ -8772,7 +8772,7 @@ describe("Task Create governed Tool authoring", () => {
           ...(["finishing", "review_only"].includes(kind) ? { publish: { mode: "none", mergeAutomation: { enabled: true, finishMode: kind === "review_only" ? "review_only" : "merge" } } } : {}),
         }))],
       ], (_url, init, input) => originalFetch(input, init)));
-      renderUnavailableToolDefault();
+      const { queryClient } = renderUnavailableToolDefault();
       const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
       await chooseActionKey(step, "preset:tool-check");
       if (kind === "materialized tools") {
@@ -8781,6 +8781,8 @@ describe("Task Create governed Tool authoring", () => {
       }
       const start = screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement;
       await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/mcp/tools")).toBe(true));
+      // Admission reads settled Tool discovery, so submit only after it lands.
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(start.disabled).toBe(false);
       fireEvent.click(start);
       await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/presets/tool-check:expand")).toBe(true));

@@ -1015,6 +1015,42 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     expect((within(step).getByLabelText(/Target/) as HTMLInputElement).value).toBe("/absolute");
     expect(renderedSteps()).toHaveLength(1);
   });
+
+  it("gives an authored title to the one step Apply generates", async () => {
+    const step = await choosePreset("one-step");
+    fireEvent.change(within(step).getByLabelText("Step 1 title"), {
+      target: { value: "Check staging" },
+    });
+    fireEvent.change(await within(step).findByLabelText(/Target/), {
+      target: { value: "staging" },
+    });
+
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+
+    expect(await screen.findByText(/Applied preset 'One Step Check' \(1 steps\)\./)).toBeTruthy();
+    const [generated] = renderedSteps();
+    if (!generated) throw new Error("Expected the generated step.");
+    expect((within(generated).getByLabelText("Step 1 title") as HTMLInputElement).value).toBe(
+      "Check staging",
+    );
+  });
+
+  it("keeps an authored title in front of each step a multi-step preset generates at submit", async () => {
+    const step = await choosePreset("nested-flow");
+    fireEvent.change(within(step).getByLabelText("Step 1 title"), {
+      target: { value: "Quality pass" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    const steps = latestTask().steps as Array<Record<string, unknown>>;
+    expect(steps.map((entry) => entry.title)).toEqual([
+      "Quality pass: Plan for MoonLadderStudios/MoonMind",
+      "Quality pass: Lint the change",
+      "Quality pass: Run the raw tool",
+    ]);
+  });
 });
 
 describe("Action picker selection and submission", () => {
@@ -1270,6 +1306,42 @@ describe("Action picker selection and submission", () => {
     );
     expect((within(step).getByLabelText(/Directory/) as HTMLInputElement).value).toBe("");
     expect((within(step).getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Keep me.");
+  });
+
+  it("carries a preset-generated Skill step's inputs into a compatible Action", async () => {
+    const defaultFetch = fetchSpy.getMockImplementation();
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/presets/docs:expand") {
+        return Promise.resolve(json({
+          steps: [
+            {
+              id: "tpl:docs:01",
+              title: "Look up the issue",
+              instructions: "Read the issue.",
+              skill: { id: "jira", inputs: { issue_key: "MM-9" } },
+            },
+          ],
+          appliedTemplate: { slug: "docs", stepIds: ["tpl:docs:01"] },
+          warnings: [],
+        }));
+      }
+      return defaultFetch?.(input, init) as ReturnType<typeof window.fetch>;
+    });
+    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+    const step = await firstStep();
+    await choosePresetAction(step, "Docs Refresh");
+    fireEvent.change(within(step).getByLabelText(/Directory/), {
+      target: { value: "docs" },
+    });
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    expect(await screen.findByDisplayValue("Read the issue.")).toBeTruthy();
+
+    const generated = await firstStep();
+    expect(actionCombobox(generated).value).toBe("Jira Skill");
+    await choosePresetAction(generated, "Jira Delivery");
+
+    expect((within(generated).getByLabelText(/Issue key/) as HTMLInputElement).value).toBe("MM-9");
+    expect(within(generated).queryByTestId("action-change-notice-0")).toBeNull();
   });
 
   it("ignores a stale preset detail response after a newer selection", async () => {

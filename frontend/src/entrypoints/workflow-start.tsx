@@ -3774,6 +3774,26 @@ function mapExpandedStepToState(
   });
 }
 
+// A renamed Preset step keeps its title through expansion: one generated step
+// takes it, and several keep their own titles behind it so repeated uses of a
+// preset stay distinguishable.
+function withAuthoredPresetTitle(
+  source: StepState,
+  expandedSteps: StepState[],
+): StepState[] {
+  const authored = source.title.trim();
+  if (!authored || source.title === (source.autoTitle ?? "")) {
+    return expandedSteps;
+  }
+  if (expandedSteps.length === 1) {
+    return expandedSteps.map((step) => ({ ...step, title: authored }));
+  }
+  return expandedSteps.map((step, index) => ({
+    ...step,
+    title: `${authored}: ${step.title.trim() || `Step ${index + 1}`}`,
+  }));
+}
+
 function normalizeTemplateInputKey(rawKey: string): string {
   return rawKey
     .trim()
@@ -8088,7 +8108,11 @@ function WorkflowStartPageContent({
         const skillArgs = parseSkillArgsObject(step.skillArgs);
         const keptValues: Record<string, unknown> = {};
         const discarded: string[] = [];
-        for (const [name, value] of Object.entries(step.presetInputValues)) {
+        // Preset-generated Skill steps hold their inputs only in Skill Args;
+        // structured fields win, as at submission.
+        for (const [name, value] of Object.entries(
+          mergeSkillArgsWithSchemaInputs(skillArgs || {}, step.presetInputValues),
+        )) {
           if (compatibleNames.has(name)) {
             keptValues[name] = value;
           } else if (
@@ -8876,9 +8900,15 @@ function WorkflowStartPageContent({
     replaceAppliedTemplate?: AppliedTemplateState;
   }) {
     markDraftEdited();
-    const expandedSteps = expansion.expandedSteps.map((step, index) =>
+    const replacedStep = replaceLocalId
+      ? stepsRef.current.find((step) => step.localId === replaceLocalId)
+      : undefined;
+    const mappedSteps = expansion.expandedSteps.map((step, index) =>
       mapExpandedStepToState(nextStepNumber + index, step),
     );
+    const expandedSteps = replacedStep
+      ? withAuthoredPresetTitle(replacedStep, mappedSteps)
+      : mappedSteps;
     if (hasAdvancedStepOptionValues(expandedSteps)) {
       setShowAdvancedStepOptions(true);
     }
@@ -9301,14 +9331,17 @@ function WorkflowStartPageContent({
         ) {
           throw new Error("Preset expansion was superseded by another submit attempt.");
         }
-        const expandedSteps = expansion.expandedSteps.map((expandedStep) => {
-          const mapped = mapExpandedStepToState(
-            generatedStepIndex,
-            expandedStep,
-          );
-          generatedStepIndex += 1;
-          return mapped;
-        });
+        const expandedSteps = withAuthoredPresetTitle(
+          step,
+          expansion.expandedSteps.map((expandedStep) => {
+            const mapped = mapExpandedStepToState(
+              generatedStepIndex,
+              expandedStep,
+            );
+            generatedStepIndex += 1;
+            return mapped;
+          }),
+        );
         const appliedTemplate = appliedPresetStateFromExpansion(
           preset,
           detail,

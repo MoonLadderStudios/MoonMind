@@ -162,7 +162,7 @@ Each step has one optional, searchable **Action** dropdown. A new step starts on
 
 The list holds Custom instructions, then Skills and Presets together. It is not split into tabs or segments by type, because picking a tab is the same classification under another control. Each entry shows its label, a short description, and a small badge: Skill or Preset, with Multiple steps or Batch where a preset's scope is consequential. An exact step count appears only when it is known. Search matches label, identifier, and description.
 
-The selected entry supplies the initial step title, which the author can rename to tell repeated steps apart. A renamed title survives Action changes and catalog refreshes. A selected Skill or Preset missing from the current catalog stays selected with an Unavailable badge and a notice instead of silently becoming Custom instructions.
+The selected entry supplies the initial step title, which the author can rename to tell repeated steps apart. A renamed title survives Action changes, catalog refreshes, and Preset expansion: one generated step takes it, and several keep their own titles behind it. A selected Skill or Preset missing from the current catalog stays selected with an Unavailable badge and a notice instead of silently becoming Custom instructions.
 
 An explicitly selected Skill or Preset is the procedure that runs. Custom instructions runs the instructions as written and is never rerouted to a preset; [goal-to-preset routing](../Workflows/WorkflowPresetsSystem.md#submit-time-auto-expansion-and-goal-selection) serves goal-only requests that carry no authored step.
 
