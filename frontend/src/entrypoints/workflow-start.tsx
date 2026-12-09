@@ -1251,6 +1251,11 @@ interface AppliedTemplateState {
   workflowPublish?: Record<string, unknown>;
   /** Create-page-only: the context Apply bound into the generated steps. */
   boundContext?: PresetBoundContext;
+  /**
+   * Create-page-only: the draft steps this Apply generated. Generated step ids
+   * repeat when the same preset is applied twice with the same inputs.
+   */
+  stepLocalIds?: string[];
 }
 
 function readDashboardConfig(payload: BootPayload): DashboardConfig {
@@ -2327,10 +2332,16 @@ function workflowPublishForAppliedTemplates(
 
 function appliedTemplatePayloadsForSubmit(
   appliedTemplates: AppliedTemplateState[],
-): Array<Omit<AppliedTemplateState, "workflowPublish" | "boundContext">> {
+): Array<
+  Omit<AppliedTemplateState, "workflowPublish" | "boundContext" | "stepLocalIds">
+> {
   return appliedTemplates.map(
-    ({ workflowPublish: _workflowPublish, boundContext: _boundContext, ...template }) =>
-      template,
+    ({
+      workflowPublish: _workflowPublish,
+      boundContext: _boundContext,
+      stepLocalIds: _stepLocalIds,
+      ...template
+    }) => template,
   );
 }
 
@@ -2356,24 +2367,27 @@ function reapplyPresetInputValues(
   );
 }
 
-// The draft steps an Apply generated, matched by their generated id even after
-// an edit cleared the step id.
+// The draft steps this Apply generated that still carry its generated id, even
+// after an edit cleared the step id. Membership comes from the draft-local ids,
+// because another Apply of the same preset and inputs repeats the generated ids.
 function appliedTemplateGroupSteps(
   template: AppliedTemplateState,
   steps: StepState[],
 ): StepState[] {
+  const localIds = new Set(template.stepLocalIds || []);
   const stepIds = new Set(
     (Array.isArray(template.stepIds) ? template.stepIds : [])
       .map((stepId) => String(stepId || "").trim())
       .filter(Boolean),
   );
-  if (stepIds.size === 0) {
+  if (localIds.size === 0 || stepIds.size === 0) {
     return [];
   }
   return steps.filter(
     (step) =>
-      stepIds.has((step.id || "").trim()) ||
-      stepIds.has((step.templateStepId || "").trim()),
+      localIds.has(step.localId) &&
+      (stepIds.has((step.id || "").trim()) ||
+        stepIds.has((step.templateStepId || "").trim())),
   );
 }
 
@@ -8803,6 +8817,7 @@ function WorkflowStartPageContent({
         ? { workflowPublish: cloneJsonRecord(expansion.workflowPublish) }
         : {}),
       boundContext: { ...expansion.boundContext },
+      stepLocalIds: expandedSteps.map((step) => step.localId),
     };
   }
 

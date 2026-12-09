@@ -881,6 +881,7 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     });
     expect(applied).not.toHaveProperty("boundContext");
     expect(applied).not.toHaveProperty("workflowPublish");
+    expect(applied).not.toHaveProperty("stepLocalIds");
   });
 
   it("refuses stale applied steps after the branch changes and Reapply regenerates them in place", async () => {
@@ -927,6 +928,51 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     expect(
       (latestTask().appliedStepTemplates as Array<Record<string, unknown>>),
     ).toHaveLength(1);
+  });
+
+  it("reapplies one of two identical applications without replacing the other's steps or edits", async () => {
+    const first = await choosePreset("nested-flow");
+    fireEvent.click(within(first).getByRole("button", { name: "Apply" }));
+    await screen.findByText(/Applied preset 'Nested Flow' \(3 steps\)\./);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
+    const second = renderedSteps().at(-1) as HTMLElement;
+    selectStepType(second, "Preset");
+    const presetSelect = within(second).getByLabelText("Preset Template") as HTMLSelectElement;
+    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(2));
+    fireEvent.change(presetSelect, { target: { value: "nested-flow" } });
+    fireEvent.click(within(second).getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(renderedSteps()).toHaveLength(6));
+    expect(expandRequests[1]?.body.inputs).toEqual(expandRequests[0]?.body.inputs);
+    expect(
+      screen.getAllByText("Preset 'Nested Flow' generated 3 steps in this draft."),
+    ).toHaveLength(2);
+
+    const generatedPlans = screen.getAllByDisplayValue(
+      "Plan the change in MoonLadderStudios/MoonMind on default.",
+    );
+    expect(generatedPlans).toHaveLength(2);
+    fireEvent.change(generatedPlans[1] as HTMLElement, {
+      target: { value: "Second application edit." },
+    });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Reapply preset Nested Flow" })[0] as HTMLElement);
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Confirm reapplying Nested Flow" })).getByRole(
+        "button",
+        { name: "Replace generated steps" },
+      ),
+    );
+
+    expect(await screen.findByText(/Reapplied preset 'Nested Flow' \(3 steps\)\./)).toBeTruthy();
+    expect(renderedSteps()).toHaveLength(6);
+    expect(screen.getByDisplayValue("Second application edit.")).toBeTruthy();
+    expect(
+      screen.getAllByDisplayValue("Plan the change in MoonLadderStudios/MoonMind on default."),
+    ).toHaveLength(1);
+    expect(
+      screen.getAllByText("Preset 'Nested Flow' generated 3 steps in this draft."),
+    ).toHaveLength(2);
   });
 
   it("names the failing input or workflow control and keeps authored values", async () => {
