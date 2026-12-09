@@ -556,11 +556,9 @@ interface DashboardConfig {
     runtimeTargetCatalog?: RuntimeTargetCatalog;
     presetCatalog?: {
       enabled?: boolean;
-      templateSaveEnabled?: boolean;
       list?: string;
       detail?: string;
       expand?: string;
-      saveFromWorkflow?: string;
     };
     attachmentPolicy?: {
       enabled?: boolean;
@@ -4614,28 +4612,6 @@ function CloseIcon() {
   );
 }
 
-function SaveIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M6 4h10l2 2v14H6z" />
-      <path d="M9 4v6h6V4" />
-      <path d="M9 17h6" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M5 7h14" />
-      <path d="M10 11v6" />
-      <path d="M14 11v6" />
-      <path d="M6 7l1 13h10l1-13" />
-      <path d="M9 7V4h6v3" />
-    </svg>
-  );
-}
-
 function SkillSparkleIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -5127,9 +5103,6 @@ function WorkflowStartPageContent({
     dashboardConfig.system?.providerProfiles?.defaultProfileRef ?? null;
   const presetCatalog = dashboardConfig.system?.presetCatalog;
   const presetCatalogEnabled = Boolean(presetCatalog?.enabled);
-  const presetSaveEnabled = Boolean(
-    presetCatalog?.templateSaveEnabled,
-  );
   const taskTemplateListEndpoint = String(
     presetCatalog?.list || "/api/presets",
   );
@@ -5138,10 +5111,6 @@ function WorkflowStartPageContent({
   );
   const taskTemplateExpandEndpoint = String(
     presetCatalog?.expand || "/api/presets/{slug}:expand",
-  );
-  const taskTemplateSaveEndpoint = String(
-    presetCatalog?.saveFromWorkflow ||
-      "/api/presets/save-from-workflow",
   );
   const attachmentPolicy = useMemo<AttachmentPolicy>(() => {
     const config = dashboardConfig.system?.attachmentPolicy;
@@ -5391,12 +5360,6 @@ function WorkflowStartPageContent({
     [],
   );
   const [isApplyingPreset, setIsApplyingPreset] = useState(false);
-  const [isDeletingPreset, setIsDeletingPreset] = useState(false);
-  const [isSavingPreset, setIsSavingPreset] = useState(false);
-  const [presetDialogMode, setPresetDialogMode] = useState<
-    "save" | "delete" | null
-  >(null);
-  const [presetDialogName, setPresetDialogName] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitExpansionInFlightRef = useRef(false);
   const submitExpansionRequestIdRef = useRef(0);
@@ -8542,320 +8505,6 @@ function WorkflowStartPageContent({
       }
     } finally {
       setIsApplyingPreset(false);
-    }
-  }
-
-  // A Tool step saves as a Tool blueprint with its inputs. Returns null for a
-  // blank step and false after reporting why the step cannot be saved (preset
-  // steps require instructions).
-  function presetToolBlueprint(
-    step: StepState,
-    index: number,
-    instructions: string,
-  ): Record<string, unknown> | null | false {
-    const generatedTool = executableGeneratedToolPayload(step);
-    const toolId = generatedTool ? "" : step.toolId.trim();
-    if (!generatedTool && !toolId) {
-      if (!instructions) {
-        return null;
-      }
-      setTemplateMessage(`Select a Tool before saving Step ${index + 1}.`);
-      return false;
-    }
-    if (!instructions) {
-      setTemplateMessage(
-        `Add Step ${index + 1} Instructions before saving this Tool step in a preset.`,
-      );
-      return false;
-    }
-    let toolPayload: PresetStepSkill | null = generatedTool;
-    if (!toolPayload) {
-      const toolDetail = detailFromTrustedTool(
-        (trustedToolsQuery.data || []).find(
-          (tool) => toolDefinitionId(tool) === toolId,
-        ) || null,
-      );
-      let inputs: Record<string, unknown>;
-      if (toolDetail && schemaContractHasFields(toolDetail)) {
-        const structuredInputs = schemaToolInputs(toolDetail, step.toolInputValues);
-        if (Object.keys(structuredInputs.errors).length > 0) {
-          updateStep(step.localId, { toolInputErrors: structuredInputs.errors });
-          setTemplateMessage(
-            Object.values(structuredInputs.errors)[0] ||
-              `Complete required Tool input fields before saving Step ${index + 1}.`,
-          );
-          return false;
-        }
-        inputs = structuredInputs.values;
-      } else {
-        const parsedToolInputs = parseToolInputsText(step.toolInputs);
-        if (!parsedToolInputs.ok) {
-          setTemplateMessage(
-            `Step ${index + 1} Tool Inputs must be valid JSON object text.`,
-          );
-          return false;
-        }
-        inputs = parsedToolInputs.value;
-      }
-      toolPayload = manualToolPayload(
-        step,
-        inputs,
-        mergeCapabilities(toolDetail?.requiredCapabilities),
-      );
-    }
-    // The blueprint's own type names the step kind.
-    const { type: _type, ...tool } = toolPayload || {};
-    return { type: "tool", instructions, tool };
-  }
-
-  async function handleSaveCurrentStepsAsPreset(nameOverride: string): Promise<boolean> {
-    if (!presetSaveEnabled || isSavingPreset) {
-      return false;
-    }
-    const title = nameOverride.trim();
-    if (!title) {
-      setTemplateMessage("Enter a preset name before saving.");
-      return false;
-    }
-
-    const presetSteps: Record<string, unknown>[] = [];
-    for (let index = 0; index < steps.length; index += 1) {
-      const step = steps[index];
-      if (!step) {
-        continue;
-      }
-      const instructions = step.instructions.trim();
-      if (step.stepType === "tool") {
-        const toolBlueprint = presetToolBlueprint(step, index, instructions);
-        if (toolBlueprint === false) {
-          return false;
-        }
-        if (toolBlueprint) {
-          presetSteps.push(toolBlueprint);
-        }
-        continue;
-      }
-      if (!instructions) {
-        continue;
-      }
-      const blueprint: Record<string, unknown> = { instructions };
-      const runtime = stepRuntimePayload(step);
-      const skillId = step.skillId.trim();
-      // MM-936: explicit capabilities are authored through the always-visible
-      // chip selector, so they persist into presets regardless of Advanced mode.
-      const caps = step.explicitRequiredCapabilities;
-      const skillArgsRaw = step.skillArgs.trim();
-      const skillDetail = skillId
-        ? skillsQuery.data?.detailsById[skillId] || null
-        : null;
-      const structuredSkillInputs = schemaSkillInputs(
-        skillDetail,
-        step.presetInputValues,
-      );
-      if (Object.keys(structuredSkillInputs.errors).length > 0) {
-        updateStep(step.localId, {
-          presetInputErrors: structuredSkillInputs.errors,
-        });
-        setTemplateMessage(
-          Object.values(structuredSkillInputs.errors)[0] ||
-            `Complete required Skill input fields before saving Step ${index + 1}.`,
-        );
-        return false;
-      }
-      if (
-        hasExplicitSkillSelection(skillId) ||
-        skillArgsRaw ||
-        Object.keys(structuredSkillInputs.values).length > 0 ||
-        caps.length > 0 ||
-        runtime !== null
-      ) {
-        let skillArgs: Record<string, unknown> = {};
-        if (skillArgsRaw) {
-          try {
-            const parsed = JSON.parse(skillArgsRaw) as unknown;
-            if (
-              !parsed ||
-              typeof parsed !== "object" ||
-              Array.isArray(parsed)
-            ) {
-              throw new Error("Skill args must be an object.");
-            }
-            skillArgs = parsed as Record<string, unknown>;
-          } catch {
-            setTemplateMessage(
-              `Step ${index + 1} Skill Args must be valid JSON object text.`,
-            );
-            return false;
-          }
-        }
-        skillArgs = mergeSkillArgsWithSchemaInputs(
-          skillArgs,
-          structuredSkillInputs.values,
-        );
-        const normalizedTool = {
-          type: "skill",
-          name: skillId || "auto",
-          inputs: skillArgs,
-          ...(caps.length > 0 ? { requiredCapabilities: caps } : {}),
-        };
-        // Presets own step intent under skill.runtime. Do not save resolved
-        // previews or a competing tool payload for this Skill blueprint.
-        blueprint.type = "skill";
-        blueprint.skill = {
-          id: normalizedTool.name,
-          args: skillArgs,
-          ...(caps.length > 0 ? { requiredCapabilities: caps } : {}),
-          ...(runtime ? { runtime } : {}),
-        };
-      }
-      presetSteps.push(blueprint);
-    }
-
-    if (presetSteps.length === 0) {
-      setTemplateMessage(
-        "Add at least one step with instructions before saving.",
-      );
-      return false;
-    }
-
-    setIsSavingPreset(true);
-    setTemplateMessage("Saving preset...");
-    try {
-      const response = await fetchApiResponse(taskTemplateSaveEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          releaseStatus: "draft",
-          title,
-          description: title,
-          steps: presetSteps,
-          suggestedInputs: [],
-          tags: [],
-        }),
-      }, (failure) => failure.reason ?? "Failed to save preset.");
-      const created = (await response.json()) as { title?: string };
-      setTemplateMessage(`Saved preset '${created.title || title}'.`);
-      await templateOptionsQuery.refetch();
-      return true;
-    } catch (error) {
-      const failure =
-        error instanceof Error ? error : new Error("Failed to save preset.");
-      setTemplateMessage(`Failed to save preset: ${failure.message}`);
-      return false;
-    } finally {
-      setIsSavingPreset(false);
-    }
-  }
-
-  async function handleDeleteSelectedPreset(nameOverride: string): Promise<boolean> {
-    if (!presetSaveEnabled || isDeletingPreset) {
-      return false;
-    }
-    const normalized = nameOverride.trim().toLowerCase();
-    if (!normalized) {
-      setTemplateMessage("Enter a preset name to delete.");
-      return false;
-    }
-    const matchesName = (item: (typeof templateItems)[number]) =>
-      item.title.trim().toLowerCase() === normalized ||
-      item.slug.trim().toLowerCase() === normalized;
-    // A duplicate display title must not select an arbitrary preset for deletion.
-    // Require the unique catalog slug when the title is ambiguous.
-    const matches = templateItems.filter(matchesName);
-    if (matches.length === 0) {
-      setTemplateMessage(`No preset named '${nameOverride.trim()}' found.`);
-      return false;
-    }
-    let target = matches.find(
-      (item) => item.slug.trim().toLowerCase() === normalized,
-    );
-    if (!target) {
-      if (matches.length > 1) {
-        const options = matches.map((item) => `'${item.slug}'`).join(', ');
-        setTemplateMessage(
-          `Multiple presets match '${nameOverride.trim()}'. Enter the exact slug: ${options}.`,
-        );
-        return false;
-      }
-      target = matches[0];
-    } else if (matches.length > 1) {
-      const exactSlugMatches = matches.filter(
-        (item) => item.slug.trim().toLowerCase() === normalized,
-      );
-      if (exactSlugMatches.length !== 1) {
-        const options = matches.map((item) => `'${item.slug}'`).join(', ');
-        setTemplateMessage(
-          `Multiple presets match '${nameOverride.trim()}'. Enter the exact slug: ${options}.`,
-        );
-        return false;
-      }
-      target = exactSlugMatches[0];
-    }
-    if (!target) {
-      setTemplateMessage(`No preset named '${nameOverride.trim()}' found.`);
-      return false;
-    }
-
-    setIsDeletingPreset(true);
-    setTemplateMessage("Deleting preset...");
-    try {
-      await fetchApiResponse(
-        interpolatePath(taskTemplateDetailEndpoint, { slug: target.slug }),
-        {
-          method: "DELETE",
-          headers: { Accept: "application/json" },
-        },
-        (failure) => failure.reason ?? "Failed to delete preset.",
-      );
-      setSelectedPresetKey("");
-      setPresetReapplyNeeded(false);
-      setTemplateMessage(`Deleted preset '${target.title}'.`);
-      await templateOptionsQuery.refetch();
-      return true;
-    } catch (error) {
-      const failure =
-        error instanceof Error ? error : new Error("Failed to delete preset.");
-      setTemplateMessage(`Failed to delete preset: ${failure.message}`);
-      return false;
-    } finally {
-      setIsDeletingPreset(false);
-    }
-  }
-
-  function openPresetSaveDialog() {
-    setPresetDialogMode("save");
-    setPresetDialogName("");
-    setTemplateMessage(null);
-  }
-
-  function openPresetDeleteDialog() {
-    setPresetDialogMode("delete");
-    setPresetDialogName("");
-    setTemplateMessage(null);
-  }
-
-  function closePresetDialog() {
-    setPresetDialogMode(null);
-    setPresetDialogName("");
-  }
-
-  async function confirmPresetDialog() {
-    const mode = presetDialogMode;
-    const name = presetDialogName.trim();
-    if (!name) {
-      return;
-    }
-    let succeeded = false;
-    if (mode === "save") {
-      succeeded = await handleSaveCurrentStepsAsPreset(name);
-    } else if (mode === "delete") {
-      succeeded = await handleDeleteSelectedPreset(name);
-    }
-    if (succeeded) {
-      closePresetDialog();
     }
   }
 
@@ -12697,58 +12346,17 @@ function WorkflowStartPageContent({
               </Button>
             </div>
 
-            {(presetCatalogEnabled && presetSaveEnabled) ||
-            presetReapplyNeeded ||
-            templateMessage ? (
-              <div className="stack queue-preset-management-block">
-                {presetCatalogEnabled && presetSaveEnabled ? (
-                  <CreateOptionDisclosure
-                    id="presets"
-                    label="Preset management"
-                    summary="Save these steps as a preset, or delete one"
-                  >
-                    <div
-                      className="actions queue-template-actions queue-preset-management-inline"
-                      aria-label="Preset Management"
-                    >
-                      <Button variant="icon"
-                        type="button"
-                        id="queue-template-save-current"
-                        className="queue-step-icon-button"
-                        aria-label="Save preset"
-                        title="Save the current steps as a preset"
-                        aria-busy={isSavingPreset}
-                        disabled={isSavingPreset}
-                        onClick={openPresetSaveDialog}
-                      >
-                        <SaveIcon />
-                      </Button>
-                      <Button variant="danger"
-                        type="button"
-                        id="queue-template-delete-current"
-                        className="queue-step-icon-button"
-                        aria-label="Delete preset"
-                        aria-busy={isDeletingPreset}
-                        title="Delete an instance preset by name"
-                        disabled={isDeletingPreset}
-                        onClick={openPresetDeleteDialog}
-                      >
-                        <TrashIcon />
-                      </Button>
-                    </div>
-                  </CreateOptionDisclosure>
-                ) : null}
-                {/* Expand and reapply results report here even when saving
-                    presets is unavailable. */}
+            {presetReapplyNeeded || templateMessage ? (
+              <div className="stack queue-preset-messages">
                 {presetReapplyNeeded ? (
                   <p className="small notice" id="queue-template-message">
                     {PRESET_REAPPLY_REQUIRED_MESSAGE}
                   </p>
-                ) : templateMessage && !presetDialogMode ? (
+                ) : (
                   <p className="small" id="queue-template-message">
                     {templateMessage}
                   </p>
-                ) : null}
+                )}
               </div>
             ) : null}
 
@@ -13623,93 +13231,6 @@ function WorkflowStartPageContent({
         </section>
         </fieldset>
       </form>
-      {presetDialogMode ? (
-        <div className="queue-dialog-backdrop">
-          <section
-            className="queue-dialog-panel stack queue-preset-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="queue-preset-dialog-title"
-          >
-            <div className="queue-step-header">
-              <h3 id="queue-preset-dialog-title">
-                {presetDialogMode === "save"
-                  ? "Save preset"
-                  : "Delete preset"}
-              </h3>
-              <Button variant="icon"
-                type="button"
-                className="queue-step-icon-button"
-                aria-label="Close preset dialog"
-                title="Close"
-                onClick={closePresetDialog}
-              >
-                <CloseIcon />
-              </Button>
-            </div>
-            <label>
-              Preset Name
-              <input
-                autoFocus
-                list="queue-template-preset-name-options"
-                value={presetDialogName}
-                placeholder={
-                  presetDialogMode === "save"
-                    ? "New preset name"
-                    : "Existing preset name"
-                }
-                onChange={(event) => setPresetDialogName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void confirmPresetDialog();
-                  }
-                }}
-              />
-              <datalist id="queue-template-preset-name-options">
-                {templateItems.map((item) => (
-                  <option key={item.key} value={item.title} />
-                ))}
-              </datalist>
-            </label>
-            {/* Opening the dialog clears the message, so this is the outcome
-                of this dialog's attempt; the modal would otherwise hide it. */}
-            {templateMessage ? (
-              <p className="small" role="status">
-                {templateMessage}
-              </p>
-            ) : null}
-            <div className="actions queue-template-actions">
-              <Button variant="ghost"
-                type="button"
-                onClick={closePresetDialog}
-              >
-                Cancel
-              </Button>
-              <Button variant={presetDialogMode === "delete" ? "danger" : "primary"}
-                type="button"
-                className="queue-step-icon-button"
-                aria-label={
-                  presetDialogMode === "save"
-                    ? "Confirm save preset"
-                    : "Confirm delete preset"
-                }
-                title={
-                  presetDialogMode === "save"
-                    ? "Save preset"
-                    : "Delete preset"
-                }
-                disabled={!presetDialogName.trim()}
-                onClick={() => {
-                  void confirmPresetDialog();
-                }}
-              >
-                {presetDialogMode === "save" ? <SaveIcon /> : <TrashIcon />}
-              </Button>
-            </div>
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }

@@ -648,8 +648,8 @@ async def test_4636_save_emitted_client_preset_through_reload_preview_and_launch
 
     monkeypatch.setenv("MOONMIND_CODEX_MODEL", "runtime-model")
     monkeypatch.setenv("MOONMIND_CODEX_EFFORT", "medium")
-    # workflow-start.test.tsx proves the page emits this exact request for the
-    # named user interaction. Exercise its actual API schema and save owner.
+    # Agents and API clients author presets with this save-from-workflow
+    # request. Exercise its actual API schema and save owner.
     payload = PresetSaveFromWorkflowRequestSchema.model_validate(scenario["request"])
     async with template_db(tmp_path) as sessions:
         async with sessions() as session:

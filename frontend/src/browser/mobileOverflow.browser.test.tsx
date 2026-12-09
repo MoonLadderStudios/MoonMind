@@ -1068,20 +1068,17 @@ describe('overlay sizing selectors (MoonMind#4559)', () => {
     document.body.innerHTML = '';
   });
 
-  it('leaves dialog backdrops, drawers, and queue-dialog panels at their own sizing', async () => {
+  it('leaves dialog backdrops and drawers at their own sizing', async () => {
     // The phone overlay sizing rule applies to confirmation dialog panels
     // only. Fixed inset-0 backdrops that carry role="dialog" keep
-    // full-viewport coverage, the Create-page preset dialog panel keeps its
-    // own sizing, and full-height enrollment drawers keep their layout.
+    // full-viewport coverage, and full-height enrollment drawers keep their
+    // layout.
     const host = document.createElement('div');
     host.className = 'dashboard-content';
     host.innerHTML = `
       <div class="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-label="Remove tier backdrop">
         <div class="w-full max-w-lg"><h2>Remove Tier 2?</h2></div>
       </div>
-      <section class="queue-dialog-panel stack queue-preset-dialog" role="dialog" aria-modal="true" aria-label="Save preset">
-        <h3>Save preset</h3>
-      </section>
       <div class="fixed inset-0 z-50 flex justify-end">
         <div class="h-full w-full max-w-2xl" role="dialog" aria-modal="true" aria-label="Enrollment drawer"><h2>Enrollment</h2></div>
       </div>
@@ -1092,9 +1089,6 @@ describe('overlay sizing selectors (MoonMind#4559)', () => {
     await settle();
     const backdrop = host.querySelector<HTMLElement>('[aria-label="Remove tier backdrop"]')!;
     expect(getComputedStyle(backdrop).maxWidth, 'backdrop keeps viewport coverage').toBe('none');
-    const presetPanel = host.querySelector<HTMLElement>('[aria-label="Save preset"]')!;
-    expect(getComputedStyle(presetPanel).maxWidth, 'preset dialog keeps its own sizing').toBe('none');
-    expect(presetPanel.getBoundingClientRect().width, 'preset dialog keeps its 440px width').toBeCloseTo(440, 0);
     const confirmation = host.querySelector<HTMLElement>('[aria-label="Remove profile confirmation"]')!;
     expect(getComputedStyle(confirmation).maxWidth, 'confirmation stays bounded').not.toBe('none');
     await page.viewport(320, 568);
