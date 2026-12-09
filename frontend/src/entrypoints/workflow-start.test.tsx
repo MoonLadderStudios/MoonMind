@@ -22,7 +22,9 @@ import {
   buildTemporalSubmissionDraftFromExecution,
 } from "../lib/temporalTaskEditing";
 import { renderWithClient } from "../utils/test-utils";
-import { routeFetch } from "../utils/fetchRouter";
+import { jsonResponse, routeFetch } from "../utils/fetchRouter";
+import { actionCombobox, chooseActionKey } from "../utils/actionPickerTestUtils";
+import { toolPresetReply, toolPresetSlug } from "../utils/toolPresetFixtures";
 import {
   buildCapabilityChips,
   CAPABILITY_CATALOG,
@@ -2303,16 +2305,6 @@ describe("MoonLadderStudios/MoonMind#3451 Omnigent readiness", () => {
   });
 });
 
-function getStepTypeRadio(step: HTMLElement, label: "Skill" | "Tool" | "Preset") {
-  return within(step).getByRole("radio", {
-    name: label,
-  }) as HTMLInputElement;
-}
-
-function selectStepType(step: HTMLElement, label: "Skill" | "Tool" | "Preset") {
-  fireEvent.click(getStepTypeRadio(step, label));
-}
-
 function withAttachmentPolicy(payload: BootPayload = mockPayload): BootPayload {
   const initialData = payload.initialData as {
     dashboardConfig: {
@@ -3102,10 +3094,7 @@ describe("Task Create MM-641 authoring validation", () => {
     fireEvent.change(screen.getByLabelText(/^Repository$/), {
       target: { value: "MoonLadderStudios/MoonMind" },
     });
-    fireEvent.change(
-      within(primaryStep as HTMLElement).getByRole("combobox", { name: /skill/i }),
-      { target: { value: "speckit-orchestrate" } },
-    );
+    await chooseActionKey(primaryStep as HTMLElement, "skill:moonspec-orchestrate");
 
     const controls = document.querySelector<HTMLElement>(
       '[data-canonical-create-section="Execution controls"]',
@@ -3968,11 +3957,8 @@ describe("Task Create MM-641 authoring validation", () => {
     renderWithClient(<WorkflowStartPage payload={withAttachmentPolicy()} />);
 
     const primaryStep = (await screen.findByText("Step 1")).closest("section");
-    const skillSelect = within(primaryStep as HTMLElement).getByRole("combobox", {
-      name: /skill/i,
-    });
     const publish = screen.getByLabelText("Publish Mode") as HTMLSelectElement;
-    fireEvent.change(skillSelect, { target: { value: "custom-self-publisher" } });
+    await chooseActionKey(primaryStep as HTMLElement, "skill:custom-self-publisher");
     fireEvent.change(screen.getByLabelText("Repository"), {
       target: { value: "octo/public" },
     });
@@ -4085,20 +4071,18 @@ describe("Task Create MM-641 authoring validation", () => {
     fireEvent.change(within(primary).getByLabelText("Instructions"), {
       target: { value: "Break down docs/Design.md." },
     });
-    fireEvent.change(within(primary).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "moonspec-orchestrate" },
-    });
+    await chooseActionKey(primary, "skill:moonspec-orchestrate");
 
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
     const secondStep = (await screen.findByText("Step 2")).closest("section");
     expect(secondStep).not.toBeNull();
     const second = secondStep as HTMLElement;
-    const secondSkillInput = within(second).getByRole("combobox", { name: /skill/i }) as HTMLInputElement;
-    expect(secondSkillInput.placeholder).toBe("optional Skill name");
-    fireEvent.click(within(second).getByRole("button", { name: "Skill info for Step 2" }));
+    // A new step starts on Custom instructions, not on the previous step's Skill.
+    expect(actionCombobox(second).value).toBe("Custom instructions");
+    fireEvent.click(within(second).getByRole("button", { name: "Action info for Step 2" }));
     expect(
       await within(await screen.findByRole("tooltip")).findByText(
-        "Skill is optional. Leave blank to run this step without a selected Skill.",
+        /Custom instructions runs your instructions as\s+written\./,
       ),
     ).toBeTruthy();
     fireEvent.change(within(second).getByLabelText("Instructions"), {
@@ -4423,15 +4407,11 @@ describe("Task Create MM-641 authoring validation", () => {
 
     const primaryStep = (await screen.findByText("Step 1")).closest("section");
     expect(primaryStep).not.toBeNull();
-    const skillSelect = within(primaryStep as HTMLElement).getByRole(
-      "combobox",
-      { name: /skill/i },
-    );
     const publishModeSelect = screen.getByLabelText(
       "Publish Mode",
     ) as HTMLSelectElement;
 
-    fireEvent.change(skillSelect, { target: { value: "custom-self-publisher" } });
+    await chooseActionKey(primaryStep as HTMLElement, "skill:custom-self-publisher");
     await waitFor(() => {
       expect(publishModeSelect.value).toBe("auto");
     });
@@ -4442,7 +4422,7 @@ describe("Task Create MM-641 authoring validation", () => {
       "The selected skill decides whether and where to publish.",
     )).toBeNull();
 
-    fireEvent.change(skillSelect, { target: { value: "pr-resolver" } });
+    await chooseActionKey(primaryStep as HTMLElement, "skill:pr-resolver");
     await waitFor(() => {
       expect(publishModeSelect.value).toBe("pr");
     });
@@ -4459,9 +4439,7 @@ describe("Task Create MM-641 authoring validation", () => {
       "Publish Mode",
     ) as HTMLSelectElement;
     fireEvent.change(publishModeSelect, { target: { value: "branch" } });
-    fireEvent.change(within(primary).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "custom-self-publisher" },
-    });
+    await chooseActionKey(primary, "skill:custom-self-publisher");
     fireEvent.change(within(primary).getByLabelText("Instructions"), {
       target: { value: "Repair the selected pull request." },
     });
@@ -4492,36 +4470,19 @@ describe("Task Create MM-641 authoring validation", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const stepPresetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(stepPresetSelect.options).some(
-          (option) => option.text === "Tracker Only",
-        ),
-      ).toBe(true);
-    });
     const publishModeSelect = screen.getByLabelText(
       "Publish Mode",
     ) as HTMLSelectElement;
     expect(publishModeSelect.value).toBe("pr");
 
-    fireEvent.change(stepPresetSelect, {
-      target: { value: "tracker-only" },
-    });
+    await chooseActionKey(step, "preset:tracker-only");
     await waitFor(() => {
       expect(publishModeSelect.value).toBe("none");
     });
 
     fireEvent.change(publishModeSelect, { target: { value: "pr" } });
-    fireEvent.change(stepPresetSelect, {
-      target: { value: "moonspec-orchestrate" },
-    });
-    fireEvent.change(stepPresetSelect, {
-      target: { value: "tracker-only" },
-    });
+    await chooseActionKey(step, "preset:moonspec-orchestrate");
+    await chooseActionKey(step, "preset:tracker-only");
     expect(publishModeSelect.value).toBe("pr");
   });
 
@@ -5031,8 +4992,8 @@ describe("Task Create MM-578 Preset expansion", () => {
       [/^\/api\/presets$/, { items: [{ slug: "instance-demo", title: "Instance Demo", description: "Shared instance preset" }] }],
     ], (_url, init, input) => previousFetch!(input, init)));
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-    selectStepType((await screen.findByText("Step 1")).closest("section") as HTMLElement, "Preset");
-    expect(await screen.findByRole("option", { name: "Instance Demo" })).toBeTruthy();
+    fireEvent.pointerDown(actionCombobox((await screen.findByText("Step 1")).closest("section") as HTMLElement));
+    expect(await screen.findByRole("option", { name: /^Instance Demo, Preset/ })).toBeTruthy();
     const catalogCalls = fetchSpy.mock.calls.filter(([url]) => String(url).split("?")[0] === "/api/presets");
     expect(catalogCalls.map(([url]) => String(url))).toEqual(["/api/presets"]);
   });
@@ -5050,16 +5011,7 @@ describe("Task Create MM-578 Preset expansion", () => {
   }
 
   async function chooseMm578Preset(step: HTMLElement) {
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
     await waitFor(() => {
       expect(within(step).getByLabelText("Jira Issue Key")).toBeTruthy();
     });
@@ -5474,20 +5426,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(presetSelect.options).some(
-          (option) => option.value === "pr-review-resolve",
-        ),
-      ).toBe(true);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "pr-review-resolve" },
-    });
+    await chooseActionKey(step, "preset:pr-review-resolve");
     fireEvent.change(await within(step).findByLabelText("Pull Request"), {
       target: { value: "242" },
     });
@@ -5564,18 +5503,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(presetSelect.options).some(
-          (option) => option.value === "open-pr",
-        ),
-      ).toBe(true);
-    });
-    fireEvent.change(presetSelect, { target: { value: "open-pr" } });
+    await chooseActionKey(step, "preset:open-pr");
     const repoInput = screen.getByLabelText("Repository") as HTMLInputElement;
     fireEvent.change(repoInput, { target: { value: "" } });
 
@@ -5801,20 +5729,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(presetSelect.options).some(
-          (option) => option.text === "Jira Implement",
-        ),
-      ).toBe(true);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-implement" },
-    });
+    await chooseActionKey(step, "preset:jira-implement");
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(
       await screen.findByDisplayValue("Transition THOR-352 to In Progress."),
@@ -5934,23 +5849,8 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Break down and implement MM-600." },
     });
-    selectStepType(step, "Preset");
-    const stepPresetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(stepPresetSelect.options).some(
-          (option) =>
-            option.text === "Breakdown and Jira Implement",
-        ),
-      ).toBe(true);
-    });
-
     expect(taskPublishSelect().value).toBe("pr");
-    fireEvent.change(stepPresetSelect, {
-      target: { value: "jira-breakdown-implement" },
-    });
+    await chooseActionKey(step, "preset:jira-breakdown-implement");
 
     await waitFor(() => {
       expect(taskPublishSelect().value).toBe("none");
@@ -6039,21 +5939,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Break down the GitHub issue and implement each story." },
     });
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(presetSelect.options).some(
-          (option) =>
-            option.value === "github-issue-breakdown-implement",
-        ),
-      ).toBe(true);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "github-issue-breakdown-implement" },
-    });
+    await chooseActionKey(step, "preset:github-issue-breakdown-implement");
 
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
 
@@ -6147,21 +6033,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Start from the combined preset." },
     });
-    selectStepType(step, "Preset");
-    const stepPresetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        Array.from(stepPresetSelect.options).some(
-          (option) =>
-            option.text === "Jira Breakdown and Orchestrate",
-        ),
-      ).toBe(true);
-    });
-    fireEvent.change(stepPresetSelect, {
-      target: { value: "jira-breakdown-orchestrate" },
-    });
+    await chooseActionKey(step, "preset:jira-breakdown-orchestrate");
     await waitFor(() => {
       expect(taskPublishSelect().value).toBe("none");
     });
@@ -6215,14 +6087,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Keep authored MM-578 preset placeholder." },
     });
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
 
     expect(
       screen.getByDisplayValue("Keep authored MM-578 preset placeholder."),
@@ -6278,23 +6143,14 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Fetch MM-578.")).toBeTruthy();
 
     const generatedStep = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(generatedStep, "Skill");
+    await chooseActionKey(generatedStep, "custom");
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
 
     await waitFor(() => {
@@ -6312,14 +6168,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
 
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Fetch MM-578.")).toBeTruthy();
@@ -6451,16 +6300,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     const remediationInstructions = await screen.findByDisplayValue(
       "Implement MM-578.",
@@ -6727,7 +6567,9 @@ describe("Task Create MM-578 Preset expansion", () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     expect(await screen.findByRole("heading", { name: "Edit Workflow" })).toBeTruthy();
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    await waitFor(() => expect(getStepTypeRadio(step, "Preset").checked).toBe(true));
+    // The unavailable definition stays selected; it is never swapped for another entry.
+    await waitFor(() => expect(actionCombobox(step).getAttribute("data-action-key")).toBe("preset:personal::legacy-owner::mm-578-preset"));
+    expect(await within(step).findByTestId("preset-definition-unavailable-0")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
     await waitFor(() => expect(screen.getAllByText("This preset is no longer available. Choose a current preset before continuing.").length).toBeGreaterThan(0));
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes(":expand"))).toBe(false);
@@ -6747,11 +6589,9 @@ describe("Task Create MM-578 Preset expansion", () => {
       "section",
     ) as HTMLElement;
     await waitFor(() => {
-      expect(getStepTypeRadio(step, "Preset").checked).toBe(true);
-      expect(
-        (within(step).getByLabelText("Preset Template") as HTMLSelectElement)
-          .value,
-      ).toBe("mm-578-preset");
+      expect(actionCombobox(step).getAttribute("data-action-key")).toBe(
+        "preset:mm-578-preset",
+      );
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
@@ -7011,14 +6851,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Keep authored MM-578 preset step." },
     });
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "mm-578-preset" },
-    });
+    await chooseActionKey(step, "preset:mm-578-preset");
 
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
@@ -7822,10 +7655,7 @@ describe("Task Create schema-driven capability inputs", () => {
 
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
-    fireEvent.change(presetSelect, { target: { value: `${slug}` } });
+    await chooseActionKey(step, `preset:${slug}`);
     await within(step).findByLabelText("Run verification");
     if (slug.startsWith("jira-")) {
       fireEvent.change(within(step).getByLabelText("Jira issue"), { target: { value: "MM-4265" } });
@@ -7882,10 +7712,7 @@ describe("Task Create schema-driven capability inputs", () => {
     });
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
-    fireEvent.change(presetSelect, { target: { value: "batch-schema-preset" } });
+    await chooseActionKey(step, "preset:batch-schema-preset");
     expect(within(step).queryByLabelText("Optional override")).toBeNull();
     fireEvent.click(screen.getByLabelText("Advanced mode"));
     expect(await within(step).findByLabelText("Optional override")).toBeTruthy();
@@ -7896,14 +7723,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("renders jira.issue-picker from preset schema metadata and expands safe value", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:jira-schema-preset");
 
     const issueKeyInput = await within(step).findByLabelText("Jira issue");
     fireEvent.change(issueKeyInput, { target: { value: "MM-593" } });
@@ -7927,14 +7747,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("derives jira.issue-picker expansion inputs from imported-style step instructions", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:jira-schema-preset");
     await within(step).findByLabelText("Jira issue");
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Complete Jira issue ENG-202: Build browser shell" },
@@ -7964,16 +7777,7 @@ describe("Task Create schema-driven capability inputs", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText(
-      "Preset Template",
-    ) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "batch-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:batch-schema-preset");
     await within(step).findByLabelText("Run");
     fireEvent.click(screen.getByLabelText("Advanced mode"));
     return step;
@@ -8098,14 +7902,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("renders github.issue-picker from schema metadata and normalizes manual issue URL", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "github-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:github-schema-preset");
 
     const issueInput = await within(step).findByLabelText("GitHub issue");
     fireEvent.change(issueInput, {
@@ -8138,14 +7935,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("blocks github.issue-picker expansion until a valid issue is entered", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "github-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:github-schema-preset");
     await within(step).findByLabelText("GitHub issue");
 
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
@@ -8163,14 +7953,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("blocks dependent preset actions with field-addressable required errors", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "jira-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:jira-schema-preset");
     await within(step).findByLabelText("Jira issue");
 
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
@@ -8188,14 +7971,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("renders a new schema preset without capability-id-specific code", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => {
-      expect(presetSelect.options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "generic-schema-preset" },
-    });
+    await chooseActionKey(step, "preset:generic-schema-preset");
 
     expect(await within(step).findByLabelText("Summary")).toBeTruthy();
     expect(within(step).getByLabelText("Urgent")).toBeTruthy();
@@ -8227,16 +8003,7 @@ describe("Task Create schema-driven capability inputs", () => {
       const step = (await screen.findByText("Step 1")).closest(
         "section",
       ) as HTMLElement;
-      selectStepType(step, "Preset");
-      const presetSelect = within(step).getByLabelText(
-        "Preset Template",
-      ) as HTMLSelectElement;
-      await waitFor(() => {
-        expect(presetSelect.options.length).toBeGreaterThan(1);
-      });
-      fireEvent.change(presetSelect, {
-        target: { value: "github-search-scope-schema-preset" },
-      });
+      await chooseActionKey(step, "preset:github-search-scope-schema-preset");
       await within(step).findByLabelText("GitHub Issue Search");
       return step;
     }
@@ -8315,14 +8082,11 @@ describe("Task Create schema-driven capability inputs", () => {
   it("shows required Skill inputs by default and reveals optional schema fields in Advanced mode", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
+    await chooseActionKey(step, "skill:schema.skill");
 
     expect(await within(step).findByLabelText("Repository name")).toBeTruthy();
     expect(within(step).queryByLabelText("Branch")).toBeNull();
-    fireEvent.click(within(step).getByRole("button", { name: "Skill info for Step 1" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Action info for Step 1" }));
     expect(
       await within(await screen.findByRole("tooltip")).findByTestId("skill-optional-inputs-notice-0"),
     ).toBeTruthy();
@@ -8366,10 +8130,7 @@ describe("Task Create schema-driven capability inputs", () => {
       const step = (await screen.findByText("Step 1")).closest(
         "section",
       ) as HTMLElement;
-      selectStepType(step, "Skill");
-      fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-        target: { value: "pr-resolver" },
-      });
+      await chooseActionKey(step, "skill:pr-resolver");
 
       const selector = await within(step).findByLabelText(fieldLabel);
       expect(await within(step).findByLabelText("Pull request")).toBeTruthy();
@@ -8412,11 +8173,8 @@ describe("Task Create schema-driven capability inputs", () => {
   it("preserves MM-1056 Skill fallback values under step.skill.inputs for MM-1047 traceability", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
-    fireEvent.click(within(step).getByRole("button", { name: "Skill info for Step 1" }));
+    await chooseActionKey(step, "skill:schema.skill");
+    fireEvent.click(within(step).getByRole("button", { name: "Action info for Step 1" }));
     expect(
       await within(await screen.findByRole("tooltip")).findByTestId("skill-optional-inputs-notice-0"),
     ).toBeTruthy();
@@ -8480,10 +8238,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("renders schema-less skill fallback details and remains executable", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "no-schema.skill" },
-    });
+    await chooseActionKey(step, "skill:no-schema.skill");
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Run the no-schema Skill with instructions." },
     });
@@ -8543,11 +8298,8 @@ describe("Task Create schema-driven capability inputs", () => {
 
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
-    fireEvent.click(within(step).getByRole("button", { name: "Skill info for Step 1" }));
+    await chooseActionKey(step, "skill:schema.skill");
+    fireEvent.click(within(step).getByRole("button", { name: "Action info for Step 1" }));
     expect(
       await within(await screen.findByRole("tooltip")).findByTestId("skill-optional-inputs-notice-0"),
     ).toBeTruthy();
@@ -8605,14 +8357,10 @@ describe("Task Create schema-driven capability inputs", () => {
 
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    const skillInput = within(step).getByRole("combobox", { name: /skill/i });
-    fireEvent.pointerDown(skillInput);
+    fireEvent.pointerDown(actionCombobox(step));
 
-    expect(await screen.findByRole("option", { name: "deployment.skill" })).toBeTruthy();
-    fireEvent.change(skillInput, {
-      target: { value: "deployment.skill" },
-    });
+    expect(await screen.findByRole("option", { name: "deployment.skill, Skill" })).toBeTruthy();
+    await chooseActionKey(step, "skill:deployment.skill");
 
     expect(await within(step).findByLabelText("Deployment repository")).toBeTruthy();
   });
@@ -8620,10 +8368,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("submits direct skill schema inputs in the skill payload", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
+    await chooseActionKey(step, "skill:schema.skill");
 
     const repositoryInput = await within(step).findByLabelText("Repository name");
     fireEvent.change(repositoryInput, {
@@ -8660,26 +8405,23 @@ describe("Task Create schema-driven capability inputs", () => {
     expect(request.payload.task.skill?.args).toBeUndefined();
   });
 
-  it("clears direct skill schema values when switching skills", async () => {
+  it("keeps authored compatible skill schema values and the new Skill's defaults when switching skills", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
+    await chooseActionKey(step, "skill:schema.skill");
 
     fireEvent.change(await within(step).findByLabelText("Repository name"), {
-      target: { value: "MoonLadderStudios/StaleRepo" },
+      target: { value: "MoonLadderStudios/Authored" },
     });
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.other" },
-    });
+    await chooseActionKey(step, "skill:schema.other");
 
+    // The authored repository fits the new Skill's field; untouched fields
+    // take the new Skill's defaults rather than the previous Skill's.
     await waitFor(() => {
       expect(
         (within(step).getByLabelText("Repository name") as HTMLInputElement)
           .value,
-      ).toBe("MoonLadderStudios/Other");
+      ).toBe("MoonLadderStudios/Authored");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
@@ -8698,11 +8440,11 @@ describe("Task Create schema-driven capability inputs", () => {
       };
     };
     expect(request.payload.task.tool?.inputs).toMatchObject({
-      repository: "MoonLadderStudios/Other",
+      repository: "MoonLadderStudios/Authored",
       branch: "develop",
     });
     expect(request.payload.task.skill?.inputs).toMatchObject({
-      repository: "MoonLadderStudios/Other",
+      repository: "MoonLadderStudios/Authored",
       branch: "develop",
     });
   });
@@ -8710,10 +8452,7 @@ describe("Task Create schema-driven capability inputs", () => {
   it("keeps cleared optional numeric schema inputs unset", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
+    await chooseActionKey(step, "skill:schema.skill");
     fireEvent.click(screen.getByLabelText("Advanced mode"));
 
     const effortInput = (await within(step).findByRole("spinbutton", { name: "Effort" })) as HTMLInputElement;
@@ -8738,6 +8477,29 @@ describe("Task Create governed Tool authoring", () => {
   let fetchSpy: MockInstance;
   let toolDiscoveryResponse: Response;
   let transitionResponse: Response;
+
+  // Each Tool these tests need comes from a single-Tool preset.
+  const TOOL_PRESET_IDS = [
+    "jira.get_issue",
+    "jira.transition_issue",
+    "github.create_pull_request",
+    "security.assess",
+  ];
+  async function seedToolStep(step: HTMLElement, toolId: string): Promise<HTMLElement> {
+    await chooseActionKey(step, `preset:${toolPresetSlug(toolId)}`);
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    return waitFor(() => {
+      const seeded = Array.from(
+        document.querySelectorAll<HTMLElement>(".queue-step-section"),
+      ).find((section) =>
+        section.querySelector(`[role="combobox"][data-action-key="tool:${toolId}"]`),
+      );
+      if (!seeded) {
+        throw new Error(`Tool step ${toolId} was not created.`);
+      }
+      return seeded;
+    });
+  }
 
   function latestCreateRequest(): Record<string, unknown> {
     const call = fetchSpy.mock.calls
@@ -8816,11 +8578,9 @@ describe("Task Create governed Tool authoring", () => {
             json: async () => ({ items: [], defaultBranch: "main", error: null }),
           } as Response);
         }
-        if (url === "/api/presets") {
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ items: [] }),
-          } as Response);
+        const toolPresetBody = toolPresetReply(url, TOOL_PRESET_IDS);
+        if (toolPresetBody !== undefined) {
+          return Promise.resolve(jsonResponse(toolPresetBody));
         }
         if (url.startsWith("/api/v1/provider-profiles")) {
           return Promise.resolve({
@@ -8907,10 +8667,11 @@ describe("Task Create governed Tool authoring", () => {
   }
 
   async function chooseKnownTool() {
-    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    fireEvent.change(within(step).getByLabelText("Instructions"), { target: { value: "Fetch the issue." } });
-    selectStepType(step, "Tool");
-    fireEvent.click(await within(step).findByRole("button", { name: "jira.get_issue" }));
+    const step = await seedToolStep(
+      (await screen.findByText("Step 1")).closest("section") as HTMLElement,
+      "jira.get_issue",
+    );
+    fireEvent.change(within(step).getByLabelText("Step 1 Instructions"), { target: { value: "Fetch the issue." } });
     return step;
   }
 
@@ -8957,7 +8718,7 @@ describe("Task Create governed Tool authoring", () => {
     if (choice === "model") expect(request.payload.task.runtime.model).toBe("explicit-model");
   });
 
-  it.each(["profile", "model", "harness", "step model", "publishing", "mixed", "unknown tool"])(
+  it.each(["profile", "model", "harness", "step model", "publishing", "mixed"])(
     "preserves tool-only Create agent admission for %s intent", async (choice) => {
       renderUnavailableToolDefault();
       await chooseKnownTool();
@@ -8971,8 +8732,6 @@ describe("Task Create governed Tool authoring", () => {
         fireEvent.change(screen.getByLabelText("Publish Mode"), { target: { value: "pr" } });
       } else if (choice === "mixed") {
         fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
-      } else if (choice === "unknown tool") {
-        fireEvent.change(screen.getByLabelText("Tool ID"), { target: { value: "unknown.operation" } });
       } else {
         fireEvent.click(screen.getByLabelText("Advanced mode"));
         fireEvent.change(screen.getByLabelText(choice === "model" ? "Workflow Model" : "Step 1 Model"), { target: { value: "explicit-model" } });
@@ -8991,9 +8750,7 @@ describe("Task Create governed Tool authoring", () => {
     fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
       String(input) === "/mcp/tools" ? new Promise<Response>((resolve) => { resolveTools = resolve; }) : originalFetch(input, init));
     renderUnavailableToolDefault();
-    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Tool");
-    fireEvent.change(screen.getByLabelText("Tool ID"), { target: { value: "jira.get_issue" } });
+    await seedToolStep((await screen.findByText("Step 1")).closest("section") as HTMLElement, "jira.get_issue");
     const start = screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     await act(async () => resolveTools(toolDiscoveryResponse));
@@ -9017,12 +8774,10 @@ describe("Task Create governed Tool authoring", () => {
       ], (_url, init, input) => originalFetch(input, init)));
       renderUnavailableToolDefault();
       const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-      selectStepType(step, "Preset");
-      await screen.findByRole("option", { name: "Tool check" });
-      fireEvent.change(within(step).getByLabelText("Preset Template"), { target: { value: "tool-check" } });
+      await chooseActionKey(step, "preset:tool-check");
       if (kind === "materialized tools") {
         fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
-        await screen.findByRole("button", { name: "jira.get_issue" });
+        await screen.findByDisplayValue("jira.get_issue");
       }
       const start = screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement;
       await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/mcp/tools")).toBe(true));
@@ -9077,14 +8832,13 @@ describe("Task Create governed Tool authoring", () => {
     ] }));
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText('Step 1')).closest('section')!;
-    selectStepType(step, 'Tool');
-    fireEvent.click(await within(step).findByRole('button', { name: 'jira.get_issue' }));
+    await chooseActionKey(step, `preset:${toolPresetSlug('jira.get_issue')}`);
     expect(screen.queryByLabelText('Assessment context')).toBeNull();
-    fireEvent.click(within(step).getByRole('button', { name: 'security.assess' }));
+    const toolStep = await seedToolStep(step, 'security.assess');
     expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
     expect(screen.getByLabelText('Assessment authorization')).toBeTruthy();
-    fireEvent.click(within(step).getByRole('button', { name: 'jira.get_issue' }));
-    expect(screen.queryByLabelText('Assessment context')).toBeNull();
+    await chooseActionKey(toolStep, 'custom');
+    await waitFor(() => expect(screen.queryByLabelText('Assessment context')).toBeNull());
   });
 
   it('reveals setup only for a selected assessment preset, including after expansion', async () => {
@@ -9099,14 +8853,12 @@ describe("Task Create governed Tool authoring", () => {
     ], (_url, init, input) => original(input, init)));
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText('Step 1')).closest('section')!;
-    selectStepType(step, 'Preset');
-    await screen.findByRole('option', { name: 'Readiness assessment' });
-    fireEvent.change(within(step).getByLabelText('Preset Template'), { target: { value: 'ordinary' } });
+    await chooseActionKey(step, 'preset:ordinary');
     expect(screen.queryByLabelText('Assessment context')).toBeNull();
-    fireEvent.change(within(step).getByLabelText('Preset Template'), { target: { value: 'review' } });
+    await chooseActionKey(step, 'preset:review');
     expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
     fireEvent.click(within(step).getByRole('button', { name: 'Apply' }));
-    await screen.findByRole('button', { name: 'security.assess' });
+    await screen.findByDisplayValue('security.assess');
     expect(screen.getByLabelText('Assessment context')).toBeTruthy();
   });
 
@@ -9310,10 +9062,8 @@ describe("Task Create governed Tool authoring", () => {
     fireEvent.change(screen.getByLabelText('Assessment environment'), { target: { value: 'prod' } });
     fireEvent.click(screen.getByRole('button', { name: 'Load assessment context' }));
     await screen.findByLabelText('Frozen assessment context');
-    const step = (await screen.findByText('Step 1')).closest('section') as HTMLElement;
-    fireEvent.change(within(step).getByLabelText('Instructions'), { target: { value: 'Assess retained reports.' } });
-    selectStepType(step, 'Tool');
-    fireEvent.click(await within(step).findByRole('button', { name: 'security.assess' }));
+    const step = await seedToolStep((await screen.findByText('Step 1')).closest('section') as HTMLElement, 'security.assess');
+    fireEvent.change(within(step).getByLabelText('Step 1 Instructions'), { target: { value: 'Assess retained reports.' } });
     fireEvent.click(within(step).getByRole('button', { name: 'Apply assessment defaults' }));
     expect(JSON.parse((within(step).getByLabelText('Scope') as HTMLTextAreaElement).value)).toEqual({ assets: ['saved-api'], exclusions: [] });
     expect((within(step).getByLabelText('Assessment project') as HTMLTextAreaElement).readOnly).toBe(true);
@@ -9369,16 +9119,14 @@ describe("Task Create governed Tool authoring", () => {
       ? Promise.resolve(new Response(JSON.stringify({ categories: { security: [{ key: 'security.assessment_projects', value_version: 1, effective_value: { projects: [{ id: 'payments', name: 'Payments', purpose: 'Review', boundaries: 'API', environments: [{ ...createAssessmentEnvironment(), id: 'prod', name: 'Production' }] }] } }] } })))
       : original(input, init));
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-    const step = (await screen.findByText('Step 1')).closest('section')!;
-    selectStepType(step, 'Tool');
-    fireEvent.click(await within(step).findByRole('button', { name: 'security.assess' }));
+    const step = await seedToolStep((await screen.findByText('Step 1')).closest('section')!, 'security.assess');
     await screen.findByRole('option', { name: 'Payments' });
     fireEvent.change(screen.getByLabelText('Assessment system'), { target: { value: 'payments' } });
     fireEvent.change(screen.getByLabelText('Assessment environment'), { target: { value: 'prod' } });
     fireEvent.change(screen.getByLabelText('Assets'), { target: { value: 'draft-api' } });
     const disclosure = document.querySelector<HTMLDetailsElement>('[data-create-disclosure="assessment"]')!;
     disclosure.open = false;
-    fireEvent.click(within(step).getByRole('button', { name: 'jira.get_issue' }));
+    await chooseActionKey(step, 'custom');
     expect(document.querySelector('[data-create-disclosure="assessment"]')).toBe(disclosure);
     expect(screen.getByLabelText('Assets')).toHaveProperty('value', 'draft-api');
     expect(screen.getByLabelText('Assessment environment')).toHaveProperty('value', 'prod');
@@ -9423,9 +9171,7 @@ describe("Task Create governed Tool authoring", () => {
     fireEvent.change(screen.getByLabelText('Assessment environment'), { target: { value: 'prod' } });
     fireEvent.click(screen.getByRole('button', { name: 'Load assessment context' }));
     await screen.findByLabelText('Frozen assessment context');
-    const step = (await screen.findByText('Step 1')).closest('section') as HTMLElement;
-    selectStepType(step, 'Tool');
-    fireEvent.click(await within(step).findByRole('button', { name: 'security.assess' }));
+    const step = await seedToolStep((await screen.findByText('Step 1')).closest('section') as HTMLElement, 'security.assess');
     fireEvent.click(within(step).getByText('Edit JSON'));
     fireEvent.change(within(step).getByLabelText('Tool Inputs (JSON object)'), { target: { value: '{"scope": {"assets": [' } });
     expect((within(step).getByRole('button', { name: 'Apply assessment defaults' }) as HTMLButtonElement).disabled).toBe(true);
@@ -9437,10 +9183,8 @@ describe("Task Create governed Tool authoring", () => {
     toolDiscoveryResponse = { ok: true, json: async () => ({ tools: [{ name: 'security.assess', inputSchema: { type: 'object', properties: { controlAssessment: { type: 'object' } } } }] }) } as Response;
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     expect(screen.queryByText('Organisational evidence requests and review')).toBeNull();
-    const step = (await screen.findByText('Step 1')).closest('section') as HTMLElement;
-    fireEvent.change(within(step).getByLabelText('Instructions'), { target: { value: 'Review organisational evidence.' } });
-    selectStepType(step, 'Tool');
-    fireEvent.click(await within(step).findByRole('button', { name: 'security.assess' }));
+    const step = await seedToolStep((await screen.findByText('Step 1')).closest('section') as HTMLElement, 'security.assess');
+    fireEvent.change(within(step).getByLabelText('Step 1 Instructions'), { target: { value: 'Review organisational evidence.' } });
     fireEvent.click(within(step).getByText('Edit JSON'));
     const editor = within(step).getByLabelText('Tool Inputs (JSON object)') as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: JSON.stringify({ controlAssessment: { requirements: [{ id: 'policy', organisationalEvidence: [] }] } }) } });
@@ -9488,10 +9232,8 @@ describe("Task Create governed Tool authoring", () => {
       fireEvent.change(screen.getByLabelText('Assessment environment'), { target: { value: 'prod' } });
       fireEvent.click(screen.getByRole('button', { name: 'Load assessment context' }));
       await screen.findByLabelText('Frozen assessment context');
-      const step = (await screen.findByText('Step 1')).closest('section') as HTMLElement;
-      fireEvent.change(within(step).getByLabelText('Instructions'), { target: { value: 'Review existing assessment evidence.' } });
-      selectStepType(step, 'Tool');
-      fireEvent.click(await within(step).findByRole('button', { name: 'security.assess' }));
+      const step = await seedToolStep((await screen.findByText('Step 1')).closest('section') as HTMLElement, 'security.assess');
+      fireEvent.change(within(step).getByLabelText('Step 1 Instructions'), { target: { value: 'Review existing assessment evidence.' } });
       fireEvent.click(within(step).getByText('Edit JSON'));
       return step;
     }
@@ -9513,41 +9255,11 @@ describe("Task Create governed Tool authoring", () => {
       const inputs = { scope: { assets: ['api'] }, budget: { baseSeconds: 60, maxSeconds: 120, progressStallSeconds: 60 }, tools: [], reviewRef: 'art_review', reportRefs: [], report_refs: reports, credentialRefs: [], networkRefs: [] };
       fireEvent.change(editor, { target: { value: JSON.stringify(inputs) } });
       expect((within(step).getByRole('button', { name: 'Apply assessment defaults' }) as HTMLButtonElement).disabled).toBe(true);
-      // Reselecting the same Tool must not filter away the conflicting alias.
-      fireEvent.click(within(step).getByRole('button', { name: 'security.assess' }));
-      fireEvent.click(within(step).getByText('Edit JSON'));
       fireEvent.click(screen.getByRole('button', { name: 'Start Workflow' }));
       await waitFor(() => expect(screen.getAllByText(/Specify only one of reportRefs and report_refs/).length).toBeGreaterThan(0));
       expect(JSON.parse((within(step).getByLabelText('Tool Inputs (JSON object)') as HTMLTextAreaElement).value)).toEqual(inputs);
       expect(fetchSpy.mock.calls.some(([url, init]) => String(url) === '/api/executions' && init?.method === 'POST')).toBe(false);
     });
-  });
-
-  it("groups and filters trusted Tool choices", async () => {
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-
-    const step = (await screen.findByText("Step 1")).closest(
-      "section",
-    ) as HTMLElement;
-    selectStepType(step, "Tool");
-
-    expect(await within(step).findByText("Jira")).toBeTruthy();
-    expect(within(step).getByText("GitHub")).toBeTruthy();
-    expect(within(step).getByRole("button", { name: /jira.get_issue/ }))
-      .toBeTruthy();
-    fireEvent.change(within(step).getByLabelText("Search Tools"), {
-      target: { value: "pull" },
-    });
-
-    expect(within(step).queryByRole("button", { name: /jira.get_issue/ }))
-      .toBeNull();
-    fireEvent.click(
-      within(step).getByRole("button", {
-        name: /github.create_pull_request/,
-      }),
-    );
-    expect((within(step).getByLabelText("Tool ID") as HTMLInputElement).value)
-      .toBe("github.create_pull_request");
   });
 
   it("submits trusted Tool required capabilities with manual Tool steps", async () => {
@@ -9566,19 +9278,12 @@ describe("Task Create governed Tool authoring", () => {
     } as Response;
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
-    const step = (await screen.findByText("Step 1")).closest(
+    let step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
+    step = await seedToolStep(step, "jira.get_issue");
+    fireEvent.change(within(step).getByLabelText("Step 1 Instructions"), {
       target: { value: "Fetch the Jira issue with the trusted Tool." },
-    });
-    selectStepType(step, "Tool");
-    fireEvent.click(
-      await within(step).findByRole("button", { name: /jira.get_issue/ }),
-    );
-    await waitFor(() => {
-      expect((within(step).getByLabelText("Tool ID") as HTMLInputElement).value)
-        .toBe("jira.get_issue");
     });
     fireEvent.change(within(step).getByLabelText("Tool Inputs (JSON object)"), {
       target: { value: '{"issueKey":"MM-944"}' },
@@ -9623,16 +9328,13 @@ describe("Task Create governed Tool authoring", () => {
     } as Response;
     renderWithClient(<WorkflowStartPage payload={withoutDefaultRepository()} />);
 
-    const step = (await screen.findByText("Step 1")).closest(
+    let step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
+    step = await seedToolStep(step, "jira.get_issue");
+    fireEvent.change(within(step).getByLabelText("Step 1 Instructions"), {
       target: { value: "Fetch the Jira issue without repository checkout." },
     });
-    selectStepType(step, "Tool");
-    fireEvent.click(
-      await within(step).findByRole("button", { name: /jira.get_issue/ }),
-    );
     fireEvent.change(within(step).getByLabelText("Tool Inputs (JSON object)"), {
       target: { value: '{"issueKey":"MM-945"}' },
     });
@@ -9683,16 +9385,13 @@ describe("Task Create governed Tool authoring", () => {
       target: { value: "" },
     });
 
-    const step = (await screen.findByText("Step 1")).closest(
+    let step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
+    step = await seedToolStep(step, "jira.get_issue");
+    fireEvent.change(within(step).getByLabelText("Step 1 Instructions"), {
       target: { value: "Fetch the Jira issue without repository checkout." },
     });
-    selectStepType(step, "Tool");
-    fireEvent.click(
-      await within(step).findByRole("button", { name: /jira.get_issue/ }),
-    );
     fireEvent.change(within(step).getByLabelText("Tool Inputs (JSON object)"), {
       target: { value: '{"issueKey":"MM-945"}' },
     });
@@ -9728,18 +9427,19 @@ describe("Task Create governed Tool authoring", () => {
   });
 
   it("submits an authored MM-577 Skill step with agentic controls", async () => {
+    const original = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(routeFetch([
+      [/^\/api\/workflows\/skills/, { items: { worker: ["moonspec-orchestrate"] } }],
+    ], (_url, init, input) => original(input, init)));
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Skill");
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "Implement MM-577 with the agentic Skill workflow." },
     });
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "moonspec-orchestrate" },
-    });
+    await chooseActionKey(step, "skill:moonspec-orchestrate");
 
     fireEvent.click(screen.getByLabelText("Advanced mode"));
     fireEvent.change(
@@ -10291,14 +9991,7 @@ describe("Task Create governed Tool authoring", () => {
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = await within(step).findByLabelText("Preset Template");
-    await waitFor(() => {
-      expect((presetSelect as HTMLSelectElement).options.length).toBeGreaterThan(1);
-    });
-    fireEvent.change(presetSelect, {
-      target: { value: "speckit-demo" },
-    });
+    await chooseActionKey(step, "preset:speckit-demo");
 
     const chip = (await within(step).findByText("Jira")).closest(
       "li",
@@ -10408,17 +10101,14 @@ describe("Task Create governed Tool authoring", () => {
   it("loads trusted Jira transition statuses into submitted Tool inputs", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
-    const step = (await screen.findByText("Step 1")).closest(
-      "section",
-    ) as HTMLElement;
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
+    const step = await seedToolStep(
+      (await screen.findByText("Step 1")).closest("section") as HTMLElement,
+      "jira.transition_issue",
+    );
+    fireEvent.change(within(step).getByLabelText("Step 1 Instructions"), {
       target: { value: "Transition MM-576 through trusted Jira." },
     });
-    selectStepType(step, "Tool");
-    fireEvent.click(
-      await within(step).findByRole("button", { name: /jira.transition_issue/ }),
-    );
-    fireEvent.change(within(step).getByLabelText("issueKey"), {
+    fireEvent.change(await within(step).findByLabelText("issueKey"), {
       target: { value: "MM-576" },
     });
     fireEvent.click(
@@ -10456,6 +10146,7 @@ describe("Task Create governed Tool authoring", () => {
     };
     expect(request.payload.task.steps[0]).toEqual({
       type: "tool",
+      title: "jira.transition_issue",
       instructions: "Transition MM-576 through trusted Jira.",
       tool: {
         type: "tool",
@@ -10470,7 +10161,7 @@ describe("Task Create governed Tool authoring", () => {
     expect(request.payload.task.steps[0]?.["skill"]).toBeUndefined();
   });
 
-  it("keeps manual Tool authoring available when trusted discovery fails", async () => {
+  it("keeps an existing Tool step editable as JSON when trusted discovery fails", async () => {
     toolDiscoveryResponse = {
       ok: false,
       status: 503,
@@ -10479,21 +10170,24 @@ describe("Task Create governed Tool authoring", () => {
 
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
-    const step = (await screen.findByText("Step 1")).closest(
-      "section",
-    ) as HTMLElement;
-    selectStepType(step, "Tool");
+    const step = await seedToolStep(
+      (await screen.findByText("Step 1")).closest("section") as HTMLElement,
+      "jira.get_issue",
+    );
 
     expect(
       await within(step).findByText(
-        "Trusted Tool discovery is unavailable. Manual Tool authoring remains available.",
+        /Trusted Tool discovery is unavailable, so this Tool's inputs are edited as JSON\./,
       ),
     ).toBeTruthy();
-    fireEvent.change(within(step).getByLabelText("Tool ID"), {
-      target: { value: "jira.get_issue" },
+    expect(actionCombobox(step).value).toBe("jira.get_issue");
+    expect(within(step).queryByLabelText("Tool ID")).toBeNull();
+    fireEvent.change(within(step).getByLabelText("Tool Inputs (JSON object)"), {
+      target: { value: '{"issueKey":"MM-946"}' },
     });
-    expect((within(step).getByLabelText("Tool ID") as HTMLInputElement).value)
-      .toBe("jira.get_issue");
+    expect(
+      (within(step).getByLabelText("Tool Inputs (JSON object)") as HTMLTextAreaElement).value,
+    ).toBe('{"issueKey":"MM-946"}');
   });
 });
 
@@ -10773,8 +10467,8 @@ describe("Task Create runtime command previews", () => {
     expect((screen.getByLabelText("Checkpoint") as HTMLSelectElement).value).toBe("artifact://checkpoint/test");
     expect(screen.queryByLabelText("Checkpoint work branch")).toBeNull();
     expect((screen.getByLabelText("Publish Mode") as HTMLSelectElement).value).toBe("pr");
-    expect((screen.getByLabelText("Step 1 skill") as HTMLInputElement).value).toBe(
-      "remediate-workflow",
+    expect(screen.getByLabelText("Step 1 action").getAttribute("data-action-key")).toBe(
+      "skill:remediate-workflow",
     );
     expect(
       window.sessionStorage.getItem(
@@ -11924,10 +11618,7 @@ describe("Task Create runtime switch layout stability", () => {
     await waitFor(() => expect((screen.getByLabelText("Workflow Tier") as HTMLSelectElement).value).toBe("2"));
     fireEvent.change(screen.getByLabelText("Workflow Tier"), { target: { value: "1" } });
     const step = screen.getByText("Step 1").closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const preset = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(Array.from(preset.options).some((option) => option.value === "saved-selection")).toBe(true));
-    fireEvent.change(preset, { target: { value: "saved-selection" } });
+    await chooseActionKey(step, "preset:saved-selection");
     await waitFor(() => expect((within(step).getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Restored selection"));
@@ -12486,10 +12177,7 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
   async function applyLookupPreset(): Promise<HTMLElement> {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Preset");
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
-    fireEvent.change(presetSelect, { target: { value: "lookup-preset" } });
+    await chooseActionKey(step, "preset:lookup-preset");
     fireEvent.click(await within(step).findByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Look up alpha.")).toBeTruthy();
     return (await screen.findByText("Step 1")).closest("section") as HTMLElement;
@@ -12550,7 +12238,8 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
     await openSavedWorkflowForEdit("mm:mixed-tool-skill");
     const toolStep = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
     const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
-    expect((within(toolStep).getByLabelText("Tool ID") as HTMLInputElement).value).toBe("demo.lookup");
+    expect(actionCombobox(toolStep).value).toBe("demo.lookup");
+    expect(actionCombobox(toolStep).getAttribute("data-action-key")).toBe("tool:demo.lookup");
     expect(((await within(toolStep).findByLabelText("Query")) as HTMLInputElement).value).toBe("alpha");
     expect(((await within(skillStep).findByLabelText("Topic")) as HTMLInputElement).value).toBe("Authored topic");
 
@@ -12661,9 +12350,10 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
     expect((await within(skillStep).findByTestId("skill-definition-unavailable-1")).textContent).toContain(
       "Skill retired.skill is not in the current Skill catalog",
     );
-    expect((within(toolStep).getByLabelText("Tool ID") as HTMLInputElement).value).toBe("retired.tool");
+    expect(actionCombobox(toolStep).getAttribute("data-action-key")).toBe("tool:retired.tool");
     expect(within(toolStep).getByDisplayValue(/"keep": "tool-value"/)).toBeTruthy();
-    expect((within(skillStep).getByRole("combobox", { name: /skill/i }) as HTMLInputElement).value).toBe("retired.skill");
+    expect(actionCombobox(skillStep).value).toBe("retired.skill");
+    expect(actionCombobox(skillStep).getAttribute("data-action-key")).toBe("skill:retired.skill");
 
     fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
     await waitFor(() => expect(latestUpdateSteps("mm:retired-definitions")).toHaveLength(2));

@@ -6254,9 +6254,7 @@ textarea {
   touch-action: manipulation;
 }
 
-.skill-combobox-listbox {
-  list-style: none;
-  margin: 0;
+.skill-combobox-popup {
   padding: 0.25rem;
   background: rgb(var(--mm-panel));
   border: 1px solid rgb(var(--mm-border));
@@ -6264,8 +6262,21 @@ textarea {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
 
-.skill-combobox-option {
+.skill-combobox-listbox {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.skill-combobox-empty,
+.skill-combobox-status {
+  margin: 0;
   padding: 0.6rem 0.7rem;
+  color: rgb(var(--mm-muted));
+}
+
+.skill-combobox-option {
+  padding: 0.5rem 0.7rem;
   border-radius: 0.4rem;
   font-size: 0.95rem;
   line-height: 1.2;
@@ -6275,7 +6286,53 @@ textarea {
   touch-action: manipulation;
   min-height: 44px;
   display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.skill-combobox-option-heading {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.skill-combobox-option-label {
+  overflow-wrap: anywhere;
+}
+
+.skill-combobox-option-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  font-weight: 400;
+}
+
+.skill-combobox-option-badges .badge,
+.queue-step-action-badges .badge {
+  font-size: 0.72rem;
+  padding: 0.05rem 0.4rem;
+  color: rgb(var(--mm-muted));
+}
+
+.skill-combobox-option-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: rgb(var(--mm-muted));
+  overflow-wrap: anywhere;
+}
+
+.queue-step-action-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
 }
 
 @media (hover: hover){

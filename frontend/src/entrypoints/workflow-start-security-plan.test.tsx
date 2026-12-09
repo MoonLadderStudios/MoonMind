@@ -81,7 +81,7 @@ afterEach(() => {
 it('opens the security plan from its start link and chooses standards from the catalog', async () => {
   ({ unmount } = renderWithClient(<DashboardApp payload={payload} />));
   const step = (await screen.findByText('Step 1', {}, { timeout: 10_000 })).closest('section')!;
-  await waitFor(() => expect(within(step).getByLabelText('Preset Template')).toHaveProperty('value', 'security-plan'));
+  await waitFor(() => expect(within(step).getByRole('combobox', { name: 'Step 1 action' }).getAttribute('data-action-key')).toBe('preset:security-plan'));
   // The saved environment comes from the existing assessment picker.
   expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
 

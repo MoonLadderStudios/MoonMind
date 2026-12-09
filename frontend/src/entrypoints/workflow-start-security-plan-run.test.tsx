@@ -79,7 +79,7 @@ it('opens Create with the retained plan prefilled and expands it on the server',
   window.history.replaceState({}, '', runHref);
   ({ unmount } = renderWithClient(<DashboardApp payload={payload} />));
   const step = (await screen.findByText('Step 1', {}, { timeout: 10_000 })).closest('section')!;
-  await waitFor(() => expect(within(step).getByLabelText('Preset Template')).toHaveProperty('value', 'security-plan-run'));
+  await waitFor(() => expect(within(step).getByRole('combobox', { name: 'Step 1 action' }).getAttribute('data-action-key')).toBe('preset:security-plan-run'));
   await waitFor(() => expect(within(step).getByLabelText('Retained security plan')).toHaveProperty('value', 'art_plan'));
   // The saved authorization and its review come from the existing assessment setup.
   expect(await screen.findByLabelText('Assessment context')).toBeTruthy();

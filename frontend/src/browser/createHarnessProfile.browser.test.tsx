@@ -117,15 +117,15 @@ describe('Create Harness and Provider Profile authoring', () => {
       const { unmount } = renderWithClient(<DashboardApp payload={payload} />);
       cleanupRender = unmount;
 
-      const skill = await screen.findByRole('combobox', { name: 'Step 1 skill' }, { timeout: 10_000 });
-      expect((skill as HTMLInputElement).value).toBe('auto');
+      const action = await screen.findByRole('combobox', { name: 'Step 1 action' }, { timeout: 10_000 });
+      expect((action as HTMLInputElement).value).toBe('Custom instructions');
       const advanced = screen.getByRole('checkbox', { name: 'Advanced mode' });
       const steps = screen.getByRole('region', { name: 'Steps' });
       expect(advanced.getBoundingClientRect().top).toBeGreaterThan(steps.getBoundingClientRect().bottom);
 
       await userEvent.click(advanced);
       expect(screen.getByLabelText('Priority')).toBeTruthy();
-      expectInsideViewport([advanced]);
+      expectInsideViewport([advanced, action, screen.getByRole('textbox', { name: 'Step 1 title' })]);
     });
 
     it(`keeps an explicit Profile recoverable across Harness changes at ${viewport.width}px`, async () => {
