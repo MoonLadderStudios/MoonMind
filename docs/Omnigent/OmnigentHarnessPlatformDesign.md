@@ -134,7 +134,7 @@ A credential-binding set has a stable id and immutable versions, each canonical 
 | --- | --- | --- | --- |
 | Configured profile capacity | Operator | Ceiling a Provider Profile may ever admit | `max_parallel_runs` |
 | Effective provider capacity | Runtime | Applied limit, lowered by rate-limit backpressure and restored on recovery | `effective_capacity` |
-| Host capacity | Deployment | Concurrent on-demand hosts (default 1) | `MOONMIND_OMNIGENT_GENERIC_HOST_CAPACITY` |
+| Host capacity | Deployment / Operator | Concurrent on-demand hosts (default 1) | `MOONMIND_OMNIGENT_GENERIC_HOST_CAPACITY` / Settings `omnigent.generic_host_capacity` |
 | Cold-launch rate | Deployment | Launches that may start per window | `MOONMIND_OMNIGENT_GENERIC_HOST_COLD_LAUNCH_BURST`, `..._WINDOW_SECONDS` |
 | Container-job slots | Deployment | Container jobs launching or running (default 1) | `MOONMIND_CONTAINER_BACKEND_MAX_ACTIVE_JOBS` |
 | Worker capacity | Deployment | Concurrent Activities per fleet | `TEMPORAL_AGENT_RUNTIME_WORKER_CONCURRENCY` |

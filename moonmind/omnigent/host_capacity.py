@@ -27,9 +27,12 @@ instead of occupying a long-running execution Activity slot (invariant 6).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping
+
+logger = logging.getLogger(__name__)
 
 #: Host lease statuses that still own a container or its cleanup authority.
 ACTIVE_HOST_LEASE_STATUSES = ("allocating", "ready", "cleanup_pending")
@@ -167,6 +170,7 @@ class GenericHostCapacityAdmission:
         host_capacity: int,
         cold_launch_burst: int,
         cold_launch_window_seconds: int,
+        read_settings_override: bool = False,
     ) -> None:
         if host_capacity < 1:
             raise ValueError("host_capacity must be positive")
@@ -178,6 +182,7 @@ class GenericHostCapacityAdmission:
         self._host_capacity = host_capacity
         self._cold_launch_burst = cold_launch_burst
         self._cold_launch_window_seconds = cold_launch_window_seconds
+        self._read_settings_override = read_settings_override
 
     @classmethod
     def from_environment(
@@ -185,6 +190,7 @@ class GenericHostCapacityAdmission:
         *,
         session_factory: Any,
         env: Mapping[str, Any] | None = None,
+        read_settings_override: bool = True,
     ) -> "GenericHostCapacityAdmission":
         from moonmind.omnigent.settings import (
             generic_host_capacity,
@@ -199,7 +205,51 @@ class GenericHostCapacityAdmission:
             cold_launch_window_seconds=(
                 generic_host_cold_launch_window_seconds(env=env)
             ),
+            read_settings_override=read_settings_override,
         )
+
+    async def _effective_host_capacity_within(self, session: Any) -> int:
+        """Resolve the active aggregate host limit inside ``session``.
+
+        When enabled (default for ``from_environment``), an active instance
+        override saved in Settings takes precedence over the environment
+        baseline without requiring a worker restart.
+        """
+
+        if not self._read_settings_override:
+            return self._host_capacity
+
+        from sqlalchemy import select
+
+        from api_service.db.models import SettingsOverride
+        from moonmind.omnigent.settings import (
+            OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+            OMNIGENT_GENERIC_HOST_MAX_CAPACITY,
+        )
+
+        result = await session.execute(
+            select(SettingsOverride.value_json).where(
+                SettingsOverride.scope.is_(None),
+                SettingsOverride.key == OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+                SettingsOverride.is_reset.is_(False),
+            )
+        )
+        override_value = result.scalar_one_or_none()
+        if override_value is None:
+            return self._host_capacity
+        if (
+            isinstance(override_value, int)
+            and not isinstance(override_value, bool)
+            and 1 <= override_value <= OMNIGENT_GENERIC_HOST_MAX_CAPACITY
+        ):
+            return override_value
+        logger.warning(
+            "Ignoring invalid %s settings override %r; using baseline host_capacity=%s",
+            OMNIGENT_GENERIC_HOST_CAPACITY_SETTING_KEY,
+            override_value,
+            self._host_capacity,
+        )
+        return self._host_capacity
 
     async def observe(
         self, *, now: datetime | None = None
@@ -291,11 +341,23 @@ class GenericHostCapacityAdmission:
         a race the caller must return to waiting for.
         """
 
-        active_hosts, recent_cold_launches = await self.observe(now=now)
+        if self._read_settings_override:
+            async with self._session_factory() as session:
+                active_hosts, recent_cold_launches = await self.observe_within(
+                    session, now=now
+                )
+                host_capacity = await self._effective_host_capacity_within(session)
+        else:
+            # With no Settings override to read, the ledger count is the only
+            # read, so it stays behind ``observe()`` for callers that supply
+            # their own ledger instead of a session factory.
+            active_hosts, recent_cold_launches = await self.observe(now=now)
+            host_capacity = self._host_capacity
         return self._verdict(
             active_hosts=active_hosts,
             recent_cold_launches=recent_cold_launches,
             already_allocated=already_allocated,
+            host_capacity=host_capacity,
         )
 
     async def evaluate_within(
@@ -316,10 +378,12 @@ class GenericHostCapacityAdmission:
         active_hosts, recent_cold_launches = await self.observe_within(
             session, now=now
         )
+        host_capacity = await self._effective_host_capacity_within(session)
         return self._verdict(
             active_hosts=active_hosts,
             recent_cold_launches=recent_cold_launches,
             already_allocated=already_allocated,
+            host_capacity=host_capacity,
         )
 
     def _verdict(
@@ -328,7 +392,11 @@ class GenericHostCapacityAdmission:
         active_hosts: int,
         recent_cold_launches: int,
         already_allocated: bool,
+        host_capacity: int | None = None,
     ) -> GenericHostCapacityDecision:
+        effective_capacity = (
+            self._host_capacity if host_capacity is None else host_capacity
+        )
         if already_allocated:
             # An execution counted in the ledger already holds its slot,
             # so it is never re-admitted against it.
@@ -336,7 +404,7 @@ class GenericHostCapacityAdmission:
                 admitted=True,
                 limiting_layer=None,
                 active_hosts=active_hosts,
-                host_capacity=self._host_capacity,
+                host_capacity=effective_capacity,
                 recent_cold_launches=recent_cold_launches,
                 cold_launch_burst=self._cold_launch_burst,
                 cold_launch_window_seconds=self._cold_launch_window_seconds,
@@ -345,7 +413,7 @@ class GenericHostCapacityAdmission:
         return evaluate_generic_host_capacity(
             active_hosts=active_hosts,
             recent_cold_launches=recent_cold_launches,
-            host_capacity=self._host_capacity,
+            host_capacity=effective_capacity,
             cold_launch_burst=self._cold_launch_burst,
             cold_launch_window_seconds=self._cold_launch_window_seconds,
         )
