@@ -4,9 +4,11 @@ Select **SOC 2 Readiness** (`security-soc2-readiness`) from the existing securit
 preset catalog, or select the installed `soc2-readiness`
 [declared pack](FrameworkPacks.md) in `frameworkPacks`, alone or beside other
 packs. This is a contextual preset, not a new Create wizard. Ordinary
-Create remains Steps-first. Save populated inputs as a normal instance preset
-for reuse; a saved `framework.packId` request, the preset and the direct API
-reach the same evaluator.
+Create remains Steps-first. For reuse, an agent can store populated inputs as a
+normal instance preset through the
+[preset API](../Workflows/WorkflowPresetsSystem.md#preset-definition-authoring);
+a saved `framework.packId` request, the preset and the direct API reach the same
+evaluator.
 
 `tests/fixtures/security/soc2_readiness.json` is a runnable, entirely synthetic
 assessment input with no external account or network requirement. It deliberately

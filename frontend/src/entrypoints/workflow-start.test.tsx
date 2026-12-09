@@ -773,11 +773,9 @@ const mockDashboardConfig = {
     },
     presetCatalog: {
       enabled: true,
-      templateSaveEnabled: true,
       list: "/api/presets",
       detail: "/api/presets/{slug}",
       expand: "/api/presets/{slug}:expand",
-      saveFromWorkflow: "/api/presets/save-from-workflow",
     },
   },
   features: {
@@ -6211,13 +6209,6 @@ describe("Task Create MM-578 Preset expansion", () => {
   it("expands generated preset steps into editable executable steps", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
 
-    const presetManagementSection = await screen.findByLabelText(
-      "Preset Management",
-    );
-    expect(
-      within(presetManagementSection).queryByRole("button", { name: "Apply" }),
-    ).toBeNull();
-
     const step = (await screen.findByText("Step 1")).closest(
       "section",
     ) as HTMLElement;
@@ -7761,12 +7752,6 @@ describe("Task Create schema-driven capability inputs", () => {
         json: async () => ({ workflowId: "mm:schema-create" }),
       } as Response);
     }
-    if (url === "/api/presets/save-from-workflow") {
-      return Promise.resolve({
-        ok: true,
-        json: async () => ({ title: "Schema Skill Preset" }),
-      } as Response);
-    }
     return Promise.resolve({
       ok: false,
       status: 404,
@@ -8673,58 +8658,6 @@ describe("Task Create schema-driven capability inputs", () => {
       "sha256:current-skill-contract",
     );
     expect(request.payload.task.skill?.args).toBeUndefined();
-  });
-
-  it("saves direct skill schema inputs in preset payloads", async () => {
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
-    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
-    selectStepType(step, "Skill");
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
-      target: { value: "Save schema-backed skill inputs." },
-    });
-    fireEvent.change(within(step).getByRole("combobox", { name: /skill/i }), {
-      target: { value: "schema.skill" },
-    });
-    fireEvent.click(screen.getByLabelText("Advanced mode"));
-
-    fireEvent.change(await within(step).findByLabelText("Repository name"), {
-      target: { value: "MoonLadderStudios/SavedSchemaRepo" },
-    });
-    fireEvent.change(within(step).getByLabelText("Branch"), {
-      target: { value: "feature/saved-schema" },
-    });
-
-    const presetsSection = await screen.findByLabelText("Preset Management");
-    fireEvent.click(
-      within(presetsSection).getByRole("button", { name: "Save preset" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Save preset" });
-    fireEvent.change(within(dialog).getByLabelText("Preset Name"), {
-      target: { value: "Schema Skill Preset" },
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Confirm save preset" }),
-    );
-
-    await waitFor(() => {
-      const saveCall = fetchSpy.mock.calls.find(
-        ([url, init]) =>
-          String(url) === "/api/presets/save-from-workflow" &&
-          init?.method === "POST",
-      );
-      expect(saveCall).toBeTruthy();
-      const body = JSON.parse(String(saveCall?.[1]?.body || "{}")) as {
-        steps: Array<{
-          skill?: { args?: Record<string, unknown> };
-          tool?: { inputs?: Record<string, unknown> };
-        }>;
-      };
-      expect(body.steps[0]).not.toHaveProperty("tool");
-      expect(body.steps[0]?.skill?.args).toMatchObject({
-        repository: "MoonLadderStudios/SavedSchemaRepo",
-        branch: "feature/saved-schema",
-      });
-    });
   });
 
   it("clears direct skill schema values when switching skills", async () => {
@@ -11975,7 +11908,7 @@ describe("Task Create runtime switch layout stability", () => {
     expect(task.steps[0].runtime).toEqual({ modelTier: 1 });
   });
 
-  it.each(presetSelectionFixtures)("#4636 restores expanded $name selection before saving a preset", async (scenario) => {
+  it.each(presetSelectionFixtures)("#4636 restores expanded $name selection in the submitted draft", async (scenario) => {
     const fallback = fetchSpy.getMockImplementation()!;
     const runtime = { ...scenario.selection, ...(Object.keys(scenario.parameters).length ? { parameters: scenario.parameters } : {}) };
     const detail = { slug: "saved-selection", title: "Saved selection", description: "Saved model intent", inputs: [] };
@@ -12002,23 +11935,21 @@ describe("Task Create runtime switch layout stability", () => {
     if (!advancedMode.checked) fireEvent.click(advancedMode);
     const expectedTier = scenario.name === "omitted" ? "1" : scenario.event === "saved" ? "saved" : scenario.name === "tier" ? "2" : "custom";
     expect((screen.getByLabelText("Step 1 Tier") as HTMLSelectElement).value).toBe(expectedTier);
-    fireEvent.click(within(screen.getByLabelText("Preset Management")).getByRole("button", { name: "Save preset" }));
-    const dialog = await screen.findByRole("dialog", { name: "Save preset" });
-    fireEvent.change(within(dialog).getByLabelText("Preset Name"), { target: { value: scenario.request.title } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm save preset" }));
-    await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/presets/save-from-workflow")).toBe(true));
-    const call = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/presets/save-from-workflow");
-    const savedRuntime = JSON.parse(String(call?.[1]?.body)).steps[0].skill?.runtime;
-    expect(savedRuntime).toEqual(Object.keys(runtime).length ? runtime : undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/executions")).toBe(true));
+    const call = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/executions");
+    const submittedStep = JSON.parse(String(call?.[1]?.body)).payload.task.steps[0];
+    expect(submittedStep.runtime).toEqual(Object.keys(runtime).length ? runtime : undefined);
   });
 
-  it.each(presetSelectionFixtures)("#4636 saves presets with $name authored step intent", async (scenario) => {
+  it.each(presetSelectionFixtures)("#4636 submits $name authored step intent from the draft", async (scenario) => {
     const savedStep = scenario.request.steps[0]!;
     if (scenario.event === "saved") {
       const fallback = fetchSpy.getMockImplementation()!;
       fetchSpy.mockImplementation(routeFetch([
         [/^\/api\/executions\/mm%3Apreset-selection/, () => ({
           workflowId: "mm:preset-selection",
+          runId: "mm:preset-selection-run",
           workflowType: "MoonMind.UserWorkflow",
           state: "completed",
           targetRuntime: "codex_cli",
@@ -12055,16 +11986,17 @@ describe("Task Create runtime switch layout stability", () => {
         }
       }
     }
-    fireEvent.change(instructions, { target: { value: savedStep.instructions } });
-    fireEvent.click(within(screen.getByLabelText("Preset Management")).getByRole("button", { name: "Save preset" }));
-    const dialog = await screen.findByRole("dialog", { name: "Save preset" });
-    fireEvent.change(within(dialog).getByLabelText("Preset Name"), { target: { value: scenario.request.title } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm save preset" }));
-    await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/presets/save-from-workflow")).toBe(true));
-    const call = fetchSpy.mock.calls.find(([url]) => String(url) === "/api/presets/save-from-workflow");
-    // The backend integration test consumes exactly this production-emitted
-    // contract, including explicit nulls and the absence of preview values.
-    expect(JSON.parse(String(call?.[1]?.body))).toEqual(scenario.request);
+    // An edited rerun is sent only when the draft differs from its source.
+    const saved = scenario.event === "saved";
+    fireEvent.change(instructions, { target: { value: saved ? `${savedStep.instructions} Edited.` : savedStep.instructions } });
+    fireEvent.click(screen.getByRole("button", { name: saved ? "Run edited workflow" : "Start Workflow" }));
+    const submitUrl = saved ? "/api/executions/mm%3Apreset-selection/update" : "/api/executions";
+    const submitted = () => fetchSpy.mock.calls.find(([url, init]) => String(url) === submitUrl && init?.method === "POST");
+    await waitFor(() => expect(submitted()).toBeTruthy());
+    const body = JSON.parse(String(submitted()?.[1]?.body));
+    const submittedSteps = saved ? body.parametersPatch.workflow.steps : body.payload.task.steps;
+    // Explicit nulls and parameters reach the run; preview values do not.
+    expect(submittedSteps?.[0]?.runtime).toEqual((savedStep as { skill?: { runtime?: unknown } }).skill?.runtime);
   });
 
   it("#4636 clears model into Custom and preserves effort through profile changes and submission", async () => {

@@ -1095,11 +1095,9 @@ def build_runtime_config(
             "runtimeCommandPreview": build_runtime_command_preview_config(),
             "presetCatalog": {
                 "enabled": bool(settings.feature_flags.preset_catalog),
-                "templateSaveEnabled": bool(settings.feature_flags.preset_catalog),
                 "list": "/api/presets",
                 "detail": "/api/presets/{slug}",
                 "expand": "/api/presets/{slug}:expand",
-                "saveFromWorkflow": "/api/presets/save-from-workflow",
             },
             "providerProfiles": {
                 "list": "/api/v1/provider-profiles",

@@ -61,11 +61,9 @@ const mockPayload: BootPayload = {
         },
         presetCatalog: {
           enabled: false,
-          templateSaveEnabled: false,
           list: "/api/presets",
           detail: "/api/presets/{slug}",
           expand: "/api/presets/{slug}:expand",
-          saveFromWorkflow: "/api/presets/save-from-workflow",
         },
       },
       features: {

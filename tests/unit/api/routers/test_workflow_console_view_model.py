@@ -133,7 +133,9 @@ def test_build_runtime_config_contains_expected_keys(monkeypatch) -> None:
     assert "claude_code" in config["system"]["supportedWorkerRuntimes"]
     assert "presetCatalog" in config["system"]
     assert "enabled" in config["system"]["presetCatalog"]
-    assert "templateSaveEnabled" in config["system"]["presetCatalog"]
+    # Preset definitions are authored through the preset API, not the dashboard.
+    assert "templateSaveEnabled" not in config["system"]["presetCatalog"]
+    assert "saveFromWorkflow" not in config["system"]["presetCatalog"]
     assert config["system"]["presetCatalog"]["list"] == "/api/presets"
     assert config["system"]["presetCatalog"]["detail"] == "/api/presets/{slug}"
     assert config["system"]["presetCatalog"]["expand"] == "/api/presets/{slug}:expand"

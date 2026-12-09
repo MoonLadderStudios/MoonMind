@@ -6981,30 +6981,6 @@ textarea {
   outline: none;
 }
 
-.queue-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: rgb(15 23 42 / 0.5);
-}
-
-.queue-dialog-panel {
-  max-height: min(760px, calc(100vh - 2rem));
-  overflow: auto;
-  padding: 1rem;
-  border: 1px solid rgb(var(--mm-border));
-  border-radius: 8px;
-  background: rgb(var(--mm-bg));
-  box-shadow: 0 24px 70px -32px rgb(0 0 0 / 0.55);
-}
-
-.queue-dialog-panel h3 {
-  margin: 0;
-}
-
 @media (max-width: 820px) {
   .queue-field-heading {
     align-items: flex-start;
@@ -7157,17 +7133,6 @@ textarea {
   font-size: 0.84rem;
 }
 
-.queue-template-actions {
-  justify-content: flex-end;
-}
-
-.queue-preset-management-inline {
-  align-items: center;
-  justify-content: flex-start;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-}
-
 /* Create option groups collapse to a one-line summary of their values. */
 .queue-create-option > summary {
   display: flex;
@@ -7307,10 +7272,6 @@ textarea {
     width: 1.4rem;
     height: 1.4rem;
   }
-}
-
-.queue-preset-dialog {
-  width: min(440px, 100%);
 }
 
 .queue-step-actions {
@@ -9967,24 +9928,24 @@ button.workflow-workspace-sidebar-row:active {
 /* MoonMind#4559 overlays: confirmation dialog panels stay viewport-bounded
  * with safe-area spacing and a single scroll container. Scoped to panels
  * only: fixed inset-0 backdrops that carry role="dialog" (e.g. the
- * tier-removal backdrop) keep full-viewport coverage, queue-dialog panels
- * keep their own sizing, and full-height enrollment drawers keep their
- * right-anchored drawer layout. Footer actions wrap and remain reachable at
- * narrow widths and short heights without nested scroll traps. */
+ * tier-removal backdrop) keep full-viewport coverage, and full-height
+ * enrollment drawers keep their right-anchored drawer layout. Footer
+ * actions wrap and remain reachable at narrow widths and short heights
+ * without nested scroll traps. */
 @media (max-width: 720px) {
-  .dashboard-content [role="dialog"]:not(.fixed):not(.queue-dialog-panel):not(.h-full),
-.dashboard-content [data-state="open"][role="dialog"]:not(.fixed):not(.queue-dialog-panel):not(.h-full) {
+  .dashboard-content [role="dialog"]:not(.fixed):not(.h-full),
+.dashboard-content [data-state="open"][role="dialog"]:not(.fixed):not(.h-full) {
     max-width: calc(100vw - 1.5rem);
     max-height: calc(100dvh - 2rem);
     overflow: auto;
     margin: auto;
   }
 }
-.dashboard-content [role="dialog"]:not(.fixed):not(.queue-dialog-panel) {
+.dashboard-content [role="dialog"]:not(.fixed) {
   min-width: 0;
   max-width: calc(100vw - 1.5rem);
 }
-.dashboard-content [role="dialog"]:not(.fixed):not(.queue-dialog-panel) button {
+.dashboard-content [role="dialog"]:not(.fixed) button {
   white-space: normal;
   overflow-wrap: anywhere;
   max-width: 100%;

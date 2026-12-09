@@ -20,7 +20,7 @@ vi.mock("../lib/navigation", () => ({
   navigateTo: vi.fn(),
 }));
 
-function payloadWith({ presetSave = true, attachments = false } = {}): BootPayload {
+function payloadWith({ attachments = false } = {}): BootPayload {
   return {
     page: "workflow-start",
     apiBase: "/api",
@@ -52,11 +52,9 @@ function payloadWith({ presetSave = true, attachments = false } = {}): BootPaylo
           providerProfiles: { list: "/api/v1/provider-profiles" },
           presetCatalog: {
             enabled: true,
-            templateSaveEnabled: presetSave,
             list: "/api/presets",
             detail: "/api/presets/{slug}",
             expand: "/api/presets/{slug}:expand",
-            saveFromWorkflow: "/api/presets/save-from-workflow",
           },
         },
         features: {
@@ -245,12 +243,6 @@ describe("Workflow Create form trust", () => {
               appliedTemplate: { slug: "jira-orchestrate" },
               warnings: [],
             }),
-          } as Response);
-        }
-        if (url === "/api/presets/save-from-workflow") {
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ slug: "saved", title: "Saved preset" }),
           } as Response);
         }
         return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
@@ -881,55 +873,57 @@ describe("Workflow Create form trust", () => {
     expect(start.getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("saves Tool steps into a preset", async () => {
-    renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
-
-    fireEvent.change(await screen.findByLabelText("Instructions"), {
-      target: { value: "Plan the change." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
-    const second = stepSection(2);
-    fireEvent.click(within(second).getByRole("radio", { name: "Tool" }));
-    fireEvent.change(within(second).getByLabelText("Step 2 Instructions"), {
-      target: { value: "Run the raw tool." },
-    });
-    fireEvent.change(within(second).getByLabelText("Tool ID"), {
-      target: { value: "example.raw_tool" },
-    });
-
-    fireEvent.click(
-      within(screen.getByLabelText("Preset Management")).getByRole("button", {
-        name: "Save preset",
-      }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Save preset" });
-    fireEvent.change(within(dialog).getByLabelText("Preset Name"), {
-      target: { value: "Plan and run" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm save preset" }));
-
-    await waitFor(() =>
-      expect(
-        fetchSpy.mock.calls.some(([url]) => String(url) === "/api/presets/save-from-workflow"),
-      ).toBe(true),
-    );
-    const saveCall = fetchSpy.mock.calls.find(
-      ([url]) => String(url) === "/api/presets/save-from-workflow",
-    );
-    const body = JSON.parse(String(saveCall?.[1]?.body || "{}")) as {
-      steps: Array<Record<string, unknown>>;
+  // Preset definitions are authored through the preset API, agents and seeds;
+  // the dashboard only uses them. Older servers sent a save flag and endpoint,
+  // so the payload carries both to show nothing can turn the controls back on.
+  it.each([
+    ["Create", "/workflows/new"],
+    ["Edit", "/workflows/new?rerunExecutionId=mm%3Apreset-free&mode=edit"],
+    ["Rerun", "/workflows/new?rerunExecutionId=mm%3Apreset-free"],
+  ])("offers no preset definition controls on %s, with or without Advanced", async (_mode, route) => {
+    executions["mm:preset-free"] = recordedExecution("mm:preset-free");
+    window.history.pushState({}, "Workflow", route);
+    const payload = payloadWith();
+    const system = (payload.initialData as {
+      dashboardConfig: { system: { presetCatalog: Record<string, unknown> } };
+    }).dashboardConfig.system;
+    system.presetCatalog = {
+      ...system.presetCatalog,
+      templateSaveEnabled: true,
+      saveFromWorkflow: "/api/presets/save-from-workflow",
     };
-    expect(body.steps).toHaveLength(2);
-    expect(body.steps[0]).toMatchObject({ instructions: "Plan the change." });
-    expect(body.steps[1]).toEqual({
-      type: "tool",
-      instructions: "Run the raw tool.",
-      tool: { id: "example.raw_tool", inputs: {} },
-    });
+
+    renderWithClient(<WorkflowStartPage payload={payload} />);
+
+    const instructions = (await screen.findByLabelText("Instructions")) as HTMLTextAreaElement;
+    if (route.includes("rerunExecutionId")) {
+      await waitFor(() => expect(instructions.value).toBe("Recorded workflow instructions."));
+    }
+    const step = stepSection(1);
+    fireEvent.click(within(step).getByRole("radio", { name: "Preset" }));
+    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
+    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
+
+    const expectNoDefinitionControls = () => {
+      expect(screen.queryByRole("button", { name: /(save|delete).*preset/i })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: /preset/i })).toBeNull();
+      expect(screen.queryByLabelText("Preset Management")).toBeNull();
+      expect(screen.queryByText(/preset management/i)).toBeNull();
+      expect(screen.queryByText(/save these steps as a preset/i)).toBeNull();
+    };
+    expectNoDefinitionControls();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Advanced mode" }));
+    expect(await screen.findByLabelText("Priority")).toBeTruthy();
+    expectNoDefinitionControls();
+    expect(
+      fetchSpy.mock.calls.filter(
+        ([url, init]) => String(url).startsWith("/api/presets") && (init?.method || "GET") !== "GET",
+      ),
+    ).toEqual([]);
   });
 
-  it("shows preset Expand results when preset saving is off", async () => {
-    renderWithClient(<WorkflowStartPage payload={payloadWith({ presetSave: false })} />);
+  it("uses a preset in the draft without changing its definition", async () => {
+    renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
 
     const step = stepSection(1);
     fireEvent.click(within(step).getByRole("radio", { name: "Preset" }));
@@ -944,7 +938,33 @@ describe("Workflow Create form trust", () => {
     expect(
       await screen.findByText(/Applied preset 'Jira Orchestrate' \(2 steps\)\./),
     ).toBeTruthy();
-    expect(screen.queryByLabelText("Preset Management")).toBeNull();
+    expect(screen.getByDisplayValue("Read the Jira issue.")).toBeTruthy();
+    fireEvent.change(within(stepSection(1)).getByLabelText("Instructions"), {
+      target: { value: "Read the Jira issue and its comments." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(createRequests()).toHaveLength(1));
+    const request = createRequests()[0] as {
+      payload: { task: { steps: Array<Record<string, unknown>> } };
+    };
+    expect(request.payload.task.steps.map((submitted) => submitted.instructions)).toEqual([
+      "Read the Jira issue and its comments.",
+      "Implement the Jira issue.",
+    ]);
+    // The edit stays in this draft: the page only reads and expands presets.
+    const presetRequests = fetchSpy.mock.calls
+      .filter(([url]) => String(url).startsWith("/api/presets"))
+      .map(([url, init]) => `${(init?.method || "GET").toUpperCase()} ${String(url)}`);
+    expect(presetRequests).toContain("POST /api/presets/jira-orchestrate:expand");
+    expect(
+      presetRequests.filter(
+        (call) =>
+          call !== "GET /api/presets" &&
+          call !== "GET /api/presets/jira-orchestrate" &&
+          call !== "POST /api/presets/jira-orchestrate:expand",
+      ),
+    ).toEqual([]);
   });
 
   describe("leave-page guard", () => {
