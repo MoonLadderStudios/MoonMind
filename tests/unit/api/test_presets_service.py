@@ -2025,6 +2025,57 @@ async def test_create_template_diagnoses_nested_composition_with_ancestry(tmp_pa
     assert stored == {"middle-flow", "cycle-child", "retired-child"}
 
 
+async def test_create_template_validates_references_inside_included_presets(
+    tmp_path,
+):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            await _insert_retained_preset(
+                session,
+                slug="broken-leaf",
+                steps=[
+                    {
+                        "title": "Agent work",
+                        "instructions": "Work",
+                        "skill": {"id": "retired-skill"},
+                    },
+                    tool_step(tool_id="jira.get_issue"),
+                ],
+            )
+            await _insert_retained_preset(
+                session,
+                slug="broken-middle",
+                steps=[
+                    skill_step(skill_id="moonspec-implement"),
+                    {"kind": "include", "slug": "broken-leaf", "alias": "leaf"},
+                ],
+            )
+
+            with pytest.raises(PresetValidationError) as excinfo:
+                await _create_definition(
+                    service,
+                    slug="includes-broken",
+                    steps=[
+                        {"instructions": "first"},
+                        preset_step(slug="broken-middle"),
+                    ],
+                )
+            stored = set((await session.execute(select(Preset.slug))).scalars().all())
+
+    ancestry = ["includes-broken", "run-preset:broken-middle", "leaf:broken-leaf"]
+    assert [
+        (error["path"], error["code"], error["includePath"])
+        for error in excinfo.value.errors
+    ] == [
+        ("steps[1].preset.slug", "skill_not_found", ancestry),
+        ("steps[1].preset.slug", "tool_not_found", ancestry),
+    ]
+    assert "retired-skill" in excinfo.value.errors[0]["message"]
+    assert "jira.get_issue" in excinfo.value.errors[1]["message"]
+    assert stored == {"broken-leaf", "broken-middle"}
+
+
 async def test_save_from_workflow_rejects_unresolvable_skill_without_saving(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:

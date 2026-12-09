@@ -103,7 +103,7 @@ Presets, Skills, and Tools share one normalized input model (`inputSchema`, `uiS
 
 Agents author definitions through the preset API (create, save from a workflow's steps, review, delete) or as checked-in seeds under `api_service/data/presets/`. The dashboard [only selects, configures, and inspects presets](../Steps/StepTypes.md#14-preset-definition-vs-preset-use).
 
-Authoring validates a definition, the form an operator meets, before storing it: title, description, input contract, step shapes, cycle-free composition, and the named presets, registered Tools, and admission-resolvable Skills. Expansion resolves templated names and rejects invalid retained rows. Errors carry field paths and include ancestry.
+Authoring validates a definition, the form an operator meets, before storing it: title, description, input contract, step shapes, cycle-free composition, and the presets, registered Tools, and admission-resolvable Skills it names directly or through included presets. Expansion resolves templated names and rejects invalid retained rows. Errors carry field paths and include ancestry.
 
 ## Input Schema Strategy
 

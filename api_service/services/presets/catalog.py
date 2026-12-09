@@ -577,6 +577,38 @@ def _is_dynamic_reference(name: str) -> bool:
     return "{{" in name or "{%" in name
 
 
+def _step_references(definition: Preset) -> list[tuple[int, str, str, bool]]:
+    """Return ``(step index, field, name, is_skill)`` for each named reference.
+
+    Statically disabled steps, includes, templated names, and ``auto`` Skills
+    resolve during expansion instead.
+    """
+    from moonmind.workflows.executions.execution_contract import (
+        workflow_step_tool_name,
+        workflow_step_tool_type,
+    )
+
+    references: list[tuple[int, str, str, bool]] = []
+    for index, step in enumerate(definition.steps or [], start=1):
+        if not _preset_step_enabled(step.get("enabled", True)):
+            continue
+        kind = str(step.get("kind") or _STEP_KIND).strip().lower()
+        step_type = str(step.get("type") or "").strip().lower()
+        if kind != _STEP_KIND or step_type == _STEP_TYPE_PRESET:
+            continue
+        name = workflow_step_tool_name(step)
+        if not name or _is_dynamic_reference(name):
+            continue
+        field = "tool.id" if step_type == _STEP_TYPE_TOOL else "skill.id"
+        # Follow the planner: native Tools named in a skill block dispatch
+        # as Tools, everything else launches an agent Skill.
+        is_skill = workflow_step_tool_type(step) == "agent_runtime"
+        if is_skill and name.lower() == "auto":
+            continue
+        references.append((index, field, name, is_skill))
+    return references
+
+
 @functools.cache
 def _native_tool_dispatcher() -> Any:
     """Collect worker Tool handlers through their own registration functions.
@@ -2609,44 +2641,77 @@ class PresetCatalogService:
 
         ``candidates`` are definitions being created or changed together;
         includes resolve to them before the stored catalog, so a batch may
-        reference its own members in any order. Statically disabled steps,
-        templated names, and security plan runs resolve during expansion.
+        reference its own members in any order. Every included definition's
+        Skills and Tools are checked too: a failure there addresses the
+        editable root include field, and ``includePath`` keeps the nested
+        ancestry. Statically disabled steps, templated names, and security
+        plan runs resolve during expansion.
         """
-        from moonmind.workflows.executions.execution_contract import (
-            workflow_step_tool_name,
-            workflow_step_tool_type,
-        )
-
-        # (definition slug, step index, error path, name, is_skill)
-        references: list[tuple[str, int, str, str, bool]] = []
+        # (definition slug, root step index, error path, include path,
+        # step index, name, is_skill)
+        references: list[tuple[str, int, str, list[str] | None, int, str, bool]] = []
+        # Errors keyed by their root step index, so each definition reports
+        # in step order.
+        found: dict[str, list[tuple[int, dict[str, Any]]]] = {
+            slug: [] for slug in definitions
+        }
         for slug, definition in definitions.items():
+            references.extend(
+                (
+                    slug,
+                    index,
+                    f"steps[{index - 1}].{field}",
+                    None,
+                    index,
+                    name,
+                    is_skill,
+                )
+                for index, field, name, is_skill in _step_references(definition)
+            )
+            root_path = [_template_path_label(slug=slug)]
             for index, step in enumerate(definition.steps or [], start=1):
                 if not _preset_step_enabled(step.get("enabled", True)):
                     continue
-                kind = str(step.get("kind") or _STEP_KIND).strip().lower()
-                step_type = str(step.get("type") or "").strip().lower()
-                if kind != _STEP_KIND or step_type == _STEP_TYPE_PRESET:
+                include, field = _declared_include(step, index=index)
+                if include is None:
                     continue
-                name = workflow_step_tool_name(step)
-                if not name or _is_dynamic_reference(name):
+                error_path = f"steps[{index - 1}].{field}"
+                try:
+                    child, _alias, child_path = await self._resolve_include_target(
+                        include, path=root_path, visited={slug}, candidates=candidates
+                    )
+                    reached = [
+                        (child, child_path),
+                        *await self._declared_descendants(
+                            child,
+                            path=child_path,
+                            visited={slug, child.slug},
+                            candidates=candidates,
+                        ),
+                    ]
+                except PresetValidationError as exc:
+                    found[slug].extend(
+                        (index, {**error, "path": error_path})
+                        for error in exc.errors
+                        or [
+                            {
+                                "message": str(exc),
+                                "code": "invalid",
+                                "recoverable": True,
+                            }
+                        ]
+                    )
                     continue
-                field = "tool.id" if step_type == _STEP_TYPE_TOOL else "skill.id"
-                # Follow the planner: native Tools named in a skill block
-                # dispatch as Tools, everything else launches an agent Skill.
-                is_skill = workflow_step_tool_type(step) == "agent_runtime"
-                if is_skill and name.lower() == "auto":
-                    continue
-                references.append((slug, index, field, name, is_skill))
+                references.extend(
+                    (slug, index, error_path, include_path, step_index, name, is_skill)
+                    for included, include_path in reached
+                    for step_index, _field, name, is_skill in _step_references(included)
+                )
         unresolvable_skills = await self._unresolvable_skills(
-            {
-                name.lower()
-                for _slug, _index, _field, name, is_skill in references
-                if is_skill
-            }
+            {name.lower() for *_rest, name, is_skill in references if is_skill}
         )
 
-        errors: dict[str, list[dict[str, Any]]] = {slug: [] for slug in definitions}
-        for slug, index, field, name, is_skill in references:
+        for slug, root_index, path, include_path, index, name, is_skill in references:
             if is_skill and name.lower() in unresolvable_skills:
                 reason = unresolvable_skills[name.lower()]
                 if reason is None:
@@ -2663,48 +2728,18 @@ class PresetCatalogService:
                 code = "tool_not_found"
             else:
                 continue
-            errors[slug].append(
-                {
-                    "path": f"steps[{index - 1}].{field}",
-                    "message": message,
-                    "code": code,
-                    "recoverable": True,
-                }
-            )
-
-        for slug, definition in definitions.items():
-            root_path = [_template_path_label(slug=slug)]
-            for index, step in enumerate(definition.steps or [], start=1):
-                if not _preset_step_enabled(step.get("enabled", True)):
-                    continue
-                include, field = _declared_include(step, index=index)
-                if include is None:
-                    continue
-                try:
-                    child, _alias, child_path = await self._resolve_include_target(
-                        include, path=root_path, visited={slug}, candidates=candidates
-                    )
-                    await self._current_declared_capabilities(
-                        child,
-                        path=child_path,
-                        visited={slug, child.slug},
-                        candidates=candidates,
-                    )
-                except PresetValidationError as exc:
-                    # Address the editable root field; includePath keeps the
-                    # nested ancestry of the failing definition.
-                    errors[slug].extend(
-                        {**error, "path": f"steps[{index - 1}].{field}"}
-                        for error in exc.errors
-                        or [
-                            {
-                                "message": str(exc),
-                                "code": "invalid",
-                                "recoverable": True,
-                            }
-                        ]
-                    )
-        return errors
+            error: dict[str, Any] = {"path": path, "code": code, "recoverable": True}
+            if include_path is not None:
+                message = (
+                    f"Included preset at {_format_include_path(include_path)}: "
+                    f"{message}"
+                )
+                error["includePath"] = list(include_path)
+            found[slug].append((root_index, {**error, "message": message}))
+        return {
+            slug: [error for _index, error in sorted(errors, key=lambda item: item[0])]
+            for slug, errors in found.items()
+        }
 
     def _validate_inputs_schema(
         self, inputs_schema: list[dict[str, Any]] | None
@@ -3124,16 +3159,20 @@ class PresetCatalogService:
             for index, overlay in enumerate(overlays)
         ]
 
-    async def _current_declared_capabilities(
+    async def _declared_descendants(
         self,
         template: Preset,
         *,
         path: list[str],
         visited: set[str],
         candidates: Mapping[str, Preset] | None = None,
-    ) -> list[str]:
-        """Read the current declared graph without rendering or mutating a plan."""
-        capabilities = list(template.required_capabilities or [])
+    ) -> list[tuple[Preset, list[str]]]:
+        """Resolve the enabled include graph below ``template``, depth first.
+
+        Reads the current declared graph without rendering or mutating a
+        plan, and returns each reached definition with its include path.
+        """
+        reached: list[tuple[Preset, list[str]]] = []
         for index, step in enumerate(template.steps or [], start=1):
             if not _preset_step_enabled(step.get("enabled", True)):
                 continue
@@ -3146,16 +3185,33 @@ class PresetCatalogService:
                 visited=visited,
                 candidates=candidates,
             )
-            child_key = child.slug
-            capabilities.extend(
-                await self._current_declared_capabilities(
+            reached.append((child, child_path))
+            reached.extend(
+                await self._declared_descendants(
                     child,
                     path=child_path,
-                    visited={*visited, child_key},
+                    visited={*visited, child.slug},
                     candidates=candidates,
                 )
             )
-        return _normalize_capabilities(capabilities)
+        return reached
+
+    async def _current_declared_capabilities(
+        self,
+        template: Preset,
+        *,
+        path: list[str],
+        visited: set[str],
+    ) -> list[str]:
+        """Read the current declared graph without rendering or mutating a plan."""
+        reached = await self._declared_descendants(template, path=path, visited=visited)
+        return _normalize_capabilities(
+            [
+                capability
+                for definition in (template, *(child for child, _path in reached))
+                for capability in definition.required_capabilities or []
+            ]
+        )
 
     async def _expand_preset_steps(
         self,
