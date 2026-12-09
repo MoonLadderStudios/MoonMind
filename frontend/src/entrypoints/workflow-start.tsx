@@ -12,7 +12,7 @@ import { Button } from '../components/Button';
 import { FALLBACK_TIER_EFFORT_OPTIONS, type ProviderProfileTierCapabilities } from "../utils/providerProfileTiers";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CSSProperties, DragEvent, ReactElement } from "react";
+import type { DragEvent, ReactElement } from "react";
 import { ModelSelectionFields } from "../components/workflows/ModelSelectionFields";
 import {
   fetchProviderProfileTierCapabilities,
@@ -44,7 +44,7 @@ import { ApiError, fetchApiResponse } from "../lib/api/client";
 import type { components } from "../generated/openapi";
 import { LoadingPlaceholder } from "../components/dashboard/LoadingPlaceholder";
 import { AttachmentImagePreview } from "../components/AttachmentImagePreview";
-import { SkillCombobox } from "../components/SkillCombobox";
+import { SkillCombobox, type ActionOption } from "../components/SkillCombobox";
 import {
   dragEventHasFiles,
   droppedFiles,
@@ -949,6 +949,7 @@ interface PresetStepBlueprint extends ExpandedStepPayload {
 
 interface SkillCapabilityDetail {
   id: string;
+  label?: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
   uiSchema?: Record<string, unknown>;
@@ -1045,11 +1046,6 @@ interface ToolDiscoveryResponse {
   tools?: TrustedToolDefinition[];
 }
 
-interface ToolChoiceGroup {
-  group: string;
-  tools: TrustedToolDefinition[];
-}
-
 interface JiraTransitionOption {
   id: string;
   name: string;
@@ -1132,22 +1128,6 @@ function resolveOmnigentLaunchPolicyOptions(
   return { selectable, preferred };
 }
 
-const STEP_TYPE_HELP_TEXT: Record<StepType, string> = {
-  skill: "Skill asks an agent to perform work using reusable behavior.",
-  tool: "Tool runs a typed integration or system operation directly.",
-  preset: "Preset inserts a reusable set of configured steps.",
-};
-
-const STEP_TYPE_OPTIONS: Array<{
-  value: StepType;
-  label: string;
-  Icon: () => ReactElement;
-}> = [
-  { value: "skill", label: "Skill", Icon: SkillSparkleIcon },
-  { value: "tool", label: "Tool", Icon: ToolWrenchIcon },
-  { value: "preset", label: "Preset", Icon: PresetLayersIcon },
-];
-
 function usesGenericInstructionsLabel(stepType: StepType): boolean {
   return stepType === "preset" || stepType === "skill";
 }
@@ -1156,6 +1136,11 @@ interface StepState {
   localId: string;
   id: string;
   title: string;
+  // The title the last Action selection supplied. A title that differs was
+  // authored, so later selections and catalog refreshes leave it alone.
+  autoTitle?: string;
+  // Explains values a changed Action discarded; cleared by the next change.
+  actionNotice?: string | null;
   stepType: StepType;
   instructions: string;
   repositoryOperation: RepositoryOperation;
@@ -2463,7 +2448,7 @@ function presetExpansionFailureTarget(
   required: boolean;
 } {
   const fallback = {
-    target: { stepLocalId, field: "presetKey" },
+    target: { stepLocalId, field: "action" },
     fieldLabel: "Preset",
     required: false,
   };
@@ -2848,6 +2833,7 @@ function isEmptyStepStateEntry(step: StepState | null | undefined): boolean {
   }
   return (
     !step.id.trim() &&
+    !step.title.trim() &&
     !step.instructions.trim() &&
     !step.toolId.trim() &&
     (!step.toolInputs.trim() || step.toolInputs.trim() === "{}") &&
@@ -3019,47 +3005,6 @@ function toolDefinitionId(tool: TrustedToolDefinition): string {
   return String(tool.name || "").trim();
 }
 
-function toolGroupLabel(toolId: string): string {
-  const namespace = toolId.split(".")[0] || "other";
-  if (namespace.toLowerCase() === "github") {
-    return "GitHub";
-  }
-  return namespace.charAt(0).toUpperCase() + namespace.slice(1);
-}
-
-function groupedToolChoices(
-  tools: TrustedToolDefinition[],
-  searchText: string,
-): ToolChoiceGroup[] {
-  const search = searchText.trim().toLowerCase();
-  const groups = new Map<string, TrustedToolDefinition[]>();
-  tools.forEach((tool) => {
-    const id = toolDefinitionId(tool);
-    if (!id) {
-      return;
-    }
-    const group = toolGroupLabel(id);
-    const haystack = `${group} ${id} ${tool.description || ""}`.toLowerCase();
-    if (search && !haystack.includes(search)) {
-      return;
-    }
-    const groupTools = groups.get(group);
-    if (groupTools) {
-      groupTools.push(tool);
-    } else {
-      groups.set(group, [tool]);
-    }
-  });
-  return Array.from(groups.entries())
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([group, groupTools]) => ({
-      group,
-      tools: groupTools.sort((left, right) =>
-        toolDefinitionId(left).localeCompare(toolDefinitionId(right)),
-      ),
-    }));
-}
-
 function toolContractSummary(tool: TrustedToolDefinition | null): string {
   if (!tool) {
     return "Tool definitions declare schema-backed inputs, authorization, worker capability, retry, binding, validation, and error contracts.";
@@ -3195,14 +3140,14 @@ function validatePrimaryStepSubmission(
     return {
       ok: false,
       error: "Select a Tool before submitting a Tool step.",
-      field: "toolId",
+      field: "action",
     };
   }
   if (primaryStep.stepType === "preset") {
     return {
       ok: false,
       error: "Expand Preset steps before submitting.",
-      field: "presetKey",
+      field: "action",
     };
   }
   const instructions = primaryStep.instructions.trim();
@@ -3465,6 +3410,86 @@ function presetOptionLabel(item: TemplateOption, items: TemplateOption[]): strin
     (other) => other !== item && other.title === item.title,
   );
   return titleCollides ? `${item.title} (${item.slug})` : item.title;
+}
+
+// Action is the UI label for a step's selection. It derives the internal
+// Step Type and is never serialized itself.
+const CUSTOM_ACTION_KEY = "custom";
+const CUSTOM_ACTION_OPTION: ActionOption = {
+  key: CUSTOM_ACTION_KEY,
+  kind: "custom",
+  id: "",
+  label: "Custom instructions",
+  description: "Run the instructions you write, with the automatic Skill selector.",
+};
+
+function stepActionKey(
+  step: Pick<StepState, "stepType" | "toolId" | "presetKey" | "skillId">,
+): string {
+  if (step.stepType === "tool") {
+    return `tool:${step.toolId.trim()}`;
+  }
+  if (step.stepType === "preset") {
+    return step.presetKey ? `preset:${step.presetKey}` : "";
+  }
+  return hasExplicitSkillSelection(step.skillId)
+    ? `skill:${step.skillId.trim()}`
+    : CUSTOM_ACTION_KEY;
+}
+
+function skillActionOption(
+  id: string,
+  detail: SkillCapabilityDetail | null | undefined,
+): ActionOption {
+  return {
+    key: `skill:${id}`,
+    kind: "skill",
+    id,
+    label: detail?.label?.trim() || id,
+    description: detail?.description || "",
+    badges: ["Skill"],
+  };
+}
+
+function presetActionOption(
+  item: TemplateOption,
+  items: TemplateOption[],
+  scope = "",
+): ActionOption {
+  const isBatch = (item.tags || []).some(
+    (tag) => String(tag).trim().toLowerCase() === "batch",
+  );
+  return {
+    key: `preset:${item.key}`,
+    kind: "preset",
+    id: item.key,
+    label: presetOptionLabel(item, items),
+    description: String(item.description || "").trim(),
+    badges: ["Preset", ...(isBatch ? ["Batch"] : []), ...(scope ? [scope] : [])],
+  };
+}
+
+function hasMeaningfulInputValue(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) {
+    return false;
+  }
+  if (typeof value === "string") {
+    return value.trim().length > 0;
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0;
+  }
+  if (typeof value === "object") {
+    return Object.keys(value as Record<string, unknown>).length > 0;
+  }
+  return true;
+}
+
+function joinWithAnd(items: string[]): string {
+  if (items.length <= 1) {
+    return items[0] || "";
+  }
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 function formatAttachmentBytes(value: number): string {
@@ -3747,6 +3772,26 @@ function mapExpandedStepToState(
     ...(jiraOrchestration ? { jiraOrchestration } : {}),
     ...(githubOrchestration ? { githubOrchestration } : {}),
   });
+}
+
+// A renamed Preset step keeps its title through expansion: one generated step
+// takes it, and several keep their own titles behind it so repeated uses of a
+// preset stay distinguishable.
+function withAuthoredPresetTitle(
+  source: StepState,
+  expandedSteps: StepState[],
+): StepState[] {
+  const authored = source.title.trim();
+  if (!authored || source.title === (source.autoTitle ?? "")) {
+    return expandedSteps;
+  }
+  if (expandedSteps.length === 1) {
+    return expandedSteps.map((step) => ({ ...step, title: authored }));
+  }
+  return expandedSteps.map((step, index) => ({
+    ...step,
+    title: `${authored}: ${step.title.trim() || `Step ${index + 1}`}`,
+  }));
 }
 
 function normalizeTemplateInputKey(rawKey: string): string {
@@ -4151,23 +4196,6 @@ function detailFromTrustedTool(
       ? { requiredCapabilities: tool.requiredCapabilities }
       : {}),
   };
-}
-
-function initializeToolInputValues(
-  tool: TrustedToolDefinition | null,
-  currentValues: Record<string, unknown>,
-  toolInputsText: string,
-): Record<string, unknown> {
-  const detail = detailFromTrustedTool(tool);
-  if (!detail || !schemaContractHasFields(detail)) {
-    return currentValues;
-  }
-  const parsed = parseToolInputsText(toolInputsText);
-  const merged = parsed.ok
-    ? { ...parsed.value, ...currentValues }
-    : { ...currentValues };
-  const aliases = assessmentInputAliases(detail.inputSchema, merged);
-  return Object.keys(aliases.errors).length ? merged : resolveSchemaCapabilityValues(detail, aliases.values);
 }
 
 function serializeToolInputValues(values: Record<string, unknown>): string {
@@ -4812,34 +4840,6 @@ function CloseIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d="M7 7l10 10M17 7l-10 10" />
-    </svg>
-  );
-}
-
-function SkillSparkleIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M12 4l1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6L12 4z" />
-      <path d="M18.5 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" />
-    </svg>
-  );
-}
-
-function ToolWrenchIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M14.7 6.3a4 4 0 0 1 5 5l-2.3-.6-1.4 1.4.6 2.3a4 4 0 0 1-5-5l2.3.6 1.4-1.4-.6-2.3z" />
-      <path d="M13 11l-7 7a1.8 1.8 0 1 0 2.5 2.5l7-7" />
-    </svg>
-  );
-}
-
-function PresetLayersIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M12 4l8 4-8 4-8-4 8-4z" />
-      <path d="M4 12l8 4 8-4" />
-      <path d="M4 16l8 4 8-4" />
     </svg>
   );
 }
@@ -5519,9 +5519,6 @@ function WorkflowStartPageContent({
   const [appliedTemplates, setAppliedTemplates] = useState<
     AppliedTemplateState[]
   >([]);
-  const [toolSearchTextByStep, setToolSearchTextByStep] = useState<
-    Record<string, string>
-  >({});
   const [jiraTransitionStateByStep, setJiraTransitionStateByStep] = useState<
     Record<string, JiraTransitionState>
   >({});
@@ -6632,6 +6629,7 @@ function WorkflowStartPageContent({
         }
         detailsById[id] = {
           id,
+          label: String(item.label || "").trim() || id,
           description: String(item.description || "").trim(),
           ...(item.inputSchema ? { inputSchema: item.inputSchema } : {}),
           ...(item.uiSchema ? { uiSchema: item.uiSchema } : {}),
@@ -6774,8 +6772,7 @@ function WorkflowStartPageContent({
     requestedPresetAppliedRef.current = true;
     const [first, ...rest] = stepsRef.current;
     if (!first || rest.length || first.instructions.trim() || first.presetKey) return;
-    handleStepTypeChange(first.localId, "preset");
-    void handleStepPresetSelectionChange(first.localId, slug);
+    applyStepAction(first.localId, presetActionOption(preset, templateItems));
     const requested = requestedPresetInputs(params.get("presetInputs"), preset.inputSchema);
     if (requested) updateStep(first.localId, { presetInputValues: requested });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7472,10 +7469,49 @@ function WorkflowStartPageContent({
     ],
   );
 
-  const skillComboboxOptions = useMemo(() => {
-    const ids = skillsQuery.data?.ids || [];
-    return Array.from(new Set(["auto", ...ids]));
-  }, [skillsQuery.data?.ids]);
+  // A loaded definition's exact scope is shown on its entry; the catalog list
+  // carries no step blueprints, so unloaded presets show no count.
+  const presetScopeSignature = steps
+    .filter((step) => step.stepType === "preset" && step.presetKey)
+    .map((step) => [step.presetKey, presetScopeBadge(step.presetDetail)].join("\u0000"))
+    .join("\u0001");
+  const actionOptions = useMemo((): ActionOption[] => {
+    const scopes = new Map(
+      presetScopeSignature
+        .split("\u0001")
+        .map((entry) => entry.split("\u0000"))
+        .filter((entry): entry is [string, string] => Boolean(entry[0] && entry[1])),
+    );
+    const presets = templateOptionsQuery.data || [];
+    const catalogOptions = [
+      ...(skillsQuery.data?.ids || [])
+        .filter((id) => hasExplicitSkillSelection(id))
+        .map((id) => skillActionOption(id, skillsQuery.data?.detailsById[id])),
+      ...presets.map((item) =>
+        presetActionOption(item, presets, scopes.get(item.key) || ""),
+      ),
+    ].sort(
+      (left, right) =>
+        left.label.localeCompare(right.label) || left.kind.localeCompare(right.kind),
+    );
+    return [CUSTOM_ACTION_OPTION, ...catalogOptions];
+  }, [presetScopeSignature, skillsQuery.data, templateOptionsQuery.data]);
+  const actionCatalogStatus = (() => {
+    const catalogs = [
+      { name: "Skills", query: skillsQuery },
+      ...(presetCatalogEnabled ? [{ name: "presets", query: templateOptionsQuery }] : []),
+    ];
+    const loading = catalogs.filter(({ query }) => query.isLoading).map(({ name }) => name);
+    const failed = catalogs.filter(({ query }) => query.isError).map(({ name }) => name);
+    return [
+      loading.length ? `Loading ${joinWithAnd(loading)}...` : "",
+      failed.length
+        ? `${joinWithAnd(failed)} could not be loaded. Custom instructions and any loaded entries remain available.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  })();
 
   const effortOptions = useMemo(
     () =>
@@ -7734,20 +7770,6 @@ function WorkflowStartPageContent({
       return "No presets available in this instance.";
     }
     return "";
-  }
-
-  function updateStepPreset(
-    localId: string,
-    presetKey: string,
-    presetDetail: PresetDetail | null = null,
-  ) {
-    updateStep(localId, {
-      presetKey,
-      presetInputValues: {},
-      presetInputErrors: {},
-      presetDetail,
-      presetMessage: null,
-    });
   }
 
   function updateStepPresetIfCurrent(
@@ -8044,17 +8066,115 @@ function WorkflowStartPageContent({
     }
   }
 
-  async function handleStepPresetSelectionChange(
-    localId: string,
-    presetKey: string,
-  ) {
-    const preset = templateItems.find((item) => item.key === presetKey);
-    const catalogDetail = preset ? presetDetailFromCatalogItem(preset) : null;
-    updateStepPreset(localId, presetKey, catalogDetail);
-    if (preset) {
-      void loadSelectedPresetDetail(localId, preset);
+  // Applies a Skill, Preset, or Custom instructions selection. Instructions,
+  // attachments, capabilities, runtime overrides, an authored title, and
+  // same-name inputs the new entry declares are kept; other action-specific
+  // state is cleared and named in the step's notice.
+  function applyStepAction(localId: string, option: ActionOption) {
+    const current = stepsRef.current.find((step) => step.localId === localId);
+    if (!current || option.kind === "tool" || stepActionKey(current) === option.key) {
+      return;
     }
-    if (!preset || pageMode.mode !== "create" || publishModeTouched) {
+    const skillDetail =
+      option.kind === "skill" ? skillsQuery.data?.detailsById[option.id] : undefined;
+    const preset =
+      option.kind === "preset"
+        ? templateItems.find((item) => item.key === option.id)
+        : undefined;
+    const presetDetail = preset ? presetDetailFromCatalogItem(preset) : null;
+    const nextDetail = skillDetail || presetDetail;
+    const compatibleNames = new Set([
+      ...Object.keys(schemaProperties(nextDetail?.inputSchema)),
+      ...(presetDetail?.inputs || []).map((definition) => definition.name),
+    ]);
+    const nextType: StepType = option.kind === "preset" ? "preset" : "skill";
+    const nextAutoTitle = option.kind === "custom" ? "" : option.label;
+    setSteps((steps) =>
+      steps.map((step) => {
+        if (step.localId !== localId) {
+          return step;
+        }
+        const previousDetail =
+          step.stepType === "preset"
+            ? step.presetDetail
+            : skillsQuery.data?.detailsById[step.skillId.trim()];
+        const previousFields = schemaProperties(previousDetail?.inputSchema);
+        const fieldLabel = (name: string): string =>
+          previousFields[name]
+            ? capabilityFieldLabel(name, recordValue(previousFields[name]))
+            : (step.presetDetail?.inputs || []).find(
+                (definition) => definition.name === name,
+              )?.label || name;
+        const skillArgs = parseSkillArgsObject(step.skillArgs);
+        const keptValues: Record<string, unknown> = {};
+        const discarded: string[] = [];
+        // Preset-generated Skill steps hold their inputs only in Skill Args;
+        // structured fields win, as at submission.
+        for (const [name, value] of Object.entries(
+          mergeSkillArgsWithSchemaInputs(skillArgs || {}, step.presetInputValues),
+        )) {
+          if (compatibleNames.has(name)) {
+            keptValues[name] = value;
+          } else if (
+            hasMeaningfulInputValue(value) &&
+            !Object.prototype.hasOwnProperty.call(skillArgs || {}, name)
+          ) {
+            discarded.push(fieldLabel(name));
+          }
+        }
+        // Skill Args fields the new entry declares stay as its input values.
+        if (
+          skillArgs
+            ? Object.keys(skillArgs).some((name) => !compatibleNames.has(name))
+            : step.skillArgs.trim().length > 0
+        ) {
+          discarded.push("Skill Args");
+        }
+        if (step.stepType === "tool" && step.toolId.trim()) {
+          discarded.push(`Tool ${step.toolId.trim()} and its inputs`);
+        }
+        const titleIsSupplied =
+          !step.title.trim() || step.title === (step.autoTitle ?? "");
+        const {
+          generatedSkill: _generatedSkill,
+          generatedTool: _generatedTool,
+          ...rest
+        } = step;
+        return {
+          ...rest,
+          stepType: nextType,
+          repositoryOperation:
+            step.stepType === nextType ? step.repositoryOperation : "",
+          title: titleIsSupplied ? nextAutoTitle : step.title,
+          autoTitle: titleIsSupplied ? nextAutoTitle : step.autoTitle ?? "",
+          actionNotice: discarded.length
+            ? `Changing the action removed ${joinWithAnd(discarded)}. Instructions, attachments, and step settings were kept.`
+            : null,
+          skillId: option.kind === "skill" ? option.id : "",
+          skillArgs: "",
+          skillInputContractDigest: skillDetail?.contractDigest || "",
+          skillInputContractNotice: null,
+          toolId: "",
+          toolInputs: "{}",
+          toolInputValues: {},
+          toolInputErrors: {},
+          toolJsonMode: false,
+          presetKey: option.kind === "preset" ? option.id : "",
+          presetInputValues: keptValues,
+          presetInputErrors: {},
+          presetDetail,
+          presetMessage: null,
+          submitExpansion: null,
+        };
+      }),
+    );
+    setPresetPreviews(({ [localId]: _closed, ...rest }) => rest);
+    setJiraTransitionStateByStep(({ [localId]: _removed, ...rest }) => rest);
+    if (!preset) {
+      return;
+    }
+    void loadSelectedPresetDetail(localId, preset);
+    if (pageMode.mode !== "create" || publishModeTouched) {
       return;
     }
     const declaredPublishMode = publishModeSelectionForWorkflowPublish(
@@ -8063,6 +8183,17 @@ function WorkflowStartPageContent({
     if (declaredPublishMode) {
       setPublishMode(declaredPublishMode);
     }
+  }
+
+  function handleStepActionChange(localId: string, option: ActionOption) {
+    // Combobox option picks use pointerdown/Enter, not native change events.
+    markDraftEdited();
+    applyStepAction(localId, option);
+  }
+
+  function handleStepTitleChange(localId: string, title: string) {
+    markDraftEdited();
+    updateStep(localId, { title });
   }
 
   function updateStep(localId: string, updates: Partial<StepState>) {
@@ -8153,52 +8284,6 @@ function WorkflowStartPageContent({
 
   function handleStepInstructionsChange(localId: string, value: string) {
     updateStep(localId, { instructions: value });
-  }
-
-  function handleStepSkillChange(localId: string, skillId: string) {
-    // Combobox option picks use pointerdown/Enter, not native change events.
-    markDraftEdited();
-    updateStep(localId, {
-      skillId,
-      skillInputContractDigest: skillsQuery.data?.detailsById[skillId]?.contractDigest || "",
-      skillInputContractNotice: null,
-    });
-  }
-
-  function selectTrustedTool(localId: string, toolId: string) {
-    markDraftEdited();
-    const tool =
-      (trustedToolsQuery.data || []).find(
-        (candidate) => toolDefinitionId(candidate) === toolId,
-      ) || null;
-    setSteps((current) =>
-      current.map((step) => {
-        if (step.localId !== localId) {
-          return step;
-        }
-        const nextValues = initializeToolInputValues(
-          tool,
-          step.toolInputValues,
-          step.toolInputs,
-        );
-        return {
-          ...step,
-          stepType: "tool",
-          toolId,
-          toolInputValues: nextValues,
-          toolInputs: serializeToolInputValues(nextValues),
-          toolInputErrors: {},
-          toolJsonMode: false,
-        };
-      }),
-    );
-    setJiraTransitionStateByStep((current) => {
-      if (!current[localId]) {
-        return current;
-      }
-      const { [localId]: _removed, ...rest } = current;
-      return rest;
-    });
   }
 
   function changeAssessmentProject(snapshot: AssessmentProjectSnapshot | null) {
@@ -8335,61 +8420,6 @@ function WorkflowStartPageContent({
         targetStatus: undefined,
       },
     });
-  }
-
-  function handleStepTypeChange(localId: string, value: string) {
-    const nextType: StepType =
-      value === "tool" || value === "preset" ? value : "skill";
-    setSteps((current) =>
-      current.map((step) => {
-        if (step.localId !== localId || step.stepType === nextType) {
-          return step;
-        }
-
-        const nextStep: StepState = {
-          ...step,
-          stepType: nextType,
-          repositoryOperation: "",
-        };
-
-        // MM-936: explicitRequiredCapabilities is a step-level field that is
-        // merged for every step type, so it must be preserved across type
-        // changes. Only the skill-specific id/args are cleared here.
-        if (
-          step.stepType === "skill" &&
-          (step.skillId.trim() || step.skillArgs.trim())
-        ) {
-          nextStep.skillId = "";
-          nextStep.skillArgs = "";
-        }
-
-        if (
-          step.stepType === "tool" &&
-          (step.toolId.trim() ||
-            (step.toolInputs.trim() && step.toolInputs.trim() !== "{}"))
-        ) {
-          nextStep.toolId = "";
-          nextStep.toolInputs = "{}";
-          nextStep.toolInputValues = {};
-          nextStep.toolInputErrors = {};
-          nextStep.toolJsonMode = false;
-        }
-
-        if (
-          step.stepType === "preset" &&
-          (step.presetKey ||
-            Object.keys(step.presetInputValues).length > 0)
-        ) {
-          nextStep.presetKey = "";
-          nextStep.presetInputValues = {};
-          nextStep.presetInputErrors = {};
-          nextStep.presetDetail = null;
-          nextStep.presetMessage = null;
-        }
-
-        return nextStep;
-      }),
-    );
   }
 
   function stepRuntimePayload(step: StepState): Record<string, unknown> | null {
@@ -8870,9 +8900,15 @@ function WorkflowStartPageContent({
     replaceAppliedTemplate?: AppliedTemplateState;
   }) {
     markDraftEdited();
-    const expandedSteps = expansion.expandedSteps.map((step, index) =>
+    const replacedStep = replaceLocalId
+      ? stepsRef.current.find((step) => step.localId === replaceLocalId)
+      : undefined;
+    const mappedSteps = expansion.expandedSteps.map((step, index) =>
       mapExpandedStepToState(nextStepNumber + index, step),
     );
+    const expandedSteps = replacedStep
+      ? withAuthoredPresetTitle(replacedStep, mappedSteps)
+      : mappedSteps;
     if (hasAdvancedStepOptionValues(expandedSteps)) {
       setShowAdvancedStepOptions(true);
     }
@@ -9207,7 +9243,7 @@ function WorkflowStartPageContent({
         });
         throw new WorkflowStartFieldError(message, {
           stepLocalId: step.localId,
-          field: "presetKey",
+          field: "action",
         });
       }
 
@@ -9215,7 +9251,7 @@ function WorkflowStartPageContent({
       // the preset choice.
       let failedField: WorkflowStartFieldTarget = {
         stepLocalId: step.localId,
-        field: "presetKey",
+        field: "action",
       };
       updatePresetSubmitExpansion(step.localId, {
         presetMessage: "Expanding preset...",
@@ -9295,14 +9331,17 @@ function WorkflowStartPageContent({
         ) {
           throw new Error("Preset expansion was superseded by another submit attempt.");
         }
-        const expandedSteps = expansion.expandedSteps.map((expandedStep) => {
-          const mapped = mapExpandedStepToState(
-            generatedStepIndex,
-            expandedStep,
-          );
-          generatedStepIndex += 1;
-          return mapped;
-        });
+        const expandedSteps = withAuthoredPresetTitle(
+          step,
+          expansion.expandedSteps.map((expandedStep) => {
+            const mapped = mapExpandedStepToState(
+              generatedStepIndex,
+              expandedStep,
+            );
+            generatedStepIndex += 1;
+            return mapped;
+          }),
+        );
         const appliedTemplate = appliedPresetStateFromExpansion(
           preset,
           detail,
@@ -9890,7 +9929,7 @@ function WorkflowStartPageContent({
       if (!primaryStep.toolId.trim()) {
         rejectSubmit("Select a Tool before submitting a Tool step.", {
           stepLocalId: primaryStep.localId,
-          field: "toolId",
+          field: "action",
         });
         return;
       }
@@ -9971,7 +10010,7 @@ function WorkflowStartPageContent({
       if (step.stepType === "preset") {
         rejectSubmit("Expand Preset steps before submitting.", {
           stepLocalId: step.localId,
-          field: "presetKey",
+          field: "action",
         });
         return;
       }
@@ -10043,7 +10082,7 @@ function WorkflowStartPageContent({
         if (hasStepContent && !step.toolId.trim()) {
           rejectSubmit(`Select a Tool before submitting Step ${index + 1}.`, {
             stepLocalId: step.localId,
-            field: "toolId",
+            field: "action",
           });
           return;
         }
@@ -10458,6 +10497,8 @@ function WorkflowStartPageContent({
     const includeExplicitSteps =
       additionalSteps.length > 0 ||
       includePrimaryStepForObjectiveOverride ||
+      // The step title exists only on the explicit step payload.
+      Boolean(primaryStep?.title.trim()) ||
       hasTemplateBoundStep ||
       Boolean(primaryGeneratedToolPayload) ||
       Boolean(primaryRuntimePayload) ||
@@ -11935,12 +11976,7 @@ function WorkflowStartPageContent({
                   );
               const hiddenOptionalSkillInputCount =
                 availableSkillSchemaFields.length - visibleSkillSchemaFields.length;
-              const toolSearchText = toolSearchTextByStep[step.localId] || "";
               const trustedToolDefinitions = trustedToolsQuery.data || [];
-              const toolChoiceGroups = groupedToolChoices(
-                trustedToolDefinitions,
-                toolSearchText,
-              );
               const selectedTrustedTool =
                 trustedToolDefinitions.find(
                   (tool) => toolDefinitionId(tool) === step.toolId.trim(),
@@ -11969,6 +12005,50 @@ function WorkflowStartPageContent({
               const optionalToolSchemaFields = visibleToolSchemaFields.filter(
                 ([name]) => !selectedToolRequired.has(name),
               );
+              const presetMissingFromCatalog =
+                step.stepType === "preset" &&
+                Boolean(step.presetKey) &&
+                templateOptionsQuery.isSuccess &&
+                !stepPreset;
+              const actionKey = stepActionKey(step);
+              const selectedAction: ActionOption | null =
+                step.stepType === "tool"
+                  ? {
+                      key: actionKey,
+                      kind: "tool",
+                      id: step.toolId.trim(),
+                      label: step.toolId.trim() || "Tool step",
+                      description: selectedTrustedTool?.description || "",
+                      badges: ["Tool"],
+                    }
+                  : step.stepType === "preset" && step.presetKey
+                    ? stepPreset
+                      ? presetActionOption(stepPreset, templateItems)
+                      : {
+                          key: actionKey,
+                          kind: "preset",
+                          id: step.presetKey,
+                          label:
+                            String(step.presetDetail?.title || "").trim() ||
+                            step.presetKey,
+                          badges: [
+                            "Preset",
+                            ...(presetMissingFromCatalog ? ["Unavailable"] : []),
+                          ],
+                        }
+                    : actionKey === CUSTOM_ACTION_KEY
+                      ? CUSTOM_ACTION_OPTION
+                      : step.stepType === "skill"
+                        ? {
+                            ...skillActionOption(step.skillId.trim(), selectedSkillDetail),
+                            badges: [
+                              "Skill",
+                              ...(skillMissingFromCatalog ? ["Unavailable"] : []),
+                            ],
+                          }
+                        : null;
+              const selectedActionBadges = selectedAction?.badges || [];
+              const actionBadgesId = `queue-step-${step.localId}-action-badges`;
               const selectedPresetDetail =
                 step.stepType === "preset" ? step.presetDetail : null;
               const selectedPresetCapabilities = selectedPresetDetail
@@ -12190,48 +12270,126 @@ function WorkflowStartPageContent({
                     </div>
                   </div>
 
-                  <fieldset className="segmented-control-field">
-                    <legend className="sr-only">Step Type</legend>
-                    <div
-                      className="segmented-control"
-                      data-intensity="loud"
-                      style={{
-                        "--segmented-control-count": STEP_TYPE_OPTIONS.length,
-                      } as CSSProperties}
-                    >
-                      {STEP_TYPE_OPTIONS.map((option) => {
-                        const Icon = option.Icon;
-                        return (
-                          <label
-                            key={option.value}
-                            className="segmented-control-item"
-                            title={STEP_TYPE_HELP_TEXT[option.value]}
-                          >
-                            <input
-                              type="radio"
-                              name={`queue-step-type-${step.localId}`}
-                              value={option.value}
-                              checked={step.stepType === option.value}
-                              data-step-field="stepType"
-                              data-step-index={String(index)}
-                              onChange={(event) =>
-                                handleStepTypeChange(
-                                  step.localId,
-                                  event.target.value,
-                                )
-                              }
-                            />
-                            <span className="segmented-control-item-icon">
-                              <Icon />
-                            </span>
-                            <span className="segmented-control-item-label">
-                              {option.label}
-                            </span>
+                  <div className="stack segmented-control-panel queue-step-action-panel">
+                    <div className="field grid-2 queue-step-identity">
+                      <div className="stack queue-step-action-field">
+                        <div className="queue-skill-heading">
+                          <label htmlFor={`queue-step-${step.localId}-action`}>
+                            Action
                           </label>
-                        );
-                      })}
+                          {selectedActionBadges.length > 0 ? (
+                            <span id={actionBadgesId} className="queue-step-action-badges">
+                              {selectedActionBadges.map((badge) => (
+                                <span key={badge} className="badge">
+                                  {badge}
+                                </span>
+                              ))}
+                            </span>
+                          ) : null}
+                          <InfoTooltip
+                            label={`Action info for Step ${index + 1}`}
+                            panelId={`queue-skill-info-panel-${step.localId}`}
+                            title="About actions"
+                            className="queue-skill-info-toggle"
+                          >
+                            <div className="notice queue-skill-info-panel">
+                              <p className="small">
+                                Custom instructions runs your instructions as
+                                written. Choose a Skill or Preset to run that
+                                procedure instead.
+                              </p>
+                              {step.stepType === "skill" &&
+                              selectedSkillHasInputFields &&
+                              !showAdvancedStepOptions &&
+                              hiddenOptionalSkillInputCount > 0 ? (
+                                <p
+                                  className="small"
+                                  data-testid={`skill-optional-inputs-notice-${index}`}
+                                >
+                                  Optional Skill inputs are hidden. Advanced mode shows
+                                  customization fields.
+                                </p>
+                              ) : null}
+                            </div>
+                          </InfoTooltip>
+                        </div>
+                        <SkillCombobox
+                          inputId={`queue-step-${step.localId}-action`}
+                          value={actionKey}
+                          selectedOption={selectedAction}
+                          options={actionOptions}
+                          statusMessage={actionCatalogStatus}
+                          dataStepIndex={String(index)}
+                          ariaLabel={`Step ${index + 1} action`}
+                          describedBy={
+                            selectedActionBadges.length > 0 ? actionBadgesId : undefined
+                          }
+                          placeholder="Choose an action"
+                          onChange={(option) =>
+                            handleStepActionChange(step.localId, option)
+                          }
+                        />
+                      </div>
+                      <label htmlFor={`queue-step-${step.localId}-title`}>
+                        Title
+                        <input
+                          id={`queue-step-${step.localId}-title`}
+                          aria-label={`Step ${index + 1} title`}
+                          data-step-field="title"
+                          data-step-index={String(index)}
+                          placeholder="Optional step title"
+                          value={step.title}
+                          onChange={(event) =>
+                            handleStepTitleChange(step.localId, event.target.value)
+                          }
+                        />
+                      </label>
                     </div>
-                  </fieldset>
+                    {step.stepType === "skill" &&
+                    selectedSkillDetail &&
+                    !selectedSkillHasInputFields ? (
+                      <div
+                        className="notice small"
+                        data-testid={`skill-schema-fallback-${index}`}
+                      >
+                        <strong>{selectedSkillDetail.label || selectedSkillDetail.id}</strong>
+                        {selectedSkillDetail.description ? (
+                          <span>{`: ${selectedSkillDetail.description}`}</span>
+                        ) : null}
+                        <span>
+                          {" "}
+                          This Skill does not publish structured input fields.
+                        </span>
+                      </div>
+                    ) : null}
+                    {step.actionNotice ? (
+                      <p
+                        className="notice small"
+                        role="status"
+                        data-testid={`action-change-notice-${index}`}
+                      >
+                        {step.actionNotice}
+                      </p>
+                    ) : null}
+                    {step.stepType === "skill" && skillMissingFromCatalog ? (
+                      <p
+                        className="notice small"
+                        role="status"
+                        data-testid={`skill-definition-unavailable-${index}`}
+                      >
+                        {`Skill ${step.skillId.trim()} is not in the current Skill catalog. Its saved inputs are kept unchanged. Choose a current Action before continuing, or keep this one for the server to check when the workflow starts.`}
+                      </p>
+                    ) : null}
+                    {presetMissingFromCatalog ? (
+                      <p
+                        className="notice small"
+                        role="status"
+                        data-testid={`preset-definition-unavailable-${index}`}
+                      >
+                        {`Preset ${step.presetKey} is not in the current preset catalog. Its inputs are kept unchanged. Choose a current Action before starting the workflow.`}
+                      </p>
+                    ) : null}
+                  </div>
                   {step.stepType === "tool" ? (
                     <div className="stack segmented-control-panel">
                       <p className="small">
@@ -12239,77 +12397,15 @@ function WorkflowStartPageContent({
                         inputs, authorization, capability, retry, binding,
                         validation, and error contracts.
                       </p>
-                      <label>
-                        Search Tools
-                        <input
-                          data-step-field="toolSearch"
-                          data-step-index={String(index)}
-                          placeholder="Search by integration, tool, or purpose"
-                          value={toolSearchText}
-                          onChange={(event) =>
-                            setToolSearchTextByStep((current) => ({
-                              ...current,
-                              [step.localId]: event.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                      {trustedToolsQuery.isLoading || trustedToolsQuery.isFetching ? (
+                      {trustedToolsQuery.isLoading ? (
                         <p className="small">Loading trusted Tools...</p>
                       ) : trustedToolsQuery.isError ? (
                         <p className="notice small">
-                          Trusted Tool discovery is unavailable. Manual Tool
-                          authoring remains available.
+                          Trusted Tool discovery is unavailable, so this Tool's
+                          inputs are edited as JSON. The server checks the Tool
+                          when the workflow starts.
                         </p>
-                      ) : toolChoiceGroups.length > 0 ? (
-                        <div className="queue-tool-choice-groups">
-                          {toolChoiceGroups.map((group) => (
-                            <div
-                              key={`${step.localId}-tool-group-${group.group}`}
-                              className="queue-tool-choice-group"
-                            >
-                              <strong>{group.group}</strong>
-                              <div className="queue-tool-choice-list">
-                                {group.tools.map((tool) => {
-                                  const toolId = toolDefinitionId(tool);
-                                  return (
-                                    <Button variant="secondary"
-                                      key={`${step.localId}-tool-${toolId}`}
-                                      type="button"
-                                      className={
-                                        step.toolId.trim() === toolId
-                                          ? " active"
-                                          : ""
-                                      }
-                                      aria-pressed={step.toolId.trim() === toolId}
-                                      title={tool.description || toolId}
-                                      onClick={() =>
-                                        selectTrustedTool(step.localId, toolId)
-                                      }
-                                    >
-                                      {toolId}
-                                    </Button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : trustedToolDefinitions.length > 0 ? (
-                        <p className="small">No trusted Tools match this search.</p>
                       ) : null}
-                      <label>
-                        Tool ID
-                        <input
-                          data-step-field="toolId"
-                          data-step-index={String(index)}
-                          placeholder="jira.get_issue"
-                          value={step.toolId}
-                          onChange={(event) =>
-                            selectTrustedTool(step.localId, event.target.value)
-                          }
-                        />
-                      </label>
                       {toolMissingFromDiscovery ? (
                         <p
                           className="notice small"
@@ -12480,79 +12576,9 @@ function WorkflowStartPageContent({
                     </div>
                   ) : null}
 
-                  {step.stepType === "skill" ? (
+                  {step.stepType === "skill" &&
+                  (showSkillArgsField || selectedSkillDetail) ? (
                     <div className="stack segmented-control-panel">
-                      <div className="field">
-                        <div className="queue-skill-heading">
-                          <label htmlFor={`queue-step-${step.localId}-skill-id`}>
-                            Skill
-                          </label>
-                          <InfoTooltip
-                            label={`Skill info for Step ${index + 1}`}
-                            panelId={`queue-skill-info-panel-${step.localId}`}
-                            title="About skill"
-                            className="queue-skill-info-toggle"
-                          >
-                            <div className="notice queue-skill-info-panel">
-                              <p className="small">
-                                Skill is optional. Leave blank to run this step
-                                without a selected Skill.
-                              </p>
-                              {selectedSkillHasInputFields &&
-                              !showAdvancedStepOptions &&
-                              hiddenOptionalSkillInputCount > 0 ? (
-                                <p
-                                  className="small"
-                                  data-testid={`skill-optional-inputs-notice-${index}`}
-                                >
-                                  Optional Skill inputs are hidden. Advanced mode shows
-                                  customization fields.
-                                </p>
-                              ) : null}
-                            </div>
-                          </InfoTooltip>
-                        </div>
-                        <SkillCombobox
-                          inputId={`queue-step-${step.localId}-skill-id`}
-                          value={step.skillId}
-                          options={skillComboboxOptions}
-                          dataStepIndex={String(index)}
-                          ariaLabel={`Step ${index + 1} skill`}
-                          placeholder={
-                            isPrimaryStep
-                              ? "auto"
-                              : "optional Skill name"
-                          }
-                          onChange={(nextValue) =>
-                            handleStepSkillChange(step.localId, nextValue)
-                          }
-                        />
-                      </div>
-                      {skillMissingFromCatalog ? (
-                        <p
-                          className="notice small"
-                          role="status"
-                          data-testid={`skill-definition-unavailable-${index}`}
-                        >
-                          {`Skill ${step.skillId.trim()} is not in the current Skill catalog. Its saved inputs are kept unchanged. Choose a current Skill before continuing, or keep this one for the server to check when the workflow starts.`}
-                        </p>
-                      ) : null}
-                      {selectedSkillDetail && !selectedSkillHasInputFields ? (
-                        <div
-                          className="notice small"
-                          data-testid={`skill-schema-fallback-${index}`}
-                        >
-                          <strong>{selectedSkillDetail.id}</strong>
-                          {selectedSkillDetail.description ? (
-                            <span>{`: ${selectedSkillDetail.description}`}</span>
-                          ) : null}
-                          <span>
-                            {" "}
-                            This Skill does not publish structured input fields.
-                          </span>
-                        </div>
-                      ) : null}
-
                       {showSkillArgsField ? (
                         <label
                           className="queue-step-skill-args-field"
@@ -12609,34 +12635,11 @@ function WorkflowStartPageContent({
                     </div>
                   ) : null}
 
-                  {step.stepType === "preset" ? (
+                  {step.stepType === "preset" && stepPreset ? (
                     <div
                       className="stack segmented-control-panel"
                       aria-label="Step Preset"
                     >
-                      <label>
-                        Preset Template
-                        <select
-                          data-step-field="presetKey"
-                          data-step-index={String(index)}
-                          value={step.presetKey}
-                          disabled={isApplyingPreset}
-                          aria-disabled={isApplyingPreset}
-                          onChange={(event) => {
-                            void handleStepPresetSelectionChange(
-                              step.localId,
-                              event.target.value,
-                            );
-                          }}
-                        >
-                          <option value="">Select preset...</option>
-                          {templateItems.map((item) => (
-                            <option key={item.key} value={item.key}>
-                              {presetOptionLabel(item, templateItems)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
                       {stepPreset ? (
                         <div className="queue-step-preset-summary">
                           {presetScope ? (

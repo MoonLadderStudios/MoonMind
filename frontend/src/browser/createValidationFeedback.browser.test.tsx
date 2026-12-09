@@ -92,7 +92,16 @@ beforeEach(() => {
         });
       }
       if (url === '/mcp/tools') return jsonResponse({ tools: [] });
-      if (url.startsWith('/api/workflows/skills')) return jsonResponse({ items: {} });
+      if (url.startsWith('/api/workflows/skills')) {
+        return jsonResponse({
+          items: { worker: ['jira'] },
+          legacyItems: [{
+            id: 'jira',
+            label: 'Jira Skill',
+            inputSchema: { type: 'object', required: ['issue_key'], properties: { issue_key: { type: 'string', title: 'Issue key' } } },
+          }],
+        });
+      }
       if (url.startsWith('/api/presets')) return jsonResponse({ items: [] });
       if (url.startsWith('/api/executions')) return jsonResponse({ items: [] });
       return jsonResponse({});
@@ -198,23 +207,22 @@ describe('Create validation feedback', () => {
     await userEvent.click(addStep);
     await userEvent.click(addStep);
     const third = screen.getByText('Step 3').closest('section') as HTMLElement;
-    // The segmented control's radio is visually hidden behind its label.
-    const toolType = within(third).getByRole('radio', { name: 'Tool' });
-    await userEvent.click(toolType.closest('label') as HTMLElement);
-    await userEvent.fill(within(third).getByLabelText('Step 3 Instructions'), 'Run a tool.');
+    await userEvent.click(within(third).getByRole('combobox', { name: 'Step 3 action' }));
+    await userEvent.click(await within(third).findByRole('option', { name: 'Jira Skill, Skill' }));
+    await userEvent.fill(within(third).getByLabelText('Instructions'), 'Read the issue.');
 
     window.scrollTo(0, 0);
-    const toolId = within(third).getByLabelText('Tool ID');
-    expect(inViewport(toolId)).toBe(false);
+    const issueKey = await within(third).findByLabelText(/^Issue key/);
+    expect(inViewport(issueKey)).toBe(false);
 
     await userEvent.click(screen.getByRole('button', { name: 'Start Workflow' }));
 
     const bar = screen.getByRole('group', { name: 'Workflow submission controls' });
     const message = await within(bar).findByRole('alert');
-    expect(message.textContent).toBe('Select a Tool before submitting Step 3.');
+    expect(message.textContent).toBe('Issue key is required.');
     expect(inViewport(message)).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(toolId));
-    expect(toolId.getAttribute('aria-invalid')).toBe('true');
+    await waitFor(() => expect(document.activeElement).toBe(issueKey));
+    expect(issueKey.getAttribute('aria-invalid')).toBe('true');
     expect(createRequests).toBe(0);
   });
 });

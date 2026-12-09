@@ -3,10 +3,11 @@ import { page, userEvent } from 'vitest/browser';
 import { cleanup, renderWithClient, screen, waitFor } from '../utils/test-utils';
 import { WorkflowStartPage } from '../entrypoints/workflow-start';
 import type { BootPayload } from '../boot/parseBootPayload';
+import { toolPresetReply } from '../utils/toolPresetFixtures';
 import '../styles/dashboard.css';
 
 const payload: BootPayload = { page: 'workflow-start', apiBase: '/api', initialData: { dashboardConfig: {
-  system: { defaultAgentRuntime: 'codex_cli', supportedAgentRuntimes: ['codex_cli'], defaultPublishMode: 'none' },
+  system: { defaultAgentRuntime: 'codex_cli', supportedAgentRuntimes: ['codex_cli'], defaultPublishMode: 'none', presetCatalog: { enabled: true } },
   features: { temporalDashboard: { temporalWorkflowEditing: true } },
 } } };
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -30,6 +31,8 @@ beforeEach(() => {
       launches.push(JSON.parse(String(init.body)));
       return response({ detail: 'Controlled evidence admission rejection; retry with this draft.' }, 422);
     }
+    const toolPreset = toolPresetReply(url, ['security.assess']);
+    if (toolPreset !== undefined) return response(toolPreset);
     return response({ items: [] });
   });
 });
@@ -40,9 +43,11 @@ describe('organisational evidence browser journey', () => {
     renderWithClient(<WorkflowStartPage payload={payload} />);
     await screen.findByText('Step 1');
     expect(screen.queryByText('Organisational evidence requests and review')).toBeNull();
-    await userEvent.fill(screen.getByLabelText('Instructions'), 'Review the policy and missing operational record.');
-    await userEvent.click(screen.getByRole('radio', { name: 'Tool' }).closest('label')!);
-    await page.getByRole('button', { name: 'security.assess', exact: true }).click();
+    // Raw Tools are reached through single-Tool presets.
+    await userEvent.click(screen.getByRole('combobox', { name: 'Step 1 action' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'security.assess, Preset' }));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await userEvent.fill(await screen.findByLabelText('Step 1 Instructions'), 'Review the policy and missing operational record.');
     await page.getByText('Edit JSON', { exact: true }).click();
     const editor = screen.getByLabelText('Tool Inputs (JSON object)') as HTMLTextAreaElement;
     await userEvent.fill(editor, JSON.stringify({ controlAssessment: { requirements: [{ id: 'policy', organisationalEvidence: [] }] } }));

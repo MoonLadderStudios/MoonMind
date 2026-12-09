@@ -6,11 +6,12 @@ import SecurityPage from '../entrypoints/security';
 import { WorkflowStartPage } from '../entrypoints/workflow-start';
 import { createAssessmentEnvironment, type AssessmentProjectSnapshot, type AssessmentProjects } from '../lib/assessmentProjects';
 import type { BootPayload } from '../boot/parseBootPayload';
+import { toolPresetReply } from '../utils/toolPresetFixtures';
 import '../styles/dashboard.css';
 
 const key = 'security.assessment_projects';
 const payload: BootPayload = { page: 'workflow-start', apiBase: '/api', initialData: { dashboardConfig: {
-  system: { defaultAgentRuntime: 'codex_cli', supportedAgentRuntimes: ['codex_cli'], defaultPublishMode: 'none' },
+  system: { defaultAgentRuntime: 'codex_cli', supportedAgentRuntimes: ['codex_cli'], defaultPublishMode: 'none', presetCatalog: { enabled: true } },
   features: { temporalDashboard: { temporalWorkflowEditing: true } },
 } } };
 let saved: AssessmentProjects;
@@ -39,10 +40,24 @@ beforeEach(() => {
     if (url === '/mcp/tools') return response({ tools: [{ name: 'security.assess', inputSchema: { type: 'object', 'x-assessment-project-defaults': true } }, { name: 'jira.get_issue', inputSchema: { type: 'object' } }] });
     if (url.startsWith('/api/v1/provider-profiles')) return response([{ profile_id: 'codex-test', runtime_id: 'codex_cli', account_label: 'Test profile', enabled: true }]);
     if (url.startsWith('/api/workflows/skills')) return response({ items: { worker: [] } });
+    const toolPreset = toolPresetReply(url, ['security.assess', 'jira.get_issue']);
+    if (toolPreset !== undefined) return response(toolPreset);
     return response({ items: [] });
   });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const stepAction = () => screen.getByRole('combobox', { name: 'Step 1 action' });
+async function chooseAction(name: string) {
+  await userEvent.click(stepAction());
+  await userEvent.click(await screen.findByRole('option', { name }));
+}
+// Raw Tools are reached through single-Tool presets.
+async function applyToolPreset(toolId: string) {
+  await chooseAction(`${toolId}, Preset`);
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await waitFor(() => expect(stepAction().getAttribute('data-action-key')).toBe(`tool:${toolId}`));
+}
 
 describe('reusable assessment context browser journeys', () => {
   it('starts with ordinary steps and shows assessment setup only when a relevant Tool is chosen', async () => {
@@ -54,11 +69,10 @@ describe('reusable assessment context browser journeys', () => {
     expect(screen.queryByLabelText('Assessment authorization')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add assessment setup' })).toBeNull();
     await page.screenshot({ path: '../../../artifacts/create-ordinary-uncluttered.png' });
-    // The segmented control's native radio is hidden behind its clickable label.
-    await userEvent.click(screen.getByRole('radio', { name: 'Tool' }).closest('label')!);
-    await page.getByRole('button', { name: 'jira.get_issue', exact: true }).click();
+    await applyToolPreset('jira.get_issue');
     expect(screen.queryByLabelText('Assessment context')).toBeNull();
-    await page.getByRole('button', { name: 'security.assess', exact: true }).click();
+    await chooseAction('Custom instructions');
+    await applyToolPreset('security.assess');
     const context = await screen.findByLabelText('Assessment context');
     expect(screen.getByText('Step 1').compareDocumentPosition(context) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await screen.findByRole('option', { name: 'Payments' });
@@ -67,10 +81,10 @@ describe('reusable assessment context browser journeys', () => {
     await page.getByText('Override context for this run', { exact: true }).click();
     await userEvent.clear(screen.getByLabelText('Assets')); await userEvent.type(screen.getByLabelText('Assets'), 'draft-api');
     await page.getByText('Security assessment setup', { exact: true }).click();
-    await page.getByRole('button', { name: 'jira.get_issue', exact: true }).click();
+    await chooseAction('Custom instructions');
     await page.getByText('Security assessment setup', { exact: true }).click();
     expect((screen.getByLabelText('Assets') as HTMLTextAreaElement).value).toBe('draft-api');
-    await page.getByRole('button', { name: 'security.assess', exact: true }).click();
+    await applyToolPreset('security.assess');
     await page.screenshot({ path: '../../../artifacts/create-assessment-opt-in.png' });
   });
   it('edits and copies nested Settings, saves, and dismisses the departure guard without losing the draft', async () => {

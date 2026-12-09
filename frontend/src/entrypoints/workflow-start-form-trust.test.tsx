@@ -14,6 +14,7 @@ import type { BootPayload } from "../boot/parseBootPayload";
 import { navigateTo } from "../lib/navigation";
 import { requestWorkflowStartRouteChange } from "../lib/workflowStartRouteGuard";
 import { renderWithClient } from "../utils/test-utils";
+import { actionCombobox, chooseActionKey } from "../utils/actionPickerTestUtils";
 import { WorkflowStartPage } from "./workflow-start";
 
 vi.mock("../lib/navigation", () => ({
@@ -254,18 +255,18 @@ describe("Workflow Create form trust", () => {
     vi.restoreAllMocks();
   });
 
-  it("starts with auto selected and offers explicit skills from the dropdown", async () => {
+  it("starts on Custom instructions and offers explicit skills from the Action list", async () => {
     renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
 
-    const skill = await screen.findByRole("combobox", { name: "Step 1 skill" }) as HTMLInputElement;
-    expect(skill.value).toBe("auto");
-    expect(skill.placeholder).toBe("auto");
+    const action = await screen.findByRole("combobox", { name: "Step 1 action" }) as HTMLInputElement;
+    expect(action.value).toBe("Custom instructions");
+    expect(action.placeholder).toBe("Choose an action");
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Show skill options" }));
-    expect(screen.getByRole("option", { name: "auto", selected: true })).toBeTruthy();
-    const explicitSkill = await screen.findByRole("option", { name: "moonspec-orchestrate" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Show actions" }));
+    expect(screen.getByRole("option", { name: "Custom instructions", selected: true })).toBeTruthy();
+    const explicitSkill = await screen.findByRole("option", { name: "moonspec-orchestrate, Skill" });
     fireEvent.pointerDown(explicitSkill);
-    expect(skill.value).toBe("moonspec-orchestrate");
+    expect(action.value).toBe("moonspec-orchestrate");
   });
 
   it("places Advanced mode at the bottom of the form and reveals optional controls", async () => {
@@ -730,6 +731,25 @@ describe("Workflow Create form trust", () => {
   });
 
   it("shows an off-screen validation error in the submit bar and focuses the invalid field", async () => {
+    const original = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("/api/workflows/skills")
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({
+              items: { worker: ["jira"] },
+              legacyItems: [{
+                id: "jira",
+                label: "Jira Skill",
+                inputSchema: {
+                  type: "object",
+                  required: ["issue_key"],
+                  properties: { issue_key: { type: "string", title: "Issue key" } },
+                },
+              }],
+            }),
+          } as Response)
+        : original(input, init));
     renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
 
     fireEvent.change(await screen.findByLabelText("Instructions"), {
@@ -737,22 +757,22 @@ describe("Workflow Create form trust", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
     const second = stepSection(2);
-    fireEvent.click(within(second).getByRole("radio", { name: "Tool" }));
-    fireEvent.change(within(second).getByLabelText("Step 2 Instructions"), {
-      target: { value: "Run the tool step." },
+    await chooseActionKey(second, "skill:jira");
+    fireEvent.change(within(second).getByLabelText("Instructions"), {
+      target: { value: "Read the issue." },
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
 
     const message = await within(submissionBar()).findByRole("alert");
-    expect(message.textContent).toBe("Select a Tool before submitting Step 2.");
-    const toolId = within(second).getByLabelText("Tool ID");
-    await waitFor(() => expect(document.activeElement).toBe(toolId));
-    expect(toolId.getAttribute("aria-invalid")).toBe("true");
+    expect(message.textContent).toBe("Issue key is required.");
+    const issueKey = within(second).getByLabelText(/^Issue key/);
+    await waitFor(() => expect(document.activeElement).toBe(issueKey));
+    expect(issueKey.getAttribute("aria-invalid")).toBe("true");
     expect(createRequests()).toHaveLength(0);
 
-    fireEvent.change(toolId, { target: { value: "example.raw_tool" } });
-    expect(within(second).getByLabelText("Tool ID").getAttribute("aria-invalid")).not.toBe("true");
+    fireEvent.change(issueKey, { target: { value: "MM-1" } });
+    expect(within(second).getByLabelText(/^Issue key/).getAttribute("aria-invalid")).not.toBe("true");
   });
 
   it("follows Create, Edit and Compare URL changes without losing the draft", async () => {
@@ -900,9 +920,9 @@ describe("Workflow Create form trust", () => {
       await waitFor(() => expect(instructions.value).toBe("Recorded workflow instructions."));
     }
     const step = stepSection(1);
-    fireEvent.click(within(step).getByRole("radio", { name: "Preset" }));
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
+    fireEvent.pointerDown(actionCombobox(step));
+    expect(await within(step).findByRole("option", { name: /^Jira Orchestrate, Preset/ })).toBeTruthy();
+    fireEvent.keyDown(actionCombobox(step), { key: "Escape" });
 
     const expectNoDefinitionControls = () => {
       expect(screen.queryByRole("button", { name: /(save|delete).*preset/i })).toBeNull();
@@ -926,13 +946,10 @@ describe("Workflow Create form trust", () => {
     renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
 
     const step = stepSection(1);
-    fireEvent.click(within(step).getByRole("radio", { name: "Preset" }));
     fireEvent.change(within(step).getByLabelText("Instructions"), {
       target: { value: "MM-1" },
     });
-    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
-    fireEvent.change(presetSelect, { target: { value: "jira-orchestrate" } });
+    await chooseActionKey(step, "preset:jira-orchestrate");
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     expect(

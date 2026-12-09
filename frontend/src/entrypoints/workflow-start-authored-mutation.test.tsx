@@ -5,6 +5,7 @@ import type { BootPayload } from "../boot/parseBootPayload";
 import { navigateTo } from "../lib/navigation";
 import { requestWorkflowStartRouteChange } from "../lib/workflowStartRouteGuard";
 import { renderWithClient } from "../utils/test-utils";
+import { actionCombobox, chooseActionKey } from "../utils/actionPickerTestUtils";
 import { WorkflowStartPage } from "./workflow-start";
 
 vi.mock("../lib/navigation", () => ({ navigateTo: vi.fn() }));
@@ -162,13 +163,16 @@ describe("Create authored mutations outside native change events", () => {
 
   it.each(["pointer", "keyboard"])("keeps a skill selected by %s while Create is pending", async (method) => {
     await submitDraft();
-    const skill = screen.getByRole("combobox", { name: "Step 1 skill" });
+    const skill = screen.getByRole("combobox", { name: "Step 1 action" });
     if (method === "pointer") {
       fireEvent.pointerDown(skill);
-      fireEvent.pointerDown(screen.getByRole("option", { name: "moonspec-orchestrate" }));
+      fireEvent.pointerDown(await screen.findByRole("option", { name: "moonspec-orchestrate, Skill" }));
     } else {
+      // Custom instructions, Example (Preset), then moonspec-orchestrate (Skill).
+      await screen.findByRole("combobox", { name: "Step 1 action" });
       fireEvent.keyDown(skill, { key: "ArrowDown" });
-      fireEvent.keyDown(skill, { key: "ArrowDown" });
+      await screen.findByRole("option", { name: "moonspec-orchestrate, Skill" });
+      fireEvent.keyDown(skill, { key: "End" });
       fireEvent.keyDown(skill, { key: "Enter" });
     }
     expect((skill as HTMLInputElement).value).toBe("moonspec-orchestrate");
@@ -193,13 +197,9 @@ describe("Create authored mutations outside native change events", () => {
 
   it("keeps a manual preset expansion that completes while Create is pending", async () => {
     renderWithClient(<WorkflowStartPage payload={payload} />);
-    fireEvent.click(within(stepSection()).getByRole("radio", { name: "Preset" }));
     fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Expand this intent." } });
-    const preset = screen.getByLabelText("Preset Template") as HTMLSelectElement;
-    await waitFor(() => expect(preset.options.length).toBeGreaterThan(1));
-    expect((within(preset).getByRole("option", { name: "Example" }) as HTMLOptionElement).value).toBe("example");
-    fireEvent.change(preset, { target: { value: "example" } });
-    expect(preset.value).toBe("example");
+    await chooseActionKey(stepSection(), "preset:example");
+    expect(actionCombobox(stepSection()).value).toBe("Example");
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(expansions).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));

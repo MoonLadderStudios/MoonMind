@@ -97,11 +97,10 @@ describe('Search preset progressive disclosure', () => {
       await page.viewport(viewport.width, viewport.height);
       const { unmount } = renderWithClient(<DashboardApp payload={payload} />);
       cleanupRender = unmount;
-      const presetRadio = await screen.findByRole('radio', { name: 'Preset' }, { timeout: 10_000 });
-      await userEvent.click(presetRadio.closest('label')!);
-      const presetSelect = screen.getByLabelText('Preset Template');
-      await screen.findByRole('option', { name: detail.title });
-      await userEvent.selectOptions(presetSelect, slug);
+      const action = await screen.findByRole('combobox', { name: 'Step 1 action' }, { timeout: 10_000 });
+      await userEvent.click(action);
+      await userEvent.click(await screen.findByRole('option', { name: new RegExp(`^${detail.title}, Preset`) }));
+      await waitFor(() => expect(action.getAttribute('data-action-key')).toBe(`preset:${slug}`));
       const search = await screen.findByLabelText('GitHub issue search');
       const verify = screen.getByRole('checkbox', { name: 'Run verification' });
       const authors = screen.getByRole('checkbox', { name: 'Include issues created by other users' });

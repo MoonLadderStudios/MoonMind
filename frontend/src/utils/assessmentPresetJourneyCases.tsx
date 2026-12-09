@@ -7,7 +7,6 @@ import { renderWithClient, screen, waitFor, within } from '../utils/test-utils';
 export function assessmentPresetJourneyCases(userEvent: {
   click: (element: HTMLElement) => Promise<unknown>;
   fill: (element: HTMLElement, value: string) => Promise<unknown>;
-  selectOptions: (element: HTMLElement, value: string) => Promise<unknown>;
 }, page: { viewport: (width: number, height: number) => Promise<unknown> }, clickCreateNavigation: () => Promise<unknown>, verifyDisclosure?: () => Promise<unknown>) {
 // Controlled catalog and admission responses isolate authoring and retry boundaries.
 
@@ -117,6 +116,15 @@ const preset = {
   } },
 };
 
+// The Action picker is the single entry point for Skills and Presets.
+async function chooseAction(step: HTMLElement, label: string, key: string) {
+  const action = within(step).getByRole('combobox', { name: 'Step 1 action' });
+  await userEvent.fill(action, label);
+  await userEvent.click(await within(step).findByRole('option', { name: new RegExp(`^${label}(,|$)`) }));
+  await waitFor(() => expect(action.getAttribute('data-action-key')).toBe(key));
+}
+const choosePreset = (step: HTMLElement) => chooseAction(step, preset.title, `preset:${preset.slug}`);
+
 it.each([false, true])('retains the admitted expansion on retry unless authored inputs change (%s)', async (editBeforeRetry) => {
   const original = fetchSpy.getMockImplementation()!;
   const expanded: Array<Record<string, unknown>> = [];
@@ -143,10 +151,7 @@ it.each([false, true])('retains the admitted expansion on retry unless authored 
   cleanupRender = unmount;
   await screen.findByLabelText('Instructions', {}, { timeout: 10_000 });
   const step = screen.getByText('Step 1').closest('section')!;
-  await userEvent.click(within(step).getByRole('radio', { name: 'Preset' }).closest('label')!);
-  const select = within(step).getByLabelText('Preset Template');
-  await waitFor(() => expect(within(select).getByRole('option', { name: preset.title })).toBeTruthy());
-  await userEvent.selectOptions(select, preset.slug);
+  await choosePreset(step);
   await userEvent.fill(await within(step).findByRole('textbox', { name: 'Target' }), 'repo/source');
   const advanced = within(step).getByText('Advanced Assessment options');
   expect(advanced.closest('details')).toHaveProperty('open', false);
@@ -203,15 +208,12 @@ it('starts with advanced fields collapsed again after preset reselection', async
   cleanupRender = unmount;
   await screen.findByLabelText('Instructions', {}, { timeout: 10_000 });
   const step = screen.getByText('Step 1').closest('section')!;
-  await userEvent.click(within(step).getByRole('radio', { name: 'Preset' }).closest('label')!);
-  const select = within(step).getByLabelText('Preset Template');
-  await waitFor(() => expect(within(select).getByRole('option', { name: preset.title })).toBeTruthy());
-  await userEvent.selectOptions(select, preset.slug);
+  await choosePreset(step);
   const summary = await within(step).findByText('Advanced Assessment options');
   await userEvent.click(summary);
   expect(summary.closest('details')).toHaveProperty('open', true);
-  await userEvent.selectOptions(select, '');
-  await userEvent.selectOptions(select, preset.slug);
+  await chooseAction(step, 'Custom instructions', 'custom');
+  await choosePreset(step);
   expect((await within(step).findByText('Advanced Assessment options')).closest('details')).toHaveProperty('open', false);
   expect(within(step).getByLabelText('Limit')).toHaveProperty('value', '3');
 });
@@ -238,10 +240,7 @@ it('cancels an interrupted preset submission on navigation without leaking it in
     cleanupRender = unmount;
     await screen.findByLabelText('Instructions', {}, { timeout: 10_000 });
     const step = screen.getByText('Step 1').closest('section')!;
-    await userEvent.click(within(step).getByRole('radio', { name: 'Preset' }).closest('label')!);
-    const select = within(step).getByLabelText('Preset Template');
-    await waitFor(() => expect(within(select).getByRole('option', { name: preset.title })).toBeTruthy());
-    await userEvent.selectOptions(select, preset.slug);
+    await choosePreset(step);
     await userEvent.fill(await within(step).findByRole('textbox', { name: 'Target' }), 'repo/abandoned');
     await userEvent.click(within(step).getByText('Advanced Assessment options'));
     await userEvent.fill(within(step).getByRole('textbox', { name: 'Evidence path' }), 'abandoned/report.json');
@@ -278,10 +277,7 @@ it('links missing authorization setup to Settings without silently abandoning a 
     const instructions = await screen.findByLabelText('Instructions', {}, { timeout: 10_000 });
     await userEvent.fill(instructions, 'Keep this assessment draft while configuring authorization.');
     const step = screen.getByText('Step 1').closest('section')!;
-    await userEvent.click(within(step).getByRole('radio', { name: 'Preset' }).closest('label')!);
-    const select = within(step).getByLabelText('Preset Template');
-    await waitFor(() => expect(within(select).getByRole('option', { name: preset.title })).toBeTruthy());
-    await userEvent.selectOptions(select, preset.slug);
+    await choosePreset(step);
     const setup = await screen.findByRole('link', { name: 'Manage authorizations in Settings' });
     expect(setup.getAttribute('href')).toBe('/security/targets#assessment-authorizations');
     await userEvent.click(setup);

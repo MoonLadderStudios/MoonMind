@@ -345,10 +345,10 @@ describe('a change saved on another page reaches an open Create form', () => {
   it('offers a Skill added on the Skills page when the operator returns to Create', async () => {
     renderWithClient(<DashboardApp payload={payload} />);
 
-    const skillInput = await screen.findByLabelText('Step 1 skill', {}, { timeout: 10_000 });
+    const skillInput = await screen.findByLabelText('Step 1 action', {}, { timeout: 10_000 });
     fireEvent.pointerDown(skillInput);
-    await screen.findByRole('option', { name: 'existing-skill' });
-    expect(screen.queryByRole('option', { name: 'fresh-skill' })).toBeNull();
+    await screen.findByRole('option', { name: 'existing-skill, Skill' });
+    expect(screen.queryByRole('option', { name: 'fresh-skill, Skill' })).toBeNull();
 
     navigateInApp('/skills');
     // The masthead trigger opens the drawer the loaded Skills page owns.
@@ -362,10 +362,10 @@ describe('a change saved on another page reaches an open Create form', () => {
     expect(server.skills).toContain('fresh-skill');
 
     await returnToCreateThroughNav();
-    const returnedSkillInput = await screen.findByLabelText('Step 1 skill', {}, { timeout: 10_000 });
+    const returnedSkillInput = await screen.findByLabelText('Step 1 action', {}, { timeout: 10_000 });
     fireEvent.pointerDown(returnedSkillInput);
-    await screen.findByRole('option', { name: 'existing-skill' });
-    expect(await screen.findByRole('option', { name: 'fresh-skill' })).toBeTruthy();
+    await screen.findByRole('option', { name: 'existing-skill, Skill' });
+    expect(await screen.findByRole('option', { name: 'fresh-skill, Skill' })).toBeTruthy();
   }, 30_000);
 
   it('starts Create from a new-work default changed in Settings', async () => {

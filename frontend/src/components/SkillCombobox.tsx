@@ -15,50 +15,83 @@ import type {
   ReactElement,
 } from "react";
 
+export type ActionOptionKind = "custom" | "skill" | "preset" | "tool";
+
+/**
+ * One entry in a step's Action list. `key` is kind-qualified (`skill:<id>`,
+ * `preset:<slug>`) so a Skill and a Preset that share an id stay distinct.
+ */
+export interface ActionOption {
+  key: string;
+  kind: ActionOptionKind;
+  id: string;
+  label: string;
+  description?: string;
+  badges?: readonly string[];
+}
+
 export interface SkillComboboxProps {
+  /** Key of the committed selection. Typing a search never changes it. */
   value: string;
-  options: readonly string[];
-  onChange: (value: string) => void;
-  placeholder?: string;
-  inputId?: string;
-  dataStepField?: string;
-  dataStepIndex?: string;
-  ariaLabel?: string;
-  inputClassName?: string;
+  /** The committed entry, shown even when it is missing from `options`. */
+  selectedOption?: ActionOption | null | undefined;
+  options: readonly ActionOption[];
+  onChange: (option: ActionOption) => void;
+  /** Catalog loading or failure text shown with the list. */
+  statusMessage?: string | undefined;
+  placeholder?: string | undefined;
+  inputId?: string | undefined;
+  dataStepField?: string | undefined;
+  dataStepIndex?: string | undefined;
+  ariaLabel?: string | undefined;
+  describedBy?: string | undefined;
+  inputClassName?: string | undefined;
 }
 
 const LINKED_SKILL_DESCRIPTION_SELECTOR = '[data-testid^="skill-schema-fallback-"]';
 
-function filterOptions(options: readonly string[], query: string): string[] {
+/** Label prefix matches first, then label/id matches, then description matches. */
+export function filterActionOptions(
+  options: readonly ActionOption[],
+  query: string,
+): ActionOption[] {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) {
     return [...options];
   }
-  const startsWith: string[] = [];
-  const includes: string[] = [];
+  const startsWith: ActionOption[] = [];
+  const includes: ActionOption[] = [];
+  const described: ActionOption[] = [];
   for (const option of options) {
-    const lower = option.toLowerCase();
-    if (lower.startsWith(trimmed)) {
+    const label = option.label.toLowerCase();
+    if (label.startsWith(trimmed)) {
       startsWith.push(option);
-    } else if (lower.includes(trimmed)) {
+    } else if (label.includes(trimmed) || option.id.toLowerCase().includes(trimmed)) {
       includes.push(option);
+    } else if ((option.description || "").toLowerCase().includes(trimmed)) {
+      described.push(option);
     }
   }
-  return [...startsWith, ...includes];
+  return [...startsWith, ...includes, ...described];
 }
 
 export function SkillCombobox({
   value,
+  selectedOption,
   options,
   onChange,
+  statusMessage,
   placeholder,
   inputId,
   dataStepField,
   dataStepIndex,
   ariaLabel,
+  describedBy,
   inputClassName,
 }: SkillComboboxProps): ReactElement {
   const [isOpen, setIsOpen] = useState<boolean>(false);
+  // null while the input shows the committed selection rather than a search.
+  const [query, setQuery] = useState<string | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [isDescriptionHovered, setIsDescriptionHovered] = useState<boolean>(false);
   const [isDescriptionFocused, setIsDescriptionFocused] = useState<boolean>(false);
@@ -72,10 +105,13 @@ export function SkillCombobox({
   const listboxId = `${generatedListId}-listbox`;
   const linkedDescriptionId = `${generatedListId}-description`;
 
+  const committed =
+    options.find((option) => option.key === value) || selectedOption || null;
   const filteredOptions = useMemo(
-    () => filterOptions(options, value === "auto" ? "" : value),
-    [options, value],
+    () => filterActionOptions(options, query ?? ""),
+    [options, query],
   );
+  const selectedIndex = filteredOptions.findIndex((option) => option.key === value);
 
   useEffect(() => {
     setIsDescriptionHovered(false);
@@ -165,6 +201,11 @@ export function SkillCombobox({
     };
   }, [restoreLinkedDescription]);
 
+  const close = useCallback((): void => {
+    setIsOpen(false);
+    setQuery(null);
+  }, []);
+
   useEffect(() => {
     if (!isOpen) {
       return;
@@ -176,14 +217,14 @@ export function SkillCombobox({
       }
       const target = event.target as Node | null;
       if (target && !container.contains(target)) {
-        setIsOpen(false);
+        close();
       }
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
     return () => {
       document.removeEventListener("pointerdown", handlePointerDown, true);
     };
-  }, [isOpen]);
+  }, [close, isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -199,37 +240,41 @@ export function SkillCombobox({
 
   const handleInputChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
-      onChange(event.target.value);
+      const nextQuery = event.target.value;
+      setQuery(nextQuery);
       setIsOpen(true);
+      setHighlightedIndex(nextQuery.trim() ? 0 : -1);
     },
-    [onChange],
+    [],
   );
 
   const handleInputPointerDown = useCallback(() => {
     setIsOpen(true);
   }, []);
 
-  const handleBlur = useCallback((event: FocusEvent<HTMLInputElement>) => {
-    const container = containerRef.current;
-    const next = event.relatedTarget as Node | null;
-    if (container && next && container.contains(next)) {
-      return;
-    }
-    setIsOpen(false);
-  }, []);
+  const handleBlur = useCallback(
+    (event: FocusEvent<HTMLInputElement>) => {
+      const container = containerRef.current;
+      const next = event.relatedTarget as Node | null;
+      if (container && next && container.contains(next)) {
+        return;
+      }
+      close();
+    },
+    [close],
+  );
 
   const handleToggle = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
       event.preventDefault();
-      setIsOpen((prev) => {
-        const next = !prev;
-        if (next) {
-          inputRef.current?.focus();
-        }
-        return next;
-      });
+      inputRef.current?.focus();
+      if (isOpen) {
+        close();
+      } else {
+        setIsOpen(true);
+      }
     },
-    [],
+    [close, isOpen],
   );
 
   const handleDescriptionHoverEnter = useCallback(() => {
@@ -249,76 +294,94 @@ export function SkillCombobox({
   }, []);
 
   const handleOptionPick = useCallback(
-    (option: string) => {
-      onChange(option);
-      setIsOpen(false);
+    (option: ActionOption) => {
+      close();
       inputRef.current?.focus();
+      if (option.key !== value) {
+        onChange(option);
+      }
     },
-    [onChange],
+    [close, onChange, value],
+  );
+
+  const openAt = useCallback(
+    (fallback: "first" | "last") => {
+      setIsOpen(true);
+      if (filteredOptions.length === 0) {
+        setHighlightedIndex(-1);
+      } else if (selectedIndex >= 0) {
+        setHighlightedIndex(selectedIndex);
+      } else {
+        setHighlightedIndex(fallback === "first" ? 0 : filteredOptions.length - 1);
+      }
+    },
+    [filteredOptions.length, selectedIndex],
   );
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "ArrowDown") {
+      const count = filteredOptions.length;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         if (!isOpen) {
-          setIsOpen(true);
+          openAt(event.key === "ArrowDown" ? "first" : "last");
+          return;
         }
         setHighlightedIndex((prev) => {
-          if (filteredOptions.length === 0) {
+          if (count === 0) {
             return -1;
           }
-          const next = prev + 1;
-          return next >= filteredOptions.length ? 0 : next;
+          if (event.key === "ArrowDown") {
+            return prev + 1 >= count ? 0 : prev + 1;
+          }
+          return prev <= 0 ? count - 1 : prev - 1;
         });
-      } else if (event.key === "ArrowUp") {
+      } else if ((event.key === "Home" || event.key === "End") && isOpen && query === null) {
+        // While the input shows the committed label there is no text to edit,
+        // so Home/End move within the list instead of the caret.
         event.preventDefault();
-        if (!isOpen) {
-          setIsOpen(true);
-        }
-        setHighlightedIndex((prev) => {
-          if (filteredOptions.length === 0) {
-            return -1;
-          }
-          const next = prev <= 0 ? filteredOptions.length - 1 : prev - 1;
-          return next;
-        });
+        setHighlightedIndex(count === 0 ? -1 : event.key === "Home" ? 0 : count - 1);
       } else if (event.key === "Enter") {
-        if (
-          isOpen &&
-          highlightedIndex >= 0 &&
-          highlightedIndex < filteredOptions.length
-        ) {
-          const chosen = filteredOptions[highlightedIndex];
-          if (chosen !== undefined) {
-            event.preventDefault();
+        if (isOpen) {
+          // Never submit the surrounding form from an open list.
+          event.preventDefault();
+          const chosen =
+            highlightedIndex >= 0 ? filteredOptions[highlightedIndex] : undefined;
+          if (chosen) {
             handleOptionPick(chosen);
           }
         }
       } else if (event.key === "Escape") {
-        if (isOpen) {
+        if (isOpen || query !== null) {
           event.preventDefault();
-          setIsOpen(false);
+          close();
         }
       }
     },
-    [filteredOptions, handleOptionPick, highlightedIndex, isOpen],
+    [close, filteredOptions, handleOptionPick, highlightedIndex, isOpen, openAt, query],
   );
 
-  const listStyle: CSSProperties = {
+  const popupStyle: CSSProperties = {
     position: "absolute",
     insetInlineStart: 0,
     insetInlineEnd: 0,
     top: "calc(100% + 0.25rem)",
     zIndex: 30,
-    maxHeight: "16rem",
+    maxHeight: "20rem",
     overflowY: "auto",
   };
 
+  const showListbox = isOpen && filteredOptions.length > 0;
   const activeDescendantId =
-    isOpen && highlightedIndex >= 0 && highlightedIndex < filteredOptions.length
+    showListbox && highlightedIndex >= 0 && highlightedIndex < filteredOptions.length
       ? `${listboxId}-option-${highlightedIndex}`
       : undefined;
+  const describedByIds = [
+    describedBy,
+    isDescriptionOpen && hasLinkedDescription ? linkedDescriptionId : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div
@@ -340,16 +403,15 @@ export function SkillCombobox({
           autoComplete="off"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={isOpen}
-          aria-controls={isOpen ? listboxId : undefined}
+          aria-expanded={showListbox}
+          aria-controls={showListbox ? listboxId : undefined}
           aria-activedescendant={activeDescendantId}
-          aria-describedby={
-            isDescriptionOpen && hasLinkedDescription ? linkedDescriptionId : undefined
-          }
+          aria-describedby={describedByIds || undefined}
           aria-label={ariaLabel}
-          value={value}
+          value={query ?? committed?.label ?? ""}
           placeholder={placeholder}
-          data-step-field={dataStepField ?? "skillId"}
+          data-step-field={dataStepField ?? "action"}
+          data-action-key={value}
           {...(dataStepIndex !== undefined ? { "data-step-index": dataStepIndex } : {})}
           className={inputClassName}
           onChange={handleInputChange}
@@ -360,9 +422,9 @@ export function SkillCombobox({
         <button
           type="button"
           className="skill-combobox-toggle"
-          aria-label={isOpen ? "Hide skill options" : "Show skill options"}
+          aria-label={isOpen ? "Hide actions" : "Show actions"}
           aria-expanded={isOpen}
-          aria-controls={isOpen ? listboxId : undefined}
+          aria-controls={showListbox ? listboxId : undefined}
           tabIndex={-1}
           onPointerDown={handleToggle}
         >
@@ -421,35 +483,74 @@ export function SkillCombobox({
           </button>
         ) : null}
       </div>
-      {isOpen && filteredOptions.length > 0 ? (
-        <ul
-          id={listboxId}
-          role="listbox"
-          className="skill-combobox-listbox"
-          style={listStyle}
-        >
-          {filteredOptions.map((option, index) => {
-            const isHighlighted = index === highlightedIndex;
-            const isSelected = option === value;
-            return (
-              <li
-                id={`${listboxId}-option-${index}`}
-                key={option}
-                role="option"
-                aria-selected={isSelected}
-                data-highlighted={isHighlighted ? "true" : undefined}
-                className="skill-combobox-option"
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  handleOptionPick(option);
-                }}
-                onMouseEnter={() => setHighlightedIndex(index)}
-              >
-                {option}
-              </li>
-            );
-          })}
-        </ul>
+      {isOpen ? (
+        <div className="skill-combobox-popup" style={popupStyle}>
+          {showListbox ? (
+            <ul
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel}
+              className="skill-combobox-listbox"
+            >
+              {filteredOptions.map((option, index) => {
+                const optionId = `${listboxId}-option-${index}`;
+                const badges = option.badges || [];
+                return (
+                  <li
+                    id={optionId}
+                    key={option.key}
+                    role="option"
+                    aria-selected={option.key === value}
+                    aria-label={[option.label, ...badges].join(", ")}
+                    aria-describedby={
+                      option.description ? `${optionId}-description` : undefined
+                    }
+                    data-action-key={option.key}
+                    data-highlighted={index === highlightedIndex ? "true" : undefined}
+                    className="skill-combobox-option"
+                    onPointerDown={(event) => {
+                      event.preventDefault();
+                      handleOptionPick(option);
+                    }}
+                    onMouseEnter={() => setHighlightedIndex(index)}
+                  >
+                    <span className="skill-combobox-option-heading">
+                      <span className="skill-combobox-option-label">{option.label}</span>
+                      {badges.length > 0 ? (
+                        <span className="skill-combobox-option-badges">
+                          {badges.map((badge) => (
+                            <span key={badge} className="badge">
+                              {badge}
+                            </span>
+                          ))}
+                        </span>
+                      ) : null}
+                    </span>
+                    {option.description ? (
+                      <span
+                        id={`${optionId}-description`}
+                        className="skill-combobox-option-description"
+                      >
+                        {option.description}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="small skill-combobox-empty" role="status">
+              {query?.trim()
+                ? "No actions match this search."
+                : "No actions are available."}
+            </p>
+          )}
+          {statusMessage ? (
+            <p className="small skill-combobox-status" role="status">
+              {statusMessage}
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
