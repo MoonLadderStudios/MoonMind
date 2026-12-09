@@ -319,6 +319,8 @@ Saving a composition records role/default requirements rather than copying one r
 
 Stored executable workflows are flattened and definition-bound. Drafts can retain Presets through the normal expansion path. Runtime/replay never silently refreshes a live catalog entry. Explicit draft refresh preserves task values and revalidates changed context/policy.
 
+Edit, rerun, and remediation rebuild each step with its saved identity, inputs, attachments, and `source` provenance. Editing an applied Tool step's inputs revalidates them as typed Tool inputs and keeps the rest of its generated binding. A step whose Skill is missing from the loaded catalog, or whose Tool is missing from trusted Tool discovery, keeps its saved identity and inputs and shows a notice instead of switching. Discovery lists only some executable Tools, so admission, not the editor, decides whether a Tool still exists.
+
 Authored, defaulted, bound, and derived values remain distinguishable. Equal historical copies can collapse only with evidence; conflicting copies, mixed per-step policies, old branch pairs, and old Auto/None meanings require the versioned reconstruction contract. No historical artifact is rewritten to look newly authored.
 
 ## 16. Migration Guidance

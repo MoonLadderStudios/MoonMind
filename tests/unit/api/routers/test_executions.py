@@ -17420,6 +17420,137 @@ def test_exact_rerun_restores_publish_policy_from_authoritative_snapshot(
     reuse_snapshot.assert_awaited_once()
 
 
+def test_exact_rerun_reuses_snapshot_tool_and_skill_steps_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MoonLadderStudios/MoonMind#5623: a typed Tool step keeps its identity."""
+
+    source = {
+        "kind": "preset-derived",
+        "presetSlug": "lookup-preset",
+        "presetDigest": "digest-lookup",
+        "includePath": ["lookup-preset"],
+        "originalStepId": "lookup",
+    }
+    steps = [
+        {
+            "id": "tpl:lookup-preset:1:01",
+            "title": "Look up record",
+            "type": "tool",
+            "repositoryOperation": "read",
+            "instructions": "Look up alpha.",
+            "tool": {
+                "type": "tool",
+                "id": "jira.get_issue",
+                "inputs": {"issueKey": "MM-5623"},
+                "requiredCapabilities": ["jira"],
+            },
+            "inputAttachments": [
+                {
+                    "artifactId": "art-tool-step",
+                    "filename": "context.png",
+                    "contentType": "image/png",
+                    "sizeBytes": 12,
+                }
+            ],
+            "source": source,
+        },
+        {
+            "id": "tpl:lookup-preset:1:02",
+            "title": "Summarize record",
+            "type": "skill",
+            "instructions": "Summarize alpha.",
+            "skill": {
+                "id": "demo.summarize",
+                "inputs": {"topic": "Authored topic"},
+                "inputContractDigest": "sha256:summarize-contract",
+            },
+            "source": {**source, "originalStepId": "summarize"},
+        },
+    ]
+    snapshot = _build_original_workflow_input_snapshot_payload(
+        source_kind="create",
+        payload={
+            "repository": "MoonLadderStudios/MoonMind",
+            "targetRuntime": "codex_cli",
+        },
+        task_payload={
+            "instructions": "Look up and summarize the record.",
+            "runtime": {"mode": "codex_cli"},
+            "publish": {"mode": "none"},
+            "steps": copy.deepcopy(steps),
+        },
+    )
+    assert snapshot["draft"]["workflow"]["steps"] == steps
+
+    app = FastAPI()
+    app.include_router(router)
+    service = AsyncMock()
+    source_record = _build_execution_record(
+        state=MoonMindWorkflowState.FAILED,
+        has_workflow_input_snapshot=False,
+    )
+    source_record.workflow_id = "mm:wf-tool-steps"
+    source_record.run_id = "run-source"
+    source_record.parameters = {"workflow": {"runtime": {"mode": "codex_cli"}}}
+    source_record.memo = {
+        **dict(source_record.memo or {}),
+        "task_input_snapshot_ref": "art-snapshot-tool-steps",
+        "task_input_snapshot_version": 1,
+        "task_input_snapshot_source_kind": "create",
+    }
+    rerun_record = _build_execution_record()
+    rerun_record.workflow_id = "mm:rerun-tool-steps"
+    rerun_record.run_id = "run-rerun"
+    service.describe_execution.side_effect = [source_record, rerun_record]
+    service.update_execution.return_value = {
+        "accepted": True,
+        "applied": "continue_as_new",
+        "message": "Rerun requested. New execution created.",
+        "continue_as_new_cause": "manual_rerun",
+        "workflow_id": "mm:rerun-tool-steps",
+    }
+    app.dependency_overrides[_get_service] = lambda: service
+    _override_temporal_client(app)
+    app.dependency_overrides[get_instance_access] = lambda: OperatorAdmission(
+        via="loopback"
+    )
+    app.dependency_overrides[executions_module.get_artifact_access] = (
+        lambda: access_for_test("operator")
+    )
+    app.dependency_overrides[get_async_session] = lambda: AsyncMock()
+    monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
+    monkeypatch.setattr(
+        settings.temporal_dashboard, "temporal_workflow_editing_enabled", True
+    )
+    artifact_service = SimpleNamespace(
+        read=AsyncMock(
+            return_value=(
+                SimpleNamespace(artifact_id="art-snapshot-tool-steps"),
+                json.dumps(snapshot).encode("utf-8"),
+            )
+        )
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.executions.get_temporal_artifact_service",
+        _caller_owned_artifact_factory(artifact_service),
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.executions._reuse_original_task_input_snapshot_from_source",
+        AsyncMock(return_value="art-snapshot-tool-steps"),
+    )
+
+    with TestClient(app) as test_client:
+        response = test_client.post(
+            "/api/executions/mm:wf-tool-steps/update",
+            json={"updateName": "RequestRerun"},
+        )
+
+    assert response.status_code == 200
+    parameters_patch = service.update_execution.await_args.kwargs["parameters_patch"]
+    assert parameters_patch["workflow"]["steps"] == steps
+
+
 def test_exact_rerun_rejects_incomplete_dynamic_skill_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

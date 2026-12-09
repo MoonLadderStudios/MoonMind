@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -379,6 +379,62 @@ describe("Create history identity after discarding remediation", () => {
     expect(requests[1]).toEqual(requests[0]);
     expect(admittedKeys.size).toBe(1);
     expect(window.history.state).toEqual(originalState);
+  });
+
+  it("rebuilds retained Tool and Skill steps with their authored inputs (MoonLadderStudios/MoonMind#5623)", async () => {
+    const draft = buildRemediationCreateDraft({
+      workflowId: "mm:target", runId: "target-run", targetRuntime: "codex_cli", profileId: "profile:codex-default",
+    });
+    draft.instructions = "Repair the lookup run.";
+    const toolStep = {
+      id: "lookup", title: "Look up record", type: "tool", instructions: "Look up alpha.",
+      tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } },
+    };
+    draft.authoring = {
+      request: { type: "task", priority: 0, maxAttempts: 3, payload: { targetRuntime: "codex_cli", publishMode: "none", task: {
+        instructions: draft.instructions, remediation: draft.remediation,
+        runtime: { mode: "codex_cli", profileId: "profile:codex-default" },
+        steps: [toolStep, {
+          id: "summarize", title: "Summarize record", type: "skill", instructions: "Summarize alpha.",
+          skill: { id: "demo.summarize", inputs: { topic: "Authored topic" } },
+        }],
+      } } },
+      publishMode: "none", schedule: { mode: "immediate", scheduledFor: "", deferredMinutes: "", cron: "", timezone: "UTC", name: "" },
+    };
+    const draftId = storeRemediationCreateDraft(draft);
+    window.history.replaceState(window.history.state, "", `/workflows/new?intent=remediate&draftId=${draftId}`);
+    const originalFetch = vi.mocked(window.fetch).getMockImplementation()!;
+    const requests: Array<{ payload: { task: { steps: Array<Record<string, unknown>> } } }> = [];
+    vi.mocked(window.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/workflows/skills")) {
+        return response({
+          items: { worker: ["demo.summarize"] },
+          legacyItems: [{
+            id: "demo.summarize", description: "Summarize a record.",
+            inputSchema: { type: "object", required: ["topic"], properties: { topic: { type: "string", title: "Topic" } } },
+            defaults: { topic: "Default topic" },
+          }],
+        });
+      }
+      if (url === "/api/executions" && init?.method === "POST") {
+        requests.push(JSON.parse(String(init.body)));
+        return response({ workflowId: "mm:repair" });
+      }
+      return originalFetch(input, init);
+    });
+
+    renderCreate();
+    await screen.findByRole("button", { name: "Discard remediation draft" });
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+    expect(((await within(skillStep).findByLabelText("Topic")) as HTMLInputElement).value).toBe("Authored topic");
+    fireEvent.change(within(skillStep).getByLabelText("Instructions"), { target: { value: "Summarize alpha briefly." } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const [submittedTool, submittedSkill] = requests[0]!.payload.task.steps;
+    expect(submittedTool).toMatchObject({ id: "lookup", type: "tool", tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } } });
+    expect(submittedSkill).toMatchObject({ type: "skill", instructions: "Summarize alpha briefly.", skill: { id: "demo.summarize", inputs: { topic: "Authored topic" } } });
   });
 
   it("preserves same-entry replacement state without copying identity into a fresh Create entry", async () => {

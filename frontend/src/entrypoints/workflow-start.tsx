@@ -65,6 +65,7 @@ import {
   buildTemporalArtifactEditUpdatePayload,
   buildRuntimeCommandVersionWarnings,
   buildTemporalSubmissionDraftFromExecution,
+  compactSourceFromPresetProvenance,
   recordTemporalTaskEditingClientEvent,
   resolveTaskSubmitPageMode,
   type TemporalTaskEditingExecutionContract,
@@ -1317,27 +1318,6 @@ function nonEmptyRecordValue(value: unknown): Record<string, unknown> | undefine
   return Object.keys(record).length > 0 ? record : undefined;
 }
 
-function compactSourceFromPresetProvenance(
-  provenance: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (!provenance) {
-    return undefined;
-  }
-  const source = recordValue(provenance.source);
-  const path = Array.isArray(provenance.path)
-    ? provenance.path.map((entry) => String(entry).trim()).filter(Boolean)
-    : [];
-  const presetSlug = String(source.slug || "").trim();
-  const presetDigest = String(source.presetDigest || source.digest || "").trim();
-  const originalStepId = String(source.originalStepId || "").trim();
-  const compact: Record<string, unknown> = { kind: "preset-derived" };
-  if (presetSlug) compact.presetSlug = presetSlug;
-  if (presetDigest) compact.presetDigest = presetDigest;
-  if (path.length > 0) compact.includePath = path;
-  if (originalStepId) compact.originalStepId = originalStepId;
-  return Object.keys(compact).length > 1 ? compact : undefined;
-}
-
 function presetDetailFromCatalogItem(preset: TemplateOption): PresetDetail | null {
   const hasDetailContract =
     Object.prototype.hasOwnProperty.call(preset, "inputs") ||
@@ -2141,10 +2121,14 @@ function createStepStateEntriesFromTemporalDraft(
           ? structuredClone(toolInputs as Record<string, unknown>)
           : {},
       presetKey,
+      // A Skill's schema fields read presetInputValues, so its saved inputs
+      // seed them; otherwise the fields show and resubmit schema defaults.
       presetInputValues:
         step.stepType === "preset"
           ? presetInputValuesFromPayload(presetPayload.inputs)
-          : {},
+          : step.stepType === "skill"
+            ? structuredClone(step.skillArgs)
+            : {},
       presetInputErrors: {},
       presetDetail: null,
       templateStepId: step.templateStepId,
@@ -2158,6 +2142,7 @@ function createStepStateEntriesFromTemporalDraft(
       ...(step.annotations && Object.keys(step.annotations).length > 0
         ? { annotations: { ...step.annotations } }
         : {}),
+      ...(step.source ? { source: { ...step.source } } : {}),
       ...(step.storyOutput && Object.keys(step.storyOutput).length > 0
         ? { storyOutput: step.storyOutput }
         : {}),
@@ -2701,7 +2686,29 @@ function isTemplateBoundStepForAttachments(
   );
 }
 
-function executableGeneratedToolPayload(
+// Key order alone does not make two input objects different.
+function stableValueSignature(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(
+          Object.entries(entry as Record<string, unknown>).sort(
+            ([left], [right]) => left.localeCompare(right),
+          ),
+        )
+      : entry,
+  );
+}
+
+function generatedToolInputs(tool: PresetStepSkill): Record<string, unknown> {
+  return tool.inputs && typeof tool.inputs === "object"
+    ? tool.inputs
+    : tool.args && typeof tool.args === "object"
+      ? tool.args
+      : {};
+}
+
+// The generated Tool binding that still applies to the step's selected Tool.
+function generatedToolBinding(
   step: StepState | null | undefined,
 ): PresetStepSkill | null {
   if (step?.stepType !== "tool" || !step.generatedTool) {
@@ -2710,10 +2717,24 @@ function executableGeneratedToolPayload(
   const toolId = String(
     step.generatedTool.id || step.generatedTool.name || "",
   ).trim();
-  if (!toolId) {
+  return toolId && toolId === step.toolId.trim() ? step.generatedTool : null;
+}
+
+// A generated Tool payload is submitted as generated only while the editor
+// still shows its inputs. Edited inputs go through typed Tool validation.
+function executableGeneratedToolPayload(
+  step: StepState | null | undefined,
+): PresetStepSkill | null {
+  const generated = generatedToolBinding(step);
+  if (!step || !generated) {
     return null;
   }
-  return step.generatedTool;
+  const editorInputs = parseToolInputsText(step.toolInputs);
+  return editorInputs.ok &&
+    stableValueSignature(editorInputs.value) ===
+      stableValueSignature(generatedToolInputs(generated))
+    ? generated
+    : null;
 }
 
 function executableGeneratedSkillPayload(
@@ -2743,11 +2764,23 @@ function manualToolPayload(
   if (!toolId) {
     return null;
   }
+  // Edited inputs replace only the inputs of a generated binding; its
+  // capability and policy metadata still describe the same Tool.
+  const {
+    id: _id,
+    name: _name,
+    inputs: _inputs,
+    args: _args,
+    requiredCapabilities: generatedCapabilities,
+    ...generatedMetadata
+  } = generatedToolBinding(step) || {};
   const caps = mergeCapabilities(
+    generatedCapabilities,
     requiredCapabilities,
     step.explicitRequiredCapabilities,
   );
   return {
+    ...generatedMetadata,
     type: "tool",
     id: toolId,
     inputs,
@@ -9078,7 +9111,7 @@ function WorkflowStartPageContent({
       // check is repeated on the materialized steps before admission.
       if (step.stepType === "preset") return allowPendingPresets && Boolean(step.presetKey);
       if (step.stepType !== "tool") return false;
-      const generated = executableGeneratedToolPayload(step);
+      const generated = generatedToolBinding(step);
       if (generated?.runtime || (generated?.type && generated.type !== "tool")) return false;
       const toolId = String(generated?.id || generated?.name || step.toolId).trim();
       return trustedToolsQuery.isSuccess && !trustedToolsQuery.isFetching &&
@@ -11515,6 +11548,13 @@ function WorkflowStartPageContent({
                 : [];
               const selectedSkillDetail =
                 skillsQuery.data?.detailsById[step.skillId.trim()] || null;
+              const skillMissingFromCatalog =
+                skillsQuery.isSuccess &&
+                (skillsQuery.data?.ids.length || 0) > 0 &&
+                hasExplicitSkillSelection(step.skillId) &&
+                !step.skillId.includes("{{") &&
+                !selectedSkillDetail &&
+                !skillsQuery.data?.ids.includes(step.skillId.trim());
               const skillContractNotice =
                 skillContractDigestNotice(
                   step.skillInputContractDigest,
@@ -11559,6 +11599,12 @@ function WorkflowStartPageContent({
                   (tool) => toolDefinitionId(tool) === step.toolId.trim(),
                 ) || null;
               const selectedToolDetail = detailFromTrustedTool(selectedTrustedTool);
+              // Discovery lists only some executable Tools, so an absent Tool
+              // is reported as unverified rather than retired.
+              const toolMissingFromDiscovery =
+                Boolean(step.toolId.trim()) &&
+                trustedToolsQuery.isSuccess &&
+                !selectedTrustedTool;
               const selectedToolAuthoredInputs = assessmentInputAliases(selectedToolDetail?.inputSchema, step.toolInputValues);
               const assessmentDefaultsProblem = !parseToolInputsText(step.toolInputs).ok
                 ? "Fix the unfinished Tool input JSON before applying defaults."
@@ -11596,7 +11642,7 @@ function WorkflowStartPageContent({
                 skill: selectedSkillDetail?.requiredCapabilities,
                 generatedSkill: step.generatedSkill?.requiredCapabilities,
                 tool: selectedToolDetail?.requiredCapabilities,
-                generatedTool: step.generatedTool?.requiredCapabilities,
+                generatedTool: generatedToolBinding(step)?.requiredCapabilities,
                 preset: selectedPresetCapabilities,
                 template: stepTemplateCapabilities,
                 publish:
@@ -11917,9 +11963,19 @@ function WorkflowStartPageContent({
                           }
                         />
                       </label>
-                      <p className="small">
-                        {toolContractSummary(selectedTrustedTool)}
-                      </p>
+                      {toolMissingFromDiscovery ? (
+                        <p
+                          className="notice small"
+                          role="status"
+                          data-testid={`tool-definition-unavailable-${index}`}
+                        >
+                          {`Tool ${step.toolId.trim()} is not in trusted Tool discovery, so its inputs are edited as JSON without a schema. The server checks this Tool when the workflow starts. If it was retired, replace this step.`}
+                        </p>
+                      ) : (
+                        <p className="small">
+                          {toolContractSummary(selectedTrustedTool)}
+                        </p>
+                      )}
                       {selectedToolDetail && visibleToolSchemaFields.length > 0 ? (
                         <div className="stack">
                           {assessmentProject && supportsAssessmentDefaults(selectedToolDetail.inputSchema) ? <div>
@@ -12125,6 +12181,15 @@ function WorkflowStartPageContent({
                           }
                         />
                       </div>
+                      {skillMissingFromCatalog ? (
+                        <p
+                          className="notice small"
+                          role="status"
+                          data-testid={`skill-definition-unavailable-${index}`}
+                        >
+                          {`Skill ${step.skillId.trim()} is not in the current Skill catalog. Its saved inputs are kept unchanged. Choose a current Skill before continuing, or keep this one for the server to check when the workflow starts.`}
+                        </p>
+                      ) : null}
                       {selectedSkillDetail && !selectedSkillHasInputFields ? (
                         <div
                           className="notice small"
