@@ -341,11 +341,18 @@ class GenericHostCapacityAdmission:
         a race the caller must return to waiting for.
         """
 
-        async with self._session_factory() as session:
-            active_hosts, recent_cold_launches = await self.observe_within(
-                session, now=now
-            )
-            host_capacity = await self._effective_host_capacity_within(session)
+        if self._read_settings_override:
+            async with self._session_factory() as session:
+                active_hosts, recent_cold_launches = await self.observe_within(
+                    session, now=now
+                )
+                host_capacity = await self._effective_host_capacity_within(session)
+        else:
+            # With no Settings override to read, the ledger count is the only
+            # read, so it stays behind ``observe()`` for callers that supply
+            # their own ledger instead of a session factory.
+            active_hosts, recent_cold_launches = await self.observe(now=now)
+            host_capacity = self._host_capacity
         return self._verdict(
             active_hosts=active_hosts,
             recent_cold_launches=recent_cold_launches,
