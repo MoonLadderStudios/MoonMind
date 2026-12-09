@@ -2545,12 +2545,14 @@ class PresetCatalogService:
                 },
             )
 
-    async def _available_skill_names(self, names: set[str]) -> set[str]:
-        """Return which named Skills product admission can resolve.
+    async def _unresolvable_skills(self, names: set[str]) -> dict[str, str | None]:
+        """Return the named Skills product admission cannot resolve.
 
-        Admission resolves selected Skills from built-in and deployment
-        sources only (no repository is checked out yet), so authoring accepts
-        exactly those, without consulting worker or provider readiness.
+        Admission resolves selected Skills and their required Skills from
+        built-in and deployment sources only (no repository is checked out
+        yet), so authoring runs the same resolver, without consulting worker
+        or provider readiness. A missing Skill maps to ``None``; a present
+        Skill whose requirements fail maps to the resolver's reason.
         """
         from moonmind.schemas.agent_skill_models import (
             SkillSelector,
@@ -2561,19 +2563,41 @@ class PresetCatalogService:
             SkillResolutionContext,
         )
 
+        resolver = AgentSkillResolver()
+        context = SkillResolutionContext(
+            snapshot_id="preset-authoring", db_session=self._session
+        )
+
+        def selector(selected: list[str]) -> SkillSelector:
+            return SkillSelector(
+                include=[SkillSelectorEntry(name=name) for name in selected]
+            )
+
         # A versioned selector is refused by admission, so it never resolves.
         selectable = sorted(name for name in names if ":" not in name)
-        if not selectable:
-            return set()
-        entries = await AgentSkillResolver().query_catalog(
-            SkillSelector(
-                include=[SkillSelectorEntry(name=name) for name in selectable]
-            ),
-            SkillResolutionContext(
-                snapshot_id="preset-authoring", db_session=self._session
-            ),
+        available = (
+            {
+                entry.skill_name.lower()
+                for entry in await resolver.query_catalog(selector(selectable), context)
+            }
+            if selectable
+            else set()
         )
-        return {entry.skill_name.lower() for entry in entries}
+        unresolvable: dict[str, str | None] = {
+            name: None for name in names if name not in available
+        }
+        present = [name for name in selectable if name in available]
+        if present:
+            try:
+                await resolver.resolve(selector(present), context)
+            except ValueError:
+                # Resolve each Skill alone to attribute the failure.
+                for name in present:
+                    try:
+                        await resolver.resolve(selector([name]), context)
+                    except ValueError as exc:
+                        unresolvable[name] = str(exc)
+        return unresolvable
 
     async def _definition_reference_errors(
         self,
@@ -2613,7 +2637,7 @@ class PresetCatalogService:
                 if is_skill and name.lower() == "auto":
                     continue
                 references.append((slug, index, field, name, is_skill))
-        available_skills = await self._available_skill_names(
+        unresolvable_skills = await self._unresolvable_skills(
             {
                 name.lower()
                 for _slug, _index, _field, name, is_skill in references
@@ -2623,12 +2647,17 @@ class PresetCatalogService:
 
         errors: dict[str, list[dict[str, Any]]] = {slug: [] for slug in definitions}
         for slug, index, field, name, is_skill in references:
-            if is_skill and name.lower() not in available_skills:
-                message = (
-                    f"Step {index} Skill '{name}' is not a built-in or "
-                    "deployment Skill."
-                )
-                code = "skill_not_found"
+            if is_skill and name.lower() in unresolvable_skills:
+                reason = unresolvable_skills[name.lower()]
+                if reason is None:
+                    message = (
+                        f"Step {index} Skill '{name}' is not a built-in or "
+                        "deployment Skill."
+                    )
+                    code = "skill_not_found"
+                else:
+                    message = f"Step {index} Skill '{name}' cannot resolve: {reason}"
+                    code = "skill_dependency_unresolved"
             elif not is_skill and not _is_dispatchable_tool(name):
                 message = f"Step {index} Tool '{name}' is not a registered Tool."
                 code = "tool_not_found"

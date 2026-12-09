@@ -25,6 +25,7 @@ from api_service.db.models import (
     PresetRecent,
     PresetReleaseStatus,
     ProviderProfileAuthState,
+    TemporalArtifact,
 )
 from api_service.services.presets.catalog import (
     ExpandOptions,
@@ -1903,6 +1904,59 @@ async def test_create_template_accepts_resolvable_and_dynamic_references(tmp_pat
 
     assert created["slug"] == "resolvable-refs"
     assert "resolvable-refs" in listed
+
+
+async def test_create_template_rejects_skill_whose_required_skills_cannot_resolve(
+    tmp_path,
+):
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            for slug, required in (
+                ("ships-with-builtin", ["fix-ci"]),
+                ("ships-with-missing", ["missing-helper"]),
+            ):
+                session.add(
+                    TemporalArtifact(
+                        artifact_id=f"art_{slug}",
+                        storage_key=f"skills/{slug}",
+                        metadata_json={"required_skills": required},
+                    )
+                )
+                session.add(
+                    AgentSkillDefinition(
+                        slug=slug,
+                        title=slug,
+                        artifact_ref=f"art_{slug}",
+                        content_digest="sha256:" + "0" * 64,
+                    )
+                )
+            await session.commit()
+            service = PresetCatalogService(session)
+            with pytest.raises(PresetValidationError) as excinfo:
+                await _create_definition(
+                    service,
+                    slug="unresolvable-closure",
+                    steps=[
+                        skill_step(step_id="builtin", skill_id="ships-with-builtin"),
+                        skill_step(step_id="missing", skill_id="ships-with-missing"),
+                    ],
+                )
+            created = await _create_definition(
+                service,
+                slug="resolvable-closure",
+                steps=[skill_step(skill_id="ships-with-builtin")],
+            )
+            listed = [
+                item["slug"]
+                for item in await service.list_templates(include_inactive=True)
+            ]
+
+    assert [(error["path"], error["code"]) for error in excinfo.value.errors] == [
+        ("steps[1].skill.id", "skill_dependency_unresolved"),
+    ]
+    assert "missing-helper" in excinfo.value.errors[0]["message"]
+    assert created["slug"] == "resolvable-closure"
+    assert listed == ["resolvable-closure"]
 
 
 async def test_create_template_diagnoses_nested_composition_with_ancestry(tmp_path):
