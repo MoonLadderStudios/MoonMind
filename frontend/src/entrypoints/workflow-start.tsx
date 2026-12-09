@@ -2633,6 +2633,17 @@ function stringifySkillArgs(
   }
 }
 
+function parseSkillArgsObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function isEmptyStepStateEntry(step: StepState | null | undefined): boolean {
   if (!step) {
     return true;
@@ -7945,6 +7956,10 @@ function WorkflowStartPageContent({
         }
         const remainingErrors = Object.fromEntries(Object.entries(step.presetInputErrors)
           .filter(([path]) => path !== definition.name && !path.startsWith(`${definition.name}.`)));
+        // A Skill field whose value also appears in the Skill Args JSON
+        // updates it, so a later JSON edit cannot restore the old value.
+        const skillArgs =
+          step.stepType === "skill" ? parseSkillArgsObject(step.skillArgs) : null;
         return {
           ...step,
           presetInputValues: {
@@ -7952,6 +7967,48 @@ function WorkflowStartPageContent({
             [definition.name]: value,
           },
           presetInputErrors: remainingErrors,
+          ...(skillArgs &&
+          Object.prototype.hasOwnProperty.call(skillArgs, definition.name)
+            ? {
+                skillArgs: stringifySkillArgs({
+                  ...skillArgs,
+                  [definition.name]: value,
+                }),
+              }
+            : {}),
+        };
+      }),
+    );
+  }
+
+  // Skill schema fields take precedence over the Skill Args JSON at
+  // submission, so valid JSON edits also update the fields they name.
+  function updateStepSkillArgs(localId: string, text: string) {
+    setSteps((current) =>
+      current.map((step) => {
+        if (step.localId !== localId) {
+          return step;
+        }
+        const skillArgs = parseSkillArgsObject(text);
+        if (!skillArgs) {
+          return { ...step, skillArgs: text };
+        }
+        return {
+          ...step,
+          skillArgs: text,
+          presetInputValues: {
+            ...step.presetInputValues,
+            ...structuredClone(skillArgs),
+          },
+          presetInputErrors: Object.fromEntries(
+            Object.entries(step.presetInputErrors).filter(
+              ([path]) =>
+                !Object.prototype.hasOwnProperty.call(
+                  skillArgs,
+                  path.split(".")[0] || "",
+                ),
+            ),
+          ),
         };
       }),
     );
@@ -12219,9 +12276,10 @@ function WorkflowStartPageContent({
                             placeholder='{"notes":"optional context"}'
                             value={step.skillArgs}
                             onChange={(event) =>
-                              updateStep(step.localId, {
-                                skillArgs: event.target.value,
-                              })
+                              updateStepSkillArgs(
+                                step.localId,
+                                event.target.value,
+                              )
                             }
                           />
                         </label>

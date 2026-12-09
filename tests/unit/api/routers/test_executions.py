@@ -17518,7 +17518,8 @@ def test_exact_rerun_reuses_snapshot_tool_and_skill_steps_unchanged(
     app.dependency_overrides[executions_module.get_artifact_access] = (
         lambda: access_for_test("operator")
     )
-    app.dependency_overrides[get_async_session] = lambda: AsyncMock()
+    db_session = AsyncMock()
+    app.dependency_overrides[get_async_session] = lambda: db_session
     monkeypatch.setattr(settings.temporal_dashboard, "actions_enabled", True)
     monkeypatch.setattr(
         settings.temporal_dashboard, "temporal_workflow_editing_enabled", True

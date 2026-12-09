@@ -12650,6 +12650,60 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
     });
   });
 
+  async function reconstructedSkillArgs(): Promise<{
+    skillStep: HTMLElement;
+    skillArgs: HTMLTextAreaElement;
+  }> {
+    await openSavedWorkflowForEdit("mm:mixed-tool-skill");
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+    await within(skillStep).findByLabelText("Topic");
+    const advanced = screen.getByLabelText("Advanced mode") as HTMLInputElement;
+    if (!advanced.checked) fireEvent.click(advanced);
+    const skillArgs = within(skillStep).getByLabelText(
+      "Step 2 Skill Args (optional JSON object)",
+    ) as HTMLTextAreaElement;
+    return { skillStep, skillArgs };
+  }
+
+  it("submits Skill Args JSON edits made after a Skill step is reconstructed", async () => {
+    const { skillStep, skillArgs } = await reconstructedSkillArgs();
+    expect(JSON.parse(skillArgs.value)).toEqual({ topic: "Authored topic", notes: "keep" });
+
+    fireEvent.change(skillArgs, {
+      target: { value: '{"topic":"Edited in JSON","notes":"keep"}' },
+    });
+    expect((within(skillStep).getByLabelText("Topic") as HTMLInputElement).value).toBe(
+      "Edited in JSON",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    expect(latestUpdateSteps("mm:mixed-tool-skill")[1]?.["skill"]).toMatchObject({
+      id: "demo.summarize",
+      inputs: { topic: "Edited in JSON", notes: "keep" },
+    });
+  });
+
+  it("keeps a reconstructed Skill field edit when its Skill Args JSON is edited later", async () => {
+    const { skillStep, skillArgs } = await reconstructedSkillArgs();
+    fireEvent.change(within(skillStep).getByLabelText("Topic"), {
+      target: { value: "Edited in field" },
+    });
+    const shownArgs = JSON.parse(skillArgs.value) as Record<string, unknown>;
+    expect(shownArgs).toEqual({ topic: "Edited in field", notes: "keep" });
+
+    fireEvent.change(skillArgs, {
+      target: { value: JSON.stringify({ ...shownArgs, notes: "edited note" }) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    expect(latestUpdateSteps("mm:mixed-tool-skill")[1]?.["skill"]).toMatchObject({
+      id: "demo.summarize",
+      inputs: { topic: "Edited in field", notes: "edited note" },
+    });
+  });
+
   it("detaches reconstructed step provenance when its instructions are edited", async () => {
     await openSavedWorkflowForEdit("mm:mixed-tool-skill");
     const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
