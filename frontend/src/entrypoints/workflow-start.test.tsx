@@ -12366,3 +12366,383 @@ describe('removed target drafts (#4644)', () => {
     expect((screen.getByLabelText('Provider Profile') as HTMLSelectElement).value).toBe('codex-configured');
   });
 });
+
+describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => {
+  let fetchSpy: MockInstance;
+  const toolSource = {
+    kind: "preset-derived",
+    presetSlug: "lookup-preset",
+    presetDigest: "digest-lookup",
+    includePath: ["lookup-preset"],
+    originalStepId: "lookup",
+  };
+  const skillSource = { ...toolSource, originalStepId: "summarize" };
+  const stepAttachment = {
+    artifactId: "art_01TOOLSTEPATTACHMENT00000",
+    filename: "context.png",
+    contentType: "image/png",
+    sizeBytes: 12,
+  };
+  const generatedLookupTool = {
+    type: "tool",
+    id: "demo.lookup",
+    inputs: { query: "alpha" },
+    requiredCapabilities: ["demo"],
+    sideEffectPolicy: "read_only",
+  };
+
+  function savedWorkflow(
+    workflowId: string,
+    steps: Array<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    return {
+      workflowId,
+      runId: "recorded-run",
+      workflowType: "MoonMind.UserWorkflow",
+      state: "completed",
+      targetRuntime: "codex_cli",
+      repository: "MoonLadderStudios/MoonMind",
+      branch: "main",
+      publishMode: "none",
+      inputParameters: {
+        targetRuntime: "codex_cli",
+        repository: "MoonLadderStudios/MoonMind",
+        branch: "main",
+        workflow: {
+          instructions: "Look up and summarize the record.",
+          runtime: { mode: "codex_cli" },
+          publish: { mode: "none" },
+          steps,
+        },
+      },
+      actions: { canEditForRerun: true, canRerun: true },
+    };
+  }
+
+  const mixedSteps = [
+    {
+      id: "tpl:lookup-preset:1:01",
+      title: "Look up record",
+      type: "tool",
+      repositoryOperation: "read",
+      instructions: "Look up alpha.",
+      tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } },
+      inputAttachments: [stepAttachment],
+      source: toolSource,
+    },
+    {
+      id: "tpl:lookup-preset:1:02",
+      title: "Summarize record",
+      type: "skill",
+      instructions: "Summarize alpha.",
+      skill: {
+        id: "demo.summarize",
+        inputs: { topic: "Authored topic", notes: "keep" },
+      },
+      source: skillSource,
+    },
+  ];
+
+  beforeEach(() => {
+    window.history.pushState({}, "Task Create", "/workflows/new");
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    vi.mocked(navigateTo).mockReset();
+    fetchSpy = vi.spyOn(window, "fetch").mockImplementation(routeFetch([
+      [/^\/mcp\/tools$/, {
+        tools: [{
+          name: "demo.lookup",
+          description: "Look up a record.",
+          inputSchema: {
+            type: "object",
+            required: ["query"],
+            properties: { query: { type: "string", title: "Query" } },
+          },
+        }],
+      }],
+      [/^\/api\/workflows\/skills/, {
+        items: { worker: ["demo.summarize"] },
+        legacyItems: [{
+          id: "demo.summarize",
+          description: "Summarize a record.",
+          contractDigest: "sha256:summarize-contract",
+          inputSchema: {
+            type: "object",
+            required: ["topic"],
+            properties: { topic: { type: "string", title: "Topic" } },
+          },
+          defaults: { topic: "Default topic" },
+        }],
+      }],
+      [/^\/api\/github\/branches/, { items: [], defaultBranch: "main", error: null }],
+      [/^\/api\/presets$/, {
+        items: [{
+          slug: "lookup-preset",
+          title: "Lookup Preset",
+          description: "Look up a record.",
+          inputs: [],
+        }],
+      }],
+      [/^\/api\/presets\/lookup-preset$/, {
+        slug: "lookup-preset",
+        title: "Lookup Preset",
+        description: "Look up a record.",
+        inputs: [],
+      }],
+      [/^\/api\/presets\/lookup-preset:expand$/, {
+        steps: [{
+          id: "tpl:lookup-preset:1:01",
+          title: "Look up record",
+          instructions: "Look up alpha.",
+          repositoryOperation: "read",
+          tool: generatedLookupTool,
+          source: toolSource,
+        }],
+        appliedTemplate: {
+          slug: "lookup-preset",
+          stepIds: ["tpl:lookup-preset:1:01"],
+        },
+        capabilities: ["demo"],
+      }],
+      [/^\/api\/v1\/provider-profiles/, [{
+        profile_id: "profile:codex-default",
+        account_label: "Codex Default",
+        is_default: true,
+      }]],
+      [/^\/api\/executions\?/, { items: [] }],
+      [/^\/api\/executions\/mm%3Amixed-tool-skill\?source=temporal$/,
+        savedWorkflow("mm:mixed-tool-skill", mixedSteps)],
+      [/^\/api\/executions\/mm%3Aretired-definitions\?source=temporal$/,
+        savedWorkflow("mm:retired-definitions", [
+          {
+            id: "retired-tool",
+            title: "Retired tool",
+            type: "tool",
+            instructions: "Run the retired tool.",
+            tool: { type: "tool", id: "retired.tool", inputs: { keep: "tool-value" } },
+          },
+          {
+            id: "retired-skill",
+            title: "Retired skill",
+            type: "skill",
+            instructions: "Run the retired skill.",
+            skill: { id: "retired.skill", inputs: { keep: "skill-value" } },
+          },
+        ])],
+      [/^\/api\/executions\/[^/]+\/update$/, { execution: { workflowId: "mm:updated" } }],
+      [/^\/api\/executions$/, { workflowId: "mm:workflow-5623" }],
+    ], (url) => ({ ok: false, status: 404, text: async () => `Unhandled fetch ${url}` })));
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  function createRequests(): Array<Record<string, unknown>> {
+    return fetchSpy.mock.calls
+      .filter(([url, init]) => String(url) === "/api/executions" && init?.method === "POST")
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+  }
+
+  function latestCreateSteps(): Array<Record<string, unknown>> {
+    const request = createRequests().at(-1) as {
+      payload?: { task?: { steps?: Array<Record<string, unknown>> } };
+    };
+    return request?.payload?.task?.steps || [];
+  }
+
+  async function applyLookupPreset(): Promise<HTMLElement> {
+    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+    selectStepType(step, "Preset");
+    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
+    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
+    fireEvent.change(presetSelect, { target: { value: "lookup-preset" } });
+    fireEvent.click(await within(step).findByRole("button", { name: "Expand" }));
+    expect(await screen.findByDisplayValue("Look up alpha.")).toBeTruthy();
+    return (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+  }
+
+  async function openSavedWorkflowForEdit(workflowId: string) {
+    window.history.pushState(
+      {},
+      "Task Edit",
+      `/workflows/new?rerunExecutionId=${encodeURIComponent(workflowId)}&mode=edit`,
+    );
+    renderWithClient(<WorkflowStartPage payload={withAttachmentPolicy()} />);
+    expect(await screen.findByRole("heading", { name: "Edit Workflow" })).toBeTruthy();
+  }
+
+  function latestUpdateSteps(workflowId: string): Array<Record<string, unknown>> {
+    const call = fetchSpy.mock.calls
+      .filter(([url]) => String(url) === `/api/executions/${encodeURIComponent(workflowId)}/update`)
+      .at(-1);
+    const request = JSON.parse(String(call?.[1]?.body || "{}")) as {
+      parametersPatch?: { workflow?: { steps?: Array<Record<string, unknown>> } };
+    };
+    return request.parametersPatch?.workflow?.steps || [];
+  }
+
+  it("submits edited inputs of an applied preset Tool step with its binding and provenance", async () => {
+    const step = await applyLookupPreset();
+    const query = (await within(step).findByLabelText("Query")) as HTMLInputElement;
+    expect(query.value).toBe("alpha");
+
+    fireEvent.change(query, { target: { value: "beta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(createRequests()).toHaveLength(1));
+    expect(latestCreateSteps()[0]).toEqual({
+      id: "tpl:lookup-preset:1:01",
+      title: "Look up record",
+      type: "tool",
+      repositoryOperation: "read",
+      instructions: "Look up alpha.",
+      tool: { ...generatedLookupTool, inputs: { query: "beta" } },
+      source: toolSource,
+    });
+  });
+
+  it("validates a cleared required input on an applied preset Tool step before submitting", async () => {
+    const step = await applyLookupPreset();
+    fireEvent.change(await within(step).findByLabelText("Query"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    expect((await screen.findAllByText("Query is required.")).length).toBeGreaterThan(0);
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it("resubmits a mixed Tool and Skill workflow with ids, inputs, attachments, and provenance", async () => {
+    await openSavedWorkflowForEdit("mm:mixed-tool-skill");
+    const toolStep = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+    expect((within(toolStep).getByLabelText("Tool ID") as HTMLInputElement).value).toBe("demo.lookup");
+    expect(((await within(toolStep).findByLabelText("Query")) as HTMLInputElement).value).toBe("alpha");
+    expect(((await within(skillStep).findByLabelText("Topic")) as HTMLInputElement).value).toBe("Authored topic");
+
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    const [submittedTool, submittedSkill] = latestUpdateSteps("mm:mixed-tool-skill");
+    expect(submittedTool).toMatchObject({
+      id: "tpl:lookup-preset:1:01",
+      title: "Look up record",
+      type: "tool",
+      repositoryOperation: "read",
+      instructions: "Look up alpha.",
+      tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } },
+      inputAttachments: [stepAttachment],
+      source: toolSource,
+    });
+    expect(submittedTool?.["skill"]).toBeUndefined();
+    expect(submittedSkill).toMatchObject({
+      id: "tpl:lookup-preset:1:02",
+      title: "Summarize record",
+      type: "skill",
+      instructions: "Summarize alpha.",
+      source: skillSource,
+    });
+    expect((submittedSkill?.["skill"] as { id?: string; inputs?: unknown })).toMatchObject({
+      id: "demo.summarize",
+      inputs: { topic: "Authored topic", notes: "keep" },
+    });
+  });
+
+  async function reconstructedSkillArgs(): Promise<{
+    skillStep: HTMLElement;
+    skillArgs: HTMLTextAreaElement;
+  }> {
+    await openSavedWorkflowForEdit("mm:mixed-tool-skill");
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+    await within(skillStep).findByLabelText("Topic");
+    const advanced = screen.getByLabelText("Advanced mode") as HTMLInputElement;
+    if (!advanced.checked) fireEvent.click(advanced);
+    const skillArgs = within(skillStep).getByLabelText(
+      "Step 2 Skill Args (optional JSON object)",
+    ) as HTMLTextAreaElement;
+    return { skillStep, skillArgs };
+  }
+
+  it("submits Skill Args JSON edits made after a Skill step is reconstructed", async () => {
+    const { skillStep, skillArgs } = await reconstructedSkillArgs();
+    expect(JSON.parse(skillArgs.value)).toEqual({ topic: "Authored topic", notes: "keep" });
+
+    fireEvent.change(skillArgs, {
+      target: { value: '{"topic":"Edited in JSON","notes":"keep"}' },
+    });
+    expect((within(skillStep).getByLabelText("Topic") as HTMLInputElement).value).toBe(
+      "Edited in JSON",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    expect(latestUpdateSteps("mm:mixed-tool-skill")[1]?.["skill"]).toMatchObject({
+      id: "demo.summarize",
+      inputs: { topic: "Edited in JSON", notes: "keep" },
+    });
+  });
+
+  it("keeps a reconstructed Skill field edit when its Skill Args JSON is edited later", async () => {
+    const { skillStep, skillArgs } = await reconstructedSkillArgs();
+    fireEvent.change(within(skillStep).getByLabelText("Topic"), {
+      target: { value: "Edited in field" },
+    });
+    const shownArgs = JSON.parse(skillArgs.value) as Record<string, unknown>;
+    expect(shownArgs).toEqual({ topic: "Edited in field", notes: "keep" });
+
+    fireEvent.change(skillArgs, {
+      target: { value: JSON.stringify({ ...shownArgs, notes: "edited note" }) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    expect(latestUpdateSteps("mm:mixed-tool-skill")[1]?.["skill"]).toMatchObject({
+      id: "demo.summarize",
+      inputs: { topic: "Edited in field", notes: "edited note" },
+    });
+  });
+
+  it("detaches reconstructed step provenance when its instructions are edited", async () => {
+    await openSavedWorkflowForEdit("mm:mixed-tool-skill");
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+    fireEvent.change(within(skillStep).getByLabelText("Instructions"), {
+      target: { value: "Summarize alpha in one line." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    const [submittedTool, submittedSkill] = latestUpdateSteps("mm:mixed-tool-skill");
+    expect(submittedTool?.["source"]).toEqual(toolSource);
+    expect(submittedSkill?.["source"]).toEqual({ ...skillSource, kind: "detached" });
+  });
+
+  it("explains unavailable Skill and Tool definitions without switching the saved steps", async () => {
+    await openSavedWorkflowForEdit("mm:retired-definitions");
+    const toolStep = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+    const skillStep = (await screen.findByText("Step 2")).closest("section") as HTMLElement;
+
+    expect((await within(toolStep).findByTestId("tool-definition-unavailable-0")).textContent).toContain(
+      "Tool retired.tool is not in trusted Tool discovery",
+    );
+    expect((await within(skillStep).findByTestId("skill-definition-unavailable-1")).textContent).toContain(
+      "Skill retired.skill is not in the current Skill catalog",
+    );
+    expect((within(toolStep).getByLabelText("Tool ID") as HTMLInputElement).value).toBe("retired.tool");
+    expect(within(toolStep).getByDisplayValue(/"keep": "tool-value"/)).toBeTruthy();
+    expect((within(skillStep).getByRole("combobox", { name: /skill/i }) as HTMLInputElement).value).toBe("retired.skill");
+
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+    await waitFor(() => expect(latestUpdateSteps("mm:retired-definitions")).toHaveLength(2));
+    const [submittedTool, submittedSkill] = latestUpdateSteps("mm:retired-definitions");
+    expect(submittedTool).toMatchObject({
+      type: "tool",
+      tool: { id: "retired.tool", inputs: { keep: "tool-value" } },
+    });
+    expect(submittedSkill).toMatchObject({
+      type: "skill",
+      skill: { id: "retired.skill", inputs: { keep: "skill-value" } },
+    });
+  });
+});

@@ -171,6 +171,7 @@ export type TemporalSubmissionDraft = {
       sizeBytes: number;
     }>;
     annotations?: Record<string, unknown>;
+    source?: Record<string, unknown>;
     storyOutput?: Record<string, unknown>;
     jiraOrchestration?: Record<string, unknown>;
     githubOrchestration?: Record<string, unknown>;
@@ -534,6 +535,29 @@ function stepAttachmentBindingKeys(
   });
 }
 
+// Backend expansion records step provenance as `presetProvenance`; a
+// submitted step carries the compact `source` form the contract accepts.
+export function compactSourceFromPresetProvenance(
+  provenance: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!provenance) {
+    return undefined;
+  }
+  const source = objectValue(provenance.source);
+  const path = Array.isArray(provenance.path)
+    ? provenance.path.map((entry) => String(entry).trim()).filter(Boolean)
+    : [];
+  const presetSlug = stringValue(source.slug);
+  const presetDigest = stringValue(source.presetDigest, source.digest);
+  const originalStepId = stringValue(source.originalStepId);
+  const compact: Record<string, unknown> = { kind: 'preset-derived' };
+  if (presetSlug) compact.presetSlug = presetSlug;
+  if (presetDigest) compact.presetDigest = presetDigest;
+  if (path.length > 0) compact.includePath = path;
+  if (originalStepId) compact.originalStepId = originalStepId;
+  return Object.keys(compact).length > 1 ? compact : undefined;
+}
+
 function draftStepFrom(value: unknown): TemporalSubmissionDraft['steps'][number] | null {
   const step = objectValue(value);
   if (Object.keys(step).length === 0) {
@@ -570,6 +594,11 @@ function draftStepFrom(value: unknown): TemporalSubmissionDraft['steps'][number]
   );
   const storyOutput = firstObjectValue(step.storyOutput, step.story_output);
   const annotations = objectValue(step.annotations);
+  const explicitSource = objectValue(step.source);
+  const source =
+    Object.keys(explicitSource).length > 0
+      ? explicitSource
+      : compactSourceFromPresetProvenance(objectValue(step.presetProvenance));
   const jiraOrchestration = firstObjectValue(
     step.jiraOrchestration,
     step.jira_orchestration,
@@ -639,6 +668,7 @@ function draftStepFrom(value: unknown): TemporalSubmissionDraft['steps'][number]
     ...(inputAttachments.length > 0 ? { inputAttachments } : {}),
     ...(templateAttachments.length > 0 ? { templateAttachments } : {}),
     ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+    ...(source ? { source } : {}),
     ...(Object.keys(storyOutput).length > 0 ? { storyOutput } : {}),
     ...(Object.keys(jiraOrchestration).length > 0 ? { jiraOrchestration } : {}),
     ...(Object.keys(githubOrchestration).length > 0

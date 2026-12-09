@@ -406,6 +406,69 @@ describe("buildTemporalSubmissionDraftFromExecution runtime command metadata", (
     ]);
   });
 
+  it("carries step source provenance from workflow drafts (MoonLadderStudios/MoonMind#5623)", () => {
+    const source = {
+      kind: "preset-derived",
+      presetId: "mm-578-preset",
+      presetDigest: "digest-1",
+      includePath: ["root", "fetch"],
+      originalStepId: "fetch-jira-issue",
+    };
+    const draft = buildTemporalSubmissionDraftFromExecution({
+      workflowId: "mm:tool-source",
+      workflowType: "MoonMind.UserWorkflow",
+      targetRuntime: "codex_cli",
+      inputParameters: {
+        workflow: {
+          instructions: "Fetch and implement MM-578.",
+          steps: [
+            {
+              id: "tpl:mm-578-preset:1:01",
+              type: "tool",
+              instructions: "Fetch MM-578.",
+              tool: { type: "tool", id: "jira.get_issue", inputs: { issueKey: "MM-578" } },
+              source,
+            },
+            {
+              id: "tpl:jira-implement:1:02",
+              type: "skill",
+              instructions: "Implement MM-578.",
+              skill: { id: "moonspec-orchestrate", args: { issueKey: "MM-578" } },
+              presetProvenance: {
+                root: { slug: "jira-implement" },
+                source: {
+                  slug: "jira-implement",
+                  presetDigest: "digest-2",
+                  stepIndex: 2,
+                  originalStepId: "implement",
+                },
+                path: ["jira-implement"],
+              },
+            },
+            { id: "manual", instructions: "Summarize." },
+          ],
+        },
+      },
+    });
+
+    expect(draft.steps.map((step) => step.source)).toEqual([
+      source,
+      {
+        kind: "preset-derived",
+        presetSlug: "jira-implement",
+        presetDigest: "digest-2",
+        includePath: ["jira-implement"],
+        originalStepId: "implement",
+      },
+      undefined,
+    ]);
+    expect(draft.steps[0]?.tool).toEqual({
+      type: "tool",
+      id: "jira.get_issue",
+      inputs: { issueKey: "MM-578" },
+    });
+  });
+
   it("preserves Skill inputs and saved input contract digest from workflow drafts", () => {
     const draft = buildTemporalSubmissionDraftFromExecution({
       workflowId: "mm:skill-digest",
