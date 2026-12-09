@@ -84,7 +84,7 @@ it('opens Create with the retained plan prefilled and expands it on the server',
   // The saved authorization and its review come from the existing assessment setup.
   expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
   fireEvent.change(within(step).getByLabelText('Assessment reference'), { target: { value: 'shop-assessment' } });
-  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Expand' })); });
+  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Apply' })); });
   await waitFor(() => expect(expanded).toHaveLength(1));
   expect(expanded[0]).toMatchObject({ plan_ref: 'art_plan', assessment_ref: 'shop-assessment' });
 }, 20_000);
@@ -95,7 +95,7 @@ it('ignores prefilled inputs the preset does not declare', async () => {
   const step = (await screen.findByText('Step 1', {}, { timeout: 10_000 })).closest('section')!;
   await waitFor(() => expect(within(step).getByLabelText('Retained security plan')).toHaveProperty('value', 'art_plan'));
   fireEvent.change(within(step).getByLabelText('Assessment reference'), { target: { value: 'shop-assessment' } });
-  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Expand' })); });
+  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Apply' })); });
   await waitFor(() => expect(expanded).toHaveLength(1));
   expect(expanded[0]).not.toHaveProperty('credentialRef');
 }, 20_000);

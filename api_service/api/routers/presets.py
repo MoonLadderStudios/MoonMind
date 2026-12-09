@@ -198,6 +198,7 @@ async def expand_template(
             context=payload.context,
             options=ExpandOptions(
                 should_enforce_step_limit=payload.options.enforce_step_limit,
+                records_recent_use=not payload.options.preview,
                 # A security plan run reads the retained plan as the operator.
                 artifact_access=access,
             ),

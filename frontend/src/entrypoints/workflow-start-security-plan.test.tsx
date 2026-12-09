@@ -100,14 +100,14 @@ it('opens the security plan from its start link and chooses standards from the c
   expect(within(step).queryByRole('textbox', { name: /Standards/ })).toBeNull();
 
   // Nothing selected: Expand refuses before any request.
-  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Expand' })); });
+  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Apply' })); });
   expect((await within(step).findAllByText('Choose at least 1 standards.')).length).toBeGreaterThan(0);
   expect(expanded).toHaveLength(0);
 
   general!.selected = true;
   declared!.selected = true;
   await act(async () => { fireEvent.change(standards); });
-  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Expand' })); });
+  await act(async () => { fireEvent.click(within(step).getByRole('button', { name: 'Apply' })); });
   await waitFor(() => expect(expanded).toHaveLength(1));
   expect(expanded[0]).toEqual({
     subject_type: 'application',

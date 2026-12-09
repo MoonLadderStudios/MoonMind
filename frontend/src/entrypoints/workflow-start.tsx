@@ -935,8 +935,16 @@ interface PresetSummary {
 }
 
 interface PresetDetail extends PresetSummary {
-  steps?: ExpandedStepPayload[];
+  steps?: PresetStepBlueprint[];
   annotations?: Record<string, unknown>;
+}
+
+// A declared definition step: an ordinary step, a nested preset include, or
+// a security plan run. View steps lists these until the inputs are valid.
+interface PresetStepBlueprint extends ExpandedStepPayload {
+  kind?: string;
+  slug?: string;
+  alias?: string;
 }
 
 interface SkillCapabilityDetail {
@@ -1194,10 +1202,34 @@ interface PresetSubmitExpansionState {
   errorMessage?: string | null;
 }
 
+// The workflow context Create sends to `:expand`; generated steps can embed it.
+interface PresetBoundContext {
+  repository: string;
+  branch: string;
+  publishMode: string;
+  runtime: string;
+}
+
+// A read-only View steps result. It lives outside the draft steps, so opening,
+// closing, or failing it never changes what Start Workflow submits.
+interface PresetPreviewState {
+  requestId: number;
+  // The step and context it was produced for; a newer signature makes it stale.
+  signature: string;
+  status: "loading" | "outline" | "ready" | "failed";
+  outline: PresetStepBlueprint[];
+  missingInputs: string[];
+  steps: ExpandedStepPayload[];
+  warnings: string[];
+  presetDigest: string;
+  message: string;
+}
+
 interface PresetExpansionState {
   presetKey: string;
   presetTitle: string;
   expandedSteps: ExpandedStepPayload[];
+  boundContext: PresetBoundContext;
   inputs: Record<string, unknown>;
   assumptions: string[];
   capabilities: string[];
@@ -1217,6 +1249,13 @@ interface AppliedTemplateState {
   authoredPresets?: Array<Record<string, unknown>>;
   /** Create-page-only copy of the preset's expanded workflow publish policy. */
   workflowPublish?: Record<string, unknown>;
+  /** Create-page-only: the context Apply bound into the generated steps. */
+  boundContext?: PresetBoundContext;
+  /**
+   * Create-page-only: the draft steps this Apply generated. Generated step ids
+   * repeat when the same preset is applied twice with the same inputs.
+   */
+  stepLocalIds?: string[];
 }
 
 function readDashboardConfig(payload: BootPayload): DashboardConfig {
@@ -2293,10 +2332,171 @@ function workflowPublishForAppliedTemplates(
 
 function appliedTemplatePayloadsForSubmit(
   appliedTemplates: AppliedTemplateState[],
-): Array<Omit<AppliedTemplateState, "workflowPublish">> {
-  return appliedTemplates.map(({ workflowPublish: _workflowPublish, ...template }) =>
-    template,
+): Array<
+  Omit<AppliedTemplateState, "workflowPublish" | "boundContext" | "stepLocalIds">
+> {
+  return appliedTemplates.map(
+    ({
+      workflowPublish: _workflowPublish,
+      boundContext: _boundContext,
+      stepLocalIds: _stepLocalIds,
+      ...template
+    }) => template,
   );
+}
+
+function appliedTemplateKey(template: AppliedTemplateState): string {
+  return `${template.slug}@${template.appliedAt}`;
+}
+
+// Reapply keeps the saved task inputs but rebinds a repository input that was
+// filled from the workflow repository, so an old repository never returns.
+function reapplyPresetInputValues(
+  template: AppliedTemplateState,
+  context: PresetBoundContext,
+): Record<string, unknown> {
+  const boundRepository = template.boundContext?.repository.trim() || "";
+  return Object.fromEntries(
+    Object.entries(template.inputs || {}).map(([name, value]) =>
+      boundRepository &&
+      isRepositoryInputKey(name) &&
+      String(value ?? "").trim() === boundRepository
+        ? [name, context.repository]
+        : [name, value],
+    ),
+  );
+}
+
+// The draft steps this Apply generated that still carry its generated id, even
+// after an edit cleared the step id. Membership comes from the draft-local ids,
+// because another Apply of the same preset and inputs repeats the generated ids.
+function appliedTemplateGroupSteps(
+  template: AppliedTemplateState,
+  steps: StepState[],
+): StepState[] {
+  const localIds = new Set(template.stepLocalIds || []);
+  const stepIds = new Set(
+    (Array.isArray(template.stepIds) ? template.stepIds : [])
+      .map((stepId) => String(stepId || "").trim())
+      .filter(Boolean),
+  );
+  if (localIds.size === 0 || stepIds.size === 0) {
+    return [];
+  }
+  return steps.filter(
+    (step) =>
+      localIds.has(step.localId) &&
+      (stepIds.has((step.id || "").trim()) ||
+        stepIds.has((step.templateStepId || "").trim())),
+  );
+}
+
+// Generated content can embed the repository and branch it was applied for.
+// Another publish mode or runtime keeps the explicit selection authoritative
+// without changing generated step content, so only these two make it stale.
+const PRESET_BOUND_CONTEXT_CONTROLS = [
+  { key: "repository", control: "repository", label: "repository" },
+  { key: "branch", control: "branch", label: "branch" },
+] as const;
+
+function staleBoundContextControl(
+  bound: PresetBoundContext | undefined,
+  current: PresetBoundContext,
+): (typeof PRESET_BOUND_CONTEXT_CONTROLS)[number] | null {
+  if (!bound) {
+    return null;
+  }
+  return (
+    PRESET_BOUND_CONTEXT_CONTROLS.find(
+      ({ key }) => bound[key].trim() !== current[key].trim(),
+    ) || null
+  );
+}
+
+function presetScopeBadge(detail: PresetDetail | null | undefined): string {
+  if (!Array.isArray(detail?.steps) || detail.steps.length === 0) {
+    return "";
+  }
+  const nested = detail.steps.filter(
+    (step) => String(step.kind || "").trim().toLowerCase() === "include",
+  ).length;
+  const direct = detail.steps.length - nested;
+  return [
+    direct > 0 ? `${direct} ${direct === 1 ? "step" : "steps"}` : "",
+    nested > 0 ? `${nested} nested ${nested === 1 ? "preset" : "presets"}` : "",
+  ]
+    .filter(Boolean)
+    .join(" + ");
+}
+
+function presetOutlineLabel(step: PresetStepBlueprint, index: number): string {
+  const kind = String(step.kind || "").trim().toLowerCase();
+  if (kind === "include") {
+    return `Nested preset: ${String(step.alias || step.slug || "").trim() || "unnamed"}`;
+  }
+  if (kind === "security-plan-run") {
+    return "Run the selected security plan";
+  }
+  const title = String(step.title || "").trim();
+  const instructions = String(step.instructions || "").trim().split("\n")[0] || "";
+  return title || instructions || `Step ${index + 1}`;
+}
+
+function expandedStepActionLabel(step: ExpandedStepPayload): string {
+  const binding = step.tool || step.skill || {};
+  const id = String(binding.id || binding.name || "").trim();
+  return `${isExpandedToolStep(step) ? "Tool" : "Skill"}${id ? ` · ${id}` : ""}`;
+}
+
+// Where a failed expansion should be corrected: a preset input on the card, the
+// workflow Repository or Branch control for a context-bound input, else the
+// preset choice itself.
+function presetExpansionFailureTarget(
+  error: unknown,
+  stepLocalId: string,
+  detail: PresetDetail | null | undefined,
+): {
+  target: WorkflowStartFieldTarget;
+  fieldLabel: string;
+  inputName?: string;
+  inputMessage?: string;
+  required: boolean;
+} {
+  const fallback = {
+    target: { stepLocalId, field: "presetKey" },
+    fieldLabel: "Preset",
+    required: false,
+  };
+  if (!(error instanceof ApiError)) {
+    return fallback;
+  }
+  const errors = recordValue(error.detail).errors;
+  const first = recordValue(Array.isArray(errors) ? errors[0] : null);
+  const path = String(first.path || "").trim();
+  const inputName = /^(?:preset\.)?inputs\.([^.[\]]+)/.exec(path)?.[1] || "";
+  if (!inputName) {
+    return fallback;
+  }
+  const required = String(first.code || "").trim() === "required";
+  if (isRepositoryInputKey(inputName)) {
+    return { target: { control: "repository" }, fieldLabel: "Repository", required };
+  }
+  if (normalizeTemplateInputKey(inputName).endsWith("branch")) {
+    return { target: { control: "branch" }, fieldLabel: "Branch", required };
+  }
+  const schemaTitle = String(
+    recordValue(schemaProperties(detail?.inputSchema)[inputName]).title || "",
+  ).trim();
+  const definitionLabel = String(
+    (detail?.inputs || []).find((definition) => definition.name === inputName)?.label || "",
+  ).trim();
+  return {
+    target: { stepLocalId },
+    fieldLabel: schemaTitle || definitionLabel || inputName,
+    inputName,
+    inputMessage: String(first.message || "").trim() || error.message,
+    required,
+  };
 }
 
 function templateCapabilitiesForStep(
@@ -3467,15 +3667,19 @@ function templateEnumOptionLabel(
   return option;
 }
 
+function isExpandedToolStep(step: ExpandedStepPayload): boolean {
+  return (
+    String(step.type || "").trim().toLowerCase() === "tool" ||
+    Boolean(step.tool && !step.skill) ||
+    String(step.tool?.type || "").trim().toLowerCase() === "tool"
+  );
+}
+
 function mapExpandedStepToState(
   index: number,
   step: ExpandedStepPayload,
 ): StepState {
-  const rawType = String(step.type || "").trim().toLowerCase();
-  const isToolStep =
-    rawType === "tool" ||
-    Boolean(step.tool && !step.skill) ||
-    String(step.tool?.type || "").trim().toLowerCase() === "tool";
+  const isToolStep = isExpandedToolStep(step);
   const tool = step.tool || step.skill || {};
   const runtime = recordValue(step.runtime ?? step.skill?.runtime);
   const inlineInputs =
@@ -5360,6 +5564,16 @@ function WorkflowStartPageContent({
     [],
   );
   const [isApplyingPreset, setIsApplyingPreset] = useState(false);
+  // View steps results by step localId. Kept apart from `steps` so a preview
+  // never edits, reorders, or submits the draft.
+  const [presetPreviews, setPresetPreviews] = useState<
+    Record<string, PresetPreviewState>
+  >({});
+  const presetPreviewRequestRef = useRef(0);
+  // The applied preset whose Reapply is waiting for the author to confirm.
+  const [presetReapplyConfirmKey, setPresetReapplyConfirmKey] = useState<
+    string | null
+  >(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitExpansionInFlightRef = useRef(false);
   const submitExpansionRequestIdRef = useRef(0);
@@ -5660,6 +5874,24 @@ function WorkflowStartPageContent({
   useEffect(() => {
     stepsRef.current = steps;
   }, [steps]);
+  // Late preset responses compare against the context current when they
+  // arrive, not the context their render closed over.
+  const appliedTemplatesRef = useRef<AppliedTemplateState[]>([]);
+  useEffect(() => {
+    appliedTemplatesRef.current = appliedTemplates;
+  }, [appliedTemplates]);
+  const presetContextRef = useRef<Omit<PresetBoundContext, "branch">>({
+    repository: "",
+    publishMode: "",
+    runtime: "",
+  });
+  useEffect(() => {
+    presetContextRef.current = {
+      repository: repository.trim() || defaultRepository,
+      publishMode: normalizePublishModeForSubmit(publishMode),
+      runtime: runtime.trim().toLowerCase(),
+    };
+  }, [defaultRepository, publishMode, repository, runtime]);
 
   useEffect(
     () => () => {
@@ -7554,6 +7786,264 @@ function WorkflowStartPageContent({
     );
   }
 
+  function livePresetBoundContext(): PresetBoundContext {
+    return { ...presetContextRef.current, branch: readBranchDraft().trim() };
+  }
+
+  // What the page shows: the settled branch, which the live branch draft
+  // reaches after its short typing debounce.
+  function renderedPresetBoundContext(): PresetBoundContext {
+    return {
+      repository: repository.trim() || defaultRepository,
+      branch: branchSettled.trim(),
+      publishMode: normalizePublishModeForSubmit(publishMode),
+      runtime: runtime.trim().toLowerCase(),
+    };
+  }
+
+  function presetPreviewSignature(
+    step: StepState,
+    context: PresetBoundContext,
+  ): string {
+    return JSON.stringify([
+      step.stepType,
+      step.presetKey,
+      step.instructions,
+      presetInputValueSignature(step.presetInputValues),
+      context.repository,
+      context.branch,
+      context.publishMode,
+      context.runtime,
+    ]);
+  }
+
+  // Read-only: shows the declared outline until the inputs are valid, then the
+  // backend expansion for the current inputs and context. A second press on a
+  // current preview closes it.
+  async function handleViewPresetSteps(localId: string) {
+    const step = steps.find((candidate) => candidate.localId === localId);
+    if (!step || step.stepType !== "preset") {
+      return;
+    }
+    const existing = presetPreviews[localId];
+    if (
+      existing &&
+      existing.signature ===
+        presetPreviewSignature(step, renderedPresetBoundContext())
+    ) {
+      setPresetPreviews(({ [localId]: _closed, ...rest }) => rest);
+      return;
+    }
+    const context = livePresetBoundContext();
+    const requestId = presetPreviewRequestRef.current + 1;
+    presetPreviewRequestRef.current = requestId;
+    setPresetPreviews((current) => ({
+      ...current,
+      [localId]: {
+        requestId,
+        signature: presetPreviewSignature(step, context),
+        status: "loading",
+        outline: [],
+        missingInputs: [],
+        steps: [],
+        warnings: [],
+        presetDigest: "",
+        message: "",
+      },
+    }));
+    // A closed preview or a newer request owns the slot; drop this result.
+    const show = (update: Partial<PresetPreviewState>) =>
+      setPresetPreviews((current) => {
+        const entry = current[localId];
+        return entry?.requestId === requestId
+          ? { ...current, [localId]: { ...entry, ...update } }
+          : current;
+      });
+    const preset = templateItems.find((item) => item.key === step.presetKey);
+    if (!preset) {
+      show({
+        status: "failed",
+        message: step.presetKey
+          ? "This preset is no longer available. Choose a current preset before continuing."
+          : "Choose a preset first.",
+      });
+      return;
+    }
+    let detail: PresetDetail | null = Array.isArray(step.presetDetail?.steps)
+      ? step.presetDetail
+      : null;
+    try {
+      detail = detail || (await loadPresetDetail(preset));
+      const outline = Array.isArray(detail.steps) ? detail.steps : [];
+      if (schemaContractHasFields(detail)) {
+        const missing = validateSchemaCapabilityValues(
+          detail,
+          resolveSchemaCapabilityValues(
+            detail,
+            step.presetInputValues,
+            step.instructions,
+          ),
+        );
+        if (Object.keys(missing).length > 0) {
+          show({ status: "outline", outline, missingInputs: Object.values(missing) });
+          return;
+        }
+      }
+      const expansion = await expandPresetForDraft({
+        preset,
+        detail,
+        inputValues: resolvedPresetInputValues(
+          detail,
+          step.presetInputValues,
+          step.instructions,
+        ),
+        featureRequestOverride: step.instructions,
+        context,
+        preview: true,
+      });
+      show({
+        status: "ready",
+        outline,
+        steps: expansion.expandedSteps,
+        warnings: expansion.warnings,
+        presetDigest: String(
+          expansion.appliedTemplate?.presetDigest || detail.presetDigest || "",
+        ).trim(),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to expand preset.";
+      const failure = presetExpansionFailureTarget(error, localId, detail);
+      const outline = Array.isArray(detail?.steps) ? detail.steps : [];
+      if (failure.required) {
+        show({
+          status: "outline",
+          outline,
+          missingInputs: [`${failure.fieldLabel}: ${failure.inputMessage || message}`],
+        });
+      } else {
+        show({
+          status: "failed",
+          outline,
+          message: `Failed to expand preset: ${message}${
+            "control" in failure.target
+              ? ` Check the workflow ${failure.fieldLabel}.`
+              : failure.inputName
+                ? ` Check ${failure.fieldLabel}.`
+                : ""
+          }`,
+        });
+      }
+      const { inputName, inputMessage } = failure;
+      if (inputName && inputMessage) {
+        // Mark the input beside its value; the authored value is untouched.
+        setSteps((current) =>
+          current.map((candidate) =>
+            candidate.localId === localId &&
+            candidate.presetKey === step.presetKey
+              ? {
+                  ...candidate,
+                  presetInputErrors: {
+                    ...candidate.presetInputErrors,
+                    [inputName]: inputMessage,
+                  },
+                }
+              : candidate,
+          ),
+        );
+      }
+    }
+  }
+
+  async function handleReapplyPreset(templateKey: string) {
+    setPresetReapplyConfirmKey(null);
+    if (isApplyingPreset) {
+      return;
+    }
+    const template = appliedTemplates.find(
+      (candidate) => appliedTemplateKey(candidate) === templateKey,
+    );
+    const preset = template
+      ? templateItems.find((item) => item.slug === template.slug)
+      : undefined;
+    if (!template || !preset) {
+      setTemplateMessage(
+        "This preset is no longer available, so its generated steps cannot be reapplied.",
+      );
+      return;
+    }
+    const context = livePresetBoundContext();
+    let detail: PresetDetail | null = null;
+    setIsApplyingPreset(true);
+    setTemplateMessage(`Reapplying preset '${preset.title}'...`);
+    try {
+      detail = await loadPresetDetail(preset);
+      const expansion = await expandPresetForDraft({
+        preset,
+        detail,
+        inputValues: reapplyPresetInputValues(template, context),
+        context,
+      });
+      if (
+        !appliedTemplatesRef.current.some(
+          (candidate) => appliedTemplateKey(candidate) === templateKey,
+        ) ||
+        appliedTemplateGroupSteps(template, stepsRef.current).length === 0
+      ) {
+        setTemplateMessage(
+          `The steps generated by '${preset.title}' were removed while it was reapplying, so nothing was replaced.`,
+        );
+        return;
+      }
+      const changedControl = staleBoundContextControl(
+        context,
+        livePresetBoundContext(),
+      );
+      if (changedControl) {
+        setTemplateMessage(
+          `The workflow ${changedControl.label} changed while the preset was reapplying. Reapply it again to use the current ${changedControl.label}.`,
+        );
+        return;
+      }
+      applyPresetExpansionToDraft({
+        preset,
+        detail,
+        expansion,
+        replaceAppliedTemplate: template,
+        setMessage: (message) => setTemplateMessage(message),
+      });
+    } catch (error) {
+      const failure = presetExpansionFailureTarget(error, "", detail);
+      setTemplateMessage(
+        `Failed to reapply preset '${preset.title}': ${
+          error instanceof Error ? error.message : "Failed to expand preset."
+        }${"control" in failure.target ? ` Check the workflow ${failure.fieldLabel}.` : ""}`,
+      );
+    } finally {
+      setIsApplyingPreset(false);
+    }
+  }
+
+  // The card shows the definition's scope; the catalog list has no step
+  // blueprints, so the selected definition's detail supplies them.
+  async function loadSelectedPresetDetail(
+    localId: string,
+    preset: TemplateOption,
+  ) {
+    try {
+      const detail = await loadPresetDetail(preset);
+      if (
+        detail &&
+        typeof detail === "object" &&
+        String(detail.slug || "").trim() === preset.slug
+      ) {
+        updateStepPresetIfCurrent(localId, preset.key, { presetDetail: detail });
+      }
+    } catch {
+      // The card keeps catalog metadata; View steps and Apply load it again.
+    }
+  }
+
   async function handleStepPresetSelectionChange(
     localId: string,
     presetKey: string,
@@ -7561,6 +8051,9 @@ function WorkflowStartPageContent({
     const preset = templateItems.find((item) => item.key === presetKey);
     const catalogDetail = preset ? presetDetailFromCatalogItem(preset) : null;
     updateStepPreset(localId, presetKey, catalogDetail);
+    if (preset) {
+      void loadSelectedPresetDetail(localId, preset);
+    }
     if (!preset || pageMode.mode !== "create" || publishModeTouched) {
       return;
     }
@@ -8206,12 +8699,16 @@ function WorkflowStartPageContent({
     inputValues,
     featureRequestOverride,
     submitIntent,
+    context = livePresetBoundContext(),
+    preview = false,
   }: {
     preset: TemplateOption;
     detail: PresetDetail;
     inputValues: Record<string, unknown>;
     featureRequestOverride?: string;
     submitIntent?: string;
+    context?: PresetBoundContext;
+    preview?: boolean;
   }): Promise<PresetExpansionState> {
     const schemaDriven = schemaContractHasFields(detail);
     const { values: inputs, assumptions } = schemaDriven
@@ -8228,7 +8725,6 @@ function WorkflowStartPageContent({
           inputValues,
           featureRequestOverride,
         );
-    const presetRuntime = runtime.trim().toLowerCase();
     const expandResponse = await fetchApiResponse(
       interpolatePath(taskTemplateExpandEndpoint, { slug: preset.slug }),
       {
@@ -8240,16 +8736,17 @@ function WorkflowStartPageContent({
         body: JSON.stringify({
           inputs,
           context: {
-            repository: repository.trim() || defaultRepository,
-            repo: repository.trim() || defaultRepository,
-            branch: readBranchDraft().trim() || undefined,
-            publishMode: normalizePublishModeForSubmit(publishMode),
-            targetRuntime: presetRuntime,
+            repository: context.repository,
+            repo: context.repository,
+            branch: context.branch || undefined,
+            publishMode: context.publishMode,
+            targetRuntime: context.runtime,
             ...(submitIntent ? { submitIntent } : {}),
           },
           options: {
             enforceStepLimit: true,
             ...(submitIntent ? { intent: "submit-auto-expand" } : {}),
+            ...(preview ? { preview: true } : {}),
           },
         }),
       },
@@ -8261,6 +8758,7 @@ function WorkflowStartPageContent({
       presetKey: preset.key,
       presetTitle: preset.title,
       expandedSteps,
+      boundContext: context,
       inputs,
       assumptions,
       capabilities: Array.isArray(expanded.capabilities)
@@ -8318,6 +8816,8 @@ function WorkflowStartPageContent({
       ...(expansion.workflowPublish
         ? { workflowPublish: cloneJsonRecord(expansion.workflowPublish) }
         : {}),
+      boundContext: { ...expansion.boundContext },
+      stepLocalIds: expandedSteps.map((step) => step.localId),
     };
   }
 
@@ -8326,6 +8826,7 @@ function WorkflowStartPageContent({
     detail: PresetDetail,
     expansion: PresetExpansionState,
     expandedSteps: StepState[],
+    replaceAppliedTemplate?: AppliedTemplateState,
   ) {
     const appliedTemplate = appliedPresetStateFromExpansion(
       preset,
@@ -8333,6 +8834,19 @@ function WorkflowStartPageContent({
       expansion,
       expandedSteps,
     );
+    if (replaceAppliedTemplate) {
+      const replacedKey = appliedTemplateKey(replaceAppliedTemplate);
+      setAppliedTemplates((current) =>
+        current.flatMap((template) =>
+          appliedTemplateKey(template) !== replacedKey
+            ? [template]
+            : appliedTemplate
+              ? [appliedTemplate]
+              : [],
+        ),
+      );
+      return;
+    }
     if (!appliedTemplate) {
       return;
     }
@@ -8345,12 +8859,15 @@ function WorkflowStartPageContent({
     expansion,
     setMessage,
     replaceLocalId,
+    replaceAppliedTemplate,
   }: {
     preset: TemplateOption;
     detail: PresetDetail;
     expansion: PresetExpansionState;
     setMessage: (message: string) => void;
     replaceLocalId?: string;
+    // Reapply: replace the steps this earlier Apply generated, in place.
+    replaceAppliedTemplate?: AppliedTemplateState;
   }) {
     markDraftEdited();
     const expandedSteps = expansion.expandedSteps.map((step, index) =>
@@ -8363,6 +8880,19 @@ function WorkflowStartPageContent({
       steps.length === 1 && isEmptyStepStateEntry(steps[0]);
 
     setSteps((current) => {
+      if (replaceAppliedTemplate) {
+        const group = new Set(
+          appliedTemplateGroupSteps(replaceAppliedTemplate, current).map(
+            (step) => step.localId,
+          ),
+        );
+        const targetIndex = current.findIndex((step) => group.has(step.localId));
+        if (targetIndex >= 0) {
+          const next = current.filter((step) => !group.has(step.localId));
+          next.splice(targetIndex, 0, ...expandedSteps);
+          return next.length > 0 ? next : [createStepStateEntry(nextStepNumber)];
+        }
+      }
       if (replaceLocalId) {
         const targetIndex = current.findIndex(
           (step) => step.localId === replaceLocalId,
@@ -8385,7 +8915,13 @@ function WorkflowStartPageContent({
     setAppliedTemplateObjectiveAttachmentSignature(
       attachmentSignature(selectedObjectiveAttachmentFiles),
     );
-    recordAppliedPreset(preset, detail, expansion, expandedSteps);
+    recordAppliedPreset(
+      preset,
+      detail,
+      expansion,
+      expandedSteps,
+      replaceAppliedTemplate,
+    );
     const expandedPublishSelection = publishModeSelectionForWorkflowPublish(
       expansion.workflowPublish,
     );
@@ -8417,7 +8953,7 @@ function WorkflowStartPageContent({
         ? ` ${preset.title} performs non-repository side effects, so Publish Mode is None.`
         : "";
     setMessage(
-      `Applied preset '${preset.title}' (${expandedSteps.length} steps).${autoFillSuffix}${warningSuffix}${publishConstraintSuffix}`,
+      `${replaceAppliedTemplate ? "Reapplied" : "Applied"} preset '${preset.title}' (${expandedSteps.length} steps).${autoFillSuffix}${warningSuffix}${publishConstraintSuffix}`,
     );
   }
 
@@ -8435,15 +8971,15 @@ function WorkflowStartPageContent({
     }
     const requestedInstructions = step.instructions;
     const requestedInputValues = { ...step.presetInputValues };
+    const requestedContext = livePresetBoundContext();
+    let detail: PresetDetail | null =
+      step.presetDetail && step.presetKey === preset.key ? step.presetDetail : null;
     setIsApplyingPreset(true);
     updateStep(localId, {
       presetMessage: "Expanding preset...",
     });
     try {
-      const detail =
-        step.presetDetail && step.presetKey === preset.key
-          ? step.presetDetail
-          : await loadPresetDetail(preset);
+      detail = detail || (await loadPresetDetail(preset));
       if (schemaContractHasFields(detail)) {
         const validationErrors = validateSchemaCapabilityValues(
           detail,
@@ -8470,6 +9006,7 @@ function WorkflowStartPageContent({
           step.instructions,
         ),
         featureRequestOverride: step.instructions,
+        context: requestedContext,
       });
       if (
         !currentStepPresetMatches(
@@ -8479,6 +9016,18 @@ function WorkflowStartPageContent({
           requestedInputValues,
         )
       ) {
+        return;
+      }
+      // Generated steps bind the context Apply sent; never insert them after
+      // that context changed.
+      const changedControl = staleBoundContextControl(
+        requestedContext,
+        livePresetBoundContext(),
+      );
+      if (changedControl) {
+        updateStepPresetIfCurrent(localId, preset.key, {
+          presetMessage: `The workflow ${changedControl.label} changed while the preset was applying. Apply it again to use the current ${changedControl.label}.`,
+        });
         return;
       }
       applyPresetExpansionToDraft({
@@ -8499,8 +9048,15 @@ function WorkflowStartPageContent({
           requestedInputValues,
         )
       ) {
+        const { inputName, inputMessage, fieldLabel, target } =
+          presetExpansionFailureTarget(error, localId, detail);
         updateStepPresetIfCurrent(localId, preset.key, {
-          presetMessage: `Failed to expand preset: ${failure.message}`,
+          presetMessage: `Failed to expand preset: ${failure.message}${
+            "control" in target ? ` Check the workflow ${fieldLabel}.` : ""
+          }`,
+          ...(inputName && inputMessage
+            ? { presetInputErrors: { ...step.presetInputErrors, [inputName]: inputMessage } }
+            : {}),
         });
       }
     } finally {
@@ -8781,6 +9337,17 @@ function WorkflowStartPageContent({
         const failure =
           error instanceof Error ? error : new Error("Failed to expand preset.");
         const message = `Failed to expand preset: ${failure.message}`;
+        // A backend input error names the input or the workflow context
+        // control it binds; the authored values stay as they are.
+        const backendTarget = presetExpansionFailureTarget(
+          error,
+          step.localId,
+          step.presetDetail,
+        );
+        const { inputName, inputMessage } = backendTarget;
+        if ("control" in backendTarget.target || inputName) {
+          failedField = backendTarget.target;
+        }
         updatePresetSubmitExpansion(step.localId, {
           presetMessage: message,
           submitExpansion: {
@@ -8788,6 +9355,14 @@ function WorkflowStartPageContent({
             requestId,
             errorMessage: message,
           },
+          ...(inputName && inputMessage
+            ? {
+                presetInputErrors: {
+                  ...step.presetInputErrors,
+                  [inputName]: inputMessage,
+                },
+              }
+            : {}),
         });
         throw new WorkflowStartFieldError(message, failedField, { cause: error });
       }
@@ -8945,6 +9520,30 @@ function WorkflowStartPageContent({
       rejectSubmit("Max Attempts must be an integer >= 1.", {
         control: "maxAttempts",
       });
+      return;
+    }
+
+    // Applied steps keep the repository and branch they were generated for.
+    // Submitting them after either changed would start stale work, and
+    // regenerating them here would silently discard the author's edits.
+    const submitPresetContext = livePresetBoundContext();
+    for (const template of appliedTemplates) {
+      const changedControl = staleBoundContextControl(
+        template.boundContext,
+        submitPresetContext,
+      );
+      const group = appliedTemplateGroupSteps(template, steps);
+      if (!changedControl || group.length === 0 || !template.boundContext) {
+        continue;
+      }
+      const title =
+        templateItems.find((item) => item.slug === template.slug)?.title ||
+        template.slug;
+      const bound = template.boundContext[changedControl.key] || "(none)";
+      rejectSubmit(
+        `Preset '${title}' generated its steps for ${changedControl.label} ${bound}. Reapply the preset to regenerate them for the current ${changedControl.label}, or restore the ${changedControl.label}.`,
+        { control: changedControl.control },
+      );
       return;
     }
 
@@ -10814,7 +11413,34 @@ function WorkflowStartPageContent({
     sourcePublishNotice ||
     publicationOutcomeText(sourcePublishMode, repository.trim(), anonymousSource);
   const expandStepPresetTooltip =
-    "Expand the selected preset into editable steps at this position";
+    "Apply the selected preset as editable generated steps at this position";
+  const viewPresetStepsTooltip =
+    "Show the steps this preset generates, without changing the draft";
+  const renderedPresetContext = renderedPresetBoundContext();
+  // Reapply is offered for the generated steps an Apply in this draft produced.
+  const appliedPresetGroups = appliedTemplates.flatMap((template) => {
+    const preset = templateItems.find((item) => item.slug === template.slug);
+    const group = appliedTemplateGroupSteps(template, steps);
+    if (!template.boundContext || !preset || group.length === 0) {
+      return [];
+    }
+    return [
+      {
+        key: appliedTemplateKey(template),
+        preset,
+        group,
+        changedControl: staleBoundContextControl(
+          template.boundContext,
+          renderedPresetContext,
+        ),
+        definitionChanged: Boolean(
+          template.presetDigest &&
+            preset.presetDigest &&
+            template.presetDigest !== preset.presetDigest,
+        ),
+      },
+    ];
+  });
   const modeLoadError =
     pageMode.mode !== "create" && !temporalTaskEditingEnabled
       ? "Temporal task editing is not enabled."
@@ -11224,6 +11850,21 @@ function WorkflowStartPageContent({
             {steps.map((step, index) => {
               const isPrimaryStep = index === 0;
               const showSkillArgsField = showAdvancedStepOptions;
+              const stepPreset =
+                step.stepType === "preset"
+                  ? templateItems.find((item) => item.key === step.presetKey)
+                  : undefined;
+              const presetScope = stepPreset
+                ? presetScopeBadge(step.presetDetail)
+                : "";
+              const presetPreview =
+                step.stepType === "preset" ? presetPreviews[step.localId] : undefined;
+              const presetPreviewId = `queue-step-${step.localId}-preset-preview`;
+              const presetPreviewCurrent = Boolean(
+                presetPreview &&
+                  presetPreview.signature ===
+                    presetPreviewSignature(step, renderedPresetContext),
+              );
               const visiblePresetInputs = step.presetDetail
                 ? (step.presetDetail.inputs || []).filter(
                     (definition) => !isFeatureRequestInputKey(definition.name),
@@ -11996,6 +12637,18 @@ function WorkflowStartPageContent({
                           ))}
                         </select>
                       </label>
+                      {stepPreset ? (
+                        <div className="queue-step-preset-summary">
+                          {presetScope ? (
+                            <span className="badge" aria-label={`Preset scope: ${presetScope}`}>
+                              {presetScope}
+                            </span>
+                          ) : null}
+                          {String(stepPreset.description || "").trim() ? (
+                            <p className="small">{stepPreset.description}</p>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -12126,25 +12779,98 @@ function WorkflowStartPageContent({
                             })}
                         </div>
                       ) : null}
-                      <Button variant="secondary"
-                        type="button"
-                        aria-disabled={
-                          isApplyingPreset ||
-                          !step.presetKey
-                        }
-                        aria-busy={isApplyingPreset}
-                        title={expandStepPresetTooltip}
-                        disabledReason={expandStepPresetTooltip}
-                        disabled={
-                          isApplyingPreset ||
-                          !step.presetKey
-                        }
-                        onClick={() => handleExpandStepPreset(step.localId)}
-                      >
-                        Expand
-                      </Button>
+                      <div className="actions">
+                        <Button variant="secondary"
+                          type="button"
+                          aria-expanded={Boolean(presetPreview)}
+                          aria-controls={presetPreviewId}
+                          title={viewPresetStepsTooltip}
+                          disabled={!step.presetKey}
+                          onClick={() => void handleViewPresetSteps(step.localId)}
+                        >
+                          View steps
+                        </Button>
+                        <Button variant="secondary"
+                          type="button"
+                          aria-disabled={
+                            isApplyingPreset ||
+                            !step.presetKey
+                          }
+                          aria-busy={isApplyingPreset}
+                          title={expandStepPresetTooltip}
+                          disabledReason={expandStepPresetTooltip}
+                          disabled={
+                            isApplyingPreset ||
+                            !step.presetKey
+                          }
+                          onClick={() => handleExpandStepPreset(step.localId)}
+                        >
+                          Apply
+                        </Button>
+                      </div>
                       {stepPresetStatusText(step) ? (
                         <p className="small">{stepPresetStatusText(step)}</p>
+                      ) : null}
+                      {presetPreview ? (
+                        <div
+                          id={presetPreviewId}
+                          className="stack queue-step-preset-preview"
+                          role="region"
+                          aria-label="Preset steps preview"
+                        >
+                          {!presetPreviewCurrent ? (
+                            <p className="small notice" role="status">
+                              Inputs or workflow context changed. Select View steps to see the current expansion.
+                            </p>
+                          ) : presetPreview.status === "loading" ? (
+                            <p className="small" role="status">Loading the generated steps...</p>
+                          ) : presetPreview.status === "ready" ? (
+                            <>
+                              <p className="small">
+                                {`Generated for the current inputs and context${
+                                  presetPreview.presetDigest
+                                    ? ` from definition ${presetPreview.presetDigest.slice(0, 19)}`
+                                    : ""
+                                }. Start Workflow expands the preset again when it submits; Apply makes these steps editable.`}
+                              </p>
+                              {presetPreview.steps.length > 0 ? (
+                                <ol className="stack" aria-label="Generated steps">
+                                  {presetPreview.steps.map((generated, generatedIndex) => (
+                                    <li key={`${generated.id || "step"}-${generatedIndex}`}>
+                                      {String(generated.title || "").trim() ||
+                                        presetOutlineLabel(generated, generatedIndex)}{" "}
+                                      <span className="badge">{expandedStepActionLabel(generated)}</span>
+                                    </li>
+                                  ))}
+                                </ol>
+                              ) : (
+                                <p className="small">This preset generates no steps for the current inputs.</p>
+                              )}
+                              {presetPreview.warnings.map((warning) => (
+                                <p key={warning} className="small notice">{warning}</p>
+                              ))}
+                            </>
+                          ) : (
+                            <>
+                              {presetPreview.status === "outline" ? (
+                                <p className="small" role="status">
+                                  {`Complete the required inputs to see the generated steps. ${presetPreview.missingInputs.join(" ")}`}
+                                </p>
+                              ) : (
+                                <p className="small notice" role="alert">{presetPreview.message}</p>
+                              )}
+                              {presetPreview.outline.length > 0 ? (
+                                <ol className="stack" aria-label="Declared steps">
+                                  {presetPreview.outline.map((declared, declaredIndex) => (
+                                    <li key={`declared-${declaredIndex}`}>
+                                      {presetOutlineLabel(declared, declaredIndex)}
+                                    </li>
+                                  ))}
+                                </ol>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
                       ) : null}
                     </div>
                   ) : null}
@@ -12345,6 +13071,78 @@ function WorkflowStartPageContent({
                 <span>Add Step</span>
               </Button>
             </div>
+
+            {appliedPresetGroups.length > 0 ? (
+              <div className="stack queue-applied-presets" role="group" aria-label="Applied presets">
+                {appliedPresetGroups.map(
+                  ({ key, preset, group, changedControl, definitionChanged }) => (
+                    <div key={key} className="stack">
+                      <p className="small">
+                        {`Preset '${preset.title}' generated ${group.length} ${
+                          group.length === 1 ? "step" : "steps"
+                        } in this draft.`}
+                      </p>
+                      {changedControl ? (
+                        <p className="small notice" role="status">
+                          {`The workflow ${changedControl.label} changed after this preset was applied. Reapply it to regenerate its steps for the current ${changedControl.label}.`}
+                        </p>
+                      ) : null}
+                      {presetReapplyConfirmKey === key ? (
+                        <div
+                          className="stack"
+                          role="group"
+                          aria-label={`Confirm reapplying ${preset.title}`}
+                        >
+                          <p className="small notice">
+                            {[
+                              `Reapply regenerates the ${group.length} ${
+                                group.length === 1 ? "step" : "steps"
+                              } from '${preset.title}' using its saved task inputs and the current repository, branch, publishing, and runtime context.`,
+                              "Any edits to those generated steps will be replaced.",
+                              definitionChanged
+                                ? "The preset definition changed after it was applied, so Reapply uses the current definition."
+                                : "",
+                              "Other steps and the publishing selection are kept.",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                          </p>
+                          <div className="actions">
+                            <Button
+                              variant="primary"
+                              type="button"
+                              disabled={isApplyingPreset}
+                              onClick={() => void handleReapplyPreset(key)}
+                            >
+                              Replace generated steps
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              type="button"
+                              onClick={() => setPresetReapplyConfirmKey(null)}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="actions">
+                          <Button
+                            variant="secondary"
+                            type="button"
+                            aria-label={`Reapply preset ${preset.title}`}
+                            disabled={isApplyingPreset}
+                            onClick={() => setPresetReapplyConfirmKey(key)}
+                          >
+                            Reapply
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ),
+                )}
+              </div>
+            ) : null}
 
             {presetReapplyNeeded || templateMessage ? (
               <div className="stack queue-preset-messages">
