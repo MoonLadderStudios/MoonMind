@@ -933,7 +933,7 @@ describe("Workflow Create form trust", () => {
     const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
     await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
     fireEvent.change(presetSelect, { target: { value: "jira-orchestrate" } });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     expect(
       await screen.findByText(/Applied preset 'Jira Orchestrate' \(2 steps\)\./),

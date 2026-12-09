@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -404,7 +404,7 @@ describe("Task Create Step Type authoring", () => {
       target: { value: "jira-orchestrate" },
     });
 
-    fireEvent.click(within(secondStep).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(secondStep).getByRole("button", { name: "Apply" }));
 
     await screen.findByDisplayValue("Read the selected Jira issue.");
     expect(screen.getByDisplayValue("Implement the selected Jira issue.")).toBeTruthy();
@@ -461,7 +461,7 @@ describe("Task Create Step Type authoring", () => {
     fireEvent.change(instructions, { target: { value: "old issue" } });
 
     fireEvent.change(instructions, { target: { value: "new issue" } });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     expect(await screen.findByDisplayValue("Read new issue.")).toBeTruthy();
     expect(screen.getByDisplayValue("Implement new issue.")).toBeTruthy();
@@ -510,7 +510,7 @@ describe("Task Create Step Type authoring", () => {
     );
     fireEvent.change(instructions, { target: { value: "old issue" } });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       expect(resolveExpand).not.toBeNull();
       expect(presetSelect.disabled).toBe(true);
@@ -549,4 +549,429 @@ describe("Task Create Step Type authoring", () => {
     ).toBe("new issue");
   });
 
+});
+
+describe("Compact preset View steps, Apply, and Reapply", () => {
+  type ExpandBody = {
+    inputs: Record<string, unknown>;
+    context: Record<string, unknown>;
+    options: Record<string, unknown>;
+  };
+  let fetchSpy: MockInstance;
+  let expandRequests: Array<{ slug: string; body: ExpandBody }>;
+  let expandOverride:
+    | ((slug: string, body: ExpandBody) => Promise<Response> | null)
+    | null;
+
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  function presetExpansion(slug: string, body: ExpandBody) {
+    const repository = String(body.context.repository || "");
+    const branch = String(body.context.branch || "default");
+    if (slug === "one-step") {
+      const target = String(body.inputs.target || "");
+      return {
+        steps: [
+          {
+            id: "tpl:one-step:01:aaaa1111",
+            title: "Check target",
+            type: "tool",
+            instructions: `Check ${target}.`,
+            tool: { id: "example.raw_tool", inputs: { target } },
+          },
+        ],
+        appliedTemplate: {
+          slug,
+          presetDigest: "sha256:one",
+          inputs: body.inputs,
+          stepIds: ["tpl:one-step:01:aaaa1111"],
+          appliedAt: "2026-12-09T00:00:00+00:00",
+        },
+        warnings: [],
+      };
+    }
+    const ids = [
+      "tpl:nested-flow:01:bbbb1111",
+      "tpl:nested-flow:02:bbbb2222",
+      "tpl:nested-flow:03:bbbb3333",
+    ];
+    return {
+      steps: [
+        {
+          id: ids[0],
+          title: `Plan for ${repository}`,
+          instructions: `Plan the change in ${repository} on ${branch}.`,
+          skill: { id: "moonspec-orchestrate" },
+        },
+        {
+          id: ids[1],
+          title: "Lint the change",
+          instructions: `Lint the change on ${branch}.`,
+          skill: { id: "moonspec-orchestrate" },
+          presetProvenance: { source: { slug: "child-checks" }, alias: "quality" },
+        },
+        {
+          id: ids[2],
+          title: "Run the raw tool",
+          type: "tool",
+          tool: { id: "example.raw_tool", inputs: {} },
+          presetProvenance: { source: { slug: "child-checks" }, alias: "quality" },
+        },
+      ],
+      appliedTemplate: {
+        slug,
+        presetDigest: "sha256:nested",
+        inputs: body.inputs,
+        stepIds: ids,
+        appliedAt: `2026-12-09T00:00:0${expandRequests.length}+00:00`,
+        authoredPresets: [{ slug, presetDigest: "sha256:nested" }],
+      },
+      warnings: [],
+    };
+  }
+
+  beforeEach(() => {
+    window.history.pushState({}, "Task Create", "/workflows/new");
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    expandRequests = [];
+    expandOverride = null;
+    fetchSpy = vi
+      .spyOn(window, "fetch")
+      .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("/api/workflows/skills")) {
+          return Promise.resolve(json({ items: { worker: ["moonspec-orchestrate"] } }));
+        }
+        if (url.startsWith("/api/github/branches")) {
+          return Promise.resolve(
+            json({ items: [{ value: "main", label: "main" }], defaultBranch: "main", error: null }),
+          );
+        }
+        if (url.startsWith("/api/v1/provider-profiles")) {
+          return Promise.resolve(json([]));
+        }
+        if (url === "/mcp/tools") {
+          return Promise.resolve(
+            json({ tools: [{ name: "example.raw_tool", description: "Raw tool." }] }),
+          );
+        }
+        if (url === "/api/executions") {
+          return Promise.resolve(json({ workflowId: "wf-preset" }));
+        }
+        if (url === "/api/presets") {
+          return Promise.resolve(
+            json({
+              items: [
+                {
+                  slug: "one-step",
+                  title: "One Step Check",
+                  description: "Check one target.",
+                  presetDigest: "sha256:one",
+                },
+                {
+                  slug: "nested-flow",
+                  title: "Nested Flow",
+                  description: "Plan, then run the shared checks.",
+                  presetDigest: "sha256:nested",
+                },
+              ],
+            }),
+          );
+        }
+        if (url === "/api/presets/one-step") {
+          return Promise.resolve(
+            json({
+              slug: "one-step",
+              title: "One Step Check",
+              description: "Check one target.",
+              presetDigest: "sha256:one",
+              inputs: [],
+              inputSchema: {
+                type: "object",
+                required: ["target"],
+                properties: { target: { type: "string", title: "Target" } },
+              },
+              steps: [{ title: "Check target", type: "tool", tool: { id: "example.raw_tool" } }],
+            }),
+          );
+        }
+        if (url === "/api/presets/nested-flow") {
+          return Promise.resolve(
+            json({
+              slug: "nested-flow",
+              title: "Nested Flow",
+              description: "Plan, then run the shared checks.",
+              presetDigest: "sha256:nested",
+              inputs: [],
+              inputSchema: {},
+              steps: [
+                { title: "Plan the change", skill: { id: "moonspec-orchestrate" } },
+                { kind: "include", slug: "child-checks", alias: "quality" },
+              ],
+            }),
+          );
+        }
+        const expandMatch = /^\/api\/presets\/([^:]+):expand$/.exec(url);
+        if (expandMatch && init?.method === "POST") {
+          const slug = expandMatch[1] || "";
+          const body = JSON.parse(String(init.body || "{}")) as ExpandBody;
+          expandRequests.push({ slug, body });
+          const override = expandOverride?.(slug, body);
+          return override || Promise.resolve(json(presetExpansion(slug, body)));
+        }
+        return Promise.resolve(json({}));
+      });
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  const renderedSteps = () =>
+    Array.from(document.querySelectorAll<HTMLElement>(".queue-step-section"));
+  const executionPosts = () =>
+    fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/executions");
+
+  async function choosePreset(slug: string): Promise<HTMLElement> {
+    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+    selectStepType(step, "Preset");
+    const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
+    await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(2));
+    fireEvent.change(presetSelect, { target: { value: slug } });
+    return step;
+  }
+
+  function latestTask(): Record<string, unknown> {
+    const body = JSON.parse(String(executionPosts().at(-1)?.[1]?.body || "{}")) as {
+      payload?: { task?: Record<string, unknown> };
+    };
+    return body.payload?.task || {};
+  }
+
+  it("keeps a chosen preset as one compact card with its scope and View steps", async () => {
+    const step = await choosePreset("nested-flow");
+
+    expect(await within(step).findByText("1 step + 1 nested preset")).toBeTruthy();
+    expect(within(step).getByText("Plan, then run the shared checks.")).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "View steps" })).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Apply" })).toBeTruthy();
+    expect(renderedSteps()).toHaveLength(1);
+    expect(expandRequests).toHaveLength(0);
+  });
+
+  it("shows the declared outline until inputs are valid, then the backend expansion, without changing the draft", async () => {
+    const step = await choosePreset("one-step");
+    const viewSteps = within(step).getByRole("button", { name: "View steps" });
+
+    fireEvent.click(viewSteps);
+    const outline = await within(step).findByRole("list", { name: "Declared steps" });
+    expect(within(outline).getByText("Check target")).toBeTruthy();
+    expect(within(step).getByText(/Complete the required inputs to see the generated steps\..*Target/)).toBeTruthy();
+    expect(expandRequests).toHaveLength(0);
+
+    fireEvent.change(within(step).getByLabelText(/Target/), {
+      target: { value: "src/app" },
+    });
+    expect(
+      await within(step).findByText(/Inputs or workflow context changed/),
+    ).toBeTruthy();
+    expect(within(step).queryByRole("list", { name: "Declared steps" })).toBeNull();
+
+    fireEvent.click(viewSteps);
+    const generated = await within(step).findByRole("list", { name: "Generated steps" });
+    expect(within(generated).getByText("Check target")).toBeTruthy();
+    expect(within(generated).getByText("Tool · example.raw_tool")).toBeTruthy();
+    expect(within(step).getByText(/from definition sha256:one/)).toBeTruthy();
+    expect(expandRequests).toHaveLength(1);
+    expect(expandRequests[0]?.body.options.preview).toBe(true);
+    expect(expandRequests[0]?.body.inputs.target).toBe("src/app");
+    expect(expandRequests[0]?.body.context.repository).toBe("MoonLadderStudios/MoonMind");
+    expect(viewSteps.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(viewSteps);
+    await waitFor(() =>
+      expect(within(step).queryByRole("region", { name: "Preset steps preview" })).toBeNull(),
+    );
+    expect(viewSteps.getAttribute("aria-expanded")).toBe("false");
+    expect(renderedSteps()).toHaveLength(1);
+    expect((within(step).getByLabelText("Preset Template") as HTMLSelectElement).value).toBe("one-step");
+    expect((within(step).getByLabelText(/Target/) as HTMLInputElement).value).toBe("src/app");
+    expect(executionPosts()).toHaveLength(0);
+  });
+
+  it("drops a late preview response and invalidates the preview when the context changes", async () => {
+    const pending: Array<{ body: ExpandBody; resolve: (response: Response) => void }> = [];
+    expandOverride = (_slug, body) =>
+      new Promise<Response>((resolve) => pending.push({ body, resolve }));
+    const step = await choosePreset("nested-flow");
+    const viewSteps = within(step).getByRole("button", { name: "View steps" });
+
+    fireEvent.click(viewSteps);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("Repository"), {
+      target: { value: "Other/Repo" },
+    });
+    fireEvent.click(viewSteps);
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[1]?.body.context.repository).toBe("Other/Repo");
+
+    await act(async () => {
+      pending[1]?.resolve(json(presetExpansion("nested-flow", pending[1].body)));
+    });
+    expect(await within(step).findByText("Plan for Other/Repo")).toBeTruthy();
+    await act(async () => {
+      pending[0]?.resolve(json(presetExpansion("nested-flow", pending[0].body)));
+    });
+    expect(within(step).queryByText("Plan for MoonLadderStudios/MoonMind")).toBeNull();
+    expect(within(step).getByText("Plan for Other/Repo")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feature/x" } });
+    expect(
+      await within(step).findByText(/Inputs or workflow context changed/),
+    ).toBeTruthy();
+    expect(within(step).queryByText("Plan for Other/Repo")).toBeNull();
+    expect(renderedSteps()).toHaveLength(1);
+  });
+
+  it("starts an unapplied preset without View steps or Apply, expanding it once at submit", async () => {
+    await choosePreset("nested-flow");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    expect(expandRequests).toHaveLength(1);
+    expect(expandRequests[0]?.body.options.preview).toBeUndefined();
+    const steps = latestTask().steps as Array<Record<string, unknown>>;
+    expect(steps.map((entry) => entry.title)).toEqual([
+      "Plan for MoonLadderStudios/MoonMind",
+      "Lint the change",
+      "Run the raw tool",
+    ]);
+  });
+
+  it("submits applied steps without expanding them again and keeps their definition evidence", async () => {
+    const step = await choosePreset("nested-flow");
+
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText(/Applied preset 'Nested Flow' \(3 steps\)\./)).toBeTruthy();
+    expect(renderedSteps()).toHaveLength(3);
+    expect(screen.getByText("Preset 'Nested Flow' generated 3 steps in this draft.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    expect(expandRequests).toHaveLength(1);
+    const task = latestTask();
+    expect((task.steps as Array<Record<string, unknown>>).map((entry) => entry.id)).toEqual([
+      "tpl:nested-flow:01:bbbb1111",
+      "tpl:nested-flow:02:bbbb2222",
+      "tpl:nested-flow:03:bbbb3333",
+    ]);
+    const applied = (task.appliedStepTemplates as Array<Record<string, unknown>>)[0];
+    expect(applied).toMatchObject({
+      slug: "nested-flow",
+      presetDigest: "sha256:nested",
+      authoredPresets: [{ slug: "nested-flow", presetDigest: "sha256:nested" }],
+    });
+    expect(applied).not.toHaveProperty("boundContext");
+    expect(applied).not.toHaveProperty("workflowPublish");
+  });
+
+  it("refuses stale applied steps after the branch changes and Reapply regenerates them in place", async () => {
+    const step = await choosePreset("nested-flow");
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    await screen.findByText(/Applied preset 'Nested Flow' \(3 steps\)\./);
+    fireEvent.change(
+      screen.getByDisplayValue("Plan the change in MoonLadderStudios/MoonMind on default."),
+      { target: { value: "Plan with my edits." } },
+    );
+
+    fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feature/x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+
+    expect(
+      await screen.findByText(
+        "Preset 'Nested Flow' generated its steps for branch (none). Reapply the preset to regenerate them for the current branch, or restore the branch.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Branch")));
+    expect(executionPosts()).toHaveLength(0);
+    expect(
+      await screen.findByText(/The workflow branch changed after this preset was applied/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reapply preset Nested Flow" }));
+    const confirm = screen.getByRole("group", { name: "Confirm reapplying Nested Flow" });
+    expect(within(confirm).getByText(/Any edits to those generated steps will be replaced\./)).toBeTruthy();
+    expect(expandRequests).toHaveLength(1);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Replace generated steps" }));
+
+    expect(await screen.findByText(/Reapplied preset 'Nested Flow' \(3 steps\)\./)).toBeTruthy();
+    expect(expandRequests).toHaveLength(2);
+    expect(expandRequests[1]?.body.context.branch).toBe("feature/x");
+    expect(screen.queryByDisplayValue("Plan with my edits.")).toBeNull();
+    expect(
+      screen.getByDisplayValue("Plan the change in MoonLadderStudios/MoonMind on feature/x."),
+    ).toBeTruthy();
+    expect(renderedSteps()).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    expect(expandRequests).toHaveLength(2);
+    expect(
+      (latestTask().appliedStepTemplates as Array<Record<string, unknown>>),
+    ).toHaveLength(1);
+  });
+
+  it("names the failing input or workflow control and keeps authored values", async () => {
+    expandOverride = (_slug, body) =>
+      Promise.resolve(
+        json(
+          {
+            detail: {
+              code: "template_validation_error",
+              message: body.options.preview
+                ? "Input 'target' is invalid."
+                : "Missing required template input 'repository'.",
+              errors: [
+                body.options.preview
+                  ? { path: "preset.inputs.target", message: "Target must be a relative path.", code: "invalid" }
+                  : { path: "preset.inputs.repository", message: "Repository is required.", code: "required" },
+              ],
+            },
+          },
+          422,
+        ),
+      );
+    const step = await choosePreset("one-step");
+    fireEvent.change(await within(step).findByLabelText(/Target/), {
+      target: { value: "/absolute" },
+    });
+
+    fireEvent.click(within(step).getByRole("button", { name: "View steps" }));
+    expect(
+      await within(step).findByText(
+        "Failed to expand preset: Input 'target' is invalid. Check Target.",
+      ),
+    ).toBeTruthy();
+    expect(await within(step).findByText("Target must be a relative path.")).toBeTruthy();
+    expect((within(step).getByLabelText(/Target/) as HTMLInputElement).value).toBe("/absolute");
+    expect(renderedSteps()).toHaveLength(1);
+
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    expect(
+      await within(step).findByText(
+        "Failed to expand preset: Missing required template input 'repository'. Check the workflow Repository.",
+      ),
+    ).toBeTruthy();
+    expect((within(step).getByLabelText("Preset Template") as HTMLSelectElement).value).toBe("one-step");
+    expect((within(step).getByLabelText(/Target/) as HTMLInputElement).value).toBe("/absolute");
+    expect(renderedSteps()).toHaveLength(1);
+  });
 });

@@ -5716,7 +5716,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       "section",
     ) as HTMLElement;
     await chooseMm578Preset(firstStep);
-    fireEvent.click(within(firstStep).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(firstStep).getByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Resolve preset 1.")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Publish Mode"), {
@@ -5815,7 +5815,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(presetSelect, {
       target: { value: "jira-implement" },
     });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(
       await screen.findByDisplayValue("Transition THOR-352 to In Progress."),
     ).toBeTruthy();
@@ -6166,7 +6166,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       expect(taskPublishSelect().value).toBe("none");
     });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(
       await screen.findByDisplayValue("Break down the feature request."),
     ).toBeTruthy();
@@ -6229,7 +6229,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     ).toBeTruthy();
     expect(screen.queryByDisplayValue("Fetch MM-578.")).toBeNull();
 
-    const expandButton = within(step).getByRole("button", { name: "Expand" });
+    const expandButton = within(step).getByRole("button", { name: "Apply" });
     expect(expandButton.classList.contains("secondary")).toBe(false);
     fireEvent.click(expandButton);
 
@@ -6288,7 +6288,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(presetSelect, {
       target: { value: "mm-578-preset" },
     });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Fetch MM-578.")).toBeTruthy();
 
     const generatedStep = (await screen.findByText("Step 1")).closest(
@@ -6321,7 +6321,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       target: { value: "mm-578-preset" },
     });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Fetch MM-578.")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
@@ -6461,7 +6461,7 @@ describe("Task Create MM-578 Preset expansion", () => {
     fireEvent.change(presetSelect, {
       target: { value: "mm-578-preset" },
     });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     const remediationInstructions = await screen.findByDisplayValue(
       "Implement MM-578.",
     );
@@ -7020,7 +7020,7 @@ describe("Task Create MM-578 Preset expansion", () => {
       target: { value: "mm-578-preset" },
     });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     expect(
       await within(step).findByText(
@@ -7839,7 +7839,7 @@ describe("Task Create schema-driven capability inputs", () => {
       .filter(([url]) => String(url).startsWith(`/api/presets/${slug}:expand`))
       .map(([, request]) => JSON.parse(String(request?.body || "{}")).inputs as Record<string, unknown>);
     expect(within(step).queryByLabelText("Completion target ref")).toBeNull();
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(expandInputs()).toHaveLength(1));
     expect(expandInputs()[0]?.completion_target_ref).toBe("");
 
@@ -7852,7 +7852,7 @@ describe("Task Create schema-driven capability inputs", () => {
     expect((await within(step).findByLabelText("Completion target ref") as HTMLInputElement).value)
       .toBe("refs/heads/release/4265");
     fireEvent.click(screen.getByLabelText("Advanced mode"));
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(expandInputs()).toHaveLength(2));
     expect(expandInputs()[1]?.completion_target_ref).toBe("refs/heads/release/4265");
   });
@@ -7907,7 +7907,7 @@ describe("Task Create schema-driven capability inputs", () => {
 
     const issueKeyInput = await within(step).findByLabelText("Jira issue");
     fireEvent.change(issueKeyInput, { target: { value: "MM-593" } });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     await waitFor(() => {
       expect(
@@ -7940,7 +7940,7 @@ describe("Task Create schema-driven capability inputs", () => {
       target: { value: "Complete Jira issue ENG-202: Build browser shell" },
     });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     await waitFor(() => {
       expect(
@@ -8013,7 +8013,7 @@ describe("Task Create schema-driven capability inputs", () => {
       ).toBe("pr");
     });
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       expect(latestBatchExpandInputs().publish_mode).toBe("pr");
     });
@@ -8046,7 +8046,7 @@ describe("Task Create schema-driven capability inputs", () => {
         .value,
     ).toBe("branch");
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       expect(latestBatchExpandInputs().publish_mode).toBe("branch");
     });
@@ -8069,7 +8069,7 @@ describe("Task Create schema-driven capability inputs", () => {
     fireEvent.change(within(step).getByLabelText("Branch prefix"), {
       target: { value: "" },
     });
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       expect(latestBatchExpandInputs().branch_prefix).toBe("implement/");
     });
@@ -8088,7 +8088,7 @@ describe("Task Create schema-driven capability inputs", () => {
     ) as HTMLInputElement;
     expect(branchPrefix.value).toBe("");
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
       expect(latestBatchExpandInputs().run_label).toBe("constructor");
     });
@@ -8114,7 +8114,7 @@ describe("Task Create schema-driven capability inputs", () => {
     expect((screen.getByLabelText("Repository") as HTMLInputElement).value).toBe(
       "MoonLadderStudios/Tactics",
     );
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     await waitFor(() => {
       expect(
@@ -8148,7 +8148,7 @@ describe("Task Create schema-driven capability inputs", () => {
     });
     await within(step).findByLabelText("GitHub issue");
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     await waitFor(() => {
       expect(within(step).getAllByText("A GitHub issue is required.").length).toBeGreaterThan(0);
@@ -8173,7 +8173,7 @@ describe("Task Create schema-driven capability inputs", () => {
     });
     await within(step).findByLabelText("Jira issue");
 
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     await waitFor(() => {
       expect(within(step).getAllByText("A Jira issue is required.").length).toBeGreaterThan(0);
@@ -8279,7 +8279,7 @@ describe("Task Create schema-driven capability inputs", () => {
       ).toBeTruthy();
 
       fireEvent.change(searchInput, { target: { value: "dashboard" } });
-      fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+      fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
       await waitFor(() => {
         expect(latestScopeExpandInputs().include_all_authors).toBe(false);
         expect(latestScopeExpandInputs().issue_search).toBe("dashboard");
@@ -8305,7 +8305,7 @@ describe("Task Create schema-driven capability inputs", () => {
           ) as HTMLInputElement
         ).checked,
       ).toBe(true);
-      fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+      fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
       await waitFor(() => {
         expect(latestScopeExpandInputs().include_all_authors).toBe(true);
       });
@@ -9021,7 +9021,7 @@ describe("Task Create governed Tool authoring", () => {
       await screen.findByRole("option", { name: "Tool check" });
       fireEvent.change(within(step).getByLabelText("Preset Template"), { target: { value: "tool-check" } });
       if (kind === "materialized tools") {
-        fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+        fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
         await screen.findByRole("button", { name: "jira.get_issue" });
       }
       const start = screen.getByRole("button", { name: "Start Workflow" }) as HTMLButtonElement;
@@ -9105,7 +9105,7 @@ describe("Task Create governed Tool authoring", () => {
     expect(screen.queryByLabelText('Assessment context')).toBeNull();
     fireEvent.change(within(step).getByLabelText('Preset Template'), { target: { value: 'review' } });
     expect(await screen.findByLabelText('Assessment context')).toBeTruthy();
-    fireEvent.click(within(step).getByRole('button', { name: 'Expand' }));
+    fireEvent.click(within(step).getByRole('button', { name: 'Apply' }));
     await screen.findByRole('button', { name: 'security.assess' });
     expect(screen.getByLabelText('Assessment context')).toBeTruthy();
   });
@@ -11928,8 +11928,8 @@ describe("Task Create runtime switch layout stability", () => {
     const preset = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
     await waitFor(() => expect(Array.from(preset.options).some((option) => option.value === "saved-selection")).toBe(true));
     fireEvent.change(preset, { target: { value: "saved-selection" } });
-    await waitFor(() => expect((within(step).getByRole("button", { name: "Expand" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(within(step).getByRole("button", { name: "Expand" }));
+    await waitFor(() => expect((within(step).getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect((screen.getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Restored selection"));
     const advancedMode = screen.getByLabelText("Advanced mode") as HTMLInputElement;
     if (!advancedMode.checked) fireEvent.click(advancedMode);
@@ -12490,7 +12490,7 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
     const presetSelect = within(step).getByLabelText("Preset Template") as HTMLSelectElement;
     await waitFor(() => expect(presetSelect.options.length).toBeGreaterThan(1));
     fireEvent.change(presetSelect, { target: { value: "lookup-preset" } });
-    fireEvent.click(await within(step).findByRole("button", { name: "Expand" }));
+    fireEvent.click(await within(step).findByRole("button", { name: "Apply" }));
     expect(await screen.findByDisplayValue("Look up alpha.")).toBeTruthy();
     return (await screen.findByText("Step 1")).closest("section") as HTMLElement;
   }

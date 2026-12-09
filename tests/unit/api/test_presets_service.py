@@ -2429,6 +2429,102 @@ async def test_save_from_workflow_rejects_secret_patterns(tmp_path):
     assert "Potential secrets detected" in str(exc.value)
 
 
+async def test_preview_expansion_matches_apply_for_nested_preset_with_context(
+    tmp_path,
+):
+    """View steps previews the same expansion Apply produces, read-only."""
+    async with template_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            service = PresetCatalogService(session)
+            await service.create_template(
+                slug="child-checks",
+                title="Child Checks",
+                description="Reusable checks",
+                tags=[],
+                inputs_schema=[
+                    {
+                        "name": "target",
+                        "label": "Target",
+                        "type": "text",
+                        "required": True,
+                    }
+                ],
+                steps=[
+                    {
+                        "title": "Lint target",
+                        "instructions": "Lint {{ inputs.target }}",
+                    },
+                    {
+                        "title": "Test target",
+                        "instructions": "Test {{ inputs.target }}",
+                    },
+                ],
+                annotations={},
+                required_capabilities=[],
+            )
+            await service.create_template(
+                slug="parent-flow",
+                title="Parent Flow",
+                description="Composed flow",
+                tags=[],
+                inputs_schema=[
+                    {
+                        "name": "feature",
+                        "label": "Feature",
+                        "type": "text",
+                        "required": True,
+                    }
+                ],
+                steps=[
+                    {
+                        "title": "Plan",
+                        "instructions": "Plan {{ inputs.feature }} in {{ context.repository }}",
+                    },
+                    {
+                        "kind": "include",
+                        "slug": "child-checks",
+                        "alias": "quality",
+                        "inputMapping": {"target": "{{ inputs.feature }}"},
+                    },
+                ],
+                annotations={},
+                required_capabilities=[],
+            )
+            request = {
+                "slug": "parent-flow",
+                "inputs": {"feature": "preview"},
+                "context": {"repository": "Moon/Repo", "branch": "feature"},
+            }
+
+            preview = await service.expand_template(
+                **request, options=ExpandOptions(records_recent_use=False)
+            )
+            after_preview = await service.list_templates()
+            applied = await service.expand_template(**request, options=ExpandOptions())
+            after_apply = await service.list_templates()
+
+    def recent(listed):
+        return next(item for item in listed if item["slug"] == "parent-flow")[
+            "recentAppliedAt"
+        ]
+
+    assert [step["title"] for step in preview["steps"]] == [
+        "Plan",
+        "Lint target",
+        "Test target",
+    ]
+    assert preview["steps"][0]["instructions"] == "Plan preview in Moon/Repo"
+    assert preview["steps"][1]["presetProvenance"]["source"]["slug"] == "child-checks"
+    for key in ("steps", "composition", "authoredPresets", "capabilities"):
+        assert preview[key] == applied[key]
+    assert (
+        preview["appliedTemplate"]["presetDigest"]
+        == applied["appliedTemplate"]["presetDigest"]
+    )
+    assert recent(after_preview) is None
+    assert recent(after_apply) is not None
+
+
 async def test_list_templates_with_favorites_and_recents(tmp_path):
     async with template_db(tmp_path) as session_maker:
         async with session_maker() as session:

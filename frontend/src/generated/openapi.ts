@@ -9846,6 +9846,12 @@ export interface components {
              * @default true
              */
             enforceStepLimit: boolean;
+            /**
+             * Preview
+             * @description A read-only View steps preview that does not count as applying the preset
+             * @default false
+             */
+            preview: boolean;
         };
         /**
          * PresetExpandRequestSchema

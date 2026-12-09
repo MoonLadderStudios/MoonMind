@@ -30,7 +30,7 @@ The system preserves these properties:
 
 Presets do not replace Skills, require per-preset React forms, grant execution rights, or create a second publishing engine. Their expanded steps pass the normal policy, runtime, repository, and publication boundaries.
 
-Presets and server-held favorites/recents belong to the instance ([Single-User Application Design](../SingleUserApplicationDesign.md#presets-and-preferences)). [Operator admission](../Security/AuthenticationContracts.md) does not partition the catalog by person, and machine execution principals are execution authority, not catalog owners. Successful expansion records instance recency through the existing transactional upserts.
+Presets and server-held favorites/recents belong to the instance ([Single-User Application Design](../SingleUserApplicationDesign.md#presets-and-preferences)). [Operator admission](../Security/AuthenticationContracts.md) does not partition the catalog by person, and machine execution principals are execution authority, not catalog owners. Apply and submit expansions, not View steps previews, record instance recency through the existing transactional upserts.
 
 Trusted issue loaders persist the complete GitHub or Jira brief as a linked JSON artifact before returning to the workflow. The artifact carries the portable assessment fields built in [`story_output_tools.py`](../../moonmind/workflows/temporal/story_output_tools.py) alongside provider and claim handoff fields. Native text is retained exactly, including whitespace, and Jira's structured description is kept in `jiraIssue.description` beside its text rendering. `source_resolution` records missing mandatory source fields; absent optional enrichment does not make the source incomplete. Completeness and truncation describe the native read before prompt compaction.
 
@@ -331,9 +331,9 @@ A dashboard Custom instructions step is authored, so it is never rerouted to a p
 
 A selected preset normally stays one compact step. **View steps** previews its expansion read-only; Apply and Reapply are optional edits of generated content for one run.
 
-Apply replaces or augments the selected draft segment according to the declared UI mode. Generated task content remains editable with provenance; editing does not mutate the template or create independent authority controls.
+Apply replaces the preset step with its generated steps in place. Generated task content remains editable with provenance; editing does not mutate the template or create independent authority controls.
 
-Reapply uses the saved selected definition and task inputs unless the user selects a new definition/input. It resolves bindings against current authored workflow context, invalidates stale previews, and preserves explicit publication selection. A policy/default or target change requiring new authority is visible and revalidated before submission. Historical immutable execution snapshots are never rewritten during draft reconstruction.
+Reapply re-expands the same slug with saved task inputs against current workflow context, replacing that Apply's steps in place and keeping explicit publication selection. Start refuses applied steps after their repository or branch changes ([Reapply](../Steps/StepTypes.md#83-reapply)). Historical execution snapshots are never rewritten during draft reconstruction.
 
 ## Validation and Errors
 

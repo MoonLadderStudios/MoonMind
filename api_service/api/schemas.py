@@ -400,6 +400,10 @@ class PresetExpandOptionsSchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     enforce_step_limit: bool = Field(True, alias="enforceStepLimit")
+    preview: bool = Field(
+        False,
+        description="A read-only View steps preview that does not count as applying the preset",
+    )
 
 class PresetExpandRequestSchema(_InstancePresetInput):
     """Request model for template expansion."""

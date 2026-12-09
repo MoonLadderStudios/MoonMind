@@ -51,17 +51,21 @@ let fetchSpy: MockInstance;
 let cleanupRender: (() => void) | null = null;
 let originalRunnerViewport: { width: number; height: number } | null = null;
 let expandedInputs: Array<Record<string, unknown>>;
+let expandedOptions: Array<Record<string, unknown>>;
 beforeEach(() => {
   window.sessionStorage.clear(); window.localStorage.clear();
   window.history.replaceState({}, '', '/workflows/new');
   expandedInputs = [];
+  expandedOptions = [];
   fetchSpy = vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === '/api/ui/info') return json(uiInfo);
     if (url === '/api/presets') return json({ items: [detail] });
     if (url === `/api/presets/${slug}`) return json(detail);
     if (url.startsWith(`/api/presets/${slug}:expand`)) {
-      expandedInputs.push(JSON.parse(String(init?.body)).inputs);
+      const body = JSON.parse(String(init?.body));
+      expandedInputs.push(body.inputs);
+      expandedOptions.push(body.options);
       return json({ detail: 'Retain draft for preview' }, 422);
     }
     if (url.startsWith('/api/v1/provider-profiles')) return json([{ profile_id: 'codex', account_label: 'Codex', runtime_id: 'codex_cli', is_default: true, enabled: true, launch_ready: true }]);
@@ -141,9 +145,22 @@ describe('Search preset progressive disclosure', () => {
       await userEvent.click(advanced);
       expect((await screen.findByLabelText('Constraints') as HTMLTextAreaElement).value).toBe('Preserve existing work.');
       await userEvent.click(advanced);
-      await userEvent.click(within(options).getByRole('button', { name: 'Expand' }));
+      // View steps previews the backend expansion read-only; its failure stays
+      // in the card and keeps every authored input.
+      await userEvent.click(within(options).getByRole('button', { name: 'View steps' }));
+      const preview = await within(options).findByRole('region', { name: 'Preset steps preview' });
+      await expect.element(page.getByRole('alert').filter({ hasText: 'Retain draft for preview' })).toBeVisible();
+      expectInsideViewport(preview);
       await waitFor(() => expect(expandedInputs).toHaveLength(1));
-      expect(expandedInputs[0]).toMatchObject({ issue_search: 'label:bug', run_verify: true, include_all_authors: true, constraints: 'Preserve existing work.' });
+      expect(expandedOptions[0]).toMatchObject({ preview: true });
+      expect((search as HTMLInputElement).value).toBe('label:bug');
+      expect(document.querySelectorAll('.queue-step-section')).toHaveLength(1);
+      await userEvent.click(within(options).getByRole('button', { name: 'Apply' }));
+      await waitFor(() => expect(expandedInputs).toHaveLength(2));
+      expect(expandedOptions[1]).not.toHaveProperty('preview');
+      for (const inputs of expandedInputs) {
+        expect(inputs).toMatchObject({ issue_search: 'label:bug', run_verify: true, include_all_authors: true, constraints: 'Preserve existing work.' });
+      }
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 2);
       for (const control of [search, verify, authors, help]) expectInsideViewport(control);
       window.scrollTo(0, 0);

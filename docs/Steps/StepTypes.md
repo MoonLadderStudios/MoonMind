@@ -192,7 +192,7 @@ Presets declare enough normalized metadata for deterministic input collection an
 
 ### 8.1 Compact preset and View steps
 
-A selected preset stays one step card while it is configured: label, description, scope badge, and inputs. **View steps** lists the steps it will produce, read from the backend expansion for the current inputs and context without changing the draft. Until the required inputs are valid it shows the outline the definition declares. This keeps a multi-step procedure from looking like one agent call without filling the editor with generated steps.
+A selected preset stays one step card while it is configured: label, description, scope badge (declared steps and nested presets), and inputs. **View steps** lists the steps it will produce, read from the backend expansion for the current inputs and context without changing the draft or counting as a use of the preset. Until the required inputs are valid it shows the outline the definition declares and names the missing inputs. Changing the inputs, Action, repository, branch, publishing, or runtime marks a shown preview stale, and a response to an older request never replaces a newer one. This keeps a multi-step procedure from looking like one agent call without filling the editor with generated steps.
 
 Starting the workflow never requires View steps or Apply.
 
@@ -202,7 +202,7 @@ Apply is optional, for an author who wants to edit generated task content for th
 
 ### 8.3 Reapply
 
-Reapply uses selected definition evidence and current authored inputs/context. Explain replacement of edited generated content. Invalidate stale lookups and generated repository/base/policy projections. Never resurrect an old literal embedded in instructions after the visible context changed.
+Reapply re-expands the applied definition with its saved task inputs and the current context, replacing that Apply's generated steps in place. Its confirmation explains that edited generated content will be replaced and notes a definition that changed since Apply. A repository input filled from the workflow repository follows the current repository, so an old literal never returns after the visible context changed. Generated steps embed the repository and branch they were applied for: Start refuses them after either changes, naming that control, until they are reapplied or the value is restored. Submitting applied steps never expands them again.
 
 ### 8.4 Submit-time auto-expansion
 

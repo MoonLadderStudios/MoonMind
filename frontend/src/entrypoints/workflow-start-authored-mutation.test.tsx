@@ -200,7 +200,7 @@ describe("Create authored mutations outside native change events", () => {
     expect((within(preset).getByRole("option", { name: "Example" }) as HTMLOptionElement).value).toBe("example");
     fireEvent.change(preset, { target: { value: "example" } });
     expect(preset.value).toBe("example");
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(expansions).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
     await waitFor(() => expect(expansions).toHaveLength(2));

@@ -250,6 +250,9 @@ class ExpandOptions:
     #: The caller's artifact read authority. Only a security plan run reads an
     #: artifact (the retained plan); without this authority it is refused.
     artifact_access: Any = None
+    #: A read-only View steps preview is not an application of the preset, so
+    #: it leaves the operator's recently-applied ordering unchanged.
+    records_recent_use: bool = True
 
 
 def _template_max_step_count(steps: list[dict[str, Any]]) -> int:
@@ -3690,7 +3693,8 @@ class PresetCatalogService:
             }
         # Materialize the response before committing preferences: callers may
         # use sessions that expire ORM instances on commit.
-        await self.record_recent(template_id=template.id)
+        if options is None or options.records_recent_use:
+            await self.record_recent(template_id=template.id)
         return expanded_payload
 
     def _resolve_inputs(

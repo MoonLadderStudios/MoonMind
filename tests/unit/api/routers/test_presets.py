@@ -231,6 +231,39 @@ def test_expand_reads_a_plan_with_the_callers_artifact_authority() -> None:
     assert options.artifact_access is not None
 
 
+@pytest.mark.parametrize(
+    ("options", "records_recent_use"),
+    [({"preview": True}, False), ({}, True)],
+)
+def test_view_steps_preview_expands_without_counting_as_a_recent_use(
+    options, records_recent_use
+) -> None:
+    client, catalog, _ = _build_app()
+    catalog.expand_template.return_value = {
+        "steps": [{"id": "tpl:demo:01:abcd1234", "instructions": "do work"}],
+        "appliedTemplate": {
+            "slug": "demo",
+            "inputs": {},
+            "stepIds": ["tpl:demo:01:abcd1234"],
+            "appliedAt": "2026-02-18T00:00:00+00:00",
+        },
+    }
+
+    response = client.post(
+        "/api/presets/demo:expand",
+        json={
+            "inputs": {},
+            "context": {"repository": "Moon/Repo", "branch": "feature"},
+            "options": options,
+        },
+    )
+
+    assert response.status_code == 200
+    kwargs = catalog.expand_template.await_args.kwargs
+    assert kwargs["context"] == {"repository": "Moon/Repo", "branch": "feature"}
+    assert kwargs["options"].records_recent_use is records_recent_use
+
+
 def test_save_from_workflow_success() -> None:
     client, _, saver = _build_app()
     saver.save_from_workflow.return_value = {
