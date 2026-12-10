@@ -1061,6 +1061,7 @@ def test_host_preserves_installed_target_through_bootstrap_and_submission(
 ):
     repo, controller = installed()
     revision = _git_checkout(repo)
+    (repo / ".env").write_text("COMPOSE_PROJECT_NAME=installed-project\n")
     state = repo / "deploy/state/controller"
     identity_path = state / "controller-identity.json"
     identity = json.loads(identity_path.read_text())
@@ -1085,7 +1086,10 @@ def test_host_preserves_installed_target_through_bootstrap_and_submission(
     assert json.loads(submission.read_text())["project"] == expected
     operation_id = f"host-{submission.stem}"
     assert controller.applied == [operation_id]
-    assert controller.store.load(operation_id)["target"]["project"] == expected
+    target = controller.store.load(operation_id)["target"]
+    assert target["project"] == expected
+    assert target["projectDir"] == identity["repo"]
+    assert target["envFile"] == f"{identity['repo']}/.env"
     refresh = next(command for command in commands if "ensure" in command)
     assert refresh[refresh.index("--target-project") + 1] == expected
     assert update.main(["--resume", submission.stem]) == 0

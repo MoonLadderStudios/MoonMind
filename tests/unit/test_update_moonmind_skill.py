@@ -892,15 +892,22 @@ def test_resolve_compose_files_rejects_missing_selection(tmp_path, monkeypatch):
         update._resolve_compose_files(tmp_path)
 
 
+@pytest.mark.parametrize("local_controller", [True, False])
 def test_submit_via_controller_passes_resolved_file_set_and_idempotency(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, local_controller
 ):
-    repo = tmp_path
+    repo = tmp_path / "checkout"
+    repo.mkdir()
     (repo / "docker-compose.yaml").write_text("services: {}\n")
     (repo / "site.yaml").write_text("services: {}\n")
     (repo / ".env").write_text("AUTH_PROVIDER=disabled\n")
     monkeypatch.setenv("COMPOSE_FILE", "docker-compose.yaml:site.yaml")
     _install_controller_secret(repo)
+    mount = tmp_path / "controller-mount"
+    mount.symlink_to(repo, target_is_directory=True)
+    (repo / "deploy/state/controller/controller-identity.json").write_text(
+        json.dumps({"repo": str(mount), "port": 8472, "targetProject": "existing-project"})
+    )
     image = "ghcr.io/moonladderstudios/moonmind@sha256:" + "b" * 64
     posted = _stub_controller_success(monkeypatch, image)
     monkeypatch.setattr(
@@ -920,15 +927,18 @@ def test_submit_via_controller_passes_resolved_file_set_and_idempotency(
         },
         "submissionId": "sub-1",
     }
+    url = "http://127.0.0.1:8472" if local_controller else "https://remote.example"
     assert (
         update._submit_via_controller(
-            record, repo, controller_url="http://127.0.0.1:8472", secret_file=None
+            record, repo, controller_url=url, secret_file=None
         )
         == 0
     )
     target = posted[0]["target"]
     assert target["composeFiles"] == ["docker-compose.yaml", "site.yaml"]
-    assert target["envFile"] == str(repo / ".env")
+    expected_dir = mount if local_controller else repo
+    assert target["projectDir"] == str(expected_dir)
+    assert target["envFile"] == str(expected_dir / ".env")
     assert target["operatorUrls"] == ["http://installed.example:7000"]
     assert target["idempotencyKey"] == "host-update:sub-1"
 
@@ -996,6 +1006,28 @@ def test_resume_without_controller_installs_it_and_reattaches(tmp_path, monkeypa
     monkeypatch.setattr(update, "_submit_via_controller", submit)
     assert update.main(["--repo", str(repo), "--resume", submission_id]) == 0
     assert steps == ["install", f"host-{submission_id}"]
+
+
+@pytest.mark.parametrize("same_checkout", [True, False])
+def test_resume_identifies_the_checkout_across_host_aliases(tmp_path, same_checkout):
+    repo = tmp_path / "checkout"
+    submissions = repo / "deploy/state/release-submissions"
+    submissions.mkdir(parents=True)
+    original_path = tmp_path / "original-spelling"
+    if same_checkout:
+        original_path.symlink_to(repo, target_is_directory=True)
+    else:
+        original_path.mkdir()
+    submission_id = "00000000-0000-0000-0000-000000000000"
+    (submissions / f"{submission_id}.json").write_text(
+        json.dumps({"repo": str(original_path), "image": "recorded-image"})
+    )
+    args = ["--repo", str(repo), "--resume", submission_id, "--dry-run"]
+    if same_checkout:
+        assert update.main(args) == 0
+    else:
+        with pytest.raises(ValueError, match="another deployment"):
+            update.main(args)
 
 
 def _controller_poll_fixture(tmp_path, monkeypatch, statuses):

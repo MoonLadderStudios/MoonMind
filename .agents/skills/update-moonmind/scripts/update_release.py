@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _DEFAULT_CONTROLLER_URL = os.environ.get(
     "MOONMIND_CONTROLLER_URL", "http://127.0.0.1:8472"
@@ -247,7 +247,7 @@ def main(argv=None):
     if args.resume:
         submission_id = str(uuid.UUID(args.resume))
         record = json.loads((submissions / f"{submission_id}.json").read_text())
-        if record["repo"] != str(repo):
+        if not _same_checkout(repo, record["repo"]):
             raise ValueError("Release submission belongs to another deployment")
         if args.dry_run:
             print(
@@ -380,7 +380,9 @@ def _submit_release(
     if not explicit_controller:
         _recover_controller_identity(record, repo)
     if not controller_url_explicit:
-        controller_url = _installed_controller_url(repo, controller_url)
+        controller_url = (
+            _installed_controller_url(_controller_identity(repo)) or controller_url
+        )
     if not explicit_controller:
         default_secret = _default_controller_secret_file(repo)
         install_notice = None
@@ -412,7 +414,9 @@ def _submit_release(
             print(install_notice, flush=True)
             _install_controller(record, repo)
             if not controller_url_explicit:
-                controller_url = _installed_controller_url(repo, controller_url)
+                controller_url = (
+                    _installed_controller_url(_controller_identity(repo)) or controller_url
+                )
         else:
             _ensure_controller_journal_transition(
                 record, repo, controller_url, secret, refresh=True
@@ -426,13 +430,12 @@ def _submit_release(
     )
 
 
-def _installed_controller_url(repo, default):
+def _installed_controller_url(identity):
     """Derive the loopback endpoint from the installed controller identity."""
-    identity = _controller_identity(repo)
     port = identity.get("hostPort", identity.get("port")) if identity else None
     if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
         return f"http://127.0.0.1:{port}"
-    return default
+    return None
 
 
 def _install_controller(record, repo):
@@ -497,11 +500,30 @@ def _compose_project(repo, explicit, rendered):
     if "targetProject" not in identity:
         return rendered
     target = identity["targetProject"]
-    recorded_repo = identity.get("repo")
     if not isinstance(target, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", target):
         raise RuntimeError("The installed controller identity has an invalid target project.")
+    _controller_project_dir(repo, identity)
+    return target
+
+
+def _controller_project_dir(repo, identity):
+    """Use the installed mount spelling after verifying the host checkout."""
+    if not identity or ("repo" not in identity and "targetProject" not in identity):
+        return repo
+    recorded_repo = identity.get("repo")
+    if not _same_checkout(repo, recorded_repo):
+        raise RuntimeError(
+            "The installed controller identity cannot be verified for this deployment repository."
+        )
+    # Older identities can record a native drive path instead of a Linux mount.
+    mount = PurePosixPath(recorded_repo)
+    return mount if mount.is_absolute() else repo
+
+
+def _same_checkout(repo, recorded_repo):
+    """Match filesystem objects, including host aliases of a recorded drive."""
     if not isinstance(recorded_repo, str) or not recorded_repo:
-        raise RuntimeError("The installed controller identity has no deployment repository.")
+        return False
     candidates = [Path(recorded_repo)]
     # A host can alternate between native Windows, WSL and Docker Desktop
     # spellings. Accept an alias only when it names this actual filesystem object.
@@ -521,14 +543,14 @@ def _compose_project(repo, explicit, rendered):
             )
         )
     elif not Path(recorded_repo).is_absolute():
-        raise RuntimeError("The installed controller identity has no absolute repository.")
+        return False
     for candidate in candidates:
         try:
             if candidate.samefile(repo):
-                return target
+                return True
         except (OSError, ValueError):
             continue
-    raise RuntimeError("The installed controller identity cannot be verified for this deployment repository.")
+    return False
 
 
 def _controller_never_started(repo):
@@ -1212,13 +1234,14 @@ def _submit_via_controller(
             "`python3 deploy/controller/bootstrap.py restore`."
         )
     secret = secret_path.read_text(encoding="utf-8").strip()
+    identity = _controller_identity(repo)
+    installed_url = _installed_controller_url(identity)
     if refresh_controller_on_failure is None:
         refresh_controller_on_failure = (
             not secret_file
             and not os.environ.get("MOONMIND_CONTROLLER_URL")
             and not os.environ.get("MOONMIND_CONTROLLER_SECRET_FILE")
-            and controller_url
-            == _installed_controller_url(repo, _DEFAULT_CONTROLLER_URL)
+            and controller_url == (installed_url or _DEFAULT_CONTROLLER_URL)
         )
     _ensure_controller_journal_transition(record, repo, controller_url, secret)
     rendered = json.loads(
@@ -1233,20 +1256,22 @@ def _submit_via_controller(
     compose_files = _resolve_compose_files(repo)
     context = record.get("context", {}) or {}
     operator_urls = list(context.get("deployment_operator_urls", []) or [])
-    deployment_env = repo / ".env"
+    project_dir = repo
+    if controller_url.rstrip("/") == installed_url:
+        project_dir = _controller_project_dir(repo, identity)
     target = {
         "project": record["project"],
-        "projectDir": str(repo),
+        "projectDir": str(project_dir),
         "composeFiles": compose_files,
         "services": services,
         "serviceSelection": "all",
         "idempotencyKey": context.get("idempotency_key", ""),
     }
-    if deployment_env.is_file():
+    if (repo / ".env").is_file():
         # The controller layers this under its image overlay so Compose
         # keeps operator authentication, bindings, and infrastructure
         # versions instead of rendering with defaults.
-        target["envFile"] = str(deployment_env)
+        target["envFile"] = str(project_dir / ".env")
     if operator_urls:
         # Recorded for post-apply operator-access verification; the
         # controller stores the submission target unchanged.
