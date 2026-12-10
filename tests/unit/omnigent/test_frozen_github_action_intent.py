@@ -15,6 +15,10 @@ from moonmind.omnigent.workspace_intent import (
     authored_repository_source,
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from moonmind.workflows.executions.repository_contract import (
+    REPOSITORY_SETUP_REQUIRED,
+    RepositoryRouteError,
+)
 from tests.artifact_access import access_for_test
 from tests.unit.services.test_omnigent_execution_plan_service import (  # noqa: F401
     _compile_opencode_plan,
@@ -255,7 +259,7 @@ async def test_compiler_rejects_requested_merge_without_connection_permission(
         operations=("read", "write", "branch_write", "review_request"),
     )
     try:
-        with pytest.raises(ValueError, match="operation|route|authority"):
+        with pytest.raises(RepositoryRouteError, match="merge_request") as denied:
             await _compile_opencode_plan(
                 monkeypatch,
                 artifacts=_ReadableRepositoryPlanArtifacts(),
@@ -265,6 +269,7 @@ async def test_compiler_rejects_requested_merge_without_connection_permission(
                 profile_tools=("gh",),
                 extra_parameters={"repository": repository, **parameters},
             )
+        assert denied.value.code == REPOSITORY_SETUP_REQUIRED
     finally:
         await engine.dispose()
 
