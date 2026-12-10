@@ -294,7 +294,11 @@ async def test_create_branch_picker_reads_with_the_repository_owners_token(
         )
         assert response.status_code == 200, response.text
         assert response.json()["defaultBranch"] == "main"
-        assert observed.pop() == (token, repository)
+
+    assert observed == [
+        (TOKEN_A, "g3-qrtr/crash_server_main"),
+        (TOKEN_B, "octocat/crash_server_main"),
+    ]
 
 
 async def test_lost_create_acknowledgment_reconciles_without_duplicates(harness):
