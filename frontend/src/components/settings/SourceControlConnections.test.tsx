@@ -7,7 +7,6 @@ import { SourceControlConnections, SOURCE_CONTROL_QUERY_KEY, connectionIdFor } f
 import { SettingsDraftGuardProvider } from './SettingsDraftGuard';
 
 const TOKEN = 'github_pat_' + 'A'.repeat(40);
-// Publishing includes issue collaboration, which uses the default connection.
 const PUBLISH_OPERATIONS = ['read', 'write', 'branch_write', 'review_request', 'issues'];
 const PRE_ISSUES_PUBLISH_OPERATIONS = ['read', 'write', 'branch_write', 'review_request'];
 
@@ -15,11 +14,13 @@ interface ConnectionFixture {
   id: string;
   displayName: string;
   endpoint: string;
+  hostingService?: string;
   credentialKind: 'personal_access_token' | 'github_app';
   lifecycle: string;
   policyRevision: number;
   credentialRevision: number;
   allowedOperations: string[];
+  githubOwner?: string | null;
   account?: string | null;
   installationId?: string | null;
   permittedRepositories?: string[];
@@ -37,6 +38,7 @@ function connection(overrides: Partial<ConnectionFixture> = {}): ConnectionFixtu
     id: 'personal-github',
     displayName: 'Personal GitHub',
     endpoint: 'https://github.com',
+    hostingService: 'github',
     credentialKind: 'personal_access_token',
     lifecycle: 'active',
     policyRevision: 1,
@@ -168,6 +170,41 @@ describe('SourceControlConnections', () => {
   it('derives a stable connection ID from the name', () => {
     expect(connectionIdFor('  Work GitHub (Acme) ')).toBe('work-github-acme');
     expect(connectionIdFor('***')).toBe('github');
+  });
+
+  it('sets an owner on creation and clears it without rotating the token', async () => {
+    const state = { items: [] as ConnectionFixture[] };
+    const api = '/api/v1/repository-connections';
+    const fetchMock = stubApi(state, {
+      [`POST ${api}/pat`]: (_url, init) => {
+        const saved = connection({ githubOwner: JSON.parse(String(init.body)).githubOwner });
+        state.items = [saved];
+        return json(saved, 201);
+      },
+      [`PATCH ${api}/personal-github`]: (_url, init) => {
+        const saved = connection({ githubOwner: JSON.parse(String(init.body)).githubOwner, policyRevision: 2 });
+        state.items = [saved];
+        return json(saved);
+      },
+    });
+    renderSection();
+    const create = await fillPatForm('Personal GitHub');
+    fireEvent.change(within(create).getByLabelText(/GitHub organization or user/i), {
+      target: { value: 'g3-qrtr' },
+    });
+    fireEvent.click(within(create).getByRole('button', { name: 'Save connection' }));
+    const edit = await screen.findByRole('form', { name: 'Edit connection' });
+    expect(bodyOf(calls(fetchMock, 'POST', `${api}/pat`)[0]).githubOwner).toBe('g3-qrtr');
+    expect(screen.getByText('g3-qrtr/*')).toBeTruthy();
+    expect(screen.queryByText(/workflows cannot use this connection/i)).toBeNull();
+    const owner = within(edit).getByLabelText(/GitHub organization or user/i) as HTMLInputElement;
+    expect(owner.value).toBe('g3-qrtr');
+    fireEvent.change(owner, { target: { value: '' } });
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByText('g3-qrtr/*')).toBeNull());
+    const patch = bodyOf(calls(fetchMock, 'PATCH', `${api}/personal-github`)[0]);
+    expect(patch).toMatchObject({ githubOwner: null, expectedPolicyRevision: 1 });
+    expect(patch).not.toHaveProperty('token');
   });
 
   it('creates the first connection, clears the token, and selects the committed record', async () => {

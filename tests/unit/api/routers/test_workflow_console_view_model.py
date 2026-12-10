@@ -494,8 +494,6 @@ def github_branch_api(monkeypatch):
 
     dashboard_view_model._reset_branch_http_state_for_tests()
     monkeypatch.setattr(dashboard_view_model.httpx, "AsyncClient", FakeAsyncClient)
-    monkeypatch.setattr(settings.github, "github_token", "ghp_test_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
     yield api
     dashboard_view_model._reset_branch_http_state_for_tests()
 
@@ -516,7 +514,7 @@ async def test_branch_options_read_one_bounded_page_and_default_branch(
     github_branch_api.respond = respond
 
     payload = await dashboard_view_model.build_repository_branch_options_async(
-        "Octo/Repo"
+        "Octo/Repo", github_token="ghp_test_token"
     )
 
     assert payload == {
@@ -584,7 +582,7 @@ async def test_branch_page_failure_keeps_independent_default_branch(
     github_branch_api.respond = respond
 
     payload = await dashboard_view_model.build_repository_branch_options_async(
-        "Octo/Repo"
+        "Octo/Repo", github_token="ghp_test_token"
     )
 
     assert payload == {
@@ -597,8 +595,6 @@ async def test_branch_page_failure_keeps_independent_default_branch(
 
 @pytest.mark.asyncio
 async def test_branch_options_sanitize_lookup_errors(monkeypatch) -> None:
-    monkeypatch.setattr(settings.github, "github_token", "ghp_secret_token")
-    monkeypatch.setattr(settings.github, "github_enabled", True)
 
     async def failed_page(token, repository, query="", limit=20):
         return [], "GitHub failed with ghp_secret_token", None, False
@@ -616,7 +612,7 @@ async def test_branch_options_sanitize_lookup_errors(monkeypatch) -> None:
     )
 
     payload = await dashboard_view_model.build_repository_branch_options_async(
-        "Octo/Repo"
+        "Octo/Repo", github_token="ghp_secret_token"
     )
 
     assert payload["items"] == []
@@ -674,7 +670,7 @@ async def test_resolve_branch_never_fetches_metadata(github_branch_api) -> None:
     github_branch_api.respond = lambda url: _FakeGitHubResponse({"name": "main"})
 
     payload = await dashboard_view_model.resolve_repository_branch_async(
-        "Octo/Repo", "main"
+        "Octo/Repo", "main", github_token="ghp_test_token"
     )
 
     assert payload == {
@@ -692,7 +688,7 @@ async def test_resolve_branch_never_fetches_metadata(github_branch_api) -> None:
 @pytest.mark.asyncio
 async def test_resolve_branch_rejects_invalid_repository(github_branch_api) -> None:
     payload = await dashboard_view_model.resolve_repository_branch_async(
-        "not-a-repo", "main"
+        "not-a-repo", "main", github_token="ghp_test_token"
     )
 
     assert payload["found"] is False
@@ -709,7 +705,7 @@ async def test_branch_metadata_returns_default_without_listing_branches(
     )
 
     assert await dashboard_view_model.build_repository_branch_metadata_async(
-        "Octo/Repo"
+        "Octo/Repo", github_token="ghp_test_token"
     ) == {"defaultBranch": "main", "error": None}
     assert [call["url"] for call in github_branch_api.calls] == [_REPOSITORY_URL]
 

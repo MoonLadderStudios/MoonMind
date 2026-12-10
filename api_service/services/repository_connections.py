@@ -17,9 +17,10 @@ SecretRef locators or App refs, and raw PAT-looking values are rejected.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Never, Sequence
+from urllib.parse import urlsplit
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,7 @@ from moonmind.workflows.executions.repository_contract import (
     RepositoryConnection,
     RepositoryIdentity,
     RepositoryRouteError,
+    ScopedRouteCandidate,
     authorize_connection_use,
     github_repository_name_from_value,
     normalize_endpoint,
@@ -171,6 +173,7 @@ def _record_to_connection(record: RepositoryConnectionRecord) -> RepositoryConne
         "credentialRevision": record.credential_revision,
         "ownership": ownership,
         "hostingService": record.hosting_service,
+        "githubOwner": record.github_owner,
     }
     # Lore policy survives the persistent round-trip instead of being
     # silently dropped on restart, update, or snapshot export.
@@ -202,6 +205,41 @@ def _github_repository_key(value: Any) -> str:
             text = text[len(prefix) :]
             break
     return text.strip("/").removesuffix(".git")
+
+
+def _github_owner_assignment(
+    connection: RepositoryConnection, repository: str | None, *, routed: bool = False
+) -> RepositoryAssignment | None:
+    """Bind an owner grant to one canonical remote on the selected GitHub host."""
+    if not getattr(connection, "github_owner", None) or not repository:
+        return None
+    from moonmind.auth.github_app_wiring import github_api_base_for
+    from moonmind.omnigent.host_services.github_credentials import (
+        normalize_github_repository_remote,
+    )
+
+    if github_api_base_for(connection.endpoint_ref) == "https://api.github.com":
+        name = github_repository_name_from_value(repository).lower()
+        remote = f"https://github.com/{name}.git"
+    else:
+        # A bare routed slug denotes github.com. A selected Enterprise token
+        # can use a slug on its own host or a URL naming that host.
+        if routed and "://" not in repository:
+            return None
+        remote = normalize_github_repository_remote(repository, endpoint=connection.endpoint_ref)
+        if remote is None:
+            return None
+        remote = remote.lower()
+        name = urlsplit(remote).path[1:].removesuffix(".git")
+    if not connection.github_owner_matches(name):
+        return None
+    return RepositoryAssignment(
+        connectionId=connection.id,
+        identity=RepositoryIdentity(
+            endpoint=connection.endpoint_ref, canonicalRemote=remote, displayName=name,
+        ),
+        revision=connection.policy_revision,
+    )
 
 
 def _repo_key_for(identity: RepositoryIdentity) -> str:
@@ -380,6 +418,29 @@ class RepositoryConnectionService:
             REPOSITORY_ROUTE_CONFLICT, "connection id already exists"
         )
 
+    async def _raise_write_conflict(
+        self, connection: RepositoryConnection, action: str, cause: IntegrityError
+    ) -> Never:
+        await self._session.rollback()
+        if connection.github_owner:
+            occupied = await self._session.scalar(
+                select(RepositoryConnectionRecord.connection_id).where(
+                    RepositoryConnectionRecord.endpoint_normalized
+                    == normalize_endpoint(connection.endpoint_ref),
+                    RepositoryConnectionRecord.github_owner == connection.github_owner,
+                    RepositoryConnectionRecord.connection_id != connection.id,
+                )
+            )
+            if occupied is not None:
+                raise RepositoryConnectionConflict(
+                    REPOSITORY_ROUTE_CONFLICT,
+                    f"GitHub owner {connection.github_owner} is already associated "
+                    "with another token.",
+                ) from cause
+        raise RepositoryConnectionConflict(
+            REPOSITORY_ROUTE_CONFLICT, f"connection {action} conflict"
+        ) from cause
+
     async def list_assignments(self, connection_id: str) -> list[RepositoryAssignment]:
         """Return the persisted assignments of one connection, by display name."""
 
@@ -464,6 +525,7 @@ class RepositoryConnectionService:
             hosting_service=connection.hosting_service or "",
             endpoint_normalized=endpoint_normalized,
             endpoint_ref=connection.endpoint_ref,
+            github_owner=connection.github_owner,
             trust_bundle_ref=connection.trust_bundle_ref,
             allowed_operations=list(connection.allowed_operations),
             client_policy=connection.client_policy.model_dump(
@@ -503,10 +565,7 @@ class RepositoryConnectionService:
         try:
             await self._session.commit()
         except IntegrityError as exc:
-            await self._session.rollback()
-            raise RepositoryConnectionConflict(
-                REPOSITORY_ROUTE_CONFLICT, "connection creation conflict"
-            ) from exc
+            await self._raise_write_conflict(connection, "creation", exc)
         return connection
 
     async def create_github_app_connection(
@@ -711,6 +770,7 @@ class RepositoryConnectionService:
         )
         endpoint_normalized = normalize_endpoint(connection.endpoint_ref)
         endpoint_changed = endpoint_normalized != record.endpoint_normalized
+        github_owner = None if endpoint_changed else connection.github_owner
         new_credential_config = _credential_config(connection)
         _check_credential_revision(
             stored_config=dict(record.credential_config or {}),
@@ -753,12 +813,15 @@ class RepositoryConnectionService:
             scope_type=scope_t,
             scope_ref=scope_n,
             policy_revision=new_policy_revision,
-            detail={"expected_revision": expected_policy_revision},
+            detail={
+                "expected_revision": expected_policy_revision,
+                **({"githubOwner": github_owner} if github_owner != record.github_owner else {}),
+            },
         )
         # Compare-and-set on the revision read above: two sessions that both
         # passed the in-memory comparison cannot both commit, so concurrent
         # edits produce the documented conflict instead of lost updates.
-        updated = await self._session.execute(
+        statement = (
             update(RepositoryConnectionRecord)
             .where(
                 RepositoryConnectionRecord.connection_id == connection.id,
@@ -769,6 +832,7 @@ class RepositoryConnectionService:
                 display_name=connection.display_name,
                 provider=connection.provider,
                 hosting_service=connection.hosting_service or "",
+                github_owner=github_owner,
                 endpoint_normalized=endpoint_normalized,
                 endpoint_ref=connection.endpoint_ref,
                 trust_bundle_ref=connection.trust_bundle_ref,
@@ -796,19 +860,17 @@ class RepositoryConnectionService:
                 allowed_principal_refs=allowed_refs,
             )
         )
-        if updated.rowcount != 1:
-            await self._session.rollback()
-            raise RepositoryRouteError(
-                REPOSITORY_POLICY_CONFLICT,
-                "concurrent policy change; retry with the current revision",
-            )
         try:
+            updated = await self._session.execute(statement)
+            if updated.rowcount != 1:
+                await self._session.rollback()
+                raise RepositoryRouteError(
+                    REPOSITORY_POLICY_CONFLICT,
+                    "concurrent policy change; retry with the current revision",
+                )
             await self._session.commit()
         except IntegrityError as exc:
-            await self._session.rollback()
-            raise RepositoryConnectionConflict(
-                REPOSITORY_ROUTE_CONFLICT, "connection update conflict"
-            ) from exc
+            await self._raise_write_conflict(connection, "update", exc)
         await self._session.refresh(record)
         return _record_to_connection(record)
 
@@ -994,6 +1056,7 @@ class RepositoryConnectionService:
             )
         record.lifecycle = "deleted"
         record.tombstone = True
+        record.github_owner = None
         record.policy_revision = record.policy_revision + 1
         await self._audit(
             request_id=request_id,
@@ -1414,6 +1477,19 @@ class RepositoryConnectionService:
                     ),
                 )
             )
+        # Owner routes use a concrete canonical remote. A display alias alone
+        # cannot attach that grant to an arbitrary provider repository ID.
+        if identity.canonical_remote and not any(a.verified for _, a in admitted):
+            candidates = await self.launch_candidates(
+                identity.canonical_remote,
+                principal_ref=principal_ref,
+                principal_scope=principal_scope,
+            )
+            admitted.extend(
+                (candidate.connection, candidate.assignment)
+                for candidate in candidates
+                if candidate.assignment.identity.route_id() == identity.route_id()
+            )
         return admitted
 
     async def launch_assignment(
@@ -1421,14 +1497,9 @@ class RepositoryConnectionService:
     ) -> RepositoryAssignment:
         """Return the assignment that admits an explicitly selected connection.
 
-        A recorded assignment always decides. The default connection that
-        migration 391 mapped from the deployment's pre-#4023 credential is
-        the classified legacy exception: its scope predates assignments, so
-        while it has none it serves the named GitHub repository with the
-        connection's own operations. An operator-recorded default, or one the
-        operator has scoped with assignments, gets no exception. The legacy
-        scope is never routed authority (``launch_candidates`` reads recorded
-        assignments only).
+        An exact assignment takes priority over the connection's GitHub owner.
+        A migrated deployment default can also serve an explicitly named
+        repository until the operator scopes it for the first time.
         """
 
         try:
@@ -1461,11 +1532,9 @@ class RepositoryConnectionService:
     ) -> dict[str, Any]:
         """Admit an explicitly selected connection for later use by one run.
 
-        The admitting principal must be allowed to use the active connection,
-        and the repository must have a verified recorded assignment. The
-        returned record names that principal and the assignment it verified,
-        so Activities acting for the run use exactly this admission instead of
-        their own execution-scoped principal.
+        The active connection must admit the principal and match the repository
+        by assignment or GitHub owner. Activities acting for the run recheck
+        that recorded grant with its original principal.
         """
 
         connection = await self.get_connection(
@@ -1534,7 +1603,7 @@ class RepositoryConnectionService:
         existing row without one.
         """
 
-        if connection.id != DEFAULT_GIT_CONNECTION_REF:
+        if connection.id != DEFAULT_GIT_CONNECTION_REF or connection.github_owner:
             return False
         migrated = (
             await self._session.execute(
@@ -1554,8 +1623,12 @@ class RepositoryConnectionService:
             await self._session.execute(
                 select(RepositoryConnectionAuditEvent.id).where(
                     RepositoryConnectionAuditEvent.connection_id == connection.id,
-                    RepositoryConnectionAuditEvent.action.in_(
-                        ("assignment.set", "assignment.remove")
+                    or_(
+                        RepositoryConnectionAuditEvent.action.in_(
+                            ("assignment.set", "assignment.remove")
+                        ),
+                        RepositoryConnectionAuditEvent.detail_json["githubOwner"]
+                        .as_string().is_not(None),
                     ),
                 )
             )
@@ -1574,6 +1647,22 @@ class RepositoryConnectionService:
     async def _recorded_launch_assignment(
         self, connection: RepositoryConnection, repository: str | None
     ) -> RepositoryAssignment:
+        """Resolve an exact assignment or bind the token's owner grant to this repo."""
+        assignment = await self._exact_launch_assignment(connection, repository)
+        if assignment is None:
+            assignment = _github_owner_assignment(connection, repository)
+        if assignment is None:
+            raise RepositoryRouteError(
+                REPOSITORY_SETUP_REQUIRED,
+                f"repository connection {connection.id} is not assigned to "
+                f"{repository or 'an unnamed repository'}. "
+                "Check its repository or GitHub owner association.",
+            )
+        return assignment
+
+    async def _exact_launch_assignment(
+        self, connection: RepositoryConnection, repository: str | None
+    ) -> RepositoryAssignment | None:
         """Return the verified recorded assignment for a launch's repository.
 
         A launch names its repository (``owner/name`` or a remote URL), not a
@@ -1622,18 +1711,13 @@ class RepositoryConnectionService:
                 selected_key(row.canonical_remote),
             }
         ]
-        named = repository or "an unnamed repository"
         if not matches:
-            raise RepositoryRouteError(
-                REPOSITORY_SETUP_REQUIRED,
-                f"repository connection {connection.id} is not assigned to "
-                f"{named}; assign the repository to it",
-            )
+            return None
         if len(matches) > 1:
             raise RepositoryRouteError(
                 REPOSITORY_ROUTE_AMBIGUOUS,
                 f"several assignments of repository connection {connection.id} "
-                f"match {named}",
+                f"match {repository}",
             )
         return self._stored_assignment(matches[0], endpoint=connection.endpoint_ref)
 
@@ -1643,19 +1727,16 @@ class RepositoryConnectionService:
         *,
         principal_ref: str,
         principal_scope: tuple[str, str | None],
-    ) -> list[Any]:
+    ) -> list[ScopedRouteCandidate]:
         """Read permitted recorded routes for a launch, without probing secrets."""
         from moonmind.auth.bound_acquisition import BoundAccessError
-        from moonmind.workflows.executions.repository_contract import (
-            ScopedRouteCandidate,
-        )
 
-        wanted = _github_repository_key(repository)
         connections = await self.export_snapshot_connections(
             principal_ref=principal_ref,
             principal_scope=principal_scope,
         )
-        candidates = []
+        exact_candidates = []
+        owner_candidates = []
         for connection in connections:
             # A GitLab project is used only through its selected connection,
             # never routed by a GitHub-style repository name.
@@ -1665,7 +1746,17 @@ class RepositoryConnectionService:
             ):
                 continue
             try:
-                assignment = await self._recorded_launch_assignment(connection, repository)
+                assignment = await self._exact_launch_assignment(connection, repository)
+                if assignment is not None:
+                    exact_candidates.append(
+                        ScopedRouteCandidate(connection=connection, assignment=assignment)
+                    )
+                    continue
+                assignment = _github_owner_assignment(connection, repository, routed=True)
+                if assignment is not None:
+                    owner_candidates.append(
+                        ScopedRouteCandidate(connection=connection, assignment=assignment)
+                    )
             except BoundAccessError:
                 # A revoked endpoint is ineligible for routing, not a failure
                 # of unrelated connections. Explicit selection still raises.
@@ -1674,11 +1765,8 @@ class RepositoryConnectionService:
                 if exc.code == REPOSITORY_SETUP_REQUIRED:
                     continue
                 raise
-            if wanted:
-                candidates.append(
-                    ScopedRouteCandidate(connection=connection, assignment=assignment)
-                )
-        return candidates
+        # Keep an explicitly assigned repository on its existing connection.
+        return exact_candidates or owner_candidates
 
     async def routed_connection_ref(
         self,
@@ -1687,7 +1775,7 @@ class RepositoryConnectionService:
         principal_ref: str,
         principal_scope: tuple[str, str | None],
     ) -> str | None:
-        """Return the one connection whose recorded assignment routes a repository.
+        """Return the unique repository assignment or matching owner connection.
 
         ``None`` when no permitted connection is assigned or several are, so
         the caller keeps its own default instead of guessing.

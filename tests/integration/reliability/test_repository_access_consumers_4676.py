@@ -243,6 +243,131 @@ async def test_generic_host_reads_selected_snapshot_with_execution_scope(
         acquired.credential.clear()
 
 
+async def test_routed_owner_token_is_bound_to_one_repository_and_rechecked_on_resume(
+    repository_consumers, monkeypatch,
+):
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.workflows.executions.repository_contract import RepositoryRouteError
+
+    context = repository_consumers
+    repository = "G3-Qrtr/crash_server_main"
+    monkeypatch.setenv("OWNER_TEST_PAT", "owner-test-token")
+    connection = github_pat_connection("owner-token", "OWNER_TEST_PAT").model_copy(
+        update={"github_owner": "g3-qrtr"}
+    )
+    authority = dict(actor_ref="user-1", principal_ref="user-1", principal_scope=("system", None))
+    async with context.sessions() as session:
+        await RepositoryConnectionService(session).create_connection(
+            connection, request_id="create-owner", **authority
+        )
+
+    compiled = await context.compile(repository=repository)
+    plan = await context.link_inputs(compiled)
+    credentials = OmnigentGithubCredentialService(
+        SimpleNamespace(), session_factory=context.sessions, artifact_gateway=context.gateway
+    )
+    request = _request(compiled).model_copy(update={"workspace_spec": {"repository": repository}})
+
+    async def acquire(request):
+        return await credentials.acquire_repository_use(
+            plan=plan, request=request, role="source_read", operation="read"
+        )
+
+    acquired = await acquire(request)
+    try:
+        assert acquired.binding.connection_id == "owner-token"
+        assert acquired.credential.use_now(bytes) == b"owner-test-token"
+    finally:
+        acquired.credential.clear()
+    sibling = request.model_copy(update={"workspace_spec": {"repository": "g3-qrtr/sibling"}})
+    with pytest.raises(ValueError, match="target conflicts"):
+        await acquire(sibling)
+
+    async with context.sessions() as session:
+        await RepositoryConnectionService(session).update_connection(
+            connection.model_copy(update={"github_owner": None}),
+            request_id="remove-owner", expected_policy_revision=1, **authority
+        )
+    with pytest.raises(RepositoryRouteError, match="not assigned"):
+        await acquire(request)
+
+
+@pytest.mark.parametrize("project", [False, True], ids=["issues", "project"])
+async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
+    repository_consumers, monkeypatch, project,
+):
+    from temporalio import activity
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.workflows.adapters.github_service import GitHubService
+    from moonmind.workflows.temporal.github_project import ProjectClient
+
+    context = repository_consumers
+    repository = "g3-qrtr/crash_server_main"
+    operations = ("issues", "projects") if project else ("issues",)
+    monkeypatch.setenv("ISSUE_OWNER_PAT", "owner-issue-canary")
+    connection = github_pat_connection(
+        "issue-owner", "ISSUE_OWNER_PAT", operations=("read", *operations)
+    ).model_copy(update={"github_owner": "g3-qrtr"})
+    authority = dict(
+        actor_ref="user-1", principal_ref="user-1", principal_scope=("system", None)
+    )
+    async with context.sessions() as session:
+        await RepositoryConnectionService(session).create_connection(
+            connection, request_id="issue-owner", **authority
+        )
+    inputs = {"projectSource": {"field": "Status"}} if project else {}
+    tool = {"type": "tool", "id": "github.load_issue_preset_brief", "inputs": inputs}
+    compiled = await context.compile(repository=repository, workflow={"steps": [{"tool": tool}]})
+    async with context.sessions() as session:
+        session.add(models.TemporalExecutionCanonicalRecord(
+            workflow_id=_WORKFLOW, run_id="run-1", entry="run",
+            workflow_type=models.TemporalWorkflowType.USER_WORKFLOW,
+            parameters={
+                "repository": repository,
+                "omnigentExecutionPlan": compiled.binding.model_dump(by_alias=True),
+            },
+        ))
+        await session.commit()
+    monkeypatch.setattr(activity, "in_activity", lambda: True)
+    monkeypatch.setattr(activity, "info", lambda: SimpleNamespace(
+        workflow_type="MoonMind.UserWorkflow", workflow_id=_WORKFLOW,
+    ))
+    service = GitHubService()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        payload = {"data": {"viewer": {"login": "owner-bot"}}} if project else {"number": 7}
+        return httpx.Response(200, json=payload)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+    )
+    if project:
+        result = await ProjectClient(service, repository).graphql("query { viewer { login } }", {})
+        assert result["viewer"]["login"] == "owner-bot"
+    else:
+        assert (await service.get_issue(repo=repository, issue_number=7))["ok"]
+    assert [request.headers["Authorization"] for request in requests] == ["Bearer owner-issue-canary"]
+    other, error = await service.resolve_github_token(
+        repo="g3-qrtr/sibling", operations=operations
+    )
+    assert not other and error
+    if not project:
+        ungranted, error = await service.resolve_github_token(
+            repo=repository, operations=("issues", "projects")
+        )
+        assert not ungranted and error
+    async with context.sessions() as session:
+        await RepositoryConnectionService(session).update_connection(
+            connection.model_copy(update={"github_owner": None}),
+            request_id="remove-issue-owner", expected_policy_revision=1, **authority
+        )
+    revoked, error = await service.resolve_github_token(repo=repository, operations=operations)
+    assert not revoked and error
+
+
 async def test_frozen_plan_delegates_only_its_snapshots_to_each_concrete_occurrence(
     repository_consumers,
 ):

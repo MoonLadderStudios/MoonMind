@@ -32,6 +32,17 @@ JIRA_CREATE_ISSUES_TOOL_NAME = "story.create_jira_issues"
 JIRA_IMPLEMENT_TASKS_TOOL_NAME = "story.create_jira_implement_tasks"
 GITHUB_CREATE_ISSUES_TOOL_NAME = "story.create_github_issues"
 GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME = "story.create_github_issue_implement_workflows"
+GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME = "github.load_issue_preset_brief"
+GITHUB_CHECK_ISSUE_BLOCKERS_TOOL_NAME = "github.check_issue_blockers"
+GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME = "github.update_issue_status"
+GITHUB_FINALIZE_FAILED_ATTEMPT_TOOL_NAME = "github.finalize_failed_attempt"
+GITHUB_ISSUE_TOOL_NAMES = frozenset({
+    GITHUB_CREATE_ISSUES_TOOL_NAME,
+    GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME,
+    GITHUB_CHECK_ISSUE_BLOCKERS_TOOL_NAME,
+    GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME,
+    GITHUB_FINALIZE_FAILED_ATTEMPT_TOOL_NAME,
+})
 DOCUMENT_UPDATE_TASKS_TOOL_NAME = "story.create_document_update_tasks"
 # Breakdown runs submitted before the orchestrate presets were retired still
 # name these child tools. Their registry snapshots pin each one's original

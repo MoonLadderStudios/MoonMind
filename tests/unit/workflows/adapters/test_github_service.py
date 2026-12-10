@@ -1188,8 +1188,8 @@ async def test_probe_token_pat_connection_refuses_unassigned_repository(
         {
             "operation": "repository_assignment",
             "message": (
-                "other/unassigned is not assigned to this connection; "
-                "assign it before testing."
+                "other/unassigned is not assigned to this connection. Check its "
+                "repository or GitHub owner association before testing."
             ),
             "retryable": False,
         }

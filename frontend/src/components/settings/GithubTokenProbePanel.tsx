@@ -121,6 +121,7 @@ function connectionKey(connection: ProbeConnection): string {
     connection.credentialRevision,
     connection.lifecycle,
     connection.credentialKind,
+    connection.githubOwner,
     [...connection.allowedOperations].sort(),
     [...(connection.permittedRepositories ?? [])].sort(),
     (connection.assignments ?? [])
@@ -232,7 +233,7 @@ export function GithubTokenProbePanel({
       <header className="space-y-1">
         <h4 className="text-base font-semibold text-slate-900 dark:text-white">Test connection</h4>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Reads one repository {isApp ? 'permitted by' : 'assigned to'}{' '}
+          Reads one repository {isApp || connection.githubOwner ? 'permitted by' : 'assigned to'}{' '}
           <strong>{connection.displayName}</strong>, with that
           connection only. The test never writes, so it cannot prove publishing works, and it never
           uses another credential.
@@ -249,7 +250,7 @@ export function GithubTokenProbePanel({
             type="text"
             value={repo}
             onChange={(event) => setRepo(event.target.value)}
-            placeholder="owner/repo"
+            placeholder={`${connection.githubOwner ?? 'owner'}/repo`}
             className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-hidden focus:ring-2 focus:ring-mm-accent dark:border-slate-700 dark:bg-slate-900 dark:text-white"
             autoComplete="off"
             required
@@ -349,7 +350,7 @@ export function GithubTokenProbePanel({
               Remote default branch: <code>{result.remoteDefaultBranch}</code>
             </p>
           ) : null}
-          {(connection.assignments?.length ?? 0) === 0 ? (
+          {!connection.githubOwner && (connection.assignments?.length ?? 0) === 0 ? (
             <p className="text-sm text-slate-600 dark:text-slate-400">
               This connection has no assigned repositories, so workflows cannot use it yet.{' '}
               {isApp

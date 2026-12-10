@@ -89,7 +89,7 @@ The source `repository` exists only for a repository source; provenance inside a
 | `routed` | Absent | Deterministic selection among connections allowed for the admitted context |
 | `explicit` | Required | Validate and use only the named connection |
 
-Anonymous access is an explicit choice, not an error fallback. A connected repository picker normally authors routed access. Omitted values and documented UI defaults compile to the same intent without inspecting token presence: a submitted Git target that names no connection uses the one connection its repository is assigned to, and otherwise the default connection. The resolved binding records selection origin separately, so an automatically inserted `repository-connection:git-default` never appears as an explicit user choice.
+Anonymous access requires an explicit choice. A Git target submitted without a connection uses a unique individual repository assignment first, then a token associated with the GitHub owner. When neither applies, the target retains its existing default behavior. The resolved binding records the selected connection.
 
 ### CONTRACT-004 Capabilities derive from the requested work
 
@@ -107,7 +107,7 @@ Explicit None forbids repository publication in the scoped tree, not all side ef
 
 A persistent `RepositoryConnection` owns identity, display name, VCS provider, hosting service, trusted endpoint, client policy, execution-use policy, allowed operations, typed credential configuration, and lifecycle metadata. No independently writable filesystem record or separate `SourceControlConnection` domain mirrors it; **Source Control** is the Settings page name.
 
-Repository assignments allow many repositories per connection and several connections per repository, carrying repository identity, operation policy, revision, and routing defaults. Repository identity is namespaced by endpoint, using the provider repository ID where observed. Connections are instance resources under the single-user model, and knowing a secret reference does not authorize using it. At most one default exists per repository and route scope, enforced by database constraints and transactional writes.
+A GitHub PAT connection can name one organization or user on its endpoint. Owner routing binds each workflow to the canonical remote of the requested repository. Individual assignments retain their observed provider repository IDs and take precedence during routing. All repositories on a connection inherit its allowed operations. Instance admission governs who may use the connection.
 
 ### CONTRACT-006 Authentication is a typed acquisition concern
 
@@ -167,7 +167,7 @@ The Omnigent path verifies the stored execution plan before linking inputs to a 
 
 Server-side readers and PR operations in `GitHubService`, including merges, retargets, and resolver and merge-automation readiness, use the connection admitted for the owning run: its recorded `connectionRef`, or for routed runs the collaboration (else source) binding of its frozen plan. Child workflows act for the nearest recorded run on their Temporal parent chain. When that root is a Temporal-started scheduled workflow with no API source row, its authority is recovered from that exact run's immutable start input after validating the workflow type and user/system ownership; Visibility parameters and the schedule's current target never authorize repository access, and no canonical row is backfilled. A chain with no verifiable admitted root fails, and an omitted reference means `repository-connection:git-default`. The endpoint is trusted before any credential is read, a PR URL is read only through the connection serving its host, and App connections acquire exactly the operation needed (`merge_request`, `review_request`, `security_read`, or `read`). Runs with frozen access verify the snapshot and current assignment before resolving a credential. A failed selection reports the operation unavailable and sends no request.
 
-Issue collaboration (claims, labels, comments, search) uses the default connection's `issues` operation through `GitHubService.resolve_github_token`; a denied operation reports unavailable without substituting another account's token.
+Workflow GitHub tools use the named token recorded in the plan for their repository. Issue searches, claims, labels and comments require `issues`. A workflow that uses a GitHub Project also requires `projects`. Standalone maintenance and plans created before workflow tool routing use their deployment default.
 
 Managed clones scope credential-helper responses to the admitted HTTPS repository. Git's HTTP clone transport rejects redirects rather than implicitly admitting a different repository. Git LFS uses its own download transport; Git's redirect setting is not a confinement guarantee for LFS transfers. A moved repository must be selected again through admission. These transport checks do not confine a broad credential against arbitrary agent code.
 
@@ -256,7 +256,7 @@ Idempotency covers saved-work digest, destination, strategy, and branch; candida
 
 Changed contracts are versioned at their owning boundary; historical loaders verify original parsing and digests, new writes use one canonical contract, and historical authority never permits reacquiring a revoked credential. Legacy credential mapping runs through the versioned migrations and [deployment controller](Steps/DockerComposeUpdateSystem.md).
 
-`repository-connection:git-default` identifies a proven effective legacy binding, not a fallback chain. Because that credential predates assignments, a migrated default without assignments serves the named GitHub repository with its own operations when explicitly selected, but is never routed authority; an operator-recorded or assignment-scoped default follows its assignments. An empty or unknown legacy allowlist never becomes wildcard access.
+A migrated `repository-connection:git-default` can serve a named GitHub repository when explicitly selected. This preserves pre-assignment deployments. Once the operator scopes it with a repository assignment or GitHub owner, that scope governs access, including after the last association is removed.
 
 ### QUALITY-007 Failures identify the responsible boundary
 

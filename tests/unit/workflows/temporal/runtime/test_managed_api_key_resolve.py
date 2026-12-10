@@ -1170,6 +1170,41 @@ async def _record_default_migration_provenance(engine) -> None:
         await session.commit()
 
 
+async def test_clearing_github_owner_does_not_restore_migrated_default_wildcard(
+    monkeypatch, tmp_path,
+):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.workflows.executions.repository_contract import (
+        DEFAULT_GIT_CONNECTION_REF,
+        RepositoryRouteError,
+    )
+    from tests.helpers.repository_connections import github_pat_connection, record_repository_connections
+
+    connection = github_pat_connection(DEFAULT_GIT_CONNECTION_REF, "DEFAULT_ACCOUNT_PAT")
+    engine = await record_repository_connections(monkeypatch, tmp_path, connection)
+    try:
+        await _record_default_migration_provenance(engine)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            service = RepositoryConnectionService(session)
+            for owner in ("g3-qrtr", None):
+                connection = await service.update_connection(
+                    connection.model_copy(update={"github_owner": owner}),
+                    request_id=f"owner-{connection.policy_revision}",
+                    expected_policy_revision=connection.policy_revision,
+                    actor_ref="system:deployment",
+                    principal_ref="system:deployment",
+                    principal_scope=("system", None),
+                )
+                with pytest.raises(RepositoryRouteError, match="not assigned"):
+                    await service.launch_assignment(connection, "elsewhere/project")
+            with pytest.raises(RepositoryRouteError, match="not assigned"):
+                await service.launch_assignment(connection, "g3-qrtr/project")
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.parametrize(
     ("assigned", "migrated"),
     [(False, False), (True, False), (True, True)],

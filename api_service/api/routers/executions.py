@@ -11153,9 +11153,8 @@ async def _route_omitted_git_connection(
 ) -> object:
     """Select the assigned connection for a Git target that names none.
 
-    Create has no connection selector, so a repository assigned to exactly
-    one connection uses it. Without that, the omitted reference still
-    compiles to the deployment default connection.
+    Create uses the repository's individual assignment or its GitHub owner's
+    token. An omitted reference with no unique route keeps the deployment default.
     """
 
     if (
