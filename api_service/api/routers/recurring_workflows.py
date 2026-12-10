@@ -582,7 +582,7 @@ def _map_error(exc: Exception) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
-                "code": "invalid_recurring_workflow",
+                "code": exc.code,
                 "message": str(exc),
             },
         )

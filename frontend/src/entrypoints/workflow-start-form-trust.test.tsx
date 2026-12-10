@@ -399,14 +399,18 @@ describe("Workflow Create form trust", () => {
     expect(bodies[1]?.payload.schedule.scheduledFor).toBe(bodies[0]?.payload.schedule.scheduledFor);
   });
 
-  it.each(["unavailable", "misconfigured"])("retries recurring creation after an operator-admission %s rejection", async (code) => {
+  it.each([
+    [503, "unavailable", "Operator ingress needs repair."],
+    [503, "misconfigured", "Operator ingress needs repair."],
+    [422, "schedule_plan_rejected", "invalid Omnigent schedule authority: REPOSITORY_DENIED: principal is not admitted"],
+  ] as const)("retries recurring creation after a pre-admission %i %s rejection", async (status, code, message) => {
     const original = fetchSpy.getMockImplementation()!;
     let creates = 0;
     fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/executions" && init?.method === "POST") {
         creates += 1;
         return creates === 1
-          ? { ok: false, status: 503, text: async () => JSON.stringify({ detail: { code, message: "Operator ingress needs repair." } }) } as Response
+          ? { ok: false, status, text: async () => JSON.stringify({ detail: { code, message } }) } as Response
           : { ok: true, json: async () => ({ definitionId: "schedule-after-repair" }) } as Response;
       }
       return original(input, init);
@@ -416,7 +420,7 @@ describe("Workflow Create form trust", () => {
     fireEvent.change(screen.getByLabelText("Schedule Mode"), { target: { value: "recurring" } });
     fireEvent.change(screen.getByLabelText("Cron Expression"), { target: { value: "0 8 * * *" } });
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    await screen.findByText(/Operator ingress needs repair/);
+    await screen.findByText(message);
     expect(screen.queryByText(/Schedule creation outcome is unknown/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
     await waitFor(() => expect(creates).toBe(2));
