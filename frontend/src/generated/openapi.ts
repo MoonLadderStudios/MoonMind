@@ -1034,7 +1034,7 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Rename, change operations, or rotate a connection token
+         * Edit a connection's name, GitHub owner, operations, or token
          * @description Compare-and-set on ``expectedPolicyRevision``; never a silent overwrite.
          */
         patch: operations["update_repository_connection_api_v1_repository_connections__connection_id__patch"];
@@ -5945,7 +5945,7 @@ export interface components {
         };
         /**
          * ConnectionUpdateRequest
-         * @description Rename, change operations, or rotate the token of one connection.
+         * @description Edit connection settings or rotate the token. Send a null GitHub owner to clear it.
          */
         ConnectionUpdateRequest: {
             /** Requestid */
@@ -5954,6 +5954,8 @@ export interface components {
             expectedPolicyRevision: number;
             /** Displayname */
             displayName?: string | null;
+            /** Githubowner */
+            githubOwner?: string | null;
             /** Token */
             token?: string | null;
             /** Allowedoperations */
@@ -9683,6 +9685,8 @@ export interface components {
             connectionId: string;
             /** Displayname */
             displayName: string;
+            /** Githubowner */
+            githubOwner?: string | null;
             /**
              * Token
              * Format: password
@@ -11924,6 +11928,8 @@ export interface components {
              * @enum {string}
              */
             credentialKind: "personal_access_token" | "github_app" | "deployment" | "other";
+            /** Githubowner */
+            githubOwner?: string | null;
             /** Account */
             account?: string | null;
             /** Installationid */

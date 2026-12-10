@@ -184,7 +184,7 @@ describe('GithubTokenProbePanel (selected-connection Test connection)', () => {
       diagnostics: [
         {
           operation: 'repository_assignment',
-          message: 'other/unassigned is not assigned to this connection; assign it before testing.',
+          message: 'other/unassigned is not assigned to this connection. Check its repository or GitHub owner association before testing.',
           retryable: false,
         },
       ],

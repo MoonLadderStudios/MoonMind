@@ -36,9 +36,13 @@ from moonmind.workflows.skills.acceptance_contract import (
 from moonmind.workflows.skills.plan_validation import validate_json_value
 from moonmind.workflows.skills.tool_definitions import (
     DOCUMENT_UPDATE_TASKS_TOOL_NAME,
+    GITHUB_CHECK_ISSUE_BLOCKERS_TOOL_NAME,
     GITHUB_CREATE_ISSUES_TOOL_NAME,
+    GITHUB_FINALIZE_FAILED_ATTEMPT_TOOL_NAME,
     GITHUB_IMPLEMENT_WORKFLOWS_TOOL_NAME,
+    GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME,
     GITHUB_STORY_TOOL_NAMES,
+    GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME,
     JIRA_CHECK_BLOCKERS_TOOL_NAME,
     JIRA_CREATE_ISSUES_TOOL_NAME,
     JIRA_IMPLEMENT_TASKS_TOOL_NAME,
@@ -107,13 +111,9 @@ from moonmind.workflows.temporal.issue_claim_store import (
     verify_claim,
 )
 
-GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME = "github.load_issue_preset_brief"
 ISSUE_BRIEF_LOADER_TOOL_NAMES = frozenset(
     {JIRA_LOAD_PRESET_BRIEF_TOOL_NAME, GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME}
 )
-GITHUB_CHECK_ISSUE_BLOCKERS_TOOL_NAME = "github.check_issue_blockers"
-GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME = "github.update_issue_status"
-GITHUB_FINALIZE_FAILED_ATTEMPT_TOOL_NAME = "github.finalize_failed_attempt"
 GITHUB_RESOLVE_PULL_REQUEST_TARGET_TOOL_NAME = "github.resolve_pull_request_target"
 # People, not automation, must finish an issue carrying this label: its
 # remaining work needs Windows, special hardware, or another action no Linux

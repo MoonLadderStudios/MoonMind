@@ -445,8 +445,8 @@ async def github_token_probe(
             )
         return await revision_reader_for({selected_id: current})(selected_id)
 
-    # Bound App issuance enforces its own repository restriction; any other
-    # credential is tested only against this connection's assignments.
+    # The probe checks the concrete repository against these assignments and
+    # the token's configured GitHub owner. App issuance checks its own scope.
     admitted = (
         ()
         if connection.credential.source == "github_app"

@@ -92,9 +92,9 @@ async def load_repository_connection_for_launch(
     A database failure propagates so callers can tell an unreadable record
     from an absent one, and a deleted or disabled connection raises
     ``RepositoryRouteError``: only true absence may select the deployment
-    declaration. A recorded connection admits only a named
-    ``repository`` it has a verified assignment for, with the connection's
-    allowed operations. The connection service classifies the migrated
+    declaration. A recorded connection admits a named repository through its
+    verified assignment or GitHub owner, with the connection's allowed
+    operations. The connection service classifies the migrated
     default's historical unscoped exception; its identity alone grants none.
     A default read without a repository serves repository-independent
     readiness, registry, and deployment operations, not repository admission.
@@ -600,6 +600,7 @@ async def _selected_enterprise_source_connection(parameters, source_ref, reposit
 async def acquire_admitted_repository_use(
     workflow_id: str, *, repository: str, operation: str,
     expected_api_base: str | None = None,
+    github_tool_operations: tuple[str, ...] = (),
 ) -> tuple[str | None, Any | None]:
     """Acquire frozen server authority, or validate a historical recorded target.
 
@@ -607,6 +608,8 @@ async def acquire_admitted_repository_use(
     repository, role, operation and current grants/revisions before secrets.
     Historical runs without repository snapshots retain their selected
     connection path, bounded by their recorded repository and active operations.
+    For a GitHub tool, an absent tool binding preserves the plan's historical
+    default. A present tool binding must admit every operation before issuance.
     """
     from api_service.db.base import async_session_maker
     from moonmind.auth.github_app_wiring import github_api_base_for
@@ -625,6 +628,8 @@ async def acquire_admitted_repository_use(
 
     owner, run_id, parameters = await _admitted_repository_record(workflow_id)
     raw_binding = parameters.get("omnigentExecutionPlan")
+    if github_tool_operations and not isinstance(raw_binding, Mapping):
+        return None, None
     if isinstance(raw_binding, Mapping):
         binding = OmnigentExecutionPlanBinding.model_validate(raw_binding)
         plan = await _load_verified_execution_plan(
@@ -634,8 +639,15 @@ async def acquire_admitted_repository_use(
             access=ArtifactAccessContext.for_execution(owner),
         )
         access = plan.payload.resolvedTools.get("repositoryAccess", {})
+        slot = "collaboration" if "collaboration" in access else "source"
+        if github_tool_operations:
+            slot = plan.payload.resolvedTools.get("githubToolAccess")
+            if slot is None:
+                return None, None
+            if slot not in {"source", "collaboration"} or slot not in access:
+                raise ValueError("Workflow GitHub tools lack their admitted repository access")
         if access:
-            role = "collaboration" if "collaboration" in access else "source_read"
+            role = "collaboration" if slot == "collaboration" else "source_read"
             credentials = OmnigentGithubCredentialService(
                 None,
                 session_factory=async_session_maker,
@@ -645,14 +657,11 @@ async def acquire_admitted_repository_use(
                     access=ArtifactAccessContext.for_execution(owner),
                 ),
             )
-            identity = await credentials.admitted_repository_identity(
-                plan=plan,
-                request=None,
-                role=role,
-                operation=operation,
-                repository=repository,
-                consumer="server",
-            )
+            for action in dict.fromkeys((*github_tool_operations, operation)):
+                identity = await credentials.admitted_repository_identity(
+                    plan=plan, request=None, role=role, operation=action,
+                    repository=repository, consumer="server",
+                )
             api_base = github_api_base_for(identity.endpoint)
             if expected_api_base is not None and api_base.rstrip(
                 "/"
@@ -698,6 +707,41 @@ async def acquire_admitted_repository_use(
             "repository target conflicts with the recorded run",
         )
     return None, None
+
+
+async def workflow_github_tool_token(
+    repository: str, operations: tuple[str, ...]
+) -> tuple[str, str | None] | None:
+    """Use the workflow's GitHub tool binding, if its plan records one."""
+    from temporalio import activity
+
+    from moonmind.utils.logging import redact_sensitive_text
+    from moonmind.workflows.temporal.hard_switch_cutover import RENAMED_USER_WORKFLOW_TYPE
+
+    if not activity.in_activity():
+        return None
+    info = activity.info()
+    if info.workflow_type != RENAMED_USER_WORKFLOW_TYPE and info.activity_type not in {
+        "mm.tool.execute", "mm.skill.execute",
+    }:
+        return None
+
+    actions = operations or ("read",)
+    try:
+        api_base, acquired = await acquire_admitted_repository_use(
+            info.workflow_id, repository=repository, operation=actions[0],
+            expected_api_base="https://api.github.com", github_tool_operations=actions,
+        )
+        if api_base is None:
+            return None
+        if acquired is None:
+            return "", "This workflow has no authenticated GitHub tool access."
+        try:
+            return acquired.credential.use_now(bytes).decode(), None
+        finally:
+            acquired.credential.clear()
+    except Exception as exc:
+        return "", f"Workflow GitHub connection unavailable: {redact_sensitive_text(str(exc))}"
 
 
 class AdmittedGitRead(NamedTuple):

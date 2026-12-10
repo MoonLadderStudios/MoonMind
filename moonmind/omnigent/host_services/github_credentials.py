@@ -313,8 +313,12 @@ class OmnigentGithubCredentialService:
             request is not None
             or role not in {"collaboration", "source_read"}
             or operation
-            not in {"read", "review_request", "merge_request", "security_read"}
+            not in {"read", "review_request", "merge_request", "security_read", "issues", "projects"}
             or (role == "source_read" and operation != "read")
+            or (
+                operation in {"issues", "projects"}
+                and (plan is None or plan.payload.resolvedTools.get("githubToolAccess") != slot)
+            )
         ):
             raise ValueError(
                 "server repository consumer requires a trusted repository operation"

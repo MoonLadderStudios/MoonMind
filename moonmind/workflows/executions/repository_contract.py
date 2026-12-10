@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 DEFAULT_GIT_CONNECTION_REF = "repository-connection:git-default"
 REPOSITORY_CAPABILITY_UNKNOWN = "REPOSITORY_CAPABILITY_UNKNOWN"
@@ -50,6 +50,13 @@ REPOSITORY_CLIENT_MISMATCH = "REPOSITORY_CLIENT_MISMATCH"
 REPOSITORY_CREDENTIAL_UNAVAILABLE = "REPOSITORY_CREDENTIAL_UNAVAILABLE"
 REPOSITORY_REMOTE_TIP_MISMATCH = "REPOSITORY_REMOTE_TIP_MISMATCH"
 _GITHUB_REPOSITORY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+GitHubOwner = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_lower=True, max_length=39,
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$",
+    ),
+]
 
 
 class RepositoryContractError(ValueError):
@@ -327,6 +334,20 @@ class RepositoryConnection(BaseModel):
     hosting_service: Literal["github", "generic_git", "lore"] | None = Field(
         None, alias="hostingService"
     )
+    # Omit an unset owner so pre-existing connection snapshots retain their digest.
+    github_owner: GitHubOwner | None = Field(
+        None, alias="githubOwner", exclude_if=lambda owner: owner is None
+    )
+
+    def github_owner_matches(self, name: str) -> bool:
+        """Match one concrete owner/name on this connection's GitHub endpoint."""
+        owner, _, repository = name.partition("/")
+        return bool(
+            self.github_owner
+            and owner.lower() == self.github_owner
+            and _GITHUB_REPOSITORY_NAME_PATTERN.fullmatch(name)
+            and repository not in {".", ".."}
+        )
 
     @model_validator(mode="after")
     def _validate_provider_policy(self) -> "RepositoryConnection":
@@ -463,35 +484,33 @@ def github_repository_name_from_value(value: object) -> str:
     """Project supported GitHub repository forms to ``owner/repository``."""
 
     raw = str(value or "").strip()
-    if not raw:
-        return ""
-    direct = raw.rstrip("/").removesuffix(".git")
-    if _GITHUB_REPOSITORY_NAME_PATTERN.fullmatch(direct):
-        return direct
-
-    if raw.startswith("git@github.com:"):
-        candidate = raw.removeprefix("git@github.com:").rstrip("/")
-        candidate = candidate.removesuffix(".git")
-        return candidate if _GITHUB_REPOSITORY_NAME_PATTERN.fullmatch(candidate) else ""
-
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return ""
-    if (
-        parsed.scheme.lower() not in {"http", "https"}
-        or (parsed.hostname or "").lower() not in {"github.com", "www.github.com"}
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
+    if raw.lower().startswith("git@github.com:"):
+        raw = raw.partition(":")[2]
+    elif raw.lower().startswith("ssh://git@github.com/"):
+        raw = raw[len("ssh://git@github.com/"):]
+    elif "://" in raw:
+        try:
+            url = urlsplit(raw)
+            port = url.port
+        except ValueError:
+            return ""
+        if (
+            url.scheme not in {"http", "https"}
+            or url.hostname not in {"github.com", "www.github.com"}
+            or port not in {None, 443 if url.scheme == "https" else 80}
+            or url.username is not None
+            or url.password is not None
+            or url.query
+            or url.fragment
+        ):
+            return ""
+        raw = url.path.removeprefix("/")
+    name = raw.rstrip("/").removesuffix(".git")
+    if not _GITHUB_REPOSITORY_NAME_PATTERN.fullmatch(name) or any(
+        part in {".", ".."} for part in name.split("/")
     ):
         return ""
-    parts = [part for part in parsed.path.split("/") if part]
-    if len(parts) != 2:
-        return ""
-    candidate = f"{parts[0]}/{parts[1].removesuffix('.git')}"
-    return candidate if _GITHUB_REPOSITORY_NAME_PATTERN.fullmatch(candidate) else ""
+    return name
 
 
 def repository_branch_from_value(value: object) -> str:
@@ -1087,6 +1106,12 @@ def validate_scoped_connection_for_write(connection: RepositoryConnection) -> No
         )
     normalize_scope(connection.ownership.scope_type, connection.ownership.scope_ref)
     normalize_endpoint(connection.endpoint_ref)
+    if connection.github_owner and (
+        connection.hosting_service != "github" or connection.credential.source != "secret_ref"
+    ):
+        raise RepositoryRouteError(
+            REPOSITORY_SETUP_REQUIRED, "Only GitHub token connections accept a GitHub owner."
+        )
     if connection.hosting_service is None:
         raise RepositoryRouteError(
             REPOSITORY_SETUP_REQUIRED, "scoped connections require hostingService"

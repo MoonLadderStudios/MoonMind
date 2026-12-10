@@ -69,7 +69,7 @@ async def harness(tmp_path, monkeypatch):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        yield SimpleNamespace(client=client, maker=maker, principal=principal)
+        yield SimpleNamespace(client=client, app=app, maker=maker, principal=principal)
     await engine.dispose()
 
 
@@ -146,6 +146,159 @@ async def test_first_and_second_pat_connections_list_without_token_exposure(harn
         assert secret.ciphertext == TOKEN_A
         assert record.owner_ref == "principal:operator"
     assert await _count(harness.maker, ManagedSecret) == 2
+
+
+async def test_github_owner_routes_each_repository_to_its_token(harness, monkeypatch):
+    from api_service.api.routers.executions import _route_omitted_git_connection
+    from api_service.db import base
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.auth.github_credentials import resolve_connection_github_credential
+
+    monkeypatch.setattr(base, "async_session_maker", harness.maker)
+    for login, connection_id, token in (
+        ("G3-Qrtr", "work", TOKEN_A),
+        ("octocat", "personal", TOKEN_B),
+    ):
+        response = await harness.client.post(
+            "/api/v1/repository-connections/pat",
+            json={
+                **_create_body(login, connection_id, connection_id, token),
+                "githubOwner": login,
+            },
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["githubOwner"] == login.lower()
+        assert response.json()["assignments"] == []
+        _assert_no_secret_material(response.text)
+
+    principal = harness.principal["id"]
+    authority = {"principal_ref": principal, "principal_scope": ("system", None)}
+    async with harness.maker() as session:
+        service = RepositoryConnectionService(session)
+        for repository, connection_id, token in (
+            ("g3-qrtr/crash_server_main", "work", TOKEN_A),
+            ("G3-QRTR/new-repository", "work", TOKEN_A),
+            ("octocat/crash_server_main", "personal", TOKEN_B),
+        ):
+            target = {
+                "provider": "git",
+                "repository": {"name": repository},
+                "branch": {"name": "main"},
+            }
+            routed = await _route_omitted_git_connection(
+                session, principal=principal, value=target
+            )
+            assert routed["connectionRef"] == connection_id
+            [candidate] = await service.launch_candidates(repository, **authority)
+            assignment = await service.launch_assignment(candidate.connection, repository)
+            assert assignment.identity.canonical_remote == (
+                f"https://github.com/{repository.lower()}.git"
+            )
+            assert assignment.identity.provider_repo_id is None
+            routes = await service.list_admitted_routes(
+                identity=assignment.identity, **authority
+            )
+            assert routes == [(candidate.connection, assignment)]
+            resolved = await resolve_connection_github_credential(
+                candidate.connection, repo=repository
+            )
+            assert resolved.token == token
+
+        for repository in (
+            "g3-qrtr-other/project", "octo/g3-qrtr", "g3-qrtr/..",
+            "https://elsewhere.example/g3-qrtr/project.git", "g3-qrtr/group/project",
+        ):
+            assert await service.launch_candidates(repository, **authority) == []
+        assert await service.launch_candidates(
+            "g3-qrtr/project", principal_ref="unadmitted", principal_scope=("system", None)
+        ) == []
+    assert await _count(harness.maker, RepositoryConnectionAssignment) == 0
+
+
+async def test_owner_edit_conflict_and_removal_preserve_other_routes(harness):
+    from api_service.services.repository_connections import RepositoryConnectionService
+
+    api = "/api/v1/repository-connections"
+    for connection_id, token in (("work", TOKEN_A), ("personal", TOKEN_B)):
+        response = await harness.client.post(
+            f"{api}/pat", json=_create_body(connection_id, connection_id, connection_id, token)
+        )
+        assert response.status_code == 201
+
+    async def set_owner(connection_id, owner, revision, request_id):
+        return await harness.client.patch(
+            f"{api}/{connection_id}",
+            json={
+                "githubOwner": owner,
+                "expectedPolicyRevision": revision,
+                "requestId": request_id,
+            },
+        )
+
+    added = await set_owner("work", "g3-qrtr", 1, "add")
+    assert added.status_code == 200, added.text
+    assert added.json()["policyRevision"] == 2
+    assert added.json()["credentialRevision"] == 1
+    duplicate = await set_owner("personal", "G3-QRTR", 1, "duplicate")
+    assert duplicate.status_code == 409, duplicate.text
+    assert "g3-qrtr" in duplicate.json()["detail"].lower()
+    create_duplicate = await harness.client.post(
+        f"{api}/pat",
+        json={**_create_body("Third", "third", "third", TOKEN_A), "githubOwner": "g3-qrtr"},
+    )
+    assert create_duplicate.status_code == 409
+    assert await _count(harness.maker, ManagedSecret) == 2
+    for invalid in ("*", "g3-qrtr/project", "https://github.com/g3-qrtr"):
+        assert (await set_owner("work", invalid, 2, "invalid")).status_code == 422
+    removed = await set_owner("work", None, 2, "remove")
+    assert removed.status_code == 200
+    assert removed.json()["githubOwner"] is None
+    assert (await set_owner("personal", "g3-qrtr", 1, "transfer")).status_code == 200
+    async with harness.maker() as session:
+        [candidate] = await RepositoryConnectionService(session).launch_candidates(
+            "g3-qrtr/project",
+            principal_ref=harness.principal["id"],
+            principal_scope=("system", None),
+        )
+        assert candidate.connection.id == "personal"
+
+
+async def test_create_branch_picker_reads_with_the_repository_owners_token(
+    harness, monkeypatch
+):
+    from api_service.api.routers import workflow_console
+    from api_service.api.routers import workflow_console_view_model as view
+    from api_service.db import base
+    from moonmind.config.settings import settings
+
+    harness.app.include_router(workflow_console.router)
+    monkeypatch.setattr(base, "async_session_maker", harness.maker)
+    monkeypatch.setattr(settings.github, "github_enabled", True)
+    monkeypatch.setattr(settings.github, "github_token", "deployment-test-credential")
+    observed = []
+
+    async def metadata(token, repository):
+        observed.append((token, repository))
+        return "main", None
+
+    monkeypatch.setattr(view, "_get_cached_repository_default_branch_async", metadata)
+    for owner, token in (("g3-qrtr", TOKEN_A), ("octocat", TOKEN_B)):
+        saved = await harness.client.post(
+            "/api/v1/repository-connections/pat",
+            json={**_create_body(owner, owner, owner, token), "githubOwner": owner},
+        )
+        assert saved.status_code == 201
+        repository = f"{owner}/crash_server_main"
+        response = await harness.client.get(
+            "/api/github/branches/metadata", params={"repository": repository}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["defaultBranch"] == "main"
+
+    assert observed == [
+        (TOKEN_A, "g3-qrtr/crash_server_main"),
+        (TOKEN_B, "octocat/crash_server_main"),
+    ]
 
 
 async def test_lost_create_acknowledgment_reconciles_without_duplicates(harness):
@@ -531,8 +684,9 @@ async def test_selected_connection_probe_uses_only_that_connection(
         assert missing.status_code == 404
 
 
+@pytest.mark.parametrize("use_owner", [False, True], ids=["assigned-repository", "github-owner"])
 async def test_pat_connection_test_reads_only_its_assigned_repositories(
-    harness, monkeypatch
+    harness, monkeypatch, use_owner
 ):
     """MoonLadderStudios/MoonMind#4008: the PAT can see other repositories,
     but Test connection reads only the ones saved on this connection."""
@@ -543,18 +697,22 @@ async def test_pat_connection_test_reads_only_its_assigned_repositories(
     client = harness.client
     await client.post(
         "/api/v1/repository-connections/pat",
-        json=_create_body("Personal GitHub", "personal-github", "req-1", TOKEN_A),
+        json={
+            **_create_body("Personal GitHub", "personal-github", "req-1", TOKEN_A),
+            **({"githubOwner": "Acme"} if use_owner else {}),
+        },
     )
 
     async def _observe(connection, repository):
         return {"id": "101", "fullName": "Acme/Widgets"}
 
     monkeypatch.setattr(router_module, "observe_github_repository", _observe)
-    assigned = await client.post(
-        "/api/v1/repository-connections/personal-github/assignments",
-        json={"requestId": "req-assign", "repository": "acme/widgets"},
-    )
-    assert assigned.status_code == 200, assigned.text
+    if not use_owner:
+        assigned = await client.post(
+            "/api/v1/repository-connections/personal-github/assignments",
+            json={"requestId": "req-assign", "repository": "acme/widgets"},
+        )
+        assert assigned.status_code == 200, assigned.text
 
     monkeypatch.setattr(db_base, "async_session_maker", harness.maker)
     monkeypatch.setenv("GITHUB_TOKEN", "global-token-must-not-be-used")
@@ -620,9 +778,8 @@ async def test_pat_connection_test_reads_only_its_assigned_repositories(
     _assert_no_secret_material(tested.text)
     # Refusing a test never changes the saved assignments.
     current = await client.get("/api/v1/repository-connections/personal-github")
-    assert [item["repository"] for item in current.json()["assignments"]] == [
-        "Acme/Widgets"
-    ]
+    expected = [] if use_owner else ["Acme/Widgets"]
+    assert [item["repository"] for item in current.json()["assignments"]] == expected
 
 
 @pytest.mark.parametrize("display_name", [" ", "\t\n"])
@@ -896,6 +1053,11 @@ async def test_gitlab_pat_connection_records_its_instance_and_refuses_unsafe_end
         },
     )
     assert github_endpoint.status_code == 422
+    gitlab_owner = await client.post(
+        "/api/v1/repository-connections/pat",
+        json=_gitlab_body(githubOwner="g3-qrtr"),
+    )
+    assert gitlab_owner.status_code == 422
     assert await _count(harness.maker, RepositoryConnectionRecord) == 0
     assert await _count(harness.maker, ManagedSecret) == 0
 
@@ -1117,6 +1279,14 @@ async def test_omitted_git_connection_follows_the_repository_assignment(
     unassigned = {**target, "repository": {"name": "acme/gadgets"}}
     assert await _routed(unassigned) == unassigned
     assert await _routed("acme/widgets") == "acme/widgets"
+
+    owner = await client.patch(
+        "/api/v1/repository-connections/personal-github",
+        json={"requestId": "assign-owner", "expectedPolicyRevision": 1, "githubOwner": "Acme"},
+    )
+    assert owner.status_code == 200, owner.text
+    assert (await _routed(unassigned))["connectionRef"] == "personal-github"
+    assert (await _routed(target))["connectionRef"] == "work-github"
 
     # Two connections assigned the same repository leave nothing to choose.
     again = await client.post(

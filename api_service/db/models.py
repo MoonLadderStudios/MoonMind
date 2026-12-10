@@ -5239,6 +5239,10 @@ class RepositoryConnectionRecord(Base):
         Index("ix_repository_connections_owner", "owner_ref"),
         Index("ix_repository_connections_scope", "scope_type", "scope_ref"),
         Index("ix_repository_connections_lifecycle", "lifecycle"),
+        Index(
+            "uq_repository_connections_github_owner",
+            "endpoint_normalized", "github_owner", unique=True,
+        ),
     )
 
     connection_id: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -5246,6 +5250,7 @@ class RepositoryConnectionRecord(Base):
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
     hosting_service: Mapped[str] = mapped_column(String(32), nullable=False)
     endpoint_normalized: Mapped[str] = mapped_column(String(1024), nullable=False)
+    github_owner: Mapped[Optional[str]] = mapped_column(String(39), nullable=True)
     endpoint_ref: Mapped[str] = mapped_column(String(1024), nullable=False)
     trust_bundle_ref: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     allowed_operations: Mapped[list[str]] = mapped_column(

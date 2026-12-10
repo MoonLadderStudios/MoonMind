@@ -15,6 +15,7 @@ type UpdateBody = Omit<components['schemas']['ConnectionUpdateRequest'], 'token'
 
 interface PendingUpdate {
   name: string;
+  githubOwner: string;
   permissions: PermissionEdits;
   tokenFingerprint: string | null;
   body: UpdateBody;
@@ -215,6 +216,34 @@ const ROW_REPOSITORY_LIMIT = 4;
 const inputClass =
   'w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:outline-hidden focus:ring-2 focus:ring-mm-accent dark:border-slate-700 dark:bg-slate-900 dark:text-white';
 
+function GithubOwnerField({ value, onChange, disabled }: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-sm">
+      <span className="font-medium text-slate-700 dark:text-slate-200">GitHub organization or user (optional)</span>
+      <input
+        className={inputClass}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+        maxLength={39}
+        pattern={String.raw`[A-Za-z0-9]([A-Za-z0-9_\-]*[A-Za-z0-9])?`}
+        title="Enter a GitHub account name, such as octocat."
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder="octocat"
+      />
+      <span className="text-xs text-slate-500 dark:text-slate-400">
+        Use this token for repositories owned by this GitHub account.
+      </span>
+    </label>
+  );
+}
+
 function ErrorText({ children }: { children: string | null }) {
   if (!children) return null;
   return (
@@ -361,8 +390,7 @@ export function SourceControlConnections({
         <div className="min-w-0 space-y-1">
           <h3 className="m-0 text-lg font-semibold text-slate-900 dark:text-white">Source Control</h3>
           <p className="m-0 max-w-2xl text-sm text-slate-600 dark:text-slate-400">
-            GitHub connections that workflows use, separate from Provider Profiles. A connection
-            grants access only to the repositories assigned to it.
+            Connect GitHub tokens to an organization or user, or assign individual repositories.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -451,12 +479,17 @@ export function SourceControlConnections({
                     </p>
                   </div>
                   <div className="source-control-row-repositories">
-                    {assignments.length === 0 ? (
+                    {connection.githubOwner ? (
+                      <span className="source-control-chip">{connection.githubOwner}/*</span>
+                    ) : null}
+                    {assignments.length === 0 && !connection.githubOwner ? (
                       <span className="text-xs text-amber-700 dark:text-amber-300">No repositories assigned</span>
-                    ) : isSelected ? (
+                    ) : null}
+                    {assignments.length > 0 && isSelected ? (
                       // The open panel lists and manages them; the row keeps the count.
                       <span className="text-xs text-slate-600 dark:text-slate-400">{assignmentSummary(connection)}</span>
-                    ) : (
+                    ) : null}
+                    {!isSelected ? (
                       <>
                         {assignments.slice(0, ROW_REPOSITORY_LIMIT).map((assignment) => (
                           <span key={assignment.providerRepoId ?? assignment.repository} className="source-control-chip">
@@ -469,7 +502,7 @@ export function SourceControlConnections({
                           </span>
                         ) : null}
                       </>
-                    )}
+                    ) : null}
                   </div>
                 </div>
                 {isSelected ? (
@@ -508,6 +541,7 @@ function PatCreateForm({
   onCancel: () => void;
 }) {
   const [name, setName] = useState('');
+  const [githubOwner, setGithubOwner] = useState('');
   const [token, setToken] = useState('');
   const [permissions, setPermissions] = useState<PermissionEdits>({});
   const [saving, setSaving] = useState(false);
@@ -516,12 +550,13 @@ function PatCreateForm({
   function discard() {
     settle(`create:${connectionIdFor(name)}`);
     setName('');
+    setGithubOwner('');
     setToken('');
     setPermissions({});
     setError(null);
   }
 
-  useSettingsDraftRegistration(DRAFT_IDS.pat, Boolean(name || token || Object.keys(permissions).length || saving), discard);
+  useSettingsDraftRegistration(DRAFT_IDS.pat, Boolean(name || githubOwner || token || Object.keys(permissions).length || saving), discard);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -537,6 +572,7 @@ function PatCreateForm({
         requestId: requestIdFor(operation),
         connectionId,
         displayName: name.trim(),
+        ...(githubOwner.trim() ? { githubOwner: githubOwner.trim() } : {}),
         token: transient,
         allowedOperations: editedOperations(READ_OPERATIONS, permissions),
       });
@@ -555,7 +591,7 @@ function PatCreateForm({
       } else if (err instanceof ApiError) {
         settle(operation);
         setError(
-          err.status === 409
+          err.status === 409 && err.message.includes('connection id already exists')
             ? `A connection with the ID "${connectionId}" already exists. Choose another name.`
             : err.status === 401
               ? 'Your session ended. Sign in again, then re-enter the token.'
@@ -574,6 +610,7 @@ function PatCreateForm({
         <span className="font-medium text-slate-700 dark:text-slate-200">Connection name</span>
         <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required autoComplete="off" />
       </label>
+      <GithubOwnerField value={githubOwner} onChange={setGithubOwner} disabled={saving} />
       <div className="flex flex-col gap-1 text-sm">
         <label className="flex flex-col gap-1">
           <span className="font-medium text-slate-700 dark:text-slate-200">GitHub personal access token</span>
@@ -762,6 +799,7 @@ function ConnectionDetail({
   onReload: () => void;
 }) {
   const [name, setName] = useState(connection.displayName);
+  const [githubOwner, setGithubOwner] = useState(connection.githubOwner ?? '');
   const [permissions, setPermissions] = useState<PermissionEdits>({});
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
@@ -775,10 +813,12 @@ function ConnectionDetail({
   const [assigning, setAssigning] = useState(false);
   const assignments = connection.assignments ?? [];
   const isPat = connection.credentialKind === 'personal_access_token';
+  const normalizedOwner = githubOwner.trim().toLowerCase();
   const isActive = connection.lifecycle === 'active';
   const permissionsChanged = Object.keys(permissions).length > 0;
   const changed =
     name.trim() !== connection.displayName ||
+    normalizedOwner !== (connection.githubOwner ?? '') ||
     permissionsChanged ||
     token.length > 0 || rotationPending || pendingUpdate.current !== null;
   const assignmentChanged = Boolean(repository);
@@ -786,6 +826,7 @@ function ConnectionDetail({
   function discardEdit() {
     pendingUpdate.current = null;
     setName(connection.displayName);
+    setGithubOwner(connection.githubOwner ?? '');
     setPermissions({});
     setToken('');
     setRotationPending(false);
@@ -810,6 +851,7 @@ function ConnectionDetail({
     setRotationPending(false);
     if (currentConnection.current.policyRevision > saved.policyRevision) return false;
     setName(saved.displayName);
+    setGithubOwner(saved.githubOwner ?? '');
     setPermissions({});
     onCommitted(saved);
     return true;
@@ -828,6 +870,7 @@ function ConnectionDetail({
       const fingerprint = await tokenFingerprint(transient);
       const previous = pendingUpdate.current;
       const sameIntent = previous && previous.name === name.trim() &&
+        previous.githubOwner === normalizedOwner &&
         PERMISSION_CHOICES.every(({ key }) => previous.permissions[key] === permissions[key]) &&
         fingerprint !== null && previous.tokenFingerprint === fingerprint;
       body = sameIntent ? previous.body : {
@@ -837,13 +880,14 @@ function ConnectionDetail({
       };
       if (!sameIntent) {
         if (name.trim() !== connection.displayName) body.displayName = name.trim();
+        if (normalizedOwner !== (connection.githubOwner ?? '')) body.githubOwner = normalizedOwner || null;
         if (permissionsChanged) {
           body.allowedOperations = editedOperations(
             connection.allowedOperations, permissions,
           ) as NonNullable<UpdateBody['allowedOperations']>;
         }
       }
-      pendingUpdate.current = { name: name.trim(), permissions, tokenFingerprint: fingerprint, body };
+      pendingUpdate.current = { name: name.trim(), githubOwner: normalizedOwner, permissions, tokenFingerprint: fingerprint, body };
       const saved = await sendJson<Connection>(`${API}/${encodeURIComponent(connection.id)}`, 'PATCH', {
         ...body,
         ...(transient ? { token: transient } : {}),
@@ -873,7 +917,7 @@ function ConnectionDetail({
         pendingUpdate.current = null;
         if (isStillSelected(connection.id)) {
           setSaveError(
-            err.status === 409
+            err.status === 409 && err.message.startsWith('REPOSITORY_POLICY_CONFLICT')
               ? 'This connection changed since it was loaded. Your edits are kept; review the current version and save again. Re-enter any new token.'
               : err.status === 401
                 ? 'Your session ended. Sign in again, then re-enter the token.'
@@ -987,16 +1031,20 @@ function ConnectionDetail({
           </p>
         ) : null}
 
-        <section aria-label="Assigned repositories" className="space-y-2">
-          <h5 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Assigned repositories</h5>
+        <section aria-label="Repository access" className="space-y-2">
+          <h5 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Repository access</h5>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            All assigned repositories inherit this connection’s permissions. GitHub or GitLab must also allow the requested action.
+            {connection.githubOwner
+              ? `Workflows use this token for repositories owned by ${connection.githubOwner}. Individual repository assignments take precedence.`
+              : 'Assigned repositories inherit this connection’s permissions.'}
           </p>
-          {assignments.length === 0 ? (
+          {assignments.length === 0 && !connection.githubOwner ? (
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              No repositories assigned. Workflows cannot use this connection until you assign one.
+              No repositories assigned. Workflows cannot use this connection until you
+              {isPat && connection.hostingService === 'github' ? ' set a GitHub owner or assign a repository.' : ' assign a repository.'}
             </p>
-          ) : (
+          ) : null}
+          {assignments.length > 0 ? (
             <ul className="flex flex-wrap gap-2">
               {assignments.map((assignment) => (
                 <li
@@ -1022,7 +1070,7 @@ function ConnectionDetail({
                 </li>
               ))}
             </ul>
-          )}
+          ) : null}
           {isActive ? (
             <form aria-label="Assign repository" className="flex flex-col gap-2 sm:flex-row sm:items-end" onSubmit={assign}>
               <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
@@ -1057,6 +1105,9 @@ function ConnectionDetail({
             <span className="font-medium text-slate-700 dark:text-slate-200">Connection name</span>
             <input className={inputClass} value={name} disabled={saving} onChange={(e) => setName(e.target.value)} required autoComplete="off" />
           </label>
+          {isPat && connection.hostingService === 'github' ? (
+            <GithubOwnerField value={githubOwner} onChange={setGithubOwner} disabled={saving} />
+          ) : null}
           <PermissionFields
             current={connection.allowedOperations}
             edits={permissions}

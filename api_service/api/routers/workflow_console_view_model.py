@@ -21,6 +21,7 @@ from moonmind.config.settings import (
 )
 from moonmind.omnigent.execution_profiles import public_execution_catalog
 from moonmind.utils.build_info import resolve_moonmind_build_id
+from moonmind.workflows.executions.repository_contract import github_repository_name_from_value
 from moonmind.workflows.executions.runtime_defaults import (
     DEFAULT_REPOSITORY,
     normalize_runtime_id,
@@ -727,31 +728,16 @@ def _build_repository_options(
         "error": discovery_error,
     }
 
-def _github_branch_token() -> tuple[bool, str]:
-    """Return (enabled, token) for MoonMind-owned GitHub branch lookup."""
-
-    github_config = getattr(settings, "github", None)
-    github_enabled = (
-        bool(getattr(github_config, "github_enabled", True))
-        if github_config
-        else False
-    )
-    github_token = (
-        str(getattr(github_config, "github_token", "") or "").strip()
-        if github_config
-        else ""
-    )
-    return github_enabled, github_token
-
-
 async def build_repository_branch_options_async(
     repository: str,
     query: str = "",
     limit: int = _BRANCH_SUGGESTION_DEFAULT_LIMIT,
+    *,
+    github_token: str,
 ) -> dict[str, Any]:
     """Bounded branch suggestions plus default-branch metadata for one repository."""
 
-    normalized_repository = _normalize_repository_value(repository)
+    normalized_repository = github_repository_name_from_value(repository)
     if not normalized_repository:
         return {
             "items": [],
@@ -760,8 +746,7 @@ async def build_repository_branch_options_async(
             "hasMore": False,
         }
 
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
+    if not github_token:
         return {
             "items": [],
             "error": "GitHub branch lookup is unavailable.",
@@ -797,19 +782,18 @@ async def build_repository_branch_options_async(
 
 
 async def build_repository_branch_metadata_async(
-    repository: str,
+    repository: str, *, github_token: str,
 ) -> dict[str, Any]:
     """Default-branch metadata only, so form init never enumerates branches."""
 
-    normalized_repository = _normalize_repository_value(repository)
+    normalized_repository = github_repository_name_from_value(repository)
     if not normalized_repository:
         return {
             "defaultBranch": None,
             "error": "Repository must be owner/repo before branches can be loaded.",
         }
 
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
+    if not github_token:
         return {
             "defaultBranch": None,
             "error": "GitHub branch lookup is unavailable.",
@@ -824,11 +808,11 @@ async def build_repository_branch_metadata_async(
 
 
 async def resolve_repository_branch_async(
-    repository: str, branch: str
+    repository: str, branch: str, *, github_token: str
 ) -> dict[str, Any]:
     """Resolve one exact branch name without scanning suggestion pages."""
 
-    normalized_repository = _normalize_repository_value(repository)
+    normalized_repository = github_repository_name_from_value(repository)
     candidate = str(branch or "").strip()
     if not normalized_repository:
         return {
@@ -847,8 +831,7 @@ async def resolve_repository_branch_async(
             "inconclusive": True,
         }
 
-    github_enabled, github_token = _github_branch_token()
-    if not github_enabled or not github_token:
+    if not github_token:
         return {
             "found": False,
             "branch": None,

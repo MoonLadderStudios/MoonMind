@@ -32,6 +32,7 @@ from moonmind.integrations.gitlab.identity import GITLAB_PROJECT_PATH_PATTERN
 from moonmind.workflows.executions.repository_contract import (
     REPOSITORY_POLICY_CONFLICT,
     REPOSITORY_SETUP_REQUIRED,
+    GitHubOwner,
     RepositoryAssignment,
     RepositoryConnection,
     RepositoryIdentity,
@@ -370,6 +371,7 @@ class RepositoryConnectionView(BaseModel):
     hosting_service: str | None = Field(default=None, alias="hostingService")
     endpoint: str
     credential_kind: CredentialKind = Field(alias="credentialKind")
+    github_owner: str | None = Field(default=None, alias="githubOwner")
     account: str | None = None
     installation_id: str | None = Field(default=None, alias="installationId")
     permitted_repositories: list[str] = Field(
@@ -404,6 +406,7 @@ class PatConnectionCreateRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=200, alias="requestId")
     connection_id: str = Field(pattern=_CONNECTION_ID_PATTERN, alias="connectionId")
     display_name: ConnectionDisplayName = Field(alias="displayName")
+    github_owner: GitHubOwner | None = Field(default=None, alias="githubOwner")
     token: SecretStr
     allowed_operations: list[RepositoryOperation] = Field(
         default_factory=lambda: ["read"], alias="allowedOperations", min_length=1
@@ -417,7 +420,7 @@ class PatConnectionCreateRequest(BaseModel):
 
 
 class ConnectionUpdateRequest(BaseModel):
-    """Rename, change operations, or rotate the token of one connection."""
+    """Edit connection settings or rotate the token. Send a null GitHub owner to clear it."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -426,6 +429,7 @@ class ConnectionUpdateRequest(BaseModel):
     display_name: ConnectionDisplayName | None = Field(
         default=None, alias="displayName"
     )
+    github_owner: GitHubOwner | None = Field(default=None, alias="githubOwner")
     token: SecretStr | None = None
     allowed_operations: list[RepositoryOperation] | None = Field(
         default=None, alias="allowedOperations", min_length=1
@@ -500,6 +504,7 @@ def _connection_view(
         hostingService=connection.hosting_service,
         endpoint=connection.endpoint_ref,
         credentialKind=_credential_kind(connection),
+        githubOwner=connection.github_owner,
         account=(getattr(credential, "account", None) or None) if is_app else None,
         installationId=(
             str(getattr(credential, "installation_ref", "")).split(":")[-1] or None
@@ -742,6 +747,7 @@ async def create_pat_connection(
                 "allowedPrincipalRefs": [principal],
             },
             "hostingService": request.hosting_service,
+            "githubOwner": request.github_owner,
         }
     )
     try:
@@ -776,7 +782,7 @@ async def create_pat_connection(
     "/{connection_id}",
     response_model=RepositoryConnectionView,
     response_model_by_alias=True,
-    summary="Rename, change operations, or rotate a connection token",
+    summary="Edit a connection's name, GitHub owner, operations, or token",
     tags=["RepositoryConnections"],
 )
 async def update_repository_connection(
@@ -807,6 +813,8 @@ async def update_repository_connection(
         changes: dict[str, Any] = {}
         if request.display_name is not None:
             changes["display_name"] = request.display_name.strip()
+        if "github_owner" in request.model_fields_set:
+            changes["github_owner"] = request.github_owner
         if request.allowed_operations is not None:
             changes["allowed_operations"] = tuple(
                 dict.fromkeys(request.allowed_operations)

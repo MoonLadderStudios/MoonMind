@@ -491,9 +491,9 @@ class GitHubService:
     """Thin wrapper around the GitHub REST API for pull-request operations.
 
     This service is stateless and safe to share across activity invocations.
-    Pull-request and issue helpers use an explicit token when given, else the
-    default repository connection (:meth:`resolve_github_token`); issue
-    helpers require its ``issues`` collaboration operation.
+    Repository tools use an explicit token when given, or the connection
+    recorded for those tools in the workflow plan. Deployment jobs and
+    older plans use the default connection. Issue helpers require ``issues``.
 
     Repository readers (:meth:`read_pull_request`,
     :meth:`read_repository_target`, :meth:`commit_is_ancestor`) use only the
@@ -1178,7 +1178,7 @@ class GitHubService:
         """
         if admitted_workflow_id is None:
             token, resolution_error = await self.resolve_github_token(
-                github_token, repo=repo
+                github_token, repo=repo, operations=(operation,)
             )
             if not token:
                 return None, resolution_error or self._missing_auth_summary(action)
@@ -1243,13 +1243,9 @@ class GitHubService:
     ) -> tuple[str, str | None]:
         """Resolve the GitHub token for one ``api.github.com`` operation.
 
-        An explicit token stays explicit (blank fails closed). Otherwise the
-        token is the default repository connection's: a recorded connection
-        is authoritative and must admit ``operations`` (an App connection
-        issues for exactly those, or for its admitted operations when
-        omitted); only an unrecorded default derives from the deployment
-        declaration. A selection that cannot serve the call is the result,
-        never an ambient token of another account.
+        An explicit token stays explicit. Workflow repository tools use their
+        frozen connection when the plan records one. Standalone jobs and
+        historical plans use the deployment's default connection.
         """
         from moonmind.auth.github_credentials import resolve_github_credential
         from moonmind.workflows.temporal.runtime import managed_api_key_resolve
@@ -1257,6 +1253,10 @@ class GitHubService:
         if explicit_token is not None:
             resolved = await resolve_github_credential(explicit_token, repo=repo)
         else:
+            if repo:
+                bound = await managed_api_key_resolve.workflow_github_tool_token(repo, operations)
+                if bound is not None:
+                    return bound
             resolved = (
                 await managed_api_key_resolve.resolve_default_github_connection_credential(
                     repo=repo,
@@ -1858,8 +1858,8 @@ class GitHubService:
 
         A selected connection retains its trusted endpoint and typed acquisition
         path, including bound App installation tokens. Other selected
-        credentials read only a repository the connection admits: its saved
-        ``admitted_repositories`` or its own permitted repositories. A token
+        credentials read a repository covered by the token's GitHub owner,
+        its saved ``admitted_repositories``, or its own permitted repositories. A token
         usually sees more than its connection admits. ``credential`` remains
         available to historical callers with already-resolved credentials. Only
         callers without either selection use the legacy deployment resolver.
@@ -1931,13 +1931,17 @@ class GitHubService:
                 )
                 if str(name).strip()
             }
-            if repo.strip().casefold() not in admitted:
+            owner_grants_read = (
+                "read" in connection.allowed_operations
+                and connection.github_owner_matches(repo.strip())
+            )
+            if repo.strip().casefold() not in admitted and not owner_grants_read:
                 result["diagnostics"].append(
                     {
                         "operation": "repository_assignment",
                         "message": (
-                            f"{repo} is not assigned to this connection; "
-                            "assign it before testing."
+                            f"{repo} is not assigned to this connection. Check its "
+                            "repository or GitHub owner association before testing."
                         ),
                         "retryable": False,
                     }
@@ -2244,6 +2248,7 @@ class GitHubService:
         token, resolution_error = await self.resolve_github_token(
             github_token,
             repo=repo,
+            operations=("review_request",),
         )
         if not token:
             return CreatePRResult(

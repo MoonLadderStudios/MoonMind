@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api_service.api.instance_access import access_principal
 from api_service.api.routers.workflow_console_view_model import (
     build_repository_branch_metadata_async,
     build_repository_branch_options_async,
@@ -1643,17 +1644,56 @@ async def get_dashboard_skill_input_contract(
     return DashboardSkillInputContractResponse(**option.model_dump(by_alias=True))
 
 
+async def _github_branch_token(
+    repository: str = Query(..., min_length=1),
+    user: OperatorAdmission = Depends(get_instance_access),
+    session: AsyncSession = Depends(get_async_session),
+) -> str:
+    """Select a read credential for the branch picker's public GitHub API."""
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.auth.github_app_wiring import github_api_base_for
+    from moonmind.auth.github_credentials import resolve_connection_github_credential
+    from moonmind.workflows.executions.repository_contract import (
+        github_repository_name_from_value,
+    )
+
+    name = github_repository_name_from_value(repository)
+    if not name or not settings.github.github_enabled:
+        return ""
+    principal = access_principal(user)
+    candidates = await RepositoryConnectionService(session).launch_candidates(
+        f"https://github.com/{name}.git",
+        principal_ref=principal,
+        principal_scope=("system", None),
+    )
+    if not candidates:
+        return (settings.github.github_token or "").strip()
+    if len(candidates) != 1:
+        return ""
+    connection = candidates[0].connection
+    if (
+        "read" not in connection.allowed_operations
+        or connection.hosting_service != "github"
+        or github_api_base_for(connection.endpoint_ref) != "https://api.github.com"
+    ):
+        return ""
+    resolved = await resolve_connection_github_credential(
+        connection, repo=name, operations=("read",), principal_ref=principal
+    )
+    return resolved.token or ""
+
+
 @router.get(
     "/api/github/branches/resolve", response_model=DashboardBranchResolveResponse
 )
 async def resolve_dashboard_github_branch(
     repository: str = Query(..., min_length=1),
     branch: str = Query(..., min_length=1),
-    _user: OperatorAdmission = Depends(get_instance_access),
+    token: str = Depends(_github_branch_token),
 ) -> DashboardBranchResolveResponse:
     """Resolve one exact branch name without scanning suggestion pages."""
 
-    payload = await resolve_repository_branch_async(repository, branch)
+    payload = await resolve_repository_branch_async(repository, branch, github_token=token)
     return DashboardBranchResolveResponse(**payload)
 
 
@@ -1662,11 +1702,11 @@ async def resolve_dashboard_github_branch(
 )
 async def get_dashboard_github_branch_metadata(
     repository: str = Query(..., min_length=1),
-    _user: OperatorAdmission = Depends(get_instance_access),
+    token: str = Depends(_github_branch_token),
 ) -> DashboardBranchMetadataResponse:
     """Resolve only default-branch metadata so form init never enumerates branches."""
 
-    payload = await build_repository_branch_metadata_async(repository)
+    payload = await build_repository_branch_metadata_async(repository, github_token=token)
     return DashboardBranchMetadataResponse(**payload)
 
 
@@ -1675,7 +1715,7 @@ async def list_dashboard_github_branches(
     repository: str = Query(..., min_length=1),
     q: str = Query(""),
     limit: int = Query(20, ge=1, le=50),
-    _user: OperatorAdmission = Depends(get_instance_access),
+    token: str = Depends(_github_branch_token),
 ) -> DashboardBranchListResponse:
     """List one bounded page of GitHub branches through MoonMind."""
 
@@ -1683,7 +1723,7 @@ async def list_dashboard_github_branches(
     # upstream lookup is delayed; only a single upstream branch page is ever
     # read per call and hasMore reports further pages instead of draining
     # them.
-    payload = await build_repository_branch_options_async(repository, q, limit)
+    payload = await build_repository_branch_options_async(repository, q, limit, github_token=token)
     return DashboardBranchListResponse(**payload)
 
 

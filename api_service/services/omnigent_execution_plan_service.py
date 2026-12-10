@@ -1005,6 +1005,28 @@ async def _verify_native_review_graph(
     return True
 
 
+def _github_issue_tool_operations(workflow: Mapping[str, Any]) -> tuple[str, ...]:
+    """Actions the run's server-side issue tools will request from GitHub."""
+    from moonmind.workflows.executions.execution_contract import workflow_step_tool_name
+    from moonmind.workflows.skills.tool_definitions import GITHUB_ISSUE_TOOL_NAMES
+
+    operations: tuple[str, ...] = ()
+    for step in workflow.get("steps") or ():
+        if not isinstance(step, Mapping):
+            continue
+        if workflow_step_tool_name(step) not in GITHUB_ISSUE_TOOL_NAMES:
+            continue
+        operations = ("issues",)
+        tool = step.get("tool")
+        if not isinstance(tool, Mapping) or not tool:
+            tool = step["skill"]
+        inputs = tool.get("inputs") or tool.get("args") or {}
+        project = inputs.get("projectSource") if isinstance(inputs, Mapping) else None
+        if isinstance(project, Mapping) and project:
+            return ("issues", "projects")
+    return operations
+
+
 def _authored_plan_github_operations(
     initial_parameters: Mapping[str, Any],
     *,
@@ -1467,6 +1489,27 @@ async def _admit_repository_plan_inputs(
                 canonicalRemote=anonymous_remote[0] if anonymous_remote else f"https://github.com/{repository}.git",
                 displayName=repository,
             )
+        # Named PATs serve server-side GitHub tools from the same frozen
+        # repository as checkout. Older plans keep their recorded behavior.
+        tool_connection = selected_connection
+        if tool_connection is None and len(candidates) == 1:
+            tool_connection = candidates[0].connection
+        if (
+            not native_review
+            and tool_connection is not None
+            and tool_connection.hosting_service == "github"
+            and tool_connection.credential.source == "secret_ref"
+            and (
+                tool_connection.id != DEFAULT_GIT_CONNECTION_REF
+                or tool_connection.github_owner
+            )
+        ):
+            issue_operations = _github_issue_tool_operations(workflow)
+            if issue_operations:
+                actions = tuple(dict.fromkeys((*operations, *issue_operations)))
+                slots["collaboration"] = ("collaboration", actions)
+            result["githubToolAccess"] = "collaboration" if "collaboration" in slots else "source"
+
         for slot, (role, operations) in slots.items():
             if mode == AccessMode.ROUTED:
                 selected_route = admit_scoped_route(
@@ -1979,6 +2022,7 @@ async def compile_and_persist_execution_plan(
         access=access,
     )
     repository_access = {}
+    github_tool_access = None
     initial_source = None
     if repository_bindings is None:
         repository_inputs = await _admit_repository_plan_inputs(
@@ -2005,6 +2049,7 @@ async def compile_and_persist_execution_plan(
         workspace_source_kind = workspace_source_kind or repository_inputs["sourceKind"]
         workspace_access_snapshot_ref = repository_inputs.get("anonymousSnapshotRef")
         repository_access = repository_inputs["access"]
+        github_tool_access = repository_inputs.get("githubToolAccess")
         initial_source = repository_inputs.get("initialSource")
     bridge_capabilities = {
         "repository.read": True,
@@ -2281,6 +2326,7 @@ async def compile_and_persist_execution_plan(
                     "resolvedTools": {
                         **plan.payload.resolvedTools,
                         "repositoryAccess": repository_access,
+                        **({"githubToolAccess": github_tool_access} if github_tool_access else {}),
                     },
                 }
             )

@@ -10843,9 +10843,8 @@ function WorkflowStartPageContent({
     const recordedDraft =
       pageMode.mode !== "create" ? temporalDraftQuery.data?.draft : undefined;
     const submittedAnonymousRead = anonymousSource && Boolean(normalizedRepository);
-    // Edit and rerun keep the recorded target's provider and connection while
-    // the repository is unchanged; Create has no connection selector, so an
-    // omitted connectionRef selects the deployment's default server-side.
+    // Edit and rerun keep the recorded connection for the same repository.
+    // The server routes a new target using its repository or GitHub owner.
     const recordedRepositoryTarget = recordValue(recordedDraft?.repositoryTarget);
     const keptRepositoryTarget =
       String(recordValue(recordedRepositoryTarget.repository).name || "").trim() ===
