@@ -4078,7 +4078,7 @@ describe("Task Create MM-641 authoring validation", () => {
     expect(secondStep).not.toBeNull();
     const second = secondStep as HTMLElement;
     // A new step starts on Custom instructions, not on the previous step's Skill.
-    expect(actionCombobox(second).value).toBe("Custom instructions");
+    expect(actionCombobox(second).placeholder).toBe("Custom instructions");
     fireEvent.click(within(second).getByRole("button", { name: "Action info for Step 2" }));
     expect(
       await within(await screen.findByRole("tooltip")).findByText(

@@ -107,6 +107,8 @@ export function SkillCombobox({
 
   const committed =
     options.find((option) => option.key === value) || selectedOption || null;
+  const committedText = committed?.kind === "custom" ? "" : committed?.label ?? "";
+  const idlePlaceholder = committed?.kind === "custom" ? committed.label : placeholder;
   const filteredOptions = useMemo(
     () => filterActionOptions(options, query ?? ""),
     [options, query],
@@ -337,8 +339,7 @@ export function SkillCombobox({
           return prev <= 0 ? count - 1 : prev - 1;
         });
       } else if ((event.key === "Home" || event.key === "End") && isOpen && query === null) {
-        // While the input shows the committed label there is no text to edit,
-        // so Home/End move within the list instead of the caret.
+        // With no active search, Home and End navigate the list.
         event.preventDefault();
         setHighlightedIndex(count === 0 ? -1 : event.key === "Home" ? 0 : count - 1);
       } else if (event.key === "Enter") {
@@ -408,8 +409,8 @@ export function SkillCombobox({
           aria-activedescendant={activeDescendantId}
           aria-describedby={describedByIds || undefined}
           aria-label={ariaLabel}
-          value={query ?? committed?.label ?? ""}
-          placeholder={placeholder}
+          value={query ?? committedText}
+          placeholder={isOpen ? undefined : idlePlaceholder}
           data-step-field={dataStepField ?? "action"}
           data-action-key={value}
           {...(dataStepIndex !== undefined ? { "data-step-index": dataStepIndex } : {})}

@@ -154,15 +154,15 @@ Generated steps retain preset identity, content/contract evidence, task input sn
 
 ## 7. Schema-Driven Step Editor UX
 
-A step shows its title, Action, the selected entry's task-specific schema inputs, source explanations, and supported advanced options. Changing the Action preserves compatible task values and clearly handles meaningful discarded inputs. It never leaves hidden stale repository or publishing values behind.
+A step shows its Action, the selected entry's task-specific schema inputs, source explanations, and supported advanced options. Changing the Action preserves compatible task values and clearly handles meaningful discarded inputs. It never leaves hidden stale repository or publishing values behind.
 
 ### 7.1 Action picker
 
-Each step has one optional, searchable **Action** dropdown. A new step starts on **Custom instructions**, so typing instructions and starting the workflow needs no dropdown interaction.
+Each step has one optional, searchable **Action** dropdown. **Custom instructions** is the default and appears as a placeholder. Open the picker and type a search, or enter instructions and start the workflow with the default action.
 
 The list holds Custom instructions, then Skills and Presets together. It is not split into tabs or segments by type, because picking a tab is the same classification under another control. Each entry shows its label, a short description, and a small badge: Skill or Preset, with Multiple steps or Batch where a preset's scope is consequential. An exact step count appears only when it is known. Search matches label, identifier, and description.
 
-The selected entry supplies the initial step title, which the author can rename to tell repeated steps apart. A renamed title survives Action changes, catalog refreshes, and Preset expansion: one generated step takes it, and several keep their own titles behind it. A selected Skill or Preset missing from the current catalog stays selected with an Unavailable badge and a notice instead of silently becoming Custom instructions.
+The selected entry supplies the initial step title for execution details. A saved custom title survives Action changes, catalog refreshes, and Preset expansion. A single generated step takes the saved title, and multiple generated steps use it as a prefix. A selected Skill or Preset missing from the current catalog stays selected with an Unavailable badge and a notice.
 
 An explicitly selected Skill or Preset is the procedure that runs. Custom instructions runs the instructions as written and is never rerouted to a preset; [goal-to-preset routing](../Workflows/WorkflowPresetsSystem.md#submit-time-auto-expansion-and-goal-selection) serves goal-only requests that carry no authored step.
 

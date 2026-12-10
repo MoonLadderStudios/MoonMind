@@ -70,6 +70,46 @@ const mockPayload: BootPayload = {
   },
 };
 
+const savedWorkflowEndpoint = "/api/executions/mm%3Asaved-titles";
+
+function renderSavedSteps(fetchSpy: MockInstance, steps: Array<Record<string, unknown>>) {
+  window.history.pushState({}, "Edit Workflow", "/workflows/new?rerunExecutionId=mm%3Asaved-titles&mode=edit");
+  const fallback = fetchSpy.getMockImplementation()!;
+  fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === `${savedWorkflowEndpoint}?source=temporal`) {
+      return Promise.resolve(new Response(JSON.stringify({
+        workflowId: "mm:saved-titles",
+        runId: "recorded-run",
+        workflowType: "MoonMind.UserWorkflow",
+        state: "completed",
+        actions: { canEditForRerun: true, canRerun: true },
+        inputParameters: {
+          repository: "MoonLadderStudios/MoonMind",
+          branch: "main",
+          workflow: {
+            instructions: "Continue the saved workflow.",
+            runtime: { mode: "codex_cli" },
+            publish: { mode: "none" },
+            steps,
+          },
+        },
+      })));
+    }
+    return fallback(input, init);
+  });
+  return renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+}
+
+async function submitEditedSteps(fetchSpy: MockInstance) {
+  fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+  const updates = () => fetchSpy.mock.calls.filter(([url]) => String(url) === `${savedWorkflowEndpoint}/update`);
+  await waitFor(() => expect(updates()).toHaveLength(1));
+  const request = JSON.parse(String(updates()[0]?.[1]?.body)) as {
+    parametersPatch: { workflow: { steps: Array<Record<string, unknown>> } };
+  };
+  return request.parametersPatch.workflow.steps;
+}
+
 describe("Task Create Step Type authoring", () => {
   let fetchSpy: MockInstance;
 
@@ -232,7 +272,8 @@ describe("Task Create Step Type authoring", () => {
       "section",
     ) as HTMLElement;
     const action = actionCombobox(primaryStep);
-    expect(action.value).toBe("Custom instructions");
+    expect(action.value).toBe("");
+    expect(action.placeholder).toBe("Custom instructions");
     expect(within(primaryStep).queryByRole("group", { name: "Step Type" })).toBeNull();
     expect(within(primaryStep).queryByRole("radio")).toBeNull();
     expect(within(primaryStep).queryByLabelText("Preset Template")).toBeNull();
@@ -251,7 +292,7 @@ describe("Task Create Step Type authoring", () => {
     expect(options.some((option) => /example\.raw_tool/.test(option.textContent || ""))).toBe(false);
   });
 
-  it("labels each step's Action picker and Title for assistive technology", async () => {
+  it("labels each step's Action picker and omits optional step titles", async () => {
     renderWithClient(<WorkflowStartPage payload={mockPayload} />);
     await screen.findByText("Step 1");
     fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
@@ -261,12 +302,11 @@ describe("Task Create Step Type authoring", () => {
       screen.getByRole("combobox", { name: "Step 1 action" }),
       within(second).getByRole("combobox", { name: "Step 2 action" }),
     ];
-    const titles = [
-      screen.getByRole("textbox", { name: "Step 1 title" }),
-      within(second).getByRole("textbox", { name: "Step 2 title" }),
-    ];
-    const ids = [...pickers, ...titles].map((element) => element.id);
-    expect(new Set(ids).size).toBe(4);
+    const steps = within(screen.getByRole("region", { name: "Steps" }));
+    expect(steps.queryAllByText("Title", { selector: "label" })).toHaveLength(0);
+    expect(steps.queryAllByPlaceholderText("Optional step title")).toHaveLength(0);
+    const ids = pickers.map((element) => element.id);
+    expect(new Set(ids).size).toBe(2);
     for (const picker of pickers) {
       // The visible "Action" label stays tied to its own step's picker.
       expect(document.querySelector(`label[for="${picker.id}"]`)?.textContent).toContain("Action");
@@ -377,7 +417,8 @@ describe("Task Create Step Type authoring", () => {
     expect(
       (within(primaryStep).getByLabelText("Instructions") as HTMLTextAreaElement).value,
     ).toBe("Keep these shared instructions.");
-    expect(actionCombobox(primaryStep).value).toBe("Custom instructions");
+    expect(actionCombobox(primaryStep).value).toBe("");
+    expect(actionCombobox(primaryStep).placeholder).toBe("Custom instructions");
     expect(within(primaryStep).queryByRole("button", { name: "Apply" })).toBeNull();
     // Nothing meaningful was discarded, so no notice is shown.
     expect(within(primaryStep).queryByTestId("action-change-notice-0")).toBeNull();
@@ -1016,35 +1057,25 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     expect(renderedSteps()).toHaveLength(1);
   });
 
-  it("gives an authored title to the one step Apply generates", async () => {
-    const step = await choosePreset("one-step");
-    fireEvent.change(within(step).getByLabelText("Step 1 title"), {
-      target: { value: "Check staging" },
-    });
-    fireEvent.change(await within(step).findByLabelText(/Target/), {
-      target: { value: "staging" },
-    });
+  it("gives a saved title to the one step Apply generates", async () => {
+    renderSavedSteps(fetchSpy, [
+      { title: "Check staging", type: "preset", preset: { id: "one-step", inputs: { target: "staging" } } },
+    ]);
+    const step = (await screen.findByDisplayValue("One Step Check")).closest("section") as HTMLElement;
 
     fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
 
     expect(await screen.findByText(/Applied preset 'One Step Check' \(1 steps\)\./)).toBeTruthy();
-    const [generated] = renderedSteps();
-    if (!generated) throw new Error("Expected the generated step.");
-    expect((within(generated).getByLabelText("Step 1 title") as HTMLInputElement).value).toBe(
-      "Check staging",
-    );
+    expect(await submitEditedSteps(fetchSpy)).toMatchObject([{ title: "Check staging" }]);
   });
 
-  it("keeps an authored title in front of each step a multi-step preset generates at submit", async () => {
-    const step = await choosePreset("nested-flow");
-    fireEvent.change(within(step).getByLabelText("Step 1 title"), {
-      target: { value: "Quality pass" },
-    });
+  it("keeps a saved title in front of each step a multi-step preset generates at submit", async () => {
+    renderSavedSteps(fetchSpy, [
+      { title: "Quality pass", type: "preset", preset: { id: "nested-flow" } },
+    ]);
+    await screen.findByDisplayValue("Nested Flow");
 
-    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-
-    await waitFor(() => expect(executionPosts()).toHaveLength(1));
-    const steps = latestTask().steps as Array<Record<string, unknown>>;
+    const steps = await submitEditedSteps(fetchSpy);
     expect(steps.map((entry) => entry.title)).toEqual([
       "Quality pass: Plan for MoonLadderStudios/MoonMind",
       "Quality pass: Lint the change",
@@ -1171,7 +1202,7 @@ describe("Action picker selection and submission", () => {
 
     await waitFor(() => expect(executionPosts()).toHaveLength(1));
     const { task } = latestRequest().payload;
-    expect(actionCombobox(step).value).toBe("Custom instructions");
+    expect(actionCombobox(step).getAttribute("data-action-key")).toBe("custom");
     expect(task.instructions).toBe(instructions);
     expect(task.skill).toEqual({ id: "auto", inputs: {} });
     expect(task.tool).toEqual({ type: "skill", name: "auto" });
@@ -1209,7 +1240,8 @@ describe("Action picker selection and submission", () => {
     ).toEqual(["Jira Delivery, Preset, Batch", "pr-resolver, Skill"]);
     // Searching alone never changes the selected procedure.
     fireEvent.keyDown(actionCombobox(step), { key: "Escape" });
-    expect(actionCombobox(step).value).toBe("Custom instructions");
+    expect(actionCombobox(step).value).toBe("");
+    expect(actionCombobox(step).placeholder).toBe("Custom instructions");
   });
 
   it("keeps a Skill and a Preset with the same id distinct through submission", async () => {
@@ -1240,26 +1272,21 @@ describe("Action picker selection and submission", () => {
     await waitFor(() => expect(executionPosts()).toHaveLength(1));
     const { task } = latestRequest().payload;
     expect(task.skill).toMatchObject({ id: "jira", inputs: { issue_key: "MM-42" } });
+    expect(task.steps).toMatchObject([{ title: "Jira Skill" }]);
     expect(task).not.toHaveProperty("appliedStepTemplates");
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).includes(":expand")),
     ).toBe(false);
   });
 
-  it("supplies the initial title, keeps an authored title through changes and refreshes, and submits it", async () => {
-    const { queryClient } = renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+  it("submits a saved title after Action changes and a catalog refresh", async () => {
+    const instructions = "Resolve the open review.";
+    const { queryClient } = renderSavedSteps(fetchSpy, [
+      { title: "Resolve review", instructions, type: "skill", skill: { id: "jira" } },
+    ]);
     const step = await firstStep();
-    const title = within(step).getByLabelText("Step 1 title") as HTMLInputElement;
-    expect(title.value).toBe("");
-
-    await chooseSkillAction(step, "Jira Skill");
-    expect(title.value).toBe("Jira Skill");
-    await chooseSkillAction(step, "pr-resolver");
-    expect(title.value).toBe("pr-resolver");
-
-    fireEvent.change(title, { target: { value: "Resolve review" } });
+    await waitFor(() => expect(actionCombobox(step).value).toBe("Jira Skill"));
     await choosePresetAction(step, "Docs Refresh");
-    expect(title.value).toBe("Resolve review");
 
     skillsResponse = () =>
       Promise.resolve(json({
@@ -1272,16 +1299,9 @@ describe("Action picker selection and submission", () => {
       await queryClient.invalidateQueries();
     });
     await chooseSkillAction(step, "Renamed resolver");
-    expect(title.value).toBe("Resolve review");
-
-    fireEvent.change(within(step).getByLabelText("Instructions"), {
-      target: { value: "Resolve the open review." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    await waitFor(() => expect(executionPosts()).toHaveLength(1));
-    const { task } = latestRequest().payload;
-    expect(task.skill).toMatchObject({ id: "pr-resolver" });
-    expect(JSON.stringify(task)).toContain('"title":"Resolve review"');
+    expect(await submitEditedSteps(fetchSpy)).toMatchObject([
+      { title: "Resolve review", instructions, skill: { id: "pr-resolver" } },
+    ]);
   });
 
   it("carries compatible inputs across Action changes and names discarded values", async () => {
@@ -1399,7 +1419,6 @@ describe("Action picker selection and submission", () => {
     expect(actionCombobox(step).value).toBe("jira");
     expect(actionCombobox(step).getAttribute("data-action-key")).toBe("skill:jira");
     expect(within(step).getByText("Unavailable")).toBeTruthy();
-    expect((within(step).getByLabelText("Step 1 title") as HTMLInputElement).value).toBe("Jira Skill");
   });
 
   it("explains loading and failed catalogs in the list without clearing entered data", async () => {
@@ -1427,7 +1446,7 @@ describe("Action picker selection and submission", () => {
     expect(within(step).getByRole("option", { name: "Custom instructions" })).toBeTruthy();
     expect(within(step).getByRole("option", { name: /^Docs Refresh, Preset/ })).toBeTruthy();
     expect((within(step).getByLabelText("Instructions") as HTMLTextAreaElement).value).toBe("Still here.");
-    expect(actionCombobox(step).value).toBe("Custom instructions");
+    expect(actionCombobox(step).getAttribute("data-action-key")).toBe("custom");
   });
 
   it("renders selected Skills through the shared input renderer", async () => {

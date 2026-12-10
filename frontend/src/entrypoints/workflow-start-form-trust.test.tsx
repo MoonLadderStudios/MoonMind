@@ -259,8 +259,8 @@ describe("Workflow Create form trust", () => {
     renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
 
     const action = await screen.findByRole("combobox", { name: "Step 1 action" }) as HTMLInputElement;
-    expect(action.value).toBe("Custom instructions");
-    expect(action.placeholder).toBe("Choose an action");
+    expect(action.value).toBe("");
+    expect(action.placeholder).toBe("Custom instructions");
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "Show actions" }));
     expect(screen.getByRole("option", { name: "Custom instructions", selected: true })).toBeTruthy();
