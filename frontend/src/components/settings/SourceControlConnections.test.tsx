@@ -224,8 +224,8 @@ describe('SourceControlConnections', () => {
     const form = await fillPatForm('Personal GitHub');
     fireEvent.click(within(form).getByLabelText(/Allow publishing/));
     const mergeToggle = within(form).getByRole('checkbox', { name: 'Allow merging pull requests' }) as HTMLInputElement;
-    expect(mergeToggle.checked).toBe(false);
-    if (merge) fireEvent.click(mergeToggle);
+    expect(mergeToggle.checked).toBe(true);
+    if (!merge) fireEvent.click(mergeToggle);
     fireEvent.click(within(form).getByRole('button', { name: 'Save connection' }));
 
     await screen.findByText(/No repositories assigned\. Workflows cannot use/);
@@ -236,8 +236,10 @@ describe('SourceControlConnections', () => {
       connectionId: 'personal-github',
       displayName: 'Personal GitHub',
       token: TOKEN,
-      allowedOperations: merge ? [...PUBLISH_OPERATIONS, 'merge_request'] : PUBLISH_OPERATIONS,
     });
+    expect(body.allowedOperations.toSorted()).toEqual(
+      (merge ? [...PUBLISH_OPERATIONS, 'merge_request'] : PUBLISH_OPERATIONS).toSorted(),
+    );
     expect(body.requestId).toEqual(expect.any(String));
     expect(Object.keys(body).sort()).toEqual(
       ['allowedOperations', 'connectionId', 'displayName', 'requestId', 'token'].sort(),
@@ -1165,7 +1167,7 @@ describe('SourceControlConnections', () => {
     expect(calls(fetchMock, 'POST', '/api/v1/repository-connections/github-app/begin')).toHaveLength(0);
   });
 
-  it('starts App setup without internal refs and completes it on return', async () => {
+  it.each([true, false])('starts App setup with the selected merge grant (%s)', async (merge) => {
     const state = { items: [] as ConnectionFixture[] };
     const fetchMock = stubApi(state, {
       'POST /api/v1/repository-connections/github-app/begin': () =>
@@ -1189,6 +1191,9 @@ describe('SourceControlConnections', () => {
     fireEvent.change(within(form).getByLabelText(/App name/), { target: { value: 'acme-bot' } });
     fireEvent.change(within(form).getByLabelText('App ID'), { target: { value: '123' } });
     fireEvent.change(within(form).getByLabelText(/repositories/i), { target: { value: 'Acme/Widgets, acme/other' } });
+    const mergeToggle = within(form).getByRole('checkbox', { name: 'Allow merging pull requests' }) as HTMLInputElement;
+    expect(mergeToggle.checked).toBe(true);
+    if (!merge) fireEvent.click(mergeToggle);
     fireEvent.click(within(form).getByRole('button', { name: 'Install on GitHub' }));
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('https://github.com/apps/acme-bot/installations/new?state=s1'));
@@ -1196,6 +1201,7 @@ describe('SourceControlConnections', () => {
     expect(begin).toMatchObject({ appSlug: 'acme-bot', appId: '123', connectionId: 'acme-app', displayName: 'Acme App', permittedRepositories: ['Acme/Widgets', 'acme/other'] });
     expect(begin).not.toHaveProperty('keySecretRef');
     expect(begin).not.toHaveProperty('expectedAppRef');
+    expect(begin.allowedOperations).toEqual(merge ? ['read', 'merge_request'] : ['read']);
   });
 
   it('completes a returning App installation once and removes the callback parameters', async () => {

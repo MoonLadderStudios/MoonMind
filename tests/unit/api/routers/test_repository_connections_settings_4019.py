@@ -99,6 +99,24 @@ def _assert_no_secret_material(text: str) -> None:
     assert "repository-connection/" not in text
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, ["read", "merge_request"]),
+        ({"allowedOperations": ["read"]}, ["read"]),
+        ({"hostingService": "generic_git", "endpointRef": "https://gitlab.example.com"}, ["read"]),
+    ],
+)
+async def test_pat_create_default_merge_permission(harness, options, expected):
+    body = _create_body("Test connection", "test-connection", "req-1", TOKEN_A)
+    del body["allowedOperations"]
+    created = await harness.client.post(
+        "/api/v1/repository-connections/pat", json={**body, **options}
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["allowedOperations"] == expected
+
+
 async def test_first_and_second_pat_connections_list_without_token_exposure(harness):
     client = harness.client
     first = await client.post(

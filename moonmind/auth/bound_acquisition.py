@@ -65,6 +65,7 @@ from moonmind.workflows.executions.repository_contract import (
     ScopedRouteCandidate,
     admit_scoped_route,
     authorize_connection_use,
+    missing_connection_permissions_message,
     normalize_endpoint,
 )
 
@@ -257,7 +258,7 @@ def select_repository_authority(
         if missing_conn:
             raise BoundAccessError(
                 BOUND_DENIED,
-                f"explicit connection does not allow {','.join(missing_conn)}",
+                missing_connection_permissions_message(identity, [(connection, missing_conn)]),
             )
         # One identity serves the whole role: no per-operation credential
         # switching between the role's read and write calls.

@@ -3452,14 +3452,16 @@ async def test_ordinary_auto_child_still_cannot_broaden_read_only_parent_authori
 
 
 @pytest.mark.asyncio
-async def test_routed_pr_with_merge_automation_after_connection_edit(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize("explicit", [False, True], ids=["routed", "explicit"])
+async def test_pr_with_merge_automation_after_connection_edit(
+    monkeypatch, tmp_path, explicit
 ) -> None:
     from api_service.api.routers.repository_connections import (
         ConnectionUpdateRequest,
         get_repository_connection,
         update_repository_connection,
     )
+    from moonmind.auth.bound_acquisition import BOUND_DENIED, BoundAccessError
     from moonmind.workflows.executions.repository_contract import (
         REPOSITORY_SETUP_REQUIRED,
         RepositoryRouteError,
@@ -3470,6 +3472,16 @@ async def test_routed_pr_with_merge_automation_after_connection_edit(
         monkeypatch, tmp_path, operations=(*publish, "issues", "projects")
     )
     artifacts = _ReadableRepositoryPlanArtifacts()
+    target = (
+        {
+            "provider": "git",
+            "connectionRef": "review-repository",
+            "repository": {"name": repository},
+            "branch": {"name": "main"},
+        }
+        if explicit
+        else repository
+    )
 
     async def compile_pr(*, merge: bool):
         compiled = await _compile_opencode_plan(
@@ -3480,7 +3492,7 @@ async def test_routed_pr_with_merge_automation_after_connection_edit(
             session_factory=sessions,
             profile_tools=("gh",),
             extra_parameters={
-                "repository": repository,
+                "repository": target,
                 "publishMode": "pr",
                 "mergeAutomation": {"enabled": merge},
             },
@@ -3495,10 +3507,14 @@ async def test_routed_pr_with_merge_automation_after_connection_edit(
     try:
         ordinary = await compile_pr(merge=False)
         assert ordinary["collaboration"]["operations"] == list(publish)
-        with pytest.raises(RepositoryRouteError) as denied:
+        denial_type = BoundAccessError if explicit else RepositoryRouteError
+        with pytest.raises(denial_type) as denied:
             await compile_pr(merge=True)
-        assert denied.value.code == REPOSITORY_SETUP_REQUIRED
-        for detail in (repository, "review-repository", "merge_request", "Source Control"):
+        assert denied.value.code == (BOUND_DENIED if explicit else REPOSITORY_SETUP_REQUIRED)
+        for detail in (
+            repository, "review-repository", "merge_request",
+            "Allow merging pull requests", "Source Control",
+        ):
             assert detail in str(denied.value)
 
         async with sessions() as session:

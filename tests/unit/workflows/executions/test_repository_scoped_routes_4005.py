@@ -309,8 +309,8 @@ def test_selection_requires_one_connection_for_whole_bundle() -> None:
             principal_ref="owner:team-a",
             principal_scope=("system", None),
         )
-    assert f"{conn_a.display_name} needs write" in str(denied.value)
-    assert f"{conn_b.display_name} needs read" in str(denied.value)
+    assert f"{conn_a.display_name} does not allow write" in str(denied.value)
+    assert f"{conn_b.display_name} does not allow read" in str(denied.value)
     assert unrelated.display_name not in str(denied.value)
     conn_b = conn_b.model_copy(update={"allowed_operations": ("read", "write")})
     ambiguous = [

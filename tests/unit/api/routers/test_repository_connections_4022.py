@@ -73,6 +73,7 @@ def test_begin_derives_app_identity_and_key_reference_server_side(monkeypatch) -
     )
     assert pending.expected_app_ref == "github-app:123456"
     assert pending.configuration.key_secret_ref == "db://github-app-key/default"
+    assert pending.configuration.allowed_operations == ("read", "merge_request")
 
 
 def test_begin_rejects_anonymous_enrollment(monkeypatch) -> None:
