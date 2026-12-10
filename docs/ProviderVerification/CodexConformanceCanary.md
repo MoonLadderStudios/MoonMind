@@ -37,30 +37,6 @@ stable canary reason codes such as `CANARY_TOOL_PROTOCOL_INCOMPATIBLE`,
 `CANARY_TERMINAL_MARKER_MISSING`, `CANARY_SESSION_TERMINATED_EARLY`,
 `CANARY_PROCESS_ABANDONED`, `CANARY_DUPLICATE_EXECUTION`, and `CANARY_TIMEOUT`.
 
-Promotion policy may decide how to handle provider outages, but it must not
-classify every outage as a product conformance regression.
-
-## CONTRACT-004 Promotion Gate
-
-The `Release / Promote Stable` workflow blocks app image promotion unless a
-fresh Codex conformance result validates for the exact candidate digest being
-promoted. The accepted freshness window is 72 hours. Digest mismatches and stale
-results fail closed.
-
-## CONTRACT-005 Last-Known-Good Rollback
-
-Operators should retain the previous `stable` digest as the last-known-good
-rollback pointer before promoting a new app digest. If the nightly canary begins
-failing for the current production digest, compare the failed evidence against
-the most recent passing evidence for the previous digest, then either roll back
-to the last-known-good digest or hold promotion while provider availability is
-confirmed.
-
-Rollback uses the same GHCR stable promotion workflow with the last-known-good
-source tag or digest and a passing conformance result for that exact digest. A
-live provider outage must not block rollback to an already validated
-last-known-good digest.
-
 ## TEST-001 Manual Invocation
 
 Run the live canary only in a credentialed environment with a running MoonMind
@@ -86,11 +62,13 @@ python -m moonmind.codex_conformance.canary check \
   --candidate-digest "$MOONMIND_CODEX_CANARY_CANDIDATE_DIGEST"
 ```
 
+The evidence checker verifies the supplied candidate digest and rejects results
+older than 72 hours by default. Use `--max-age-hours` to set the window.
+
 ## TEST-002 Alerting
 
-The scheduled `Provider / Codex Conformance Canary` workflow is the production
-alert surface. A previously passing production digest that begins failing
-nightly requires comparing the failing result with the previous passing result
-for the same digest and checking whether the reason code is provider
-availability, protocol conformance, duplicate execution, stale evidence, or
-marker validation.
+The nightly `Provider / Codex Conformance Canary` workflow resolves the
+digest of the app's `latest` tag. If a previously passing digest fails, compare
+its reason code and evidence with the last passing result for that digest.
+To roll back a deployment, use the controller to select a previous compatible
+image. See [deployment rollback](../Steps/DockerComposeUpdateSystem.md#15-failure-and-rollback-semantics).

@@ -213,17 +213,13 @@ jobs:
             exit 1
           fi
 
-          # `latest` is the current build channel; `stable` is moved later by
-          # the Release / Promote Stable workflow.
           {
             echo "### App image published"
             echo ""
             echo "- Version tag: \`${IMAGE_NAME}:${VERSION}\`"
-            echo "- Default channel waits for required CI and installed-artifact journeys"
+            echo "- The latest tag advances after required CI and image qualification pass for the current main commit."
             echo "- Digest: \`${DIGEST}\`"
             echo "- Digest-pinned reference: \`${IMAGE_NAME}:${VERSION}@${DIGEST}\`"
-            echo ""
-            echo "To promote this build, run **Actions → Release / Promote Stable** with image \`app\` and source tag \`${VERSION}\`."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   qualify:
