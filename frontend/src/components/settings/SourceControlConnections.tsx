@@ -31,7 +31,7 @@ const API = '/api/v1/repository-connections';
 const PENDING_APP_KEY = 'moonmind.sourceControl.pendingApp';
 // Grants recorded before publishing included issues still publish.
 const REQUIRED_PUBLISH_OPERATIONS = ['read', 'write', 'branch_write', 'review_request'];
-const READ_OPERATIONS = ['read'];
+const DEFAULT_GITHUB_OPERATIONS = ['read', 'merge_request'];
 const PERMISSION_CHOICES = [
   {
     key: 'publish',
@@ -574,7 +574,7 @@ function PatCreateForm({
         displayName: name.trim(),
         ...(githubOwner.trim() ? { githubOwner: githubOwner.trim() } : {}),
         token: transient,
-        allowedOperations: editedOperations(READ_OPERATIONS, permissions),
+        allowedOperations: editedOperations(DEFAULT_GITHUB_OPERATIONS, permissions),
       });
       settle(operation);
       onCommitted(saved);
@@ -630,7 +630,7 @@ function PatCreateForm({
         </span>
       </div>
       <PermissionFields
-        current={READ_OPERATIONS}
+        current={DEFAULT_GITHUB_OPERATIONS}
         edits={permissions}
         onChange={setPermissions}
         showMerge
@@ -667,6 +667,7 @@ function AppConnectForm({
   const [appSlug, setAppSlug] = useState('');
   const [appId, setAppId] = useState('');
   const [repositories, setRepositories] = useState('');
+  const [permissions, setPermissions] = useState<PermissionEdits>({});
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [setupUrl, setSetupUrl] = useState<string | null>(null);
@@ -680,12 +681,13 @@ function AppConnectForm({
     setAppSlug('');
     setAppId('');
     setRepositories('');
+    setPermissions({});
     setError(null);
   }
 
   useSettingsDraftRegistration(
     DRAFT_IDS.app,
-    Boolean(name || appSlug || appId || repositories || starting),
+    Boolean(name || appSlug || appId || repositories || Object.keys(permissions).length || starting),
     discard,
   );
 
@@ -713,6 +715,7 @@ function AppConnectForm({
         appSlug: appSlug.trim(),
         appId: appId.trim(),
         permittedRepositories: requestedRepositories,
+        allowedOperations: editedOperations(DEFAULT_GITHUB_OPERATIONS, permissions),
       });
       window.sessionStorage.setItem(
         PENDING_APP_KEY,
@@ -766,6 +769,13 @@ function AppConnectForm({
           autoComplete="off"
         />
       </label>
+      <PermissionFields
+        current={DEFAULT_GITHUB_OPERATIONS}
+        edits={permissions}
+        onChange={setPermissions}
+        showMerge
+        disabled={starting}
+      />
       <ErrorText>{error}</ErrorText>
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" type="submit" disabled={starting || !name.trim() || !appSlug.trim() || !appId.trim() || !validRepositories}>

@@ -8625,7 +8625,8 @@ export interface components {
             /**
              * Allowedoperations
              * @default [
-             *       "read"
+             *       "read",
+             *       "merge_request"
              *     ]
              */
             allowedOperations: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
@@ -9692,14 +9693,17 @@ export interface components {
              * Format: password
              */
             token: string;
-            /** Allowedoperations */
-            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
             /**
              * Hostingservice
              * @default github
              * @enum {string}
              */
             hostingService: "github" | "generic_git";
+            /**
+             * Allowedoperations
+             * @description Defaults to read and merge_request on GitHub and read on GitLab.
+             */
+            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
             /** Endpointref */
             endpointRef?: string | null;
         };

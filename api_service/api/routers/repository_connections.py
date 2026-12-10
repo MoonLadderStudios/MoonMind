@@ -46,6 +46,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 _SETUP_SECRET_ENV_VAR = "MOONMIND_GITHUB_APP_SETUP_SECRET"
+_DEFAULT_GITHUB_OPERATIONS: tuple[RepositoryOperation, ...] = ("read", "merge_request")
 
 _setup_service: GitHubAppSetupService | None = None
 
@@ -94,7 +95,7 @@ class GitHubAppBeginRequest(BaseModel):
     display_name: str = Field(default="GitHub App connection", alias="displayName")
     endpoint_ref: str = Field(default="https://github.com", alias="endpointRef")
     allowed_operations: Sequence[RepositoryOperation] = Field(
-        default=("read",), alias="allowedOperations"
+        default=_DEFAULT_GITHUB_OPERATIONS, alias="allowedOperations"
     )
 
 
@@ -408,11 +409,16 @@ class PatConnectionCreateRequest(BaseModel):
     display_name: ConnectionDisplayName = Field(alias="displayName")
     github_owner: GitHubOwner | None = Field(default=None, alias="githubOwner")
     token: SecretStr
-    allowed_operations: list[RepositoryOperation] = Field(
-        default_factory=lambda: ["read"], alias="allowedOperations", min_length=1
-    )
     hosting_service: Literal["github", "generic_git"] = Field(
         default="github", alias="hostingService"
+    )
+    allowed_operations: list[RepositoryOperation] = Field(
+        default_factory=lambda data: (
+            list(_DEFAULT_GITHUB_OPERATIONS) if data["hosting_service"] == "github" else ["read"]
+        ),
+        alias="allowedOperations",
+        min_length=1,
+        description="Defaults to read and merge_request on GitHub and read on GitLab.",
     )
     endpoint_ref: str | None = Field(
         default=None, alias="endpointRef", min_length=1, max_length=500

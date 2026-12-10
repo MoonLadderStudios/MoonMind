@@ -1254,6 +1254,22 @@ def authorize_connection_use(
         )
 
 
+def missing_connection_permissions_message(
+    identity: RepositoryIdentity,
+    missing_by_connection: Sequence[tuple[RepositoryConnection, Sequence[str]]],
+) -> str:
+    details = []
+    for connection, missing in missing_by_connection:
+        detail = f"{connection.display_name} does not allow {', '.join(missing)}"
+        if connection.hosting_service == "github" and "merge_request" in missing:
+            detail += " (Allow merging pull requests)"
+        details.append(detail)
+    return (
+        f"For {identity.display_name}, {'. '.join(sorted(details))}. "
+        "Edit connection permissions in Settings → Providers & Secrets → Source Control."
+    )
+
+
 def admit_scoped_route(
     *,
     identity: RepositoryIdentity,
@@ -1285,7 +1301,7 @@ def admit_scoped_route(
             REPOSITORY_SETUP_REQUIRED, "no scoped assignments; scope setup required"
         )
     eligible: list[ScopedRouteCandidate] = []
-    missing_permissions: list[str] = []
+    missing_permissions: list[tuple[RepositoryConnection, Sequence[str]]] = []
     for candidate in candidates:
         connection = candidate.connection
         assignment = candidate.assignment
@@ -1312,19 +1328,14 @@ def admit_scoped_route(
             continue
         missing = [op for op in requested if op not in connection.allowed_operations]
         if missing:
-            detail = f"{connection.display_name} needs {', '.join(missing)}"
-            if connection.hosting_service == "github" and missing == ["merge_request"]:
-                detail += " (Allow merging pull requests)"
-            missing_permissions.append(detail)
+            missing_permissions.append((connection, missing))
             continue
         eligible.append(candidate)
     if not eligible:
         if missing_permissions:
-            detail = ". ".join(sorted(missing_permissions))
             raise RepositoryRouteError(
                 REPOSITORY_SETUP_REQUIRED,
-                f"For {identity.display_name}, {detail}. Edit an assigned connection "
-                "in Settings → Providers & Secrets → Source Control.",
+                missing_connection_permissions_message(identity, missing_permissions),
             )
         raise RepositoryRouteError(
             REPOSITORY_SETUP_REQUIRED,
