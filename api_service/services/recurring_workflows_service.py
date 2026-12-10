@@ -122,6 +122,15 @@ _SUPPORTED_RECURRING_WORKFLOW_TYPES = (
 class RecurringWorkflowValidationError(ValueError):
     """Raised when recurring workflow inputs are invalid."""
 
+    code = "invalid_recurring_workflow"
+
+
+class _SchedulePlanRejected(RecurringWorkflowValidationError):
+    """Plan compilation failed before the proposed definition was saved."""
+
+    code = "schedule_plan_rejected"
+
+
 class RecurringWorkflowConflictError(RuntimeError):
     """Raised when a recurring definition changed before an authored update."""
 
@@ -2178,7 +2187,11 @@ class RecurringWorkflowsService:
                     **resolved.as_metadata(),
                     "providerProfileId": provider_profile.profile_id,
                 }
-        principal = str(getattr(actor, "id", "") or "system")
+        access = (
+            ArtifactAccessContext.for_operator(actor)
+            if actor is not None
+            else ArtifactAccessContext.for_service("system")
+        )
         artifact_service = self._artifact_service or TemporalArtifactService(
             TemporalArtifactRepository(self._session),
             transaction_ownership=ArtifactTransactionOwnership.CALLER,
@@ -2197,7 +2210,7 @@ class RecurringWorkflowsService:
         task_input_snapshot_ref, task_input_snapshot_digest = (
             await persist_json_artifact(
                 artifact_service=artifact_service,
-                principal=principal,
+                principal=access.principal,
                 artifact_class="original_task_input_snapshot",
                 payload=task_snapshot,
             )
@@ -2207,7 +2220,7 @@ class RecurringWorkflowsService:
                 session_factory=None,
                 execution_plan_store=SessionExecutionPlanStore(self._session),
                 artifact_service=artifact_service,
-                principal=principal,
+                principal=access.principal,
                 workflow_id=f"mm-schedule:{definition_id}",
                 agent_profile_snapshot=snapshot,
                 provider_profile=provider_profile,
@@ -2217,14 +2230,10 @@ class RecurringWorkflowsService:
                 task_input_snapshot_ref=task_input_snapshot_ref,
                 task_input_snapshot_digest=task_input_snapshot_digest,
                 db_session=self._session,
-                access=(
-                    ArtifactAccessContext.for_operator(actor)
-                    if actor is not None
-                    else ArtifactAccessContext.for_service("system")
-                ),
+                access=access,
             )
         except Exception as exc:
-            raise RecurringWorkflowValidationError(
+            raise _SchedulePlanRejected(
                 f"invalid Omnigent schedule authority: {exc}"
             ) from exc
         initial_parameters.update(persisted_plan.execution_parameters)

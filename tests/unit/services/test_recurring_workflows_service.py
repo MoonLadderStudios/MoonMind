@@ -4274,8 +4274,9 @@ async def test_schedule_dispatch_failure_retains_reconcilable_admission(
             service = RecurringWorkflowsService(
                 session, temporal_client_adapter=mock_temporal_adapter
             )
-            with pytest.raises(RecurringWorkflowValidationError, match="lost response"):
+            with pytest.raises(RecurringWorkflowValidationError, match="lost response") as error:
                 await _mm3935_plan_less_schedule(session, service)
+            assert error.value.code == "invalid_recurring_workflow"
             await session.rollback()
         async with session_maker() as session:
             definitions = (await session.execute(select(RecurringWorkflowDefinition))).scalars().all()

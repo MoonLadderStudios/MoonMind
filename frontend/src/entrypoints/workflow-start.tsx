@@ -11280,7 +11280,7 @@ function WorkflowStartPageContent({
           if (createIntent && (isPreHandlerAuthRejection(error.status, error.code) ||
             (error.status === 503 && error.code === "temporal_submit_disabled") ||
             (error.status === 422 && [
-              "schedule_in_past", "dependency_not_found", "dependency_unauthorized",
+              "schedule_in_past", "schedule_plan_rejected", "dependency_not_found", "dependency_unauthorized",
               "dependency_invalid_identifier", "dependency_unsupported_workflow_type",
               "dependency_self_reference", "dependency_limit_exceeded",
             ].includes(error.code || "")))) {

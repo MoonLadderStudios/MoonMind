@@ -13573,7 +13573,7 @@ async def _handle_recurring_schedule(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
-                "code": "invalid_recurring_workflow",
+                "code": exc.code,
                 "message": str(exc),
             },
         ) from exc

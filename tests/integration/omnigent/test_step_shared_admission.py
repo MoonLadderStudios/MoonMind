@@ -42,6 +42,109 @@ session_factory = native_fixture.session_factory
 
 
 @pytest.mark.parametrize("native_journey", ["codex-native"], indirect=True)
+@pytest.mark.parametrize(
+    ("route", "operator_allowed"),
+    [("explicit", True), ("routed", True), ("explicit", False)],
+)
+async def test_recurring_creation_uses_the_admitted_repository_principal(
+    native_journey, monkeypatch, route, operator_allowed
+):
+    from sqlalchemy import select
+
+    from api_service.auth_providers import (
+        get_instance_access_optional,
+        instance_operator_principal,
+    )
+    from api_service.db.models import RecurringWorkflowDefinition
+    from api_service.services.omnigent_execution_plan_service import (
+        frozen_task_input_provenance,
+    )
+    from api_service.services.repository_connections import RepositoryConnectionService
+    from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
+    from tests.helpers.repository_connections import (
+        github_pat_connection,
+        github_repository_assignment,
+    )
+
+    monkeypatch.setattr(settings.workflow, "default_runtime", "omnigent")
+    repository = "example/project"
+    principal = instance_operator_principal() if operator_allowed else "service:other"
+    connection = github_pat_connection("project-connection", "PROJECT_PAT")
+    ownership = connection.ownership.model_copy(
+        update={"owner_ref": principal, "allowed_principal_refs": (principal,)}
+    )
+    connection = connection.model_copy(update={"ownership": ownership})
+    authority = {
+        "actor_ref": principal,
+        "principal_ref": principal,
+        "principal_scope": ("system", None),
+    }
+    adapter = SimpleNamespace(create_schedule=AsyncMock())
+    inventory = await OmnigentHttpClient(base_url=resolved_server_url()).list_agents()
+    async with native_journey.session_factory() as session:
+        await reconcile_bootstrap_agent_profile(session, inventory=inventory)
+        await synchronize_omnigent_harness_catalog(session)
+        connections = RepositoryConnectionService(session)
+        await connections.create_connection(connection, request_id="create", **authority)
+        await connections.set_assignment(
+            github_repository_assignment(connection.id, repository),
+            request_id="assign",
+            **authority,
+        )
+        target = (
+            {
+                "provider": "git",
+                "connectionRef": connection.id,
+                "repository": {"name": repository},
+                "branch": {"name": "main"},
+            }
+            if route == "explicit" else repository
+        )
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_async_session] = lambda: session
+        actor = OperatorAdmission(via="loopback")
+        service = TemporalExecutionService(session, client_adapter=adapter)
+        app.dependency_overrides[get_instance_access_optional] = lambda: actor
+        app.dependency_overrides[_get_service] = lambda: service
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post("/api/executions", json={
+                "type": "task",
+                "payload": {
+                    "schedule": {"mode": "recurring", "cron": "0 8 * * *"},
+                    "repository": target,
+                    "publishMode": "none",
+                    "task": {
+                        "instructions": "Inspect the selected repository.",
+                        "runtime": {
+                            "providerProfileRef": PROFILE,
+                            "model": native_journey.server.model,
+                        },
+                    },
+                },
+            })
+        if not operator_allowed:
+            assert response.status_code == 422, response.text
+            detail = response.json()["detail"]
+            assert detail["code"] == "schedule_plan_rejected"
+            assert "REPOSITORY_DENIED" in detail["message"]
+            assert await session.scalar(select(RecurringWorkflowDefinition.id)) is None
+            adapter.create_schedule.assert_not_awaited()
+            return
+
+        assert response.status_code == 201, response.text
+        adapter.create_schedule.assert_awaited_once()
+        workflow_input = adapter.create_schedule.await_args.kwargs["workflow_input"]
+        parameters = workflow_input["initial_parameters"]
+        binding = OmnigentExecutionPlanBinding.model_validate(parameters["omnigentExecutionPlan"])
+        assert await frozen_task_input_provenance(session, binding) == principal
+        plan = await DbExecutionPlanStore(native_journey.session_factory).load(binding.plan_ref)
+        assert plan.payload.credentialBindings["source"].connectionRef == connection.id
+
+
+@pytest.mark.parametrize("native_journey", ["codex-native"], indirect=True)
 @pytest.mark.parametrize("identity", [{}, {"stepId": "selected"}, {"id": "selected"}])
 async def test_scheduled_specialized_step_uses_canonical_identity(
     native_journey, monkeypatch, identity
