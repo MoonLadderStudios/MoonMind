@@ -74,7 +74,7 @@ The information architecture has five regions. Their visual placement may vary, 
 | --- | --- |
 | Workflow overview | Title/generated title, workflow instructions, Harness and Provider Profile, shared model controls, dependencies/starting context |
 | Repository and publishing | One source/repository control, its applicable branch control or derived-target display, one publishing selector, effective outcome explanation |
-| Steps | Ordered steps, each with a title, Action, task-specific schema inputs, preset View steps, validation and provenance |
+| Steps | Ordered steps with an Action picker, task-specific schema inputs, preset View steps, validation and provenance |
 | Context and attachments | Issue context, file/artifact references, additional task notes |
 | Review and submit | Final validation and output summary, expanded-plan summary when needed, Start Workflow |
 
@@ -90,7 +90,7 @@ Capabilities declaring assessment defaults use the shared input renderer's Apply
 
 ## Step Authoring Model
 
-A draft contains ordered steps. Each has one optional, searchable **Action** dropdown that defaults to **Custom instructions**; there is no Skill/Tool/Preset selector. Skills and presets share one list under human-readable titles, each with a small badge such as Skill, Preset, or Preset · Batch, and the selected entry provides the initial step title. [Step Types](../Steps/StepTypes.md#7-schema-driven-step-editor-ux) owns the picker contract and the internal `tool | skill | preset` types, which the page derives from that selection.
+A draft contains ordered steps. Each has one optional, searchable **Action** dropdown with **Custom instructions** as its default placeholder. Open the picker and type a Skill or Preset name to search the shared list. The selected entry supplies the initial step title for execution details. [Step Types](../Steps/StepTypes.md#7-schema-driven-step-editor-ux) owns the picker contract and the internal `tool | skill | preset` types.
 
 A selected preset stays one compact card with its inputs and a short description, and **View steps** shows the work it includes. Raw Tools are not selectable: Tool steps arrive through presets, programmatic authoring, edit, and rerun, and the page shows them with a Tool badge and their typed inputs.
 

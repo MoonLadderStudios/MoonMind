@@ -8191,11 +8191,6 @@ function WorkflowStartPageContent({
     applyStepAction(localId, option);
   }
 
-  function handleStepTitleChange(localId: string, title: string) {
-    markDraftEdited();
-    updateStep(localId, { title });
-  }
-
   function updateStep(localId: string, updates: Partial<StepState>) {
     setSteps((current) =>
       current.map((step) => {
@@ -12270,7 +12265,7 @@ function WorkflowStartPageContent({
                   </div>
 
                   <div className="stack segmented-control-panel queue-step-action-panel">
-                    <div className="field grid-2 queue-step-identity">
+                    <div className="field">
                       <div className="stack queue-step-action-field">
                         <div className="queue-skill-heading">
                           <label htmlFor={`queue-step-${step.localId}-action`}>
@@ -12329,20 +12324,6 @@ function WorkflowStartPageContent({
                           }
                         />
                       </div>
-                      <label htmlFor={`queue-step-${step.localId}-title`}>
-                        Title
-                        <input
-                          id={`queue-step-${step.localId}-title`}
-                          aria-label={`Step ${index + 1} title`}
-                          data-step-field="title"
-                          data-step-index={String(index)}
-                          placeholder="Optional step title"
-                          value={step.title}
-                          onChange={(event) =>
-                            handleStepTitleChange(step.localId, event.target.value)
-                          }
-                        />
-                      </label>
                     </div>
                     {step.stepType === "skill" &&
                     selectedSkillDetail &&

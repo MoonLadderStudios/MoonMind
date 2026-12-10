@@ -82,7 +82,12 @@ beforeEach(() => {
       if (url.startsWith('/api/github/branches')) {
         return jsonResponse({ items: [{ value: 'main', label: 'main', source: 'github' }], defaultBranch: 'main', error: null });
       }
-      if (url.startsWith('/api/workflows/skills')) return jsonResponse({ items: {} });
+      if (url.startsWith('/api/workflows/skills')) {
+        return jsonResponse({
+          items: { worker: ['batch-pr-resolver'] },
+          legacyItems: [{ id: 'batch-pr-resolver', label: 'Batch PR Resolver' }],
+        });
+      }
       if (url.startsWith('/api/presets')) return jsonResponse({ items: [] });
       if (url.startsWith('/api/artifacts')) return jsonResponse({ artifacts: [] });
       if (url.startsWith('/api/executions')) return jsonResponse({ items: [] });
@@ -111,6 +116,26 @@ function expectInsideViewport(controls: Element[]) {
 }
 
 describe('Create Harness and Provider Profile authoring', () => {
+  it('lets the operator type an Action search from the default placeholder', async () => {
+    const { unmount } = renderWithClient(<DashboardApp payload={payload} />);
+    cleanupRender = unmount;
+
+    const action = (await screen.findByRole('combobox', { name: 'Step 1 action' }, { timeout: 10_000 })) as HTMLInputElement;
+    expect(action.value).toBe('');
+    expect(action.placeholder).toBe('Custom instructions');
+
+    await userEvent.click(action);
+    expect(action.placeholder).toBe('');
+    const list = within(screen.getByRole('listbox', { name: 'Step 1 action' }));
+    const resolver = await list.findByRole('option', { name: 'Batch PR Resolver, Skill' });
+    await userEvent.keyboard('batch-pr-resolver');
+    expect(action.value).toBe('batch-pr-resolver');
+    expect(list.getAllByRole('option')).toEqual([resolver]);
+
+    await userEvent.keyboard('{Enter}');
+    expect(action.value).toBe('Batch PR Resolver');
+  });
+
   for (const viewport of [DESKTOP, MOBILE]) {
     it(`keeps Advanced mode below the form content at ${viewport.width}px`, async () => {
       await page.viewport(viewport.width, viewport.height);
@@ -118,14 +143,14 @@ describe('Create Harness and Provider Profile authoring', () => {
       cleanupRender = unmount;
 
       const action = await screen.findByRole('combobox', { name: 'Step 1 action' }, { timeout: 10_000 });
-      expect((action as HTMLInputElement).value).toBe('Custom instructions');
+      expect(screen.queryByPlaceholderText('Optional step title')).toBeNull();
       const advanced = screen.getByRole('checkbox', { name: 'Advanced mode' });
       const steps = screen.getByRole('region', { name: 'Steps' });
       expect(advanced.getBoundingClientRect().top).toBeGreaterThan(steps.getBoundingClientRect().bottom);
 
       await userEvent.click(advanced);
       expect(screen.getByLabelText('Priority')).toBeTruthy();
-      expectInsideViewport([advanced, action, screen.getByRole('textbox', { name: 'Step 1 title' })]);
+      expectInsideViewport([advanced, action]);
     });
 
     it(`keeps an explicit Profile recoverable across Harness changes at ${viewport.width}px`, async () => {

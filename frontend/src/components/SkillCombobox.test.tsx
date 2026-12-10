@@ -104,10 +104,11 @@ const openList = () => {
 };
 
 describe("SkillCombobox Action picker", () => {
-  it("shows the committed entry's label with step metadata", () => {
+  it("shows Custom instructions as a placeholder with the default action selected", () => {
     render(<Harness />);
 
-    expect(combobox().value).toBe("Custom instructions");
+    expect(combobox().value).toBe("");
+    expect(combobox().placeholder).toBe("Custom instructions");
     expect(combobox().getAttribute("data-step-field")).toBe("action");
     expect(combobox().getAttribute("data-step-index")).toBe("0");
     expect(combobox().getAttribute("data-action-key")).toBe("custom");
