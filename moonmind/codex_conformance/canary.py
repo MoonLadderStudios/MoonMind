@@ -1,8 +1,7 @@
 """Live Codex long-running command conformance canary contracts.
 
-The live provider run is intentionally outside required PR CI. This module holds
-the compact evidence schema and promotion-gate validation used by both the
-provider-verification test and the GHCR stable promotion workflow.
+The live provider run is intentionally outside required PR CI. The live runner
+and standalone checker use the same compact evidence schema and validator.
 """
 
 from __future__ import annotations
@@ -222,7 +221,7 @@ def validate_canary_evidence(
     max_age_hours: int = DEFAULT_MAX_RESULT_AGE_HOURS,
     now: datetime | None = None,
 ) -> CanaryValidationResult:
-    """Validate one live canary evidence document for promotion use."""
+    """Validate one live canary evidence document."""
 
     try:
         parsed = (
@@ -398,7 +397,7 @@ def _validate_canary_evidence_or_raise(
     if current_time - parsed_times["turnComplete"] > timedelta(hours=max_age_hours):
         raise CodexCanaryValidationError(
             CANARY_RESULT_STALE,
-            "Canary result is too old for promotion.",
+            f"Canary result exceeds the configured age limit ({max_age_hours} h).",
         )
     if not any(event == "resumable_process_handle" for event in evidence.protocol_events):
         raise CodexCanaryValidationError(

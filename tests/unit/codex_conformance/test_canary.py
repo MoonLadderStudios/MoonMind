@@ -125,7 +125,7 @@ def test_duplicate_process_invocation_fails_closed() -> None:
     assert result.reason_code == CANARY_DUPLICATE_EXECUTION
 
 
-def test_candidate_digest_mismatch_blocks_promotion() -> None:
+def test_candidate_digest_mismatch_is_rejected() -> None:
     result = validate_canary_evidence(
         _valid_evidence(),
         expected_candidate_digest="sha256:" + "d" * 64,
