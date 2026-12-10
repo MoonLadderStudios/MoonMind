@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import shutil
 import sys
 import zipfile
 from copy import deepcopy
@@ -11,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools.ci.source_verification import (
     REUSE_MAX_AGE,
@@ -25,6 +27,7 @@ TOOL = Path(__file__).resolve().parents[3] / "tools/ci/source_verification.py"
 IDENTITY = dict(revision="a" * 40, run_id="123", attempt="2")
 SELECTION = {
     **dict.fromkeys(SOURCE_OWNERS, "true"),
+    "ownership_full": "true",
     "full_backend": "true",
     "backend_matrix": '{"include":[{"suite":"unit-fast","job_minutes":26}]}',
 }
@@ -85,10 +88,13 @@ def test_incomplete_source_never_yields_a_receipt(result):
         source_receipt(**IDENTITY, selection=SELECTION, result=result)
 
 
-def test_an_omitted_owner_is_not_covered_by_an_aggregate_success():
+def test_receipt_records_only_selected_suites_and_rejects_an_unknown_selection():
     for missing in SOURCE_OWNERS:
         selection = dict(SELECTION)
         selection[missing] = "false"
+        receipt = source_receipt(**IDENTITY, selection=selection, result="success")
+        assert missing not in receipt["owners"]
+        del selection[missing]
         with pytest.raises(ValueError):
             source_receipt(**IDENTITY, selection=selection, result="success")
 
@@ -314,7 +320,7 @@ def _api(responses: dict):
     return api
 
 
-def _decide(responses: dict):
+def _decide(responses: dict, **options):
     return reuse_decision(
         _api(responses),
         repository=REPOSITORY,
@@ -322,6 +328,7 @@ def _decide(responses: dict):
         run_id="500",
         attempt="1",
         now=NOW,
+        **options,
     )
 
 
@@ -383,7 +390,57 @@ def _rewrite_receipt(responses: dict, change) -> None:
 
 
 def _inadequate_selection(payload):
-    payload["selection"] = {**payload["selection"], "full_backend": "false"}
+    del payload["selection"]["unit_fast"]
+
+
+def test_partial_producer_runs_only_applicable_uncovered_suites():
+    responses = _producer_fixture("squash")
+    selected = {
+        **FULL_PR_SELECTION,
+        **dict.fromkeys(SOURCE_OWNERS, "false"),
+        "full_backend": "false",
+        "full_frontend": "false",
+        "unit_fast": "true",
+    }
+    partial = source_receipt(
+        revision=HEAD, run_id="77", attempt="2", selection=selected, result="success"
+    )
+    _rewrite_receipt(responses, lambda p: p.update(partial))
+    decision, receipt = _decide(responses, required={"unit_fast", "api_component"})
+    assert receipt and decision["producer"]["runId"] == "77"
+    assert decision["remaining"] == ["api_component"]
+    assert decision["reused"] is False
+    decision, _ = _decide(responses, required={"unit_fast"})
+    assert decision["reused"] and decision["remaining"] == []
+
+
+def test_unproven_release_runs_its_own_applicable_checks():
+    decision, receipt = _decide({}, required={"frontend_static"})
+    assert receipt is None
+    assert decision["remaining"] == ["frontend_static"]
+
+
+def test_uncovered_conformance_recollects_its_current_run_inputs():
+    responses = _producer_fixture("squash")
+
+    def narrow(payload):
+        payload["selection"]["full_backend"] = "false"
+
+    _rewrite_receipt(responses, narrow)
+    decision, _ = _decide(responses)
+    assert {
+        "full_conformance",
+        "omnigent_conformance",
+        "integration_hermetic",
+        "ownership_full",
+        "frontend_static",
+        "reliability_journey",
+        "unit_fast",
+        "api_component",
+        "unit_slow",
+        "temporal_boundary",
+    } <= set(decision["remaining"])
+    assert "generated_contracts" not in decision["remaining"]
 
 
 def _apply_defect(responses: dict, defect: str) -> None:
@@ -571,8 +628,11 @@ def test_reuse_cli_writes_the_decision_outputs_and_verbatim_receipt(tmp_path):
     digest = "sha256:" + hashlib.sha256(receipt).hexdigest()
     assert (tmp_path / "outputs-c").read_text().splitlines() == [
         "reused=true",
+        "partial=false",
         "receipt_artifact=source-verification-77-2",
         f"receipt_digest={digest}",
+        "remaining_source=[]",
+        "decision_artifact=source-reuse-500-1",
     ]
     decision = json.loads((folder / "decision.json").read_text())
     assert decision["producer"]["runId"] == "77"
@@ -584,3 +644,106 @@ def test_reuse_cli_writes_the_decision_outputs_and_verbatim_receipt(tmp_path):
     assert (tmp_path / "outputs-9").read_text().splitlines()[0] == "reused=false"
     assert not (tmp_path / "decision-9" / "receipt.json").exists()
     assert "Candidate lookup failed" in (tmp_path / "summary-9").read_text()
+
+
+def test_release_selects_changes_since_last_published_image_and_verifies_the_complement(
+    tmp_path,
+):
+    root = TOOL.parents[2]
+    jobs = yaml.safe_load((root / ".github/workflows/docker-publish.yml").read_text())[
+        "jobs"
+    ]
+    decide = next(
+        step["run"]
+        for step in jobs["source-reuse"]["steps"]
+        if step.get("id") == "decide"
+    )
+    for file in (
+        "tools/ci/compute_changed_files.sh",
+        "tools/check_openapi_affecting_changes.sh",
+    ):
+        dest = tmp_path / file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / file, dest)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.org")
+    git("config", "user.name", "CI fixture")
+    git("add", ".")
+    git("commit", "-qm", "qualified baseline")
+    base = git("rev-parse", "HEAD")
+    for path in ("frontend/src/component.tsx", "docs/guide.md"):
+        file = tmp_path / path
+        file.parent.mkdir(parents=True)
+        file.write_text("changed")
+        git("add", ".")
+        git("commit", "-qm", path)
+    revision = git("rev-parse", "HEAD")
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n")
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "GITHUB_SHA": revision,
+        "RELEASE_BASE": base,
+        "GITHUB_RUN_ID": "500",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_REF_NAME": "main",
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "PYTHONPATH": str(root),
+    }
+    subprocess.run(["bash", "-ec", decide], env=env, cwd=tmp_path, check=True)
+    plan = dict(line.split("=", 1) for line in output.read_text().splitlines())[
+        "remaining_source"
+    ]
+    decision = json.loads(
+        (tmp_path / "artifacts/source-reuse/decision.json").read_text()
+    )
+    assert (
+        decision["baseline"]["revision"] == base
+        and decision["baseline"]["comparedPaths"]
+    )
+    expected = {"frontend_static", "frontend_browser_chromium"}
+    assert set(json.loads(plan)) == expected
+    selected = subprocess.check_output(
+        [sys.executable, str(root / "tools/select_test_suites.py")],
+        text=True,
+        input="",
+        env={**env, "MOONMIND_SOURCE_PLAN": plan, "MOONMIND_CI_PHASE": "source"},
+    )
+    selection = dict(line.split("=", 1) for line in selected.splitlines())
+    selection["generated_contracts"] = "false"
+    assert {key for key in SOURCE_OWNERS if selection[key] == "true"} == expected
+    path = tmp_path / "receipt.json"
+    args = [
+        str(path),
+        "--revision",
+        revision,
+        "--run-id",
+        "500",
+        "--attempt",
+        "1",
+        "--selection",
+        json.dumps(selection),
+    ]
+    assert _cli("write", *args, "--result", "success").returncode == 0
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    assert (
+        _cli("verify", *args, "--digest", digest, "--expected-owners", plan).returncode
+        == 0
+    )
+    missing = json.dumps([*expected, "api_component"])
+    assert (
+        _cli(
+            "verify", *args, "--digest", digest, "--expected-owners", missing
+        ).returncode
+        == 1
+    )

@@ -122,9 +122,11 @@ def _qualification_context(
     artifact="success",
     recovery="success",
     migration="success",
+    migration_required="true",
     source_receipt="success",
     source_reuse="success",
     reused="false",
+    partial="false",
     qualified_image=CANDIDATE,
     qualified_phase=None,
 ):
@@ -155,8 +157,15 @@ def _qualification_context(
                 "result": source_reuse,
                 "outputs": {
                     "reused": reused,
-                    "receipt_artifact": "source-verification-9-2" if reused else "",
-                    "receipt_digest": "sha256:" + "e" * 64 if reused else "",
+                    "partial": partial,
+                    "decision_artifact": "source-reuse-500-1",
+                    "migration_required": migration_required,
+                    "receipt_artifact": (
+                        "source-verification-9-2" if "true" in (reused, partial) else ""
+                    ),
+                    "receipt_digest": (
+                        "sha256:" + "e" * 64 if "true" in (reused, partial) else ""
+                    ),
                 },
             }
         elif "image_ref" in job.get("outputs", {}):
@@ -177,9 +186,11 @@ def _run_writer(
     artifact="success",
     recovery="success",
     migration="success",
+    migration_required="true",
     source_receipt="success",
     source_reuse="success",
     reused="false",
+    partial="false",
     ref="refs/heads/main",
     main_head="candidate-commit",
     candidate=CANDIDATE,
@@ -194,9 +205,11 @@ def _run_writer(
         artifact=artifact,
         recovery=recovery,
         migration=migration,
+        migration_required=migration_required,
         source_receipt=source_receipt,
         source_reuse=source_reuse,
         reused=reused,
+        partial=partial,
         qualified_image=candidate if qualified_image is None else qualified_image,
         qualified_phase=qualified_phase,
     )
@@ -366,6 +379,29 @@ def test_validated_reuse_replaces_only_the_source_phase(tmp_path):
     assert "source-verification-1-1" not in summary
 
 
+def test_partial_reuse_requires_both_receipts_at_publication(tmp_path):
+    result, channel, _ = _run_writer(tmp_path, partial="true")
+    assert result.returncode == 0 and channel == CANDIDATE
+    summary = (tmp_path / "summary").read_text()
+    assert "source-verification-9-2" in summary and "source-verification-1-1" in summary
+    for name, changes in (
+        ("missing-source", {"source_receipt": "failure"}),
+        (
+            "missing-producer",
+            {
+                "step": {
+                    **_writer()[2],
+                    "env": {**_writer()[2]["env"], "REUSED_RECEIPT_DIGEST": ""},
+                }
+            },
+        ),
+    ):
+        path = tmp_path / name
+        path.mkdir()
+        result, channel, _ = _run_writer(path, partial="true", **changes)
+        assert result.returncode != 0 and channel == PREVIOUS
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -411,6 +447,63 @@ def test_reuse_requires_the_producer_receipt_identity(tmp_path):
 
 def _release_context(**kwargs):
     return {"needs": _qualification_context(**kwargs)}
+
+
+@pytest.mark.parametrize(
+    ("changes", "required"),
+    [
+        (None, "true"),
+        ("", "true"),
+        ("README.md\nAGENTS.md\n", "false"),
+        ("docs/Steps/StepTypes.md\nfrontend/src/dashboard.tsx\n", "false"),
+        (
+            "frontend/src/dashboard.tsx\napi_service/migrations/versions/change.py\n",
+            "true",
+        ),
+        ("moonmind/config/settings.py\n", "true"),
+        ("poetry.lock\n", "true"),
+        (".github/workflows/alembic-migration-gate.yml\n", "true"),
+        ("unknown/file\n", "true"),
+    ],
+)
+def test_release_migration_selection_uses_the_cumulative_changes(
+    tmp_path, changes, required
+):
+    job = _workflow("docker-publish.yml")["jobs"]["source-reuse"]
+    step = next(step for step in job["steps"] if step.get("id") == "migration")
+    if changes is not None:
+        (tmp_path / "release-changes.txt").write_text(changes)
+    output = tmp_path / "output"
+    subprocess.run(
+        [sys.executable, "-c", step["run"]],
+        check=True,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)},
+    )
+    assert output.read_text().strip() == f"migration_required={required}"
+
+
+@pytest.mark.parametrize(
+    ("decision", "required", "result", "runs", "publishes"),
+    [
+        ("success", "false", "skipped", False, True),
+        ("success", "false", "failure", False, False),
+        ("success", "true", "skipped", True, False),
+        ("success", "", "skipped", True, False),
+        ("failure", "false", "skipped", True, False),
+        ("failure", "false", "success", True, True),
+    ],
+)
+def test_release_accepts_only_a_confirmed_migration_skip(
+    tmp_path, decision, required, result, runs, publishes
+):
+    state = dict(source_reuse=decision, migration_required=required, migration=result)
+    context = _release_context(**state)
+    migration = _workflow("docker-publish.yml")["jobs"]["qualify-migrations"]
+    assert _job_runs(migration, context) is runs
+    assert _job_runs(_writer()[1], context) is publishes
+    completed, channel, _ = _run_writer(tmp_path, **state)
+    assert (completed.returncode == 0) is publishes
+    assert channel == (CANDIDATE if publishes else PREVIOUS)
 
 
 @pytest.mark.parametrize(
@@ -481,18 +574,102 @@ def test_reuse_decision_is_the_only_new_reader_of_other_runs():
 
 
 @pytest.mark.parametrize(
+    "scenario",
+    [
+        "published",
+        "tag-unavailable",
+        "invalid-digest",
+        "config-unavailable",
+        "invalid-json",
+        "missing-platform",
+        "missing-label",
+        "different-labels",
+        "invalid-revision",
+    ],
+)
+def test_release_baseline_reads_both_platforms_of_the_resolved_manifest(
+    tmp_path, scenario
+):
+    job = _workflow("docker-publish.yml")["jobs"]["source-reuse"]
+    step = next(step for step in job["steps"] if step.get("id") == "baseline")
+    for event, ref, runs in (
+        ("push", "refs/heads/main", True),
+        ("workflow_dispatch", "refs/heads/main", False),
+        ("push", "refs/heads/feature", False),
+    ):
+        assert _job_runs(step, {"github": {"event_name": event, "ref": ref}}) is runs
+
+    revision = "1" * 40
+    label = "org.opencontainers.image.revision"
+    configs = {
+        p: {"config": {"Labels": {label: revision}}}
+        for p in ("linux/amd64", "linux/arm64")
+    }
+    arm = configs["linux/arm64"]["config"]["Labels"]
+    if scenario == "missing-platform":
+        del configs["linux/arm64"]
+    elif scenario == "missing-label":
+        arm.clear()
+    elif scenario == "different-labels":
+        arm[label] = "2" * 40
+    elif scenario == "invalid-revision":
+        for config in configs.values():
+            config["config"]["Labels"][label] = revision + "\n"
+
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  "buildx imagetools inspect $TAG --format {{.Manifest.Digest}}")\n'
+        '    test "$SCENARIO" != tag-unavailable || exit 1\n'
+        '    printf "%s\\n" "$DIGEST";;\n'
+        '  "buildx imagetools inspect $IMMUTABLE --format {{json .Image}}")\n'
+        '    test "$SCENARIO" != config-unavailable || exit 1\n'
+        '    printf "%s\\n" "$CONFIGS";;\n'
+        "  *) exit 2;;\nesac\n"
+    )
+    docker.chmod(0o755)
+    outputs = tmp_path / "outputs"
+    outputs.touch()
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "REGISTRY_IMAGE": IMAGE.upper(),
+        "GITHUB_OUTPUT": str(outputs),
+        "SCENARIO": scenario,
+        "TAG": IMAGE + ":latest",
+        "IMMUTABLE": PREVIOUS,
+        "DIGEST": "invalid" if scenario == "invalid-digest" else PREVIOUS.split("@")[1],
+        "CONFIGS": "bad json" if scenario == "invalid-json" else json.dumps(configs),
+    }
+    subprocess.run([step["shell"], "-c", step["run"]], check=True, env=env)
+    actual = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+    expected = (
+        {"release_base": revision, "release_image": PREVIOUS}
+        if scenario == "published"
+        else {}
+    )
+    assert {key: value for key, value in actual.items() if value} == expected
+    context = {"steps": {"baseline": {"outputs": actual}}}
+    for key in ("release_base", "release_image"):
+        assert _evaluate(job["outputs"][key], context) == expected.get(key, "")
+
+
+@pytest.mark.parametrize(
     ("event", "phase", "selected", "writes"),
     [
         ("push", "source", "false", True),
         ("pull_request", "", "true", True),
         ("merge_group", "", "true", True),
-        ("pull_request", "", "false", False),
+        ("pull_request", "", "false", True),
+        ("pull_request", "artifact", "false", False),
+        ("pull_request", "recovery", "false", False),
         ("schedule", "", "true", False),
         ("workflow_dispatch", "", "true", False),
         ("push", "artifact", "true", False),
     ],
 )
-def test_only_complete_pre_merge_runs_record_a_reusable_receipt(
+def test_successful_pre_merge_runs_record_their_actual_selection(
     event, phase, selected, writes
 ):
     job = _workflow("pytest-unit-tests.yml")["jobs"]["source-receipt"]
@@ -513,7 +690,7 @@ def test_only_complete_pre_merge_runs_record_a_reusable_receipt(
     for gate in ("full_frontend", "generated_contracts"):
         partial = deepcopy(context)
         partial["needs"]["select-test-suites"]["outputs"][gate] = "false"
-        assert not (phase == "" and _job_runs(job, partial))
+        assert bool(_job_runs(job, partial)) is writes
     failed = deepcopy(context)
     failed["needs"]["ci-required"]["result"] = "failure"
     assert not _job_runs(job, failed)
@@ -599,17 +776,24 @@ def test_installed_journeys_run_the_shared_candidate_image():
         _image_value(step["env"]["MOONMIND_IMAGE"], CANDIDATE, installed) == CANDIDATE
         for step in journeys
     )
-    journal = next(
+    browser = next(step for step in journeys if "--controller" in step["run"])
+    host_tests = [
         step
         for step in installed["steps"]
         if "MOONMIND_TEST_JOURNAL_APP_IMAGE" in step.get("env", {})
-    )
-    assert (
-        _image_value(
-            journal["env"]["MOONMIND_TEST_JOURNAL_APP_IMAGE"], CANDIDATE, installed
-        )
-        == CANDIDATE
-    )
+    ]
+    assert host_tests
+    for suite in ("controller-journey", "controller-host"):
+        context = {"matrix": {"suite": suite}}
+        assert _evaluate(browser["if"], context) == (suite == "controller-journey")
+        for step in host_tests:
+            assert _evaluate(step["if"], context) == (suite == "controller-host")
+            assert (
+                _image_value(
+                    step["env"]["MOONMIND_TEST_JOURNAL_APP_IMAGE"], CANDIDATE, installed
+                )
+                == CANDIDATE
+            )
 
 
 @pytest.mark.parametrize(
@@ -752,7 +936,9 @@ def _concurrency_value(expression, context):
             return str(field(left)) == str(field(right))
         if token.startswith("'") or token.isdecimal():
             return ast.literal_eval(token)
-        assert re.fullmatch(r"[\w.]+", token), f"Unsupported concurrency field: {token}"
+        assert re.fullmatch(
+            r"[\w.-]+", token
+        ), f"Unsupported concurrency field: {token}"
         value = context
         for key in token.split("."):
             value = value.get(key, "") if isinstance(value, dict) else ""

@@ -58,7 +58,8 @@ RUN [[ "${OMNIGENT_BUILD_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] \
 # against the supported ranges of this exact Omnigent base. The chosen releases
 # are recorded for the steps below.
 COPY tools/vendor_cli_releases.py /tmp/vendor_cli_releases.py
-RUN npm config set fund false \
+RUN --mount=type=cache,target=/root/.npm \
+    npm config set fund false \
     && npm config set audit false \
     && npm config set update-notifier false \
     && npm uninstall -g --no-audit --no-fund opencode-ai \

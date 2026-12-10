@@ -8,14 +8,14 @@ import pytest
 
 from tools import verify_test_shard_ownership
 from tools.verify_test_shard_ownership import (
-    CONTROLLER_JOURNEY_PATHS,
+    CONTROLLER_HOST_PATHS,
     OPERATOR_RUN_SUITES,
     RELIABILITY_MATRIX_OWNER,
     RELIABILITY_SHARD_NAMES,
     CollectedNode,
     PluginUnavailable,
     collect_group_node_ids,
-    controller_journey_paths,
+    controller_host_paths,
     hermetic_phase_nodes,
     owners,
     verify,
@@ -202,9 +202,9 @@ def test_cli_collects_the_whole_tests_tree(monkeypatch, capsys) -> None:
 
 
 def test_host_owned_integration_nodes_have_their_actual_runner_owner() -> None:
-    nodes = [_node(path, "integration") for path in CONTROLLER_JOURNEY_PATHS]
+    nodes = [_node(path, "integration") for path in CONTROLLER_HOST_PATHS]
     assert nodes, "controller runner must actually select its integration tests"
-    assert all(owners(node) == {"integration-controller-journey"} for node in nodes)
+    assert all(owners(node) == {"integration-controller-host"} for node in nodes)
     exact = CollectedNode(
         nodeid=(
             "tests/integration/omnigent/test_exact_docker_n_way_concurrency.py::"
@@ -249,7 +249,7 @@ def test_controller_selection_follows_the_executable_workflow_command(tmp_path) 
     workflow.write_text("""jobs:
   integration-ci:
     steps:
-      - if: matrix.suite == 'controller-journey'
+      - if: matrix.suite == 'controller-host'
         run: |
           # The controller's helper uses an unrelated heredoc.
           python - <<'PY'
@@ -264,7 +264,7 @@ def test_controller_selection_follows_the_executable_workflow_command(tmp_path) 
           PY
 """)
 
-    assert controller_journey_paths(workflow) == {
+    assert controller_host_paths(workflow) == {
         "tests/integration/host_update/test_changed.py"
     }
 
@@ -274,11 +274,11 @@ def test_malformed_controller_pytest_command_fails_usefully(tmp_path) -> None:
     workflow.write_text("""jobs:
   integration-ci:
     steps:
-      - if: matrix.suite == 'controller-journey'
+      - if: matrix.suite == 'controller-host'
         run: python -m pytest 'unterminated
 """)
     with pytest.raises(ValueError, match="Malformed controller pytest command"):
-        controller_journey_paths(workflow)
+        controller_host_paths(workflow)
 
 
 def _reliability_nodes() -> list[CollectedNode]:

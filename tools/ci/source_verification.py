@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SCHEMA = "moonmind.source-verification/v2"
+SCHEMA = "moonmind.source-verification/v3"
 SOURCE_OWNERS = (
     "unit_fast",
     "unit_slow",
@@ -29,10 +29,7 @@ SOURCE_OWNERS = (
     "frontend_browser_firefox",
     "generated_contracts",
 )
-# Pull requests select owners by changed path. Only a run that selected
-# everything the release source phase runs can replace it; the full backend
-# group also selects shard ownership and full-source Omnigent conformance.
-REUSE_SELECTION = SOURCE_OWNERS + ("full_backend", "full_frontend")
+FULL_SOURCE = frozenset((*SOURCE_OWNERS, "ownership_full", "full_conformance"))
 REUSE_WORKFLOW = ".github/workflows/pytest-unit-tests.yml"
 # These events run with default workflow inputs; manual and scheduled runs can
 # carry other inputs or event-specific behavior.
@@ -73,16 +70,17 @@ def source_receipt(
     ):
         raise ValueError("Missing immutable source/run identity")
     if result != "success" or any(
-        selection.get(key) != "true" for key in SOURCE_OWNERS
+        selection.get(key) not in ("true", "false")
+        for key in (*SOURCE_OWNERS, "ownership_full", "full_backend")
     ):
-        raise ValueError("Complete source verification did not succeed")
+        raise ValueError("Selected source verification is incomplete")
     return {
         "schema": SCHEMA,
         "revision": revision,
         "runId": run_id,
         "attempt": attempt,
         "status": "passed",
-        "owners": list(SOURCE_OWNERS),
+        "owners": [key for key in SOURCE_OWNERS if selection[key] == "true"],
         "selection": selection,
     }
 
@@ -108,15 +106,55 @@ def validate_source_receipt(
 def validate_reused_receipt(
     payload: dict, *, revision: str, run_id: str, attempt: str
 ) -> None:
-    """Admit a pre-merge receipt only when it covers the release source phase."""
+    """Check the producer selection before crediting its successful suites."""
     selection = payload.get("selection")
-    if not isinstance(selection, dict) or any(
-        selection.get(key) != "true" for key in REUSE_SELECTION
-    ):
-        raise ValueError("Selection does not cover every release source owner")
+    if not isinstance(selection, dict):
+        raise ValueError("Missing producer selection")
     validate_source_receipt(
         payload, revision=revision, run_id=run_id, attempt=attempt, selection=selection
     )
+
+
+def completed_source(receipt: dict) -> set[str]:
+    covered = set(receipt["owners"])
+    selection = receipt["selection"]
+    if selection["ownership_full"] == "true":
+        covered.add("ownership_full")
+    if "omnigent_conformance" in covered and (
+        selection["full_backend"] == "true"
+        or selection.get("full_conformance") == "true"
+    ):
+        covered.add("full_conformance")
+    return covered
+
+
+def remaining_source(required: set[str], receipt: dict) -> set[str]:
+    covered = completed_source(receipt)
+    remaining = required - covered
+    # Conformance reads backend, hermetic and frontend receipts from its own
+    # Actions run. Collect its inputs together when the report must run.
+    if remaining & {"omnigent_conformance", "full_conformance"}:
+        remaining.update(
+            required
+            & {
+                "omnigent_conformance",
+                "unit_fast",
+                "unit_slow",
+                "api_component",
+                "temporal_boundary",
+                "reliability_journey",
+                "integration_hermetic",
+                "frontend_static",
+                "ownership_full",
+            }
+        )
+    if "integration_hermetic" in remaining or (
+        "unit_slow" in remaining and "ownership_full" in required
+    ):
+        remaining.add("ownership_full")
+    if "frontend_browser_firefox" in remaining:
+        remaining.add("frontend_browser_chromium")
+    return remaining
 
 
 def _github_api(path: str) -> bytes:
@@ -228,12 +266,14 @@ def reuse_decision(
     run_id: str,
     attempt: str,
     now: datetime,
+    required: set[str] | None = None,
 ) -> tuple[dict, bytes | None]:
     """Decide whether trusted pre-merge evidence replaces the source phase.
 
     The producer receipt is returned unchanged; the decision records who
     produced it and which release consumed it.
     """
+    required = set(FULL_SOURCE) if required is None else required
     trees: dict[str, str] = {}
 
     def tree(sha: str) -> str:
@@ -245,6 +285,8 @@ def reuse_decision(
     decision = {
         "schema": REUSE_SCHEMA,
         "reused": False,
+        "required": sorted(required),
+        "remaining": sorted(required),
         "consumer": dict(
             repository=repository, revision=revision, runId=run_id, attempt=attempt
         ),
@@ -279,6 +321,7 @@ def reuse_decision(
         decision["rejections"].append(
             {"reason": "No run tested this commit or its merged pull request head"}
         )
+    best_receipt = None
     for run in sorted(
         runs.values(), key=lambda run: str(run.get("run_started_at")), reverse=True
     ):
@@ -296,9 +339,22 @@ def reuse_decision(
                 {"runId": str(run.get("id")), "reason": _reason(error)}
             )
             continue
-        decision.update(reused=True, producer=producer)
-        return decision, receipt
-    return decision, None
+        remaining = remaining_source(required, json.loads(receipt))
+        if not remaining or len(remaining) < len(decision["remaining"]):
+            decision.update(
+                reused=not remaining, producer=producer, remaining=sorted(remaining)
+            )
+            best_receipt = receipt
+        elif remaining == required:
+            decision["rejections"].append(
+                {
+                    "runId": str(run["id"]),
+                    "reason": "No independently reusable required suite",
+                }
+            )
+        if not remaining:
+            break
+    return decision, best_receipt
 
 
 def _reuse_summary(decision: dict) -> str:
@@ -306,6 +362,7 @@ def _reuse_summary(decision: dict) -> str:
     if producer:
         return (
             "### Source evidence: reused pre-merge verification\n\n"
+            f"- Remaining release checks: {', '.join(decision['remaining']) or 'none'}\n"
             f"- Producer: {producer['event']} run [{producer['runId']} attempt "
             f"{producer['attempt']}]({producer['url']}) tested "
             f"`{producer['revision']}` with workflow commit "
@@ -329,6 +386,20 @@ def _reuse_summary(decision: dict) -> str:
 
 
 def _write_reuse(args: argparse.Namespace) -> int:
+    required = set(FULL_SOURCE)
+    if args.changed_files:
+        from tools.select_test_suites import select_suites
+
+        impact = select_suites(args.changed_files.read_text().splitlines())
+        required = {
+            key
+            for key in (*SOURCE_OWNERS, "ownership_full")
+            if getattr(impact, key, False)
+        }
+        if impact.full_backend:
+            required.add("full_conformance")
+        if args.generated_contracts or impact.full_backend:
+            required.add("generated_contracts")
     decision, receipt = reuse_decision(
         _github_api,
         repository=args.repository,
@@ -336,7 +407,13 @@ def _write_reuse(args: argparse.Namespace) -> int:
         run_id=args.run_id,
         attempt=args.attempt,
         now=datetime.now(timezone.utc),
+        required=required,
     )
+    decision["baseline"] = {
+        "image": os.environ.get("RELEASE_IMAGE") or None,
+        "revision": os.environ.get("RELEASE_BASE") or None,
+        "comparedPaths": bool(args.changed_files),
+    }
     args.path.mkdir(parents=True, exist_ok=True)
     (args.path / "decision.json").write_text(json.dumps(decision, indent=2) + "\n")
     producer = decision["producer"] or {}
@@ -344,8 +421,11 @@ def _write_reuse(args: argparse.Namespace) -> int:
         (args.path / "receipt.json").write_bytes(receipt)
     outputs = {
         "reused": "true" if decision["reused"] else "false",
+        "partial": "true" if producer and not decision["reused"] else "false",
         "receipt_artifact": producer.get("receiptArtifact", ""),
         "receipt_digest": producer.get("receiptDigest", ""),
+        "remaining_source": json.dumps(decision["remaining"], separators=(",", ":")),
+        "decision_artifact": f"source-reuse-{args.run_id}-{args.attempt}",
     }
     for variable, text in (
         ("GITHUB_OUTPUT", "".join(f"{k}={v}\n" for k, v in outputs.items())),
@@ -356,6 +436,10 @@ def _write_reuse(args: argparse.Namespace) -> int:
                 handle.write(text)
     if decision["reused"]:
         print(f"::notice::Reusing source verification {producer['url']}")
+    elif producer:
+        print(
+            f"::notice::Reusing source suites from {producer['url']}; running {decision['remaining']}"
+        )
     else:
         print("::notice::No reusable source evidence; the source phase runs")
     return 0
@@ -370,6 +454,11 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--selection", default="{}")
+    parser.add_argument("--changed-files", type=Path)
+    parser.add_argument("--generated-contracts", action="store_true")
+    parser.add_argument(
+        "--expected-owners", help="Required source plan from the release decision"
+    )
     parser.add_argument("--result", default="")
     parser.add_argument("--artifact")
     parser.add_argument("--digest", default="", help="Expected receipt sha256")
@@ -406,6 +495,16 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("Source receipt is not an object")
         validate_source_receipt(payload, **identity, selection=selection)
+        if args.expected_owners is not None:
+            expected = (
+                set(json.loads(args.expected_owners))
+                if args.expected_owners
+                else FULL_SOURCE
+            )
+            if completed_source(payload) != expected:
+                raise ValueError(
+                    "Source receipt does not cover the release decision's remaining suites"
+                )
     except (OSError, ValueError) as error:
         print(f"::error::Source verification {args.action} refused: {error}")
         return 1

@@ -28,7 +28,7 @@ def command(*args, check=True, timeout=180):
 
 def test_compose_owned_controller_first_start_dns_and_down_up(tmp_path):
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     image = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]
     project = f"moonmind-test-controller-lifecycle-{uuid4().hex[:8]}"
     network = f"{project}_deployment-controller-network"
@@ -414,7 +414,7 @@ def test_compose_migration_waits_for_live_standalone_owner(tmp_path):
     from replacing the old owner. Only the test actor completes that work.
     """
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     import socket
 
     image = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]

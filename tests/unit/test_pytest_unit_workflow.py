@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.select_test_suites import select_suites
+from tools.select_test_suites import SuiteSelection, select_suites
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "pytest-unit-tests.yml"
@@ -68,7 +68,7 @@ def _run_integration_collect(
     return out
 
 
-def test_controller_journey_collects_journal_transition_evidence(tmp_path) -> None:
+def test_controller_host_collects_journal_transition_evidence(tmp_path) -> None:
     secret = "ghp_" + "a" * 36
     journal = tmp_path / "var" / "artifacts" / "journal-transition" / "proj"
     journal.mkdir(parents=True)
@@ -78,12 +78,12 @@ def test_controller_journey_collects_journal_transition_evidence(tmp_path) -> No
     journey.mkdir(parents=True)
     (journey / "journey.log").write_text("controller step failed\n")
 
-    out = _run_integration_collect(tmp_path, "controller-journey")
+    out = _run_integration_collect(tmp_path, "controller-host")
 
     collected = out / "journal-transition" / "proj"
     assert (collected / "logs.txt").read_text() == "writer exited 71\n"
     assert secret not in (collected / "phase-1-crash.json").read_text()
-    assert (out / "first-run-3938" / "controller" / "journey.log").is_file()
+    assert not (out / "first-run-3938").exists()
 
 
 def test_successful_journey_retains_timings_without_copying_saved_inputs(tmp_path):
@@ -99,22 +99,24 @@ def test_successful_journey_retains_timings_without_copying_saved_inputs(tmp_pat
     assert not (saved / "state").exists()
 
 
-def test_journal_transition_evidence_stays_with_controller_journey(tmp_path) -> None:
+def test_journal_transition_evidence_stays_with_controller_host(tmp_path) -> None:
     controller_root = tmp_path / "controller"
     (controller_root / "var" / "artifacts" / "first-run-3938").mkdir(parents=True)
-    controller = _run_integration_collect(controller_root, "controller-journey")
+    controller = _run_integration_collect(controller_root, "controller-host")
     assert "missing var/artifacts/journal-transition" in (
         controller / "collection-status.txt"
     ).read_text()
 
     # Only the row that runs the journal transition test owns its evidence.
-    fresh_root = tmp_path / "fresh"
-    (fresh_root / "var" / "artifacts" / "journal-transition" / "proj").mkdir(
-        parents=True
-    )
-    fresh = _run_integration_collect(fresh_root, "fresh-journey")
-    assert not (fresh / "journal-transition").exists()
-    assert "journal-transition" not in (fresh / "collection-status.txt").read_text()
+    browser_root = tmp_path / "browser"
+    (browser_root / "var/artifacts/journal-transition/proj").mkdir(parents=True)
+    journey = browser_root / "var/artifacts/first-run-3938/controller"
+    journey.mkdir(parents=True)
+    (journey / "journey.log").write_text("controller step failed\n")
+    browser = _run_integration_collect(browser_root, "controller-journey")
+    assert (browser / "first-run-3938/controller/journey.log").is_file()
+    assert not (browser / "journal-transition").exists()
+    assert "journal-transition" not in (browser / "collection-status.txt").read_text()
 
 
 def test_required_check_always_reports_and_aggregates_every_required_owner() -> None:
@@ -305,6 +307,24 @@ def test_required_gate_rejects_missing_selected_matrix_row(tmp_path, matrix):
         results={"backend-matrix": "success"},
     )
     assert result.returncode != 0, result.stdout
+
+
+def test_required_gate_requires_both_installed_controller_rows(tmp_path):
+    outputs = SuiteSelection(
+        integration_controller_journey=True, integration_ci=True,
+    ).as_outputs()
+    assert json.loads(outputs["installed_matrix"]) == {
+        "suite": ["controller-journey", "controller-host"]
+    }
+    for missing in ("controller-host", "controller-journey"):
+        remaining = ["controller-journey", "controller-host"]
+        remaining.remove(missing)
+        result = _run_required_gate(
+            tmp_path,
+            outputs={**outputs, "installed_matrix": json.dumps({"suite": remaining})},
+            results={"integration-ci": "success", "prepare-app-image": "success"},
+        )
+        assert "installed matrix" in result.stdout and result.returncode != 0
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "timed_out", "skipped", ""])
