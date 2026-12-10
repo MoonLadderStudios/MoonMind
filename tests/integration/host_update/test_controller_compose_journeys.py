@@ -41,7 +41,7 @@ def docker(*args, check=True, timeout=180):
 @pytest.fixture(scope="module")
 def controller():
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     for image in (SEED_IMAGE, REGISTRY_IMAGE):
         if docker("image", "inspect", image, check=False).returncode:
             docker("pull", image, timeout=300)

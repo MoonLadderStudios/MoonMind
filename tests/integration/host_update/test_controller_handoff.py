@@ -57,7 +57,7 @@ def build(tag, base, tmp_path, *lines):
 
 def test_requested_release_controller_resumes_its_operation(tmp_path):
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     candidate = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]
     candidate_id = command(
         ["docker", "image", "inspect", "--format", "{{.Id}}", candidate]

@@ -85,7 +85,7 @@ def test_live_journal_survives_partial_apply_restart_and_legacy_rollback(
     tmp_path, rename_sweeper
 ):
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Compose journey is explicitly enabled in controller-journey CI")
+        pytest.skip("Real Compose journey is explicitly enabled in controller-host CI")
     image = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]
     env = {name: os.environ[name] for name in (
         "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
@@ -279,7 +279,7 @@ def test_live_journal_survives_partial_apply_restart_and_legacy_rollback(
         assert store.load(rollback["operationId"])["journalTransition"]["helperImage"] in original_sources
     finally:
         # Preserve this disposable project's actual evidence before cleanup;
-        # the controller-journey row collects and uploads it on failure.
+        # the controller-host row collects and uploads it on failure.
         for name, args in (("ps", ("ps", "--all", "--format", "json")),
                            ("logs", ("logs", "--no-color", "--tail", "80"))):
             result = compose(*args, check=False)

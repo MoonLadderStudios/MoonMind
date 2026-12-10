@@ -78,12 +78,12 @@ OPERATOR_RUN_SUITES = {
 }
 
 
-def controller_journey_paths(workflow_path: Path) -> frozenset[str]:
+def controller_host_paths(workflow_path: Path) -> frozenset[str]:
     """Read the existing host-runner selection, rather than copy its file list."""
     workflow = yaml.safe_load(workflow_path.read_text())
     paths: set[str] = set()
     for step in workflow["jobs"]["integration-ci"]["steps"]:
-        if "controller-journey" not in str(step.get("if", "")):
+        if "controller-host" not in str(step.get("if", "")):
             continue
         command = ""
         for line in step.get("run", "").splitlines():
@@ -114,7 +114,7 @@ def controller_journey_paths(workflow_path: Path) -> frozenset[str]:
     return frozenset(paths)
 
 
-CONTROLLER_JOURNEY_PATHS = controller_journey_paths(
+CONTROLLER_HOST_PATHS = controller_host_paths(
     REPO_ROOT / ".github/workflows/pytest-unit-tests.yml"
 )
 
@@ -211,8 +211,8 @@ def owners(node: CollectedNode) -> set[str]:
     markers = node.markers
     result: set[str] = set()
 
-    if node.path in CONTROLLER_JOURNEY_PATHS:
-        result.add("integration-controller-journey")
+    if node.path in CONTROLLER_HOST_PATHS:
+        result.add("integration-controller-host")
     if node.nodeid in {EXACT_RECOVERY_NODE, f"{SEED_READER_TEST_FILE}::{SEED_READER_TEST_NAME}"}:
         result.add("omnigent-exact-artifact")
 

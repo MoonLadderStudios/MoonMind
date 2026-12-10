@@ -22,6 +22,10 @@ from tools.ci.write_backend_matrix_summary import validate_receipt  # noqa: E402
 
 DURATIONS_PATH = Path("tests/.hermetic-test-durations.json")
 ARTIFACT = re.compile(r"integration-ci-hermetic-shard-([12])-attempt-([1-9][0-9]*)")
+QUALIFICATION_PHASES = {
+    "1": ["docker-proxy", "scoped-egress"],
+    "2": ["native-scoped-egress"],
+}
 STORAGE = {
     "storage-seed.receipt.json": "tests/integration/temporal/test_storage_restart.py::test_seed_migrated_saved_inputs",
     "storage-verify.receipt.json": "tests/integration/temporal/test_storage_restart.py::test_retrieve_migrated_saved_inputs_after_restart",
@@ -170,21 +174,20 @@ def aggregate(
                 raise ValueError("Duplicate hermetic test node across receipts")
             covered.update(owned)
             receipts.append(str(path))
-        if shard == "1":
-            qualifications = list(directory.rglob("qualification.json"))
-            if len(qualifications) != 1:
-                raise ValueError("Missing or duplicate proxy/egress qualification")
-            qualification = json.loads(qualifications[0].read_text())
-            if (
-                any(qualification.get(k) != v for k, v in expected_identity.items())
-                or qualification.get("status") != "passed"
-                or qualification.get("phases") != ["docker-proxy", "scoped-egress"]
-            ):
-                raise ValueError(
-                    "Proxy/egress qualification failed or has another identity"
-                )
-        elif list(directory.rglob("qualification.json")):
-            raise ValueError("Shard 2 cannot own proxy/egress qualification")
+        qualifications = list(directory.rglob("qualification.json"))
+        if len(qualifications) != 1:
+            raise ValueError(
+                f"Missing or duplicate proxy/egress qualification for shard {shard}"
+            )
+        qualification = json.loads(qualifications[0].read_text())
+        if (
+            any(qualification.get(k) != v for k, v in expected_identity.items())
+            or qualification.get("status") != "passed"
+            or qualification.get("phases") != QUALIFICATION_PHASES[shard]
+        ):
+            raise ValueError(
+                f"Shard {shard} proxy/egress qualification failed or has another identity"
+            )
         run_ids = set()
         shard_cases: set[str] = set()
         shard_identities = set()

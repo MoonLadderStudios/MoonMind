@@ -1,10 +1,54 @@
 """Two physical owners must prove one complete hermetic execution."""
 
 import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
 from tools.ci import hermetic_shards as subject
+
+
+def test_scoped_egress_shards_partition_the_local_suite(tmp_path):
+    # Capture the pytest modules passed to the Docker driver. These stub
+    # commands exercise only wrapper selection, without a daemon.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    script = tools / "test_scoped_egress.sh"
+    shutil.copy(subject.ROOT / "tools" / script.name, script)
+    for name, body in {
+        "docker": 'if [ "$1" = run ]; then printf "%s\\n" "$@" > "$CALLS"; fi',
+        "python3": "cat >/dev/null",
+        "git": "echo revision",
+    }.items():
+        path = tools / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "CALLS": str(calls)}
+
+    def modules(*args):
+        subprocess.run(["bash", str(script), *args], env=env, check=True)
+        return {
+            Path(arg).name
+            for arg in calls.read_text().splitlines()
+            if arg.startswith("tests/")
+        }
+
+    first, second = modules("1"), modules("2")
+    assert second == {"test_native_scoped_egress_docker.py"}
+    assert first == {
+        "test_realtime_scoped_egress.py",
+        "test_scoped_egress_docker.py",
+        "test_service_inventory_admission.py",
+        "test_service_inventory_docker.py",
+    }
+    assert modules() == first | second
+    calls.unlink()
+    assert subprocess.run(["bash", str(script), "3"], env=env).returncode != 0
+    assert not calls.exists()
 
 
 @pytest.fixture
@@ -43,15 +87,12 @@ def evidence(tmp_path, monkeypatch):
         phases = {"main.receipt.json": nodes[shard - 1]}
         if shard == 1:
             phases.update(subject.STORAGE)
-            (directory / "qualification.json").write_text(
-                json.dumps(
-                    {
-                        **identity,
-                        "status": "passed",
-                        "phases": ["docker-proxy", "scoped-egress"],
-                    }
-                )
-            )
+        qualifications = (
+            ["docker-proxy", "scoped-egress"] if shard == 1 else ["native-scoped-egress"]
+        )
+        (directory / "qualification.json").write_text(
+            json.dumps({**identity, "status": "passed", "phases": qualifications})
+        )
         for name, node in phases.items():
             (directory / name).write_text(
                 json.dumps({**identity, "expectedNodeIds": [node]})
@@ -157,6 +198,8 @@ def test_newer_incomplete_attempt_cannot_borrow_old_receipts(evidence):
         ("quality-identity", "another shard"),
         ("quality-unknown", "Unknown security"),
         ("qualification", "qualification failed"),
+        ("missing-native", "Missing or duplicate"),
+        ("wrong-native-owner", "qualification failed"),
         ("storage-owner", "phase receipts"),
     ],
 )
@@ -179,6 +222,10 @@ def test_fail_closed(evidence, mutation, match):
         rewrite(dirs[2] / "security-quality/case-2/result.json", case={"id": "unknown"})
     elif mutation == "qualification":
         rewrite(dirs[1] / "qualification.json", status="failed")
+    elif mutation == "missing-native":
+        (dirs[2] / "qualification.json").unlink()
+    elif mutation == "wrong-native-owner":
+        rewrite(dirs[2] / "qualification.json", phases=["scoped-egress"])
     elif mutation == "storage-owner":
         (dirs[2] / "storage-seed.receipt.json").write_text(
             (dirs[1] / "storage-seed.receipt.json").read_text()
@@ -310,15 +357,12 @@ def test_real_receipt_and_quality_owners_admit_complete_artifacts(tmp_path, dama
         phases = {"main.receipt.json": main_nodes[shard - 1]}
         if shard == 1:
             phases.update(subject.STORAGE)
-            (directory / "qualification.json").write_text(
-                json.dumps(
-                    {
-                        **current,
-                        "status": "passed",
-                        "phases": ["docker-proxy", "scoped-egress"],
-                    }
-                )
-            )
+        qualifications = (
+            ["docker-proxy", "scoped-egress"] if shard == 1 else ["native-scoped-egress"]
+        )
+        (directory / "qualification.json").write_text(
+            json.dumps({**current, "status": "passed", "phases": qualifications})
+        )
         for name, node in phases.items():
             path = directory / name
             path.write_text(

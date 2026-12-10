@@ -290,7 +290,7 @@ Verification requests the protected settings catalog, preserving TLS and ingress
 
 CI qualifies a candidate implementation; deployment observations identify the artifact actually installed. Updates do not run full CI or paid-provider qualification.
 
-CI exercises this boundary in `controller-journey` (the controller Operations first-run journey and the `tests/integration/host_update/` suites: controller lifecycle, journal transition, refresh, handoff, and disposable-stack repair with the application absent) and in `tests/integration/reliability/test_interrupted_step_replacement_journey.py`, run by the reliability shards and, on the pinned Omnigent images, the `omnigent-exact-artifact` recovery row: an update interrupts one agent step and only that step reruns on the new host image. None of these proves automatic bootstrap through an older API binary.
+CI runs the Operations dashboard journey and the host controller tests in parallel on the same candidate. The `controller-host` row covers lifecycle, journal transition, refresh, handoff and repair with the application absent. The reliability shards and the `omnigent-exact-artifact` recovery row run `tests/integration/reliability/test_interrupted_step_replacement_journey.py` to verify that only the interrupted step reruns on the new host. Automatic bootstrap through an older API binary requires separate coverage.
 
 ### 12.3 Verification failure rule
 

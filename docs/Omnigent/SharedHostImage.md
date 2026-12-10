@@ -102,8 +102,9 @@ Anthropic rejects Opus 5.5 requests from Claude Code older than 2.1.280. The
 chosen releases are recorded in `/opt/moonmind/vendor-cli-versions.json` and
 the image's `moonmind.<cli>.version` labels.
 
-OpenCode uses the v2 native harness supplied by Omnigent. The SDK package is
-`@opencode/plugin`, not the incompatible v1 `@opencode-ai/plugin`.
+Vendor CLI downloads stay in BuildKit's npm cache. The image carries a separate
+cache at `/opt/moonmind/opencode-npm-cache` so Omnigent's native OpenCode v2
+harness can install `@opencode/plugin` and its dependencies offline.
 
 Workflow launches never install runtimes. The build records each installed vendor release as provenance; a release number alone neither admits nor rejects a runtime.
 

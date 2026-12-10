@@ -35,7 +35,7 @@ def test_host_refreshes_capable_controller_and_preserves_root_owned_work(
     tmp_path, monkeypatch
 ):
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     candidate = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]
     candidate_id = command(
         ["docker", "image", "inspect", "--format", "{{.Id}}", candidate]
@@ -332,7 +332,7 @@ def test_helper_routes_private_and_host_endpoints_across_real_docker_networks(
     by this Linux Docker journey.
     """
     if os.environ.get("MOONMIND_TEST_JOURNAL_TRANSITION") != "1":
-        pytest.skip("Real Docker journey is enabled in controller-journey CI")
+        pytest.skip("Real Docker journey is enabled in controller-host CI")
     candidate = os.environ["MOONMIND_TEST_JOURNAL_APP_IMAGE"]
     bootstrap = load("route_bootstrap", ROOT / "deploy/controller/bootstrap.py")
     update = load(

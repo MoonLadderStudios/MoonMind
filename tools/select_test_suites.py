@@ -68,6 +68,7 @@ INTEGRATION_LANE_EXACT = {
         "controller-journey",
     ),
     "tools/first_run_journey_3938.sh": JOURNEY_LANES,
+    "tools/ci/release_journeys.py": JOURNEY_LANES,
     "tools/single_user_journey_checks.py": JOURNEY_LANES,
     "tools/single_user_journey_browser.mjs": JOURNEY_LANES,
     "tools/single_user_journey_provider.py": ("fresh-journey", "upgrade-journey"),
@@ -569,15 +570,19 @@ class SuiteSelection:
         outputs = {
             key: "true" if getattr(self, key) else "false" for key in OUTPUT_KEYS
         }
+        lanes = [
+            lane
+            for lane in INTEGRATION_LANES
+            if getattr(self, "integration_" + lane.replace("-", "_"))
+        ]
+        installed = [lane for lane in lanes if lane != "hermetic"]
+        if self.integration_controller_journey:
+            installed.append("controller-host")
         outputs["integration_matrix"] = json.dumps(
-            {
-                "suite": [
-                    lane
-                    for lane in INTEGRATION_LANES
-                    if getattr(self, "integration_" + lane.replace("-", "_"))
-                ]
-            },
-            separators=(",", ":"),
+            {"suite": lanes}, separators=(",", ":")
+        )
+        outputs["installed_matrix"] = json.dumps(
+            {"suite": installed}, separators=(",", ":")
         )
         rows = [
             {
@@ -1142,13 +1147,27 @@ def main() -> int:
         )
         return 1
 
-    selection = select_suites(
-        sys.stdin,
-        event_name=os.environ.get("GITHUB_EVENT_NAME"),
-        ref_name=os.environ.get("GITHUB_REF_NAME") or os.environ.get("GITHUB_REF"),
-    )
     try:
-        selection = for_phase(selection, os.environ.get("MOONMIND_CI_PHASE", "full"))
+        phase = os.environ.get("MOONMIND_CI_PHASE", "full")
+        plan = os.environ.get("MOONMIND_SOURCE_PLAN")
+        if phase == "source" and plan:
+            owners = json.loads(plan)
+            if not isinstance(owners, list) or any(
+                key not in (*OUTPUT_KEYS, "generated_contracts", "full_conformance")
+                for key in owners
+            ):
+                raise ValueError("Invalid release source plan")
+            selection = SuiteSelection(
+                **{key: True for key in OUTPUT_KEYS if key in owners}
+            )
+        else:
+            selection = select_suites(
+                sys.stdin,
+                event_name=os.environ.get("GITHUB_EVENT_NAME"),
+                ref_name=os.environ.get("GITHUB_REF_NAME")
+                or os.environ.get("GITHUB_REF"),
+            )
+        selection = for_phase(selection, phase)
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2

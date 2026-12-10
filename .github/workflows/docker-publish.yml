@@ -43,8 +43,7 @@ jobs:
             "codex=$CODEX_REQUEST" "claude=$CLAUDE_REQUEST" | tee -a "$GITHUB_OUTPUT"
 
   source-reuse:
-    # Validated pull request or merge queue evidence for this exact tree
-    # replaces the source phase; every other case runs it below.
+    # Select the cumulative release diff, then credit checks already verified on this tree.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -53,19 +52,90 @@ jobs:
       pull-requests: read
     outputs:
       reused: ${{ steps.decide.outputs.reused }}
+      partial: ${{ steps.decide.outputs.partial }}
+      decision_artifact: ${{ steps.decide.outputs.decision_artifact }}
       receipt_artifact: ${{ steps.decide.outputs.receipt_artifact }}
       receipt_digest: ${{ steps.decide.outputs.receipt_digest }}
+      release_base: ${{ steps.baseline.outputs.release_base }}
+      release_image: ${{ steps.baseline.outputs.release_image }}
+      remaining_source: ${{ steps.decide.outputs.remaining_source }}
+      migration_required: ${{ steps.migration.outputs.migration_required }}
     steps:
       - name: Check out the source verification owner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve the last published app image
+        id: baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: python
+        run: |
+          import json, os, re, subprocess
+
+          def inspect(ref, template):
+              return subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", ref, "--format", template],
+                  text=True, timeout=30,
+              ).strip()
+
+          try:
+              name = os.environ["REGISTRY_IMAGE"].lower()
+              digest = inspect(f"{name}:latest", "{{.Manifest.Digest}}")
+              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise ValueError("invalid manifest digest")
+              image = f"{name}@{digest}"
+              configs = json.loads(inspect(image, "{{json .Image}}"))
+              amd64, arm64 = (
+                  configs[platform]["config"]["Labels"]["org.opencontainers.image.revision"]
+                  for platform in ("linux/amd64", "linux/arm64")
+              )
+              if amd64 != arm64 or not re.fullmatch(r"[0-9a-f]{40}", amd64):
+                  raise ValueError("platform labels lack a common Git revision")
+          except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+              print(f"::notice::Published app image baseline unavailable ({error}). Running full checks.")
+          else:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print(f"release_base={amd64}\nrelease_image={image}", file=output)
       - name: Decide whether trusted pre-merge evidence covers this tree
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_BASE: ${{ steps.baseline.outputs.release_base }}
+          RELEASE_IMAGE: ${{ steps.baseline.outputs.release_image }}
         run: |
-          python3 tools/ci/source_verification.py reuse artifacts/source-reuse \
+          set -euo pipefail
+          scope=()
+          if [[ -n "$RELEASE_BASE" ]]; then
+            files="$RUNNER_TEMP/release-changes.txt"
+            resolution=$(bash tools/ci/compute_changed_files.sh "$files" "$RELEASE_BASE")
+            if [[ "$resolution" == resolution=known && -s "$files" ]]; then
+              scope=(--changed-files "$files")
+              if bash tools/check_openapi_affecting_changes.sh < "$files"; then
+                scope+=(--generated-contracts)
+              elif [[ $? != 1 ]]; then
+                exit 1
+              fi
+            fi
+          fi
+          python3 -m tools.ci.source_verification reuse artifacts/source-reuse "${scope[@]}" \
             --repository "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Select the clean-database migration gate
+        id: migration
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+
+          changes = Path(os.environ["RUNNER_TEMP"], "release-changes.txt")
+          paths = changes.read_bytes().splitlines() if changes.is_file() else []
+          unrelated = (b"docs/", b"frontend/", b"api_service/static/", b"api_service/templates/")
+          required = not paths or any(
+              path not in (b"README.md", b"AGENTS.md") and not path.startswith(unrelated)
+              for path in paths
+          )
+          if not required:
+              print("::notice::Only documentation or dashboard assets changed since the qualified release. Skipping migrations.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"migration_required={str(required).lower()}", file=output)
       - name: Upload the reuse decision
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -84,6 +154,7 @@ jobs:
     uses: ./.github/workflows/pytest-unit-tests.yml
     with:
       verification_phase: source
+      release_source_plan: ${{ needs.source-reuse.result == 'success' && needs.source-reuse.outputs.remaining_source || '' }}
   prepare-recovery-images:
     permissions:
       contents: read
@@ -223,7 +294,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   qualify:
-    needs: assemble
+    needs: [assemble, source-reuse]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     permissions:
       contents: read
       packages: read
@@ -231,6 +303,8 @@ jobs:
     with:
       candidate_image: ${{ needs.assemble.outputs.image_ref }}
       verification_phase: artifact
+      release_base: ${{ needs.source-reuse.result == 'success' && needs.source-reuse.outputs.release_base || '' }}
+      release_image: ${{ needs.source-reuse.result == 'success' && needs.source-reuse.outputs.release_image || '' }}
   qualify-recovery:
     # Only host recovery consumes the prepared recovery runtimes, so the other
     # image consumers start as soon as the manifest is assembled.
@@ -246,6 +320,8 @@ jobs:
       verification_phase: recovery
       recovery_images_artifact: ${{ needs.prepare-recovery-images.outputs.artifact }}
   qualify-migrations:
+    needs: source-reuse
+    if: ${{ !cancelled() && !(needs.source-reuse.result == 'success' && needs.source-reuse.outputs.migration_required == 'false') }}
     permissions:
       contents: read
     uses: ./.github/workflows/alembic-migration-gate.yml
@@ -256,7 +332,7 @@ jobs:
     # Verifies the source handoff as soon as it exists, in parallel with
     # artifact qualification rather than on the publication tail. A crashed
     # reuse decision must not block the fallback it started.
-    needs: source-checks
+    needs: [source-checks, source-reuse]
     if: ${{ !cancelled() && needs.source-checks.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -286,7 +362,8 @@ jobs:
         run: |
           python3 tools/ci/source_verification.py verify artifacts/source-verification/receipt.json \
             --revision "$MOONMIND_CI_REVISION" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --artifact "$SOURCE_ARTIFACT" --digest "$SOURCE_DIGEST" --selection "$SOURCE_SELECTION"
+            --artifact "$SOURCE_ARTIFACT" --digest "$SOURCE_DIGEST" --selection "$SOURCE_SELECTION" \
+            --expected-owners "$EXPECTED_OWNERS"
           {
             echo "### Verified source receipt \`${SOURCE_ARTIFACT}\` (\`${SOURCE_DIGEST}\`)"
             echo '```json'
@@ -297,6 +374,7 @@ jobs:
           SOURCE_ARTIFACT: ${{ needs.source-checks.outputs.source_receipt_artifact }}
           SOURCE_DIGEST: ${{ needs.source-checks.outputs.source_receipt_digest }}
           SOURCE_SELECTION: ${{ needs.source-checks.outputs.source_selection }}
+          EXPECTED_OWNERS: ${{ needs.source-reuse.result == 'success' && needs.source-reuse.outputs.remaining_source || '' }}
           MOONMIND_CI_REVISION: ${{ github.sha }}
   publish-latest:
     needs:
@@ -313,7 +391,9 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.assemble.result == 'success' &&
           needs.qualify.result == 'success' && needs.qualify-recovery.result == 'success' &&
-          needs.qualify-migrations.result == 'success' &&
+          (needs.qualify-migrations.result == 'success' ||
+           (needs.qualify-migrations.result == 'skipped' && needs.source-reuse.result == 'success' &&
+            needs.source-reuse.outputs.migration_required == 'false')) &&
           (needs.verify-source-receipt.result == 'success' ||
            (needs.source-reuse.result == 'success' && needs.source-reuse.outputs.reused == 'true')) }}
     runs-on: ubuntu-latest
@@ -342,6 +422,7 @@ jobs:
           QUALIFICATION_RESULT: ${{ needs.qualify.result }}
           RECOVERY_RESULT: ${{ needs.qualify-recovery.result }}
           MIGRATION_RESULT: ${{ needs.qualify-migrations.result }}
+          MIGRATION_REQUIRED: ${{ needs.source-reuse.outputs.migration_required }}
           QUALIFIED_IMAGE: ${{ needs.qualify.outputs.qualified_image }}
           RECOVERY_IMAGE: ${{ needs.qualify-recovery.outputs.qualified_image }}
           SOURCE_RESULT: ${{ needs.source-checks.result }}
@@ -350,6 +431,8 @@ jobs:
           SOURCE_RECEIPT_DIGEST: ${{ needs.source-checks.outputs.source_receipt_digest }}
           SOURCE_REUSE_RESULT: ${{ needs.source-reuse.result }}
           SOURCE_REUSED: ${{ needs.source-reuse.outputs.reused }}
+          SOURCE_PARTIAL: ${{ needs.source-reuse.outputs.partial }}
+          REUSE_DECISION: ${{ needs.source-reuse.outputs.decision_artifact }}
           REUSED_RECEIPT: ${{ needs.source-reuse.outputs.receipt_artifact }}
           REUSED_RECEIPT_DIGEST: ${{ needs.source-reuse.outputs.receipt_digest }}
         run: |
@@ -357,16 +440,22 @@ jobs:
           # Job dependencies and the actual mutation boundary both fail closed.
           source_gates="SOURCE_RESULT SOURCE_RECEIPT_RESULT"
           source_evidence="Verified source receipt: \`${SOURCE_RECEIPT}\` (\`${SOURCE_RECEIPT_DIGEST}\`) for \`${GITHUB_SHA}\`"
-          # The same rule that skipped the source phase admits reused evidence.
-          if [[ "${SOURCE_REUSE_RESULT:-}" == "success" && "${SOURCE_REUSED:-}" == "true" ]]; then
-            if [[ -z "${REUSED_RECEIPT:-}" || ! "${REUSED_RECEIPT_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::Reused source evidence lacks its producer receipt identity"
+          if [[ "$SOURCE_REUSE_RESULT" == success && ( "$SOURCE_REUSED" == true || "$SOURCE_PARTIAL" == true ) ]]; then
+            if [[ -z "$REUSE_DECISION" || -z "$REUSED_RECEIPT" || ! "$REUSED_RECEIPT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Reused source evidence lacks its decision or producer receipt identity"
               exit 1
             fi
-            source_gates="SOURCE_REUSE_RESULT"
-            source_evidence="Reused pre-merge source receipt: \`${REUSED_RECEIPT}\` (\`${REUSED_RECEIPT_DIGEST}\`) for the tree of \`${GITHUB_SHA}\`; decision \`source-reuse-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\`"
+            if [[ "$SOURCE_REUSED" == true ]]; then
+              source_gates="SOURCE_REUSE_RESULT"
+              source_evidence="Verified pre-merge evidence for the tree of ${GITHUB_SHA}"
+            fi
+            source_evidence+=" using pre-merge receipt ${REUSED_RECEIPT} (${REUSED_RECEIPT_DIGEST}), decision ${REUSE_DECISION}"
           fi
-          for gate in ASSEMBLY_RESULT $source_gates QUALIFICATION_RESULT RECOVERY_RESULT MIGRATION_RESULT; do
+          if [[ "$MIGRATION_RESULT" != success && ! ( "$MIGRATION_RESULT" == skipped && "$SOURCE_REUSE_RESULT" == success && "$MIGRATION_REQUIRED" == false ) ]]; then
+            echo "::error::Required migration qualification ended with $MIGRATION_RESULT"
+            exit 1
+          fi
+          for gate in ASSEMBLY_RESULT $source_gates QUALIFICATION_RESULT RECOVERY_RESULT; do
             if [[ "${!gate:-}" != "success" ]]; then
               echo "::error::Required release result $gate did not succeed"
               exit 1
