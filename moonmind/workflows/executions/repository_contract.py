@@ -1285,6 +1285,7 @@ def admit_scoped_route(
             REPOSITORY_SETUP_REQUIRED, "no scoped assignments; scope setup required"
         )
     eligible: list[ScopedRouteCandidate] = []
+    missing_permissions: list[str] = []
     for candidate in candidates:
         connection = candidate.connection
         assignment = candidate.assignment
@@ -1309,10 +1310,22 @@ def admit_scoped_route(
             )
         if assignment.identity.route_id() != identity.route_id():
             continue
-        if any(op not in connection.allowed_operations for op in requested):
+        missing = [op for op in requested if op not in connection.allowed_operations]
+        if missing:
+            detail = f"{connection.display_name} needs {', '.join(missing)}"
+            if connection.hosting_service == "github" and missing == ["merge_request"]:
+                detail += " (Allow merging pull requests)"
+            missing_permissions.append(detail)
             continue
         eligible.append(candidate)
     if not eligible:
+        if missing_permissions:
+            detail = ". ".join(sorted(missing_permissions))
+            raise RepositoryRouteError(
+                REPOSITORY_SETUP_REQUIRED,
+                f"For {identity.display_name}, {detail}. Edit an assigned connection "
+                "in Settings → Providers & Secrets → Source Control.",
+            )
         raise RepositoryRouteError(
             REPOSITORY_SETUP_REQUIRED,
             "no eligible scoped route; scope setup required",

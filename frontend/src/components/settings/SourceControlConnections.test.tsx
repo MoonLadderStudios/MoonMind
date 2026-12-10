@@ -14,7 +14,7 @@ interface ConnectionFixture {
   id: string;
   displayName: string;
   endpoint: string;
-  hostingService?: string;
+  hostingService: string;
   credentialKind: 'personal_access_token' | 'github_app';
   lifecycle: string;
   policyRevision: number;
@@ -207,7 +207,7 @@ describe('SourceControlConnections', () => {
     expect(patch).not.toHaveProperty('token');
   });
 
-  it('creates the first connection, clears the token, and selects the committed record', async () => {
+  it.each([false, true])('creates the first publishing connection with merging set to %s and clears the token', async (merge) => {
     const state = { items: [] as ConnectionFixture[] };
     const fetchMock = stubApi(state, {
       'POST /api/v1/repository-connections/pat': (_url, init) => {
@@ -223,6 +223,9 @@ describe('SourceControlConnections', () => {
 
     const form = await fillPatForm('Personal GitHub');
     fireEvent.click(within(form).getByLabelText(/Allow publishing/));
+    const mergeToggle = within(form).getByRole('checkbox', { name: 'Allow merging pull requests' }) as HTMLInputElement;
+    expect(mergeToggle.checked).toBe(false);
+    if (merge) fireEvent.click(mergeToggle);
     fireEvent.click(within(form).getByRole('button', { name: 'Save connection' }));
 
     await screen.findByText(/No repositories assigned\. Workflows cannot use/);
@@ -233,7 +236,7 @@ describe('SourceControlConnections', () => {
       connectionId: 'personal-github',
       displayName: 'Personal GitHub',
       token: TOKEN,
-      allowedOperations: PUBLISH_OPERATIONS,
+      allowedOperations: merge ? [...PUBLISH_OPERATIONS, 'merge_request'] : PUBLISH_OPERATIONS,
     });
     expect(body.requestId).toEqual(expect.any(String));
     expect(Object.keys(body).sort()).toEqual(
@@ -262,6 +265,53 @@ describe('SourceControlConnections', () => {
     await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github')).toHaveLength(1));
     expect(bodyOf(calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github')[0]).allowedOperations)
       .toEqual([...PUBLISH_OPERATIONS, 'projects']);
+  });
+
+  it.each([
+    { policy: 'publishing', grants: [...PUBLISH_OPERATIONS, 'projects'] },
+    { policy: 'legacy publishing', grants: [...PRE_ISSUES_PUBLISH_OPERATIONS, 'projects'] },
+    { policy: 'partial write', grants: ['read', 'branch_write'] },
+  ])('grants and revokes merging on a $policy connection', async ({ grants }) => {
+    const state = { items: [connection({ allowedOperations: grants })] };
+    const fetchMock = stubApi(state, {
+      'PATCH /api/v1/repository-connections/personal-github': (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        const saved = connection({
+          allowedOperations: body.allowedOperations,
+          policyRevision: body.expectedPolicyRevision + 1,
+        });
+        state.items = [saved];
+        return json(saved);
+      },
+    });
+    renderSection();
+    await openFirstConnection();
+    const edit = within(screen.getByRole('form', { name: 'Edit connection' }));
+    const toggle = edit.getByRole('checkbox', { name: 'Allow merging pull requests' }) as HTMLInputElement;
+    for (const enabled of [true, false]) {
+      expect(toggle.checked).toBe(!enabled);
+      fireEvent.click(toggle);
+      fireEvent.click(edit.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect((edit.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true));
+      const patches = calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github');
+      expect(bodyOf(patches.at(-1))).toMatchObject({
+        expectedPolicyRevision: enabled ? 1 : 2,
+        allowedOperations: enabled ? [...grants, 'merge_request'] : grants,
+      });
+    }
+  });
+
+  it('offers the pull request merge grant only on a GitHub connection', async () => {
+    const state = { items: [
+      connection({ credentialKind: 'github_app' }),
+      connection({ id: 'gitlab', displayName: 'GitLab', hostingService: 'generic_git' }),
+    ] };
+    stubApi(state);
+    renderSection();
+    await openFirstConnection();
+    expect(screen.getByRole('checkbox', { name: 'Allow merging pull requests' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'GitLab' }));
+    expect(screen.queryByRole('checkbox', { name: 'Allow merging pull requests' })).toBeNull();
   });
 
   it('lists two connections and tests only the selected one', async () => {
@@ -690,7 +740,7 @@ describe('SourceControlConnections', () => {
     renderSection();
     await openFirstConnection();
     const edit = await screen.findByRole('form', { name: 'Edit connection' });
-    expect(screen.getByText('read and publish')).toBeTruthy();
+    expect(screen.getByText('read and publish, merge pull requests')).toBeTruthy();
     const toggle = within(edit).getByLabelText(/Allow publishing/) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
 
@@ -759,7 +809,7 @@ describe('SourceControlConnections', () => {
   );
 
 
-  it.each(['name', 'publishing', 'token'] as const)('uses a new request identity when the uncertain %s intent changes', async (change) => {
+  it.each(['name', 'publishing', 'merging', 'token'] as const)('uses a new request identity when the uncertain %s intent changes', async (change) => {
     const state = { items: [connection()] };
     const fetchMock = stubApi(state, {
       'PATCH /api/v1/repository-connections/personal-github': () => { throw new TypeError('lost acknowledgment'); },
@@ -773,6 +823,7 @@ describe('SourceControlConnections', () => {
     await screen.findByText(/could not be confirmed.*[Ee]nter the token again/);
     if (change === 'name') fireEvent.change(within(form).getByLabelText('Connection name'), { target: { value: 'Second edit' } });
     if (change === 'publishing') fireEvent.click(within(form).getByLabelText(/Allow publishing/));
+    if (change === 'merging') fireEvent.click(within(form).getByLabelText('Allow merging pull requests'));
     fireEvent.change(within(form).getByLabelText(/Replace token/), { target: { value: change === 'token' ? TOKEN + 'B' : TOKEN } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github')).toHaveLength(2));

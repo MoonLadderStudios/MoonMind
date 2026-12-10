@@ -16,8 +16,7 @@ type UpdateBody = Omit<components['schemas']['ConnectionUpdateRequest'], 'token'
 interface PendingUpdate {
   name: string;
   githubOwner: string;
-  publish: boolean;
-  projects: boolean;
+  permissions: PermissionEdits;
   tokenFingerprint: string | null;
   body: UpdateBody;
 }
@@ -30,12 +29,19 @@ interface Notice {
 export const SOURCE_CONTROL_QUERY_KEY = ['repository-connections'] as const;
 const API = '/api/v1/repository-connections';
 const PENDING_APP_KEY = 'moonmind.sourceControl.pendingApp';
-// Publishing pushes branches, opens pull requests and updates the issues a
-// workflow works on (issue collaboration uses the default connection).
-const PUBLISH_OPERATIONS = ['read', 'write', 'branch_write', 'review_request', 'issues'];
 // Grants recorded before publishing included issues still publish.
 const REQUIRED_PUBLISH_OPERATIONS = ['read', 'write', 'branch_write', 'review_request'];
 const READ_OPERATIONS = ['read'];
+const PERMISSION_CHOICES = [
+  {
+    key: 'publish',
+    label: 'Allow publishing (push branches, open pull requests and update issues)',
+    operations: [...REQUIRED_PUBLISH_OPERATIONS, 'issues'],
+  },
+  { key: 'merge_request', label: 'Allow merging pull requests', operations: ['merge_request'] },
+  { key: 'projects', label: 'Allow project board updates', operations: ['projects'] },
+] as const;
+type PermissionEdits = Partial<Record<(typeof PERMISSION_CHOICES)[number]['key'], boolean>>;
 // Settings drafts owned by the detail pane; switching panes replaces only these.
 const DRAFT_IDS = {
   pat: 'source-control-pat',
@@ -151,8 +157,57 @@ function canPublish(operations: readonly string[]): boolean {
 }
 
 function permissionSummary(connection: Connection): string {
-  const base = canPublish(connection.allowedOperations) ? 'read and publish' : 'read only';
-  return connection.allowedOperations.includes('projects') ? `${base}, project boards` : base;
+  const operations = connection.allowedOperations;
+  const labels = [canPublish(operations) ? 'read and publish' : 'read'];
+  if (connection.hostingService === 'github' && operations.includes('merge_request')) {
+    labels.push('merge pull requests');
+  }
+  if (operations.includes('projects')) labels.push('project boards');
+  return labels.length === 1 && labels[0] === 'read' ? 'read only' : labels.join(', ');
+}
+
+// Apply only the controls the operator changed. Rebuilding all grants from
+// checkboxes would overwrite older or more narrowly scoped publishing grants.
+function editedOperations(current: readonly string[], edits: PermissionEdits): string[] {
+  const operations = new Set(current);
+  for (const choice of PERMISSION_CHOICES) {
+    const allowed = edits[choice.key];
+    if (allowed === undefined) continue;
+    for (const operation of choice.operations) {
+      if (allowed) operations.add(operation);
+      else if (operation !== 'read') operations.delete(operation);
+    }
+  }
+  return [...operations];
+}
+
+function PermissionFields({ current, edits, onChange, showMerge, disabled }: {
+  current: readonly string[];
+  edits: PermissionEdits;
+  onChange: (edits: PermissionEdits) => void;
+  showMerge: boolean;
+  disabled: boolean;
+}) {
+  return PERMISSION_CHOICES.map(({ key, label }) => {
+    if (key === 'merge_request' && !showMerge) return null;
+    const saved = key === 'publish' ? canPublish(current) : current.includes(key);
+    return (
+      <label key={key} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+        <input
+          type="checkbox"
+          checked={edits[key] ?? saved}
+          disabled={disabled}
+          onChange={(event) => {
+            const next = { ...edits };
+            if (event.target.checked === saved) delete next[key];
+            else next[key] = event.target.checked;
+            onChange(next);
+          }}
+        />
+        {label}
+      </label>
+    );
+  });
 }
 
 // Repository names shown on a collapsed row before the rest are counted.
@@ -488,8 +543,7 @@ function PatCreateForm({
   const [name, setName] = useState('');
   const [githubOwner, setGithubOwner] = useState('');
   const [token, setToken] = useState('');
-  const [publish, setPublish] = useState(false);
-  const [projects, setProjects] = useState(false);
+  const [permissions, setPermissions] = useState<PermissionEdits>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -498,12 +552,11 @@ function PatCreateForm({
     setName('');
     setGithubOwner('');
     setToken('');
-    setPublish(false);
-    setProjects(false);
+    setPermissions({});
     setError(null);
   }
 
-  useSettingsDraftRegistration(DRAFT_IDS.pat, Boolean(name || githubOwner || token || publish || projects || saving), discard);
+  useSettingsDraftRegistration(DRAFT_IDS.pat, Boolean(name || githubOwner || token || Object.keys(permissions).length || saving), discard);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -521,7 +574,7 @@ function PatCreateForm({
         displayName: name.trim(),
         ...(githubOwner.trim() ? { githubOwner: githubOwner.trim() } : {}),
         token: transient,
-        allowedOperations: [...(publish ? PUBLISH_OPERATIONS : READ_OPERATIONS), ...(projects ? ['projects'] : [])],
+        allowedOperations: editedOperations(READ_OPERATIONS, permissions),
       });
       settle(operation);
       onCommitted(saved);
@@ -576,14 +629,13 @@ function PatCreateForm({
           Stored encrypted as a Managed Secret. It is never shown again.
         </span>
       </div>
-      <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-        <input type="checkbox" checked={publish} onChange={(e) => setPublish(e.target.checked)} />
-        Allow publishing (push branches, open pull requests and update issues)
-      </label>
-      <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-        <input type="checkbox" checked={projects} onChange={(e) => setProjects(e.target.checked)} />
-        Allow project board updates
-      </label>
+      <PermissionFields
+        current={READ_OPERATIONS}
+        edits={permissions}
+        onChange={setPermissions}
+        showMerge
+        disabled={saving}
+      />
       <ErrorText>{error}</ErrorText>
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" type="submit" disabled={saving || !name.trim() || !token}>
@@ -748,8 +800,7 @@ function ConnectionDetail({
 }) {
   const [name, setName] = useState(connection.displayName);
   const [githubOwner, setGithubOwner] = useState(connection.githubOwner ?? '');
-  const [publish, setPublish] = useState(canPublish(connection.allowedOperations));
-  const [projects, setProjects] = useState(connection.allowedOperations.includes('projects'));
+  const [permissions, setPermissions] = useState<PermissionEdits>({});
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -764,11 +815,11 @@ function ConnectionDetail({
   const isPat = connection.credentialKind === 'personal_access_token';
   const normalizedOwner = githubOwner.trim().toLowerCase();
   const isActive = connection.lifecycle === 'active';
+  const permissionsChanged = Object.keys(permissions).length > 0;
   const changed =
     name.trim() !== connection.displayName ||
     normalizedOwner !== (connection.githubOwner ?? '') ||
-    publish !== canPublish(connection.allowedOperations) ||
-    projects !== connection.allowedOperations.includes('projects') ||
+    permissionsChanged ||
     token.length > 0 || rotationPending || pendingUpdate.current !== null;
   const assignmentChanged = Boolean(repository);
 
@@ -776,8 +827,7 @@ function ConnectionDetail({
     pendingUpdate.current = null;
     setName(connection.displayName);
     setGithubOwner(connection.githubOwner ?? '');
-    setPublish(canPublish(connection.allowedOperations));
-    setProjects(connection.allowedOperations.includes('projects'));
+    setPermissions({});
     setToken('');
     setRotationPending(false);
     setSaveError(null);
@@ -802,8 +852,7 @@ function ConnectionDetail({
     if (currentConnection.current.policyRevision > saved.policyRevision) return false;
     setName(saved.displayName);
     setGithubOwner(saved.githubOwner ?? '');
-    setPublish(canPublish(saved.allowedOperations));
-    setProjects(saved.allowedOperations.includes('projects'));
+    setPermissions({});
     onCommitted(saved);
     return true;
   }
@@ -820,8 +869,9 @@ function ConnectionDetail({
     try {
       const fingerprint = await tokenFingerprint(transient);
       const previous = pendingUpdate.current;
-      const sameIntent = previous && previous.name === name.trim() && previous.githubOwner === normalizedOwner &&
-        previous.publish === publish && previous.projects === projects &&
+      const sameIntent = previous && previous.name === name.trim() &&
+        previous.githubOwner === normalizedOwner &&
+        PERMISSION_CHOICES.every(({ key }) => previous.permissions[key] === permissions[key]) &&
         fingerprint !== null && previous.tokenFingerprint === fingerprint;
       body = sameIntent ? previous.body : {
         requestId: newRequestId(),
@@ -831,18 +881,13 @@ function ConnectionDetail({
       if (!sameIntent) {
         if (name.trim() !== connection.displayName) body.displayName = name.trim();
         if (normalizedOwner !== (connection.githubOwner ?? '')) body.githubOwner = normalizedOwner || null;
-        if (publish !== canPublish(connection.allowedOperations) || projects !== connection.allowedOperations.includes('projects')) {
-          let operations = publish
-            ? Array.from(new Set([...connection.allowedOperations, ...PUBLISH_OPERATIONS]))
-            : connection.allowedOperations.filter(
-              (operation) => operation === 'read' || !PUBLISH_OPERATIONS.includes(operation),
-            );
-          operations = operations.filter((operation) => operation !== 'projects');
-          if (projects) operations.push('projects');
-          body.allowedOperations = operations as NonNullable<UpdateBody['allowedOperations']>;
+        if (permissionsChanged) {
+          body.allowedOperations = editedOperations(
+            connection.allowedOperations, permissions,
+          ) as NonNullable<UpdateBody['allowedOperations']>;
         }
       }
-      pendingUpdate.current = { name: name.trim(), githubOwner: normalizedOwner, publish, projects, tokenFingerprint: fingerprint, body };
+      pendingUpdate.current = { name: name.trim(), githubOwner: normalizedOwner, permissions, tokenFingerprint: fingerprint, body };
       const saved = await sendJson<Connection>(`${API}/${encodeURIComponent(connection.id)}`, 'PATCH', {
         ...body,
         ...(transient ? { token: transient } : {}),
@@ -1009,7 +1054,7 @@ function ConnectionDetail({
                   <span className="min-w-0 break-words">
                     {assignment.repository}
                     <span className="ml-2 text-xs text-slate-500">
-                      {canPublish(connection.allowedOperations) ? 'read and publish' : 'read only'}
+                      {permissionSummary(connection)}
                     </span>
                   </span>
                   {assignment.providerRepoId ? (
@@ -1063,14 +1108,13 @@ function ConnectionDetail({
           {isPat && connection.hostingService === 'github' ? (
             <GithubOwnerField value={githubOwner} onChange={setGithubOwner} disabled={saving} />
           ) : null}
-          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-            <input type="checkbox" checked={publish} disabled={saving} onChange={(e) => setPublish(e.target.checked)} />
-            Allow publishing (push branches, open pull requests and update issues)
-          </label>
-          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-            <input type="checkbox" checked={projects} disabled={saving} onChange={(e) => setProjects(e.target.checked)} />
-            Allow project board updates
-          </label>
+          <PermissionFields
+            current={connection.allowedOperations}
+            edits={permissions}
+            onChange={setPermissions}
+            showMerge={connection.hostingService === 'github'}
+            disabled={saving}
+          />
           {isPat ? (
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700 dark:text-slate-200">Replace token (optional)</span>
