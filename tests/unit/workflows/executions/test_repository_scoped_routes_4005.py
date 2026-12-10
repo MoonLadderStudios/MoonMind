@@ -295,14 +295,23 @@ def test_selection_requires_one_connection_for_whole_bundle() -> None:
     ]
     # Neither connection covers the whole bundle -> setup-required, not a
     # split across credentials.
-    with pytest.raises(RepositoryRouteError, match="REPOSITORY_SETUP_REQUIRED"):
+    unrelated = _pat_connection("other-repository", operations=("read", "write"))
+    with pytest.raises(RepositoryRouteError, match="REPOSITORY_SETUP_REQUIRED") as denied:
         admit_scoped_route(
             identity=identity,
             requested_operations=["read", "write"],
-            candidates=candidates,
+            candidates=[
+                *candidates,
+                ScopedRouteCandidate(
+                    connection=unrelated, assignment=_assignment(unrelated.id, "repo-id-2")
+                ),
+            ],
             principal_ref="owner:team-a",
             principal_scope=("system", None),
         )
+    assert f"{conn_a.display_name} needs write" in str(denied.value)
+    assert f"{conn_b.display_name} needs read" in str(denied.value)
+    assert unrelated.display_name not in str(denied.value)
     conn_b = conn_b.model_copy(update={"allowed_operations": ("read", "write")})
     ambiguous = [
         ScopedRouteCandidate(connection=conn_a, assignment=_assignment(conn_a.id, "repo-id-1")),

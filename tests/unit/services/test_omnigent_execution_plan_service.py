@@ -3452,6 +3452,81 @@ async def test_ordinary_auto_child_still_cannot_broaden_read_only_parent_authori
 
 
 @pytest.mark.asyncio
+async def test_routed_pr_with_merge_automation_after_connection_edit(
+    monkeypatch, tmp_path
+) -> None:
+    from api_service.api.routers.repository_connections import (
+        ConnectionUpdateRequest,
+        get_repository_connection,
+        update_repository_connection,
+    )
+    from moonmind.workflows.executions.repository_contract import (
+        REPOSITORY_SETUP_REQUIRED,
+        RepositoryRouteError,
+    )
+
+    publish = ("read", "write", "branch_write", "review_request")
+    repository, engine, sessions = await _configure_github_repository_plan_test(
+        monkeypatch, tmp_path, operations=(*publish, "issues", "projects")
+    )
+    artifacts = _ReadableRepositoryPlanArtifacts()
+
+    async def compile_pr(*, merge: bool):
+        compiled = await _compile_opencode_plan(
+            monkeypatch,
+            artifacts=artifacts,
+            launch_policy_ref="opencode-on-demand@1",
+            plan_store=_PlanStore(object()),
+            session_factory=sessions,
+            profile_tools=("gh",),
+            extra_parameters={
+                "repository": repository,
+                "publishMode": "pr",
+                "mergeAutomation": {"enabled": merge},
+            },
+        )
+        access = compiled.envelope.payload.resolvedTools["repositoryAccess"]
+        selections = {}
+        for slot, ref in access.items():
+            artifact_id = ref["artifactRef"].removeprefix("artifact:")
+            selections[slot] = json.loads(artifacts.payloads[artifact_id])["selection"]
+        return selections
+
+    try:
+        ordinary = await compile_pr(merge=False)
+        assert ordinary["collaboration"]["operations"] == list(publish)
+        with pytest.raises(RepositoryRouteError) as denied:
+            await compile_pr(merge=True)
+        assert denied.value.code == REPOSITORY_SETUP_REQUIRED
+        for detail in (repository, "review-repository", "merge_request", "Source Control"):
+            assert detail in str(denied.value)
+
+        async with sessions() as session:
+            user = SimpleNamespace(id="user-1")
+            current = await get_repository_connection("review-repository", session, user)
+            await update_repository_connection(
+                current.id,
+                ConnectionUpdateRequest(
+                    requestId="allow-pr-merges",
+                    expectedPolicyRevision=current.policy_revision,
+                    allowedOperations=[*current.allowed_operations, "merge_request"],
+                ),
+                session,
+                user,
+            )
+
+        admitted = await compile_pr(merge=True)
+        assert all(slot["connectionId"] == current.id for slot in admitted.values())
+        assert admitted["collaboration"]["operations"] == [*publish, "merge_request"]
+        assert admitted["source"]["operations"] == ["read"]
+        assert admitted["destination"]["operations"] == [
+            "write", "branch_write", "review_request"
+        ]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("finish_mode", ["merge", "fix_only"])
 async def test_existing_pr_merge_automation_parent_admits_its_resolver_child(
     monkeypatch, tmp_path, finish_mode
