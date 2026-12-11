@@ -342,6 +342,51 @@ async def test_project_claim_pins_item_and_phase_across_loader_retry(journey, mo
 
 
 @pytest.mark.asyncio
+async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    state, service, _sessions = journey
+    inputs = {"repository": "example/repo", "issueNumber": 3970}
+    context = {"execution_owner": "default/parent", "admittedWorkflowId": "parent"}
+    brief = await tools.load_github_issue_preset_brief(
+        inputs, context, github_service_factory=lambda: service
+    )
+    assert brief.status == "COMPLETED", brief.outputs
+
+    # GitHub has already closed the issue through the merged PR.
+    state.update(state="closed", labels=["bug", "status: code-review"])
+
+    async def only_claimant(self, *args, repo, operations=()):
+        if self._claim_owner == context["execution_owner"] and repo.casefold() == "example/repo":
+            return "fixture-only", None
+        return "", "No deployment credential"
+
+    monkeypatch.setattr(GitHubService, "resolve_github_token", only_claimant)
+    monkeypatch.setattr(GitHubService, "check_issue_label_readiness", AsyncMock(return_value={"ready": True}))
+    repo = inputs["repository"]
+    head, merge = "a" * 40, "b" * 40
+    pr_reader = AsyncMock(return_value={
+        "number": 7, "title": "Fix #3970", "state": "closed", "merged": True,
+        "merge_commit_sha": merge, "base": {"ref": "main"},
+        "head": {"ref": "work", "sha": head, "repo": {"full_name": repo}},
+    })
+    monkeypatch.setattr(GitHubService, "read_pull_request", pr_reader)
+    monkeypatch.setattr(GitHubService, "read_repository_target", AsyncMock(
+        return_value={"ref": "refs/heads/main", "revision": merge}
+    ))
+    result = await tools.update_github_issue_status(
+        {**inputs, "mode": "done"}, context, merged_pull_request={
+            "repo": repo, "number": 7, "url": f"https://github.com/{repo}/pull/7",
+            "headSha": head, "headBranch": "work", "baseBranch": "main",
+        },
+    )
+    assert result.status == "COMPLETED", result.outputs
+    assert pr_reader.await_args.kwargs["admitted_workflow_id"] == "parent"
+    assert result.outputs["confirmedState"] == "closed"
+    assert set(state["labels"]) == {"bug", "status: done"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost_ack", [False, True])
 async def test_default_claim_restart_then_start_preserves_owner(journey, lost_ack):
     state, service, sessions = journey

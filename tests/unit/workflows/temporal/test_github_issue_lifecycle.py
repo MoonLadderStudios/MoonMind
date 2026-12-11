@@ -239,6 +239,14 @@ def test_mutation_to_closed_adds_done_destination_before_removing_blocker() -> N
     ]
 
 
+def test_verified_close_preserves_an_existing_attention_hold() -> None:
+    plan = plan_label_mutation(
+        from_settled="closed", to_target="to_closed",
+        current_labels=["status: in-progress", "status: needs-attention", "bug"],
+    )
+    assert plan.labels_to_remove == ()
+
+
 def test_mutation_to_needs_attention_preserves_active_ownership() -> None:
     plan = plan_label_mutation(from_settled="in_progress", to_target="to_needs_attention",
                                current_labels=["status: in-progress"])

@@ -46,7 +46,7 @@ Search distinguishes empty backlog from lifecycle, dependency, author-scope, own
 
 Idle summaries rank blocker counts. Budget/cooldown samples precede bare label exclusions and explain allowance, charged outcomes, and unfinished accounting. Author filtering happens first: retry-history exclusion is not `no_eligible_self_authored_issue`. See [selection diagnostics](../../moonmind/workflows/temporal/github_issue_search.py) for the bounded projection.
 
-The existing configured `status: done` label may accompany verified completed closure. It is terminal presentation, not another open-work admission state. A closed issue with a not-planned disposition is not reported as successfully implemented. An open issue carrying `status: done` is inconsistent and is not silently treated as available.
+A verified completion adds `status: done`. If the PR already closed the issue, the handoff still retires ordinary In progress or Code review labels and preserves holds. A not-planned closure does not establish implementation. An open issue carrying `status: done` is inconsistent and stays unavailable.
 
 ### 2.1 State interpretation
 
