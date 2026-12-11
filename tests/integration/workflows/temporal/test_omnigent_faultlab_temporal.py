@@ -396,6 +396,7 @@ async def test_temporal_worker_restart_and_continue_as_new_preserve_authority() 
     # A larger lost-response window so the turn is still in flight across the
     # activity-worker restart.
     _FAULT = _TurnFaultState(failures=3)
+    history_threshold = 40
 
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
@@ -408,7 +409,7 @@ async def test_temporal_worker_restart_and_continue_as_new_preserve_authority() 
                 MoonMindAgentSessionWorkflow.run,
                 # A low Continue-As-New threshold so the run continues-as-new
                 # while remaining healthy.
-                _input(continueAsNewEventThreshold=40),
+                _input(continueAsNewEventThreshold=history_threshold),
                 id="omnigent-faultlab-restart",
                 task_queue="omnigent-faultlab-session-wf-2",
             )
@@ -457,10 +458,14 @@ async def test_temporal_worker_restart_and_continue_as_new_preserve_authority() 
                     if _history_continued_as_new_run_id(first_history) is not None:
                         continued_as_new = True
                         break
-                    # Once history crosses the threshold, stop producing events.
-                    # Signals racing Continue-As-New produce UNHANDLED_COMMAND
-                    # retries; a flood tests server starvation instead of recovery.
-                    if len(first_history.events) < 40:
+                    # Completion can grow history past the threshold while the
+                    # worker is idle. Wake it until a task can see that history,
+                    # then leave Continue-As-New free of racing signals.
+                    if not any(
+                        event.event_id >= history_threshold
+                        and event.HasField("workflow_task_started_event_attributes")
+                        for event in first_history.events
+                    ):
                         await handle.signal(
                             "attach_runtime_handles",
                             {"containerId": "ctr-2", "threadId": "thread-2"},

@@ -1631,12 +1631,14 @@ async def test_authored_connection_is_used_without_reading_the_plan(monkeypatch)
     assert loaded == []
 
 
-async def test_scheduled_merge_child_reads_exact_parent_start_authority(monkeypatch):
+@pytest.mark.parametrize("caller", ["merge-child", "step-retry"])
+async def test_scheduled_run_reads_exact_parent_start_authority(monkeypatch, caller):
     """Temporal-started schedules have no API canonical source record."""
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, MagicMock
 
     from temporalio import activity
 
+    from api_service.db import base as db_base
     from api_service.db.models import (
         TemporalExecutionOwnerType,
         TemporalExecutionProjectionSourceMode,
@@ -1646,8 +1648,8 @@ async def test_scheduled_merge_child_reads_exact_parent_start_authority(monkeypa
     from moonmind.workflows.temporal.client import TemporalClientAdapter
     from moonmind.workflows.temporal.service import TemporalExecutionService
 
-    _recorded_run(monkeypatch, {})  # No canonical row for these workflow IDs.
     projection = TemporalExecutionRecord(
+        namespace="default",
         workflow_id="mm:scheduled",
         run_id="scheduled-run",
         owner_type=TemporalExecutionOwnerType.SYSTEM,
@@ -1657,6 +1659,16 @@ async def test_scheduled_merge_child_reads_exact_parent_start_authority(monkeypa
         parameters={"repository": "compact visibility cannot grant authority"},
         memo={},
     )
+
+    async def get_record(model, key):
+        if model is TemporalExecutionRecord and key == projection.workflow_id:
+            return projection
+        return None
+
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    session.get = get_record
+    monkeypatch.setattr(db_base, "async_session_maker", lambda: session)
     parameters = {
         "repository": {
             "provider": "git",
@@ -1675,7 +1687,7 @@ async def test_scheduled_merge_child_reads_exact_parent_start_authority(monkeypa
     describe = AsyncMock(return_value=projection)
     monkeypatch.setattr(TemporalExecutionService, "describe_execution", describe)
     monkeypatch.setattr(TemporalClientAdapter, "read_workflow_start_input", reader)
-    monkeypatch.setattr(activity, "in_activity", lambda: True)
+    monkeypatch.setattr(activity, "in_activity", lambda: caller == "merge-child")
     monkeypatch.setattr(activity, "client", SimpleNamespace)
 
     async def parent(workflow_id):
@@ -1686,7 +1698,10 @@ async def test_scheduled_merge_child_reads_exact_parent_start_authority(monkeypa
     )
 
     owner, run_id, actual = (
-        await managed_api_key_resolve_module._admitted_repository_record("merge-child")
+        await managed_api_key_resolve_module._admitted_repository_record(
+            "merge-child" if caller == "merge-child" else projection.workflow_id,
+            claim_namespace="default" if caller == "step-retry" else None,
+        )
     )
 
     assert (owner, run_id, actual) == ("mm:scheduled", "scheduled-run", parameters)

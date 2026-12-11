@@ -156,6 +156,56 @@ async def test_foreign_claim_requires_only_github_and_expired_owner_cannot_resum
 
 
 @pytest.mark.asyncio
+async def test_agent_child_promotes_claim_with_the_claimants_connection(
+    journey, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from temporalio import activity
+
+    from moonmind.auth.bound_acquisition import EphemeralCredential
+    from moonmind.auth.github_credentials import ResolvedGitHubCredential
+    from moonmind.workflows.temporal.runtime import managed_api_key_resolve as credentials
+
+    state, issuer, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/recurring-run"
+    brief = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueNumber": 3970},
+        {"execution_owner": owner},
+        github_service_factory=lambda: issuer,
+    )
+    lease = brief.outputs["issueClaimLease"]
+    receipt = await store.get(owner)
+    ancestry = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(store, "for_execution", ancestry)
+    monkeypatch.setattr(activity, "in_activity", lambda: True)
+    info = SimpleNamespace(
+        namespace="default", workflow_type="MoonMind.AgentRun",
+        workflow_id="implementation-child", activity_type="github_issue.renew_claim",
+    )
+    monkeypatch.setattr(activity, "info", lambda: info)
+
+    async def acquire(workflow_id, *, repository, operation, **kwargs):
+        assert workflow_id == "recurring-run"
+        assert (repository, operation) == ("example/repo", "issues")
+        return "https://api.github.com", SimpleNamespace(
+            credential=EphemeralCredential(b"fixture-claimant")
+        )
+
+    monkeypatch.setattr(credentials, "acquire_admitted_repository_use", acquire)
+    default = AsyncMock(return_value=ResolvedGitHubCredential())
+    monkeypatch.setattr(credentials, "resolve_default_github_connection_credential", default)
+
+    result = await leases.renew_execution_claim(lease, store=store)
+
+    assert result["status"] == "renewed", result
+    ancestry.assert_awaited_once_with("default/implementation-child")
+    assert parse_attempt_comment(state["comments"][0]["body"]).handoff.activity == "active"
+    default.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_renewal_is_coalesced_and_lost_ack_is_confirmed(journey, monkeypatch):
     state, service, sessions = journey
     store = IssueClaimStore(sessions)

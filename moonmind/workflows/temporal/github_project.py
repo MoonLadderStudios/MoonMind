@@ -902,7 +902,7 @@ async def reconcile_project_claims(*, state, store=None, service=None, repositor
         IssueClaimStore,
     )
 
-    store, service = store or IssueClaimStore(), service or GitHubService()
+    store = store or IssueClaimStore()
     cursor_key = repository.casefold() or "*"
     cursors = state.setdefault("projectClaimCursor", {})
     query = select(GitHubIssueClaim).where(
@@ -937,7 +937,9 @@ async def reconcile_project_claims(*, state, store=None, service=None, repositor
             continue
         try:
             async with asyncio.timeout(10):
-                result = await sync_claim_project(store, receipt, service)
+                result = await sync_claim_project(
+                    store, receipt, service or GitHubService(claim_owner=receipt.owner)
+                )
         except TimeoutError:
             result = {"status": "pending", "reasonCode": "project_sync_timeout"}
         results.append(

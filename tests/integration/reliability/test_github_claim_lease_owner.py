@@ -97,7 +97,7 @@ async def test_merge_wait_keeps_claim_across_worker_replacement(
         "moonmind.workflows.temporal.issue_claim_store.IssueClaimStore", lambda: store
     )
     monkeypatch.setattr(
-        "moonmind.workflows.adapters.github_service.GitHubService", lambda: service
+        "moonmind.workflows.adapters.github_service.GitHubService", lambda **kwargs: service
     )
     monkeypatch.setattr(leases, "PREPARING_LEASE_DIVISOR", 1)
     monkeypatch.setattr(leases, "LEASE_DURATION", timedelta(seconds=6))
@@ -215,7 +215,7 @@ async def test_public_agent_run_renews_and_stops_at_confirmed_deadline(
         "moonmind.workflows.temporal.issue_claim_store.IssueClaimStore", lambda: store
     )
     monkeypatch.setattr(
-        "moonmind.workflows.adapters.github_service.GitHubService", lambda: service
+        "moonmind.workflows.adapters.github_service.GitHubService", lambda **kwargs: service
     )
     assert leases.LEASE_DURATION == timedelta(minutes=30)
     assert leases.RENEW_INTERVAL == timedelta(minutes=5)

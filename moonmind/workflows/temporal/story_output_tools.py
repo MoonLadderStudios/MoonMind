@@ -546,7 +546,7 @@ async def _discover_github_document_paths(
             "repository must be a GitHub owner/repo slug or GitHub URL for remote discovery"
         )
 
-    token, _resolution_error = await GitHubService.resolve_github_token(
+    token, _resolution_error = await GitHubService().resolve_github_token(
         repo=repo_slug, operations=("read",)
     )
     headers = GitHubService._github_headers(token) if token else {}
@@ -2653,7 +2653,7 @@ def _merge_fields(
     return fields
 
 async def _default_github_story_fetcher(repo: str, ref: str, path: str) -> str:
-    token, _resolution_error = await GitHubService.resolve_github_token(
+    token, _resolution_error = await GitHubService().resolve_github_token(
         repo=repo, operations=("read",)
     )
     headers = GitHubService._github_headers(token) if token else {}

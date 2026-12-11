@@ -393,9 +393,14 @@ async def test_failed_run_restarts_from_the_failed_step_and_keeps_earlier_steps(
                 monkeypatch.setattr(
                     story_output_tools, "IssueClaimStore", lambda: claims
                 )
+
+                def claimant_service(*, claim_owner):
+                    assert claim_owner == f"default/{workflow_id}"
+                    return github
+
                 monkeypatch.setattr(
                     "moonmind.workflows.adapters.github_service.GitHubService",
-                    lambda: github,
+                    claimant_service,
                 )
                 await story_output_tools.load_github_issue_preset_brief(
                     {"repository": "example/repo", "issueNumber": 3970},

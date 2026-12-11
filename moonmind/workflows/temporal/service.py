@@ -4438,7 +4438,9 @@ class TemporalExecutionService:
             try:
                 await asyncio.wait_for(
                     renew_locked_claim(
-                        row=claim, service=GitHubService(), reacquire_expired=True
+                        row=claim,
+                        service=GitHubService(claim_owner=claim.owner),
+                        reacquire_expired=True,
                     ),
                     timeout=30,
                 )
