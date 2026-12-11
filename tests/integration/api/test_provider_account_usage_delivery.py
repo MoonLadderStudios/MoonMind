@@ -593,10 +593,10 @@ async def test_settings_shows_the_last_run_reading_while_the_next_run_holds_it(
             assert current["status"] == "fresh"
             assert weekly(current)["remaining_percent"] == 30
             assert provider.calls == [
-                "owner:lease-run-a:session_start",
-                "owner:lease-run-a:before_release",
-                "owner:lease-run-b:before_release",
-                "owner:lease-run-c:session_start",
+                f"owner:lease-run-a:{profile_id}:session_start",
+                f"owner:lease-run-a:{profile_id}:before_release",
+                f"owner:lease-run-b:{profile_id}:before_release",
+                f"owner:lease-run-c:{profile_id}:session_start",
             ]
     finally:
         activities.use_environment(None)

@@ -236,10 +236,12 @@ async def test_every_profile_a_run_holds_is_read_before_any_release() -> None:
         return {"status": "observed"}
 
     realizer._account_usage_capture = capture
-    codex = _lease("primary-model", "codex-oauth", "lease-codex")
-    claude = _lease("reviewer-model", "claude-oauth", "lease-claude")
-    # A second slot on the same lease is one profile use, read once.
-    shared = _lease("helper-model", "codex-oauth", "lease-codex")
+    # Workflow-admitted capacity names every profile's lease after the one
+    # workflow owner, so profiles share a lease reference.
+    codex = _lease("primary-model", "codex-oauth", "agent-run-1")
+    claude = _lease("reviewer-model", "claude-oauth", "agent-run-1")
+    # A second slot on the same profile's lease is one profile use, read once.
+    shared = _lease("helper-model", "codex-oauth", "agent-run-1")
 
     cleaned, _ = await realizer._cleanup(
         request=request,

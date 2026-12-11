@@ -634,7 +634,7 @@ async def test_owner_read_runs_under_the_held_lease_without_an_idle_grant(
     # The step's own exclusive lease is the authority: no usage grant is taken.
     assert env.leases.acquires == []
     assert run["exclusive_grant"] is True
-    assert run["lease_id"] == "owner:lease-run-a:session_start"
+    assert run["lease_id"] == "owner:lease-run-a:alpha:session_start"
     assert (run["home"].volume_ref, run["home"].target_path) == (
         "shared-home",
         "/home/app/.codex",
@@ -711,7 +711,7 @@ async def test_failed_owner_read_keeps_the_last_reading_and_never_raises(
 
     env.runner.on_run = broken
     assert await _capture(lease) == {"status": "failed", "failure": "internal_error"}
-    assert env.runner.cleanups == ["owner:lease-run-b:session_start"]
+    assert env.runner.cleanups == ["owner:lease-run-b:alpha:session_start"]
     [kept] = (await _settings(env))["usage"]["windows"]
     assert kept["used_percent"] == 42
 
@@ -825,4 +825,4 @@ async def test_cancelled_owner_read_removes_its_probe_first(env) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert env.runner.cleanups == ["owner:lease-run-a:before_release"]
+    assert env.runner.cleanups == ["owner:lease-run-a:alpha:before_release"]

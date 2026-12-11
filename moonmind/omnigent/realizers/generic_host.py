@@ -2203,11 +2203,14 @@ class GenericOmnigentHostRealizer:
         capture = self._account_usage_capture
         if capture is None:
             return
-        read: set[str] = set()
+        # Workflow-admitted profiles share one lease reference, so a profile's
+        # use is its profile and lease together; extra slots read once.
+        read: set[tuple[str, str]] = set()
         for item in acquired:
-            if item.provider_lease_ref in read:
+            use = (item.provider_profile_ref, item.provider_lease_ref)
+            if use in read:
                 continue
-            read.add(item.provider_lease_ref)
+            read.add(use)
             try:
                 async with asyncio.timeout(_ACCOUNT_USAGE_CAPTURE_SECONDS):
                     outcome = await capture(

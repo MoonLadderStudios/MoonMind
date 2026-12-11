@@ -700,7 +700,9 @@ async def _capture_owned_usage(
         profile_id=profile_id,
         credential_generation=credential_generation,
     )
-    probe_key = f"owner:{lease_id}:{phase}"
+    # One workflow lease can hold several profiles; each read needs its own
+    # probe container.
+    probe_key = f"owner:{lease_id}:{profile_id}:{phase}"
     target = UsageCollectionTarget(
         profile_id=profile_id,
         credential_generation=credential_generation,
