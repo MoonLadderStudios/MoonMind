@@ -430,12 +430,9 @@ export function SettingAuditHistory({ descriptor, query }: {
           {sanitizeError(query.error)} Generated settings remain available.
         </p>
       ) : query.data?.items.length ? (
-        <ol className="mt-4 space-y-3">
+        <ol className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
           {query.data.items.map((event) => (
-            <li
-              key={event.id}
-              className="rounded-2xl border border-slate-200 p-4 text-sm dark:border-slate-800"
-            >
+            <li key={event.id} className="py-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900 dark:text-white">
                   {event.event_type.replaceAll('.', ' ').replaceAll('_', ' ')}
@@ -629,7 +626,7 @@ export function GeneratedSettingsSection({
 
   if (catalogQuery.isLoading) {
     return (
-      <section className="rounded-3xl border border-mm-border/80 bg-transparent p-6 text-sm text-slate-500 shadow-sm dark:text-slate-400">
+      <section className="text-sm text-slate-500 dark:text-slate-400">
         Loading generated settings...
       </section>
     );
@@ -643,18 +640,16 @@ export function GeneratedSettingsSection({
     );
   }
 
+  // Headings, whitespace and one-edge dividers separate the header, filters,
+  // audit and categories; only inputs and status treatments keep outlines.
   return (
     <section className="space-y-5" aria-label={title}>
       {keys ? null : (
-      <div className="rounded-3xl border border-mm-border/80 bg-transparent p-6 shadow-sm">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="space-y-2">
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Generated settings</h3>
-            <p className="max-w-3xl text-sm text-slate-600 dark:text-slate-400">
-              Configure eligible settings from backend-owned descriptors. Validation, sensitivity, and authorization remain server-side.
-            </p>
-          </div>
-        </div>
+      <div className="space-y-2">
+        <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Generated settings</h3>
+        <p className="max-w-3xl text-sm text-slate-600 dark:text-slate-400">
+          Configure eligible settings from backend-owned descriptors. Validation, sensitivity, and authorization remain server-side.
+        </p>
       </div>
       )}
 
@@ -668,7 +663,7 @@ export function GeneratedSettingsSection({
         <section
           id="settings-audit-panel"
           aria-label={`Audit history for ${selectedAuditDescriptor.title}`}
-          className="rounded-3xl border border-mm-border/80 bg-transparent p-5 shadow-sm"
+          className="border-t border-mm-border/80 pt-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -699,40 +694,38 @@ export function GeneratedSettingsSection({
       ) : null}
 
       {keys ? null : (
-      <div className="rounded-3xl border border-mm-border/80 bg-transparent p-5 shadow-sm">
-        <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto_auto] md:items-end">
-          <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Search settings
-            <input
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-          <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Category
-            <select
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              value={category}
-              onChange={(event) => setCategory(event.target.value)}
-            >
-              <option value="all">All categories</option>
-              {categories.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {candidate}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
-            <input type="checkbox" checked={modifiedOnly} onChange={(event) => setModifiedOnly(event.target.checked)} />
-            Modified only
-          </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
-            <input type="checkbox" checked={readOnlyOnly} onChange={(event) => setReadOnlyOnly(event.target.checked)} />
-            Read-only only
-          </label>
-        </div>
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto_auto] md:items-end">
+        <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+          Search settings
+          <input
+            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
+        <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+          Category
+          <select
+            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+          >
+            <option value="all">All categories</option>
+            {categories.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {candidate}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
+          <input type="checkbox" checked={modifiedOnly} onChange={(event) => setModifiedOnly(event.target.checked)} />
+          Modified only
+        </label>
+        <label className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
+          <input type="checkbox" checked={readOnlyOnly} onChange={(event) => setReadOnlyOnly(event.target.checked)} />
+          Read-only only
+        </label>
       </div>
       )}
 
@@ -764,9 +757,9 @@ export function GeneratedSettingsSection({
               </Button>
             </div>
           </div>
-          <div className="mt-4 grid gap-3">
+          <div className="mt-3 divide-y divide-amber-200 dark:divide-amber-900/60">
             {pendingChanges.map((change) => (
-              <div key={change.descriptor.key} className="rounded-2xl border border-amber-200 bg-white/70 p-3 text-sm dark:border-amber-900/60 dark:bg-slate-950/50">
+              <div key={change.descriptor.key} className="py-3 text-sm last:pb-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">{change.descriptor.key}</span>
                   <span className={change.valid ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}>
@@ -796,13 +789,13 @@ export function GeneratedSettingsSection({
       ) : null}
 
       {visibleDescriptors.length === 0 && !keys ? (
-        <div className="rounded-3xl border border-mm-border/80 bg-transparent p-6 text-sm text-slate-500 shadow-sm dark:text-slate-400">
+        <p className="text-sm text-slate-500 dark:text-slate-400">
           No settings match the current filters.
-        </div>
+        </p>
       ) : null}
 
       {Object.entries(visibleByCategory).map(([categoryName, categoryDescriptors]) => (
-        <div key={categoryName} className="rounded-3xl border border-mm-border/80 bg-transparent p-5 shadow-sm">
+        <div key={categoryName} className="border-t border-mm-border/80 pt-5">
           {keys ? (
             <div className="space-y-1">
               <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{categoryName}</h3>
@@ -997,7 +990,7 @@ function renderControl(
 
   if (descriptor.type === 'boolean' || descriptor.ui === 'toggle') {
     return (
-      <label className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3 text-sm font-medium text-slate-700 dark:border-slate-800 dark:text-slate-300">
+      <label className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700 dark:text-slate-300">
         <span>{descriptor.title}</span>
         <input
           aria-label={descriptor.title}

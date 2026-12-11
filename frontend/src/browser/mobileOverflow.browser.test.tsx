@@ -341,6 +341,13 @@ const workspaceCatalog = {
         effective_value: `/srv/${LONG_ID}`, read_only: true, read_only_reason: 'Owned by the deployment environment.',
       }),
     ],
+    Runtime: [
+      settingDescriptor({
+        key: 'omnigent.generic_host_capacity', title: 'Aggregate Host Limit', type: 'integer', ui: 'number', order: 50,
+        category: 'Runtime', effective_value: 2, default_value: 2, constraints: { minimum: 1, maximum: 16 },
+        apply_mode: 'next_launch', applies_to: ['omnigent_host_admission', 'agent_runtime'],
+      }),
+    ],
   },
 };
 
@@ -958,6 +965,59 @@ describe('Operations and advanced settings in the dashboard shell (MoonMind#4559
     await screen.findByRole('button', { name: 'Reset dashboard preferences' });
     await useLayout(width, height);
     expectUsableLayout(`Operations advanced settings at ${width}x${height}`);
+  });
+
+  /**
+   * Containers between `element` and the settings page that draw a card: a
+   * border on three or more sides, or an elevation shadow. One-edge dividers
+   * do not count, and neither do the element's own borders (inputs keep theirs).
+   */
+  function cardAncestors(element: Element): string[] {
+    const cards: string[] = [];
+    for (let node = element.parentElement; node && !node.classList.contains('settings-page'); node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const edges = ['top', 'right', 'bottom', 'left'].filter((edge) => (
+        parseFloat(style.getPropertyValue(`border-${edge}-width`)) > 0
+        && style.getPropertyValue(`border-${edge}-style`) !== 'none'
+      ));
+      if (edges.length >= 3 || style.boxShadow !== 'none') cards.push(describeElement(node));
+    }
+    return cards;
+  }
+
+  it.each([LAYOUTS[4], LAYOUTS[0]])('shows Advanced and Dashboard preferences without boxes inside boxes on a $name ($width x $height)', async ({ width, height }) => {
+    api.uiInfo = settingsUiInfo;
+    window.history.replaceState({}, '', '/settings/operations#advanced');
+    renderDashboard();
+    await screen.findByText('Aggregate Host Limit');
+    await useLayout(width, height);
+    const label = `Operations advanced at ${width}x${height}`;
+    const row = document.querySelector<HTMLElement>('[data-setting-key="omnigent.generic_host_capacity"]')!;
+    const details = row.querySelector<HTMLDetailsElement>('details.setting-details')!;
+    await userEvent.click(within(details).getByText('Details'));
+    await waitFor(() => expect(details.open).toBe(true));
+    await userEvent.click(within(row).getByRole('button', { name: 'View audit for Aggregate Host Limit' }));
+    const audit = await screen.findByRole('region', { name: 'Audit history for Aggregate Host Limit' });
+    const auditEvent = await within(audit).findByText('setting updated');
+    await settle();
+
+    const checked = [
+      screen.getByRole('heading', { name: 'Generated settings' }),
+      screen.getByLabelText('Search settings'),
+      screen.getByLabelText('Category'),
+      screen.getByLabelText('Modified only'),
+      screen.getByLabelText('Read-only only'),
+      screen.getByRole('heading', { name: 'Runtime' }),
+      within(row).getByRole('spinbutton', { name: 'Aggregate Host Limit' }),
+      within(details).getByText('omnigent.generic_host_capacity'),
+      within(row).getByRole('button', { name: 'View audit for Aggregate Host Limit' }),
+      auditEvent,
+      screen.getByRole('button', { name: 'Reset dashboard preferences' }),
+    ];
+    for (const element of checked) {
+      expect(cardAncestors(element), `${label}: cards around ${describeElement(element)}`).toEqual([]);
+    }
+    expectUsableLayout(label);
   });
 
   it.each(SETTINGS_LAYOUTS)('keeps Operations worker and update cards usable on a $name ($width x $height)', async ({ width, height }) => {

@@ -554,3 +554,112 @@ describe('Providers & Secrets readiness after secret changes', () => {
     }
   });
 });
+
+describe('Operations Advanced and Dashboard preferences layout (MoonLadderStudios/MoonMind#5643)', () => {
+  const payload: BootPayload = { page: 'settings-operations', apiBase: '/api', initialData: {} };
+  const descriptor = (overrides: Record<string, unknown>) => ({
+    description: 'Synthetic descriptor.', section: 'user-workspace', default_value: null, override_value: null,
+    source: 'config_or_default', source_explanation: 'Resolved from application settings.', apply_mode: 'next_launch',
+    activation_state: 'active', active: true, pending_value: null, affected_process_or_worker: null,
+    completion_guidance: null, options: null, constraints: null, sensitive: false, secret_role: null, read_only: false,
+    read_only_reason: null, requires_reload: false, requires_worker_restart: false, requires_process_restart: false,
+    applies_to: [], depends_on: [], order: 10, audit: { store_old_value: true, store_new_value: true, redact: false },
+    value_version: 1, diagnostics: [], ...overrides,
+  });
+  const catalog = {
+    section: 'user-workspace',
+    categories: {
+      Runtime: [descriptor({
+        key: 'omnigent.generic_host_capacity', title: 'Aggregate Host Limit', category: 'Runtime', type: 'integer',
+        ui: 'number', default_value: 2, effective_value: 2, constraints: { minimum: 1, maximum: 16 },
+        applies_to: ['omnigent_host_admission', 'agent_runtime'],
+      })],
+      Workflow: [descriptor({
+        key: 'workflow.deployment_root', title: 'Deployment root', category: 'Workflow', type: 'string', ui: 'readonly',
+        effective_value: '/srv/moonmind', read_only: true, read_only_reason: 'Owned by the deployment environment.',
+      })],
+    },
+  };
+  const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+  // Tailwind utilities that draw a card: a full border or an elevation shadow.
+  // One-edge dividers (border-t, divide-y) and border colours do not.
+  const CARD_CLASS = /^(?:border(?:-\d+)?|shadow(?:-(?:2xs|xs|sm|md|lg|xl|2xl))?)$/;
+  const cardAncestors = (element: Element) => {
+    const cards: string[] = [];
+    for (let node = element.parentElement; node && !node.classList.contains('settings-page'); node = node.parentElement) {
+      if (Array.from(node.classList).some((token) => CARD_CLASS.test(token))) {
+        cards.push(`<${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''} class="${node.className}">`);
+      }
+    }
+    return cards;
+  };
+
+  let fetchSpy: MockInstance;
+
+  beforeEach(() => {
+    window.history.replaceState({}, 'Settings', '/settings/operations#advanced');
+    fetchSpy = vi.spyOn(window, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/settings/catalog')) return json(catalog);
+      if (url.startsWith('/api/v1/settings/audit')) {
+        return json({ items: [{
+          id: 'audit-1', event_type: 'setting_updated', key: 'omnigent.generic_host_capacity', actor_user_id: null,
+          old_value: 2, new_value: 3, redacted: false, reason: null, validation_outcome: 'valid',
+          affected_systems: ['agent_runtime'], created_at: '2026-10-01T00:00:00Z',
+        }] });
+      }
+      return new Promise(() => {}) as Promise<Response>;
+    });
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    window.localStorage.clear();
+  });
+
+  it('keeps search, filters, controls, Details, audit and reset usable without cards inside cards', async () => {
+    renderOperationsPage(payload);
+    const row = (await screen.findByText('Aggregate Host Limit')).closest<HTMLElement>('[data-setting-key]')!;
+    const details = row.querySelector<HTMLDetailsElement>('details.setting-details')!;
+    fireEvent.click(within(details).getByText('Details'));
+    expect(details.open).toBe(true);
+    fireEvent.click(within(row).getByRole('button', { name: 'View audit for Aggregate Host Limit' }));
+    const audit = await screen.findByRole('region', { name: 'Audit history for Aggregate Host Limit' });
+    const auditEvent = await within(audit).findByText('setting updated');
+
+    for (const element of [
+      screen.getByRole('heading', { name: 'Generated settings' }),
+      screen.getByLabelText('Search settings'),
+      screen.getByLabelText('Category'),
+      screen.getByLabelText('Modified only'),
+      screen.getByLabelText('Read-only only'),
+      screen.getByRole('heading', { name: 'Runtime' }),
+      within(row).getByRole('spinbutton', { name: 'Aggregate Host Limit' }),
+      within(details).getByText('omnigent.generic_host_capacity'),
+      within(row).getByRole('button', { name: 'View audit for Aggregate Host Limit' }),
+      auditEvent,
+      screen.getByRole('button', { name: 'Reset dashboard preferences' }),
+    ]) {
+      expect(cardAncestors(element), `cards around ${element.textContent || element.getAttribute('aria-label')}`).toEqual([]);
+    }
+
+    fireEvent.change(within(row).getByRole('spinbutton', { name: 'Aggregate Host Limit' }), { target: { value: '4' } });
+    fireEvent.click(screen.getByLabelText('Modified only'));
+    expect(screen.getByText('Aggregate Host Limit')).toBeTruthy();
+    expect(screen.queryByText('Deployment root')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Modified only'));
+    fireEvent.click(screen.getByLabelText('Read-only only'));
+    expect(screen.getByText('Deployment root')).toBeTruthy();
+    expect(screen.queryByText('Aggregate Host Limit')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Read-only only'));
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Runtime' } });
+    expect(screen.queryByText('Deployment root')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'all' } });
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'deployment' } });
+    expect(screen.getByText('Deployment root')).toBeTruthy();
+    expect(screen.queryByText('Aggregate Host Limit')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset dashboard preferences' }));
+    expect(screen.getByText('Dashboard preferences reset.')).toBeTruthy();
+  });
+});
