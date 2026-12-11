@@ -412,7 +412,9 @@ def _raise_storage_error(exc: Exception, *, artifact_id: str, operation: str, re
         denied = code in {"AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken"}
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
         full = code in _STORAGE_FULL_CODES or status == 507
-        unavailable = code in {"SlowDown", "RequestTimeout", "RequestTimeoutException", "InternalError", "InternalFailure", "ServiceUnavailable", "Throttling", "NoSuchBucket"} or status == 429 or status >= 500
+        # IncompleteBody: the store got fewer bytes than declared, so nothing
+        # was written and the same bytes can be sent again.
+        unavailable = code in {"SlowDown", "RequestTimeout", "RequestTimeoutException", "IncompleteBody", "InternalError", "InternalFailure", "ServiceUnavailable", "Throttling", "NoSuchBucket"} or status == 429 or status >= 500
     if missing:
         raise TemporalArtifactBytesMissingError(artifact_id, operation=operation) from exc
     if denied:

@@ -805,7 +805,8 @@ targets. Trusted caller payloads use bounded single PUTs; public upload limits a
 standalone multipart behavior remain unchanged.
 
 Known database connection failures return `artifact_authority_unavailable`;
-storage timeouts return `artifact_storage_unavailable`, and a full disk (MinIO
+storage timeouts and interrupted uploads (S3 `IncompleteBody`) return
+`artifact_storage_unavailable`, and a full disk (MinIO
 `XMinioStorageFull`, HTTP 507) returns `artifact_storage_full` (both HTTP 503,
 `Retry-After: 5`). Storage credential rejection is `artifact_storage_forbidden`
 (502); confirmed object absence is `artifact_bytes_missing` (409). Reader

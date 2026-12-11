@@ -199,6 +199,49 @@ async def test_full_storage_is_reported_as_disk_full_and_stays_retryable(
     assert raised.value.__cause__ is fault
 
 
+async def test_interrupted_upload_is_retryable_storage_outage(tmp_path, monkeypatch):
+    """MinIO's IncompleteBody means the PUT was cut short; the same bytes can be sent again.
+
+    Unclassified, it escaped the live journal's outage back-off and ended a
+    running agent turn as a contact-administrator dispatch failure.
+    """
+
+    fault = ClientError(
+        {
+            "Error": {
+                "Code": "IncompleteBody",
+                "Message": "You did not provide the number of bytes specified by the Content-Length HTTP header.",
+            },
+            "ResponseMetadata": {"HTTPStatusCode": 400},
+        },
+        "PutObject",
+    )
+    async with temporal_db(tmp_path) as maker:
+        async with maker() as session:
+            store = LocalTemporalArtifactStore(tmp_path / "artifacts")
+            service = TemporalArtifactService(TemporalArtifactRepository(session), store=store)
+            artifact, _ = await service.create(principal="owner", content_type="text/plain")
+
+            def fail(*args, **kwargs):
+                raise fault
+
+            with monkeypatch.context() as injected:
+                injected.setattr(store, "write_bytes", fail)
+                with pytest.raises(artifact_module.TemporalArtifactUnavailableError) as raised:
+                    await service.write_complete(
+                        artifact_id=artifact.artifact_id, principal="owner", payload=b"journal"
+                    )
+            assert raised.value.code == "artifact_storage_unavailable"
+            assert raised.value.dependency == "storage"
+            assert raised.value.retryable is True
+            assert raised.value.__cause__ is fault
+
+            completed = await service.write_complete(
+                artifact_id=artifact.artifact_id, principal="owner", payload=b"journal"
+            )
+            assert completed.status is TemporalArtifactStatus.COMPLETE
+
+
 @pytest.mark.parametrize(("fault", "code", "retryable"), [
     (TimeoutError("synthetic preview write outage"), "artifact_storage_unavailable", True),
     (PermissionError("synthetic preview write denial"), "artifact_storage_forbidden", False),
