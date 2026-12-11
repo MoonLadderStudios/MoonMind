@@ -4,10 +4,11 @@
 attempt the API's ``ProviderAccountUsageService`` claimed. Each step re-reads
 trusted state; results reach the cache only through that service, which
 fences them on credential generation, attempt ownership and the bound account.
-Activities return bounded status fields only: tokens, credential contents and
-raw provider output never enter Temporal history, logs or artifacts. Failures
-change observation state only, never readiness, cooldowns, capacity, defaults,
-enablement or routing.
+:func:`capture_owned_usage` is the same probe run by the step that holds a
+profile's lease, at its run boundaries. Activities return bounded status
+fields only: tokens, credential contents and raw provider output never enter
+Temporal history, logs or artifacts. Failures change observation state only,
+never readiness, cooldowns, capacity, defaults, enablement or routing.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable, Mapping
 
 from temporalio import activity
@@ -25,6 +26,7 @@ from moonmind.provider_profiles.account_usage import (
     parse_stored_instant,
 )
 from moonmind.provider_profiles.usage_collection import (
+    MAX_PROBE_SECONDS,
     CredentialOwner,
     IdleProbeContext,
     OwnerUsageRequest,
@@ -34,6 +36,7 @@ from moonmind.provider_profiles.usage_collection import (
     UsageCollectionTarget,
     UsageCollectorRegistry,
     UsageProbePlan,
+    bind_native_owner_event,
     bind_owner_report,
     credential_resource_key,
     default_usage_collectors,
@@ -44,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 _HEARTBEAT_SECONDS = 5.0
 _MAX_OWNERS = 8
+_LEASE_REF_PREFIX = "provider-profile-lease:"
 
 
 @dataclass
@@ -176,18 +180,11 @@ async def _publish(
     env: UsageCollectionEnvironment, target: UsageCollectionTarget, report: Any
 ) -> dict:
     observation = bind_owner_report(target, report)
-    result = await _with_service(
-        env, lambda service: service.ingest_observation(observation)
+    return _published(
+        await _with_service(
+            env, lambda service: service.ingest_observation(observation)
+        )
     )
-    if not result.accepted:
-        return {
-            "status": UsageCollectionStatus.OBSOLETE.value,
-            "rejection": result.rejection.value if result.rejection else None,
-        }
-    return {
-        "status": UsageCollectionStatus.OBSERVED.value,
-        "snapshotRevision": result.snapshot_revision,
-    }
 
 
 async def _active_ledger_leases(session: Any, profile_ids: list[str]) -> list[dict]:
@@ -459,31 +456,16 @@ async def run_idle_probe(request: Mapping[str, Any]) -> dict[str, Any]:
         return await _fail(env, target, AccountUsageFailureCode.INTERNAL_ERROR)
 
     async def run(plan: UsageProbePlan) -> ProbeResult:
-        task = asyncio.ensure_future(
-            runner.run(
-                lease_id=lease_id,
-                profile_id=target.profile_id,
-                credential_generation=target.credential_generation,
-                launch=launch,
-                home=home,
-                plan=plan,
-                exclusive_grant=True,
-            )
+        return await _run_probe(
+            runner,
+            adapter,
+            plan,
+            probe_key=lease_id,
+            target=target,
+            launch=launch,
+            home=home,
+            heartbeat=True,
         )
-        try:
-            while True:
-                done, _ = await asyncio.wait({task}, timeout=_HEARTBEAT_SECONDS)
-                if done:
-                    break
-                _heartbeat({"phase": "probe", "profileId": target.profile_id})
-            code, stdout = task.result()
-        except asyncio.CancelledError:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            # Ownership is handed back only after the container is proven gone.
-            await asyncio.shield(runner.cleanup(lease_id))
-            raise
-        return adapter.parse_probe(plan, code, stdout)
 
     try:
         parsed = await run(plan)
@@ -529,6 +511,302 @@ async def run_idle_probe(request: Mapping[str, Any]) -> dict[str, Any]:
     return await _publish(env, target, parsed.report)
 
 
+async def _run_probe(
+    runner: Any,
+    adapter: Any,
+    plan: UsageProbePlan,
+    *,
+    probe_key: str,
+    target: UsageCollectionTarget,
+    launch: Mapping[str, Any],
+    home: Any,
+    heartbeat: bool,
+) -> ProbeResult:
+    """Run one probe whose holder has exclusive use of the credential home.
+
+    ``probe_key`` names the probe container. Cancellation stops the probe and
+    proves its container is gone before the cancellation completes, so the
+    caller's authority is never handed back while the probe can still run.
+    """
+
+    task = asyncio.ensure_future(
+        runner.run(
+            lease_id=probe_key,
+            profile_id=target.profile_id,
+            credential_generation=target.credential_generation,
+            launch=launch,
+            home=home,
+            plan=plan,
+            exclusive_grant=True,
+        )
+    )
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=_HEARTBEAT_SECONDS)
+            if done:
+                break
+            if heartbeat:
+                _heartbeat({"phase": "probe", "profileId": target.profile_id})
+        code, stdout = task.result()
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        # Ownership is handed back only after the container is proven gone.
+        await asyncio.shield(runner.cleanup(probe_key))
+        raise
+    return adapter.parse_probe(plan, code, stdout)
+
+
+async def capture_owned_usage(
+    *,
+    profile_id: str,
+    provider_lease_ref: str,
+    credential_generation: int,
+    phase: str,
+    runtime_binding_ref: str | None = None,
+) -> dict[str, Any]:
+    """Read account usage as the step that holds this profile's lease.
+
+    The generic host realizer calls this just before a step's host launches
+    and again once that host is gone, before the lease is released, so each
+    workflow use of a supported OAuth profile leaves a reading Settings shows
+    while the next run holds the profile. The step's held lease is the
+    authority: the read runs only while no other lease or host uses the
+    credential home (``runtime_binding_ref`` names the caller's own binding,
+    whose host has not launched or is gone), through the adapter's bounded
+    probe, never a model turn. It never renews an expired login; that stays
+    with the runtime. The reading binds to the lease's credential generation,
+    and automatic-refresh limits still apply. A failed read records a typed
+    failure and keeps the last good values.
+
+    Nothing is raised but cancellation, which first removes the probe
+    container; the outcome is advisory and never affects the step.
+    """
+
+    if not provider_lease_ref.startswith(_LEASE_REF_PREFIX):
+        return {"status": UsageCollectionStatus.OBSOLETE.value, "reason": "unbound"}
+    env = _env()
+    try:
+        return await _capture_owned_usage(
+            env,
+            profile_id=profile_id,
+            lease_id=provider_lease_ref.removeprefix(_LEASE_REF_PREFIX),
+            credential_generation=credential_generation,
+            phase=phase,
+            runtime_binding_ref=runtime_binding_ref,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "Account usage %s read for profile %s failed: %s",
+            phase,
+            profile_id,
+            type(exc).__name__,
+        )
+        return {
+            "status": UsageCollectionStatus.FAILED.value,
+            "failure": AccountUsageFailureCode.INTERNAL_ERROR.value,
+        }
+
+
+async def _capture_owned_usage(
+    env: UsageCollectionEnvironment,
+    *,
+    profile_id: str,
+    lease_id: str,
+    credential_generation: int,
+    phase: str,
+    runtime_binding_ref: str | None,
+) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from api_service.db.models import ManagedAgentProviderProfile
+    from moonmind.omnigent.credential_materializers import load_profile_credential_home
+    from moonmind.omnigent.native_account_usage import (
+        OwnerLeaseRejected,
+        held_owner_lease_expiry,
+    )
+
+    async def owner_expiry() -> datetime:
+        async with env.session_factory() as session:
+            return await held_owner_lease_expiry(
+                session,
+                lease_id=lease_id,
+                profile_id=profile_id,
+                credential_generation=credential_generation,
+                now=_now(env),
+            )
+
+    async with env.session_factory() as session:
+        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        if profile is None or int(profile.credential_generation) != (
+            credential_generation
+        ):
+            return {"status": UsageCollectionStatus.OBSOLETE.value}
+        runtime_id, provider_id = profile.runtime_id, profile.provider_id
+        adapter = env.collectors().get(runtime_id, provider_id)
+        volume_ref = str(profile.volume_ref or "").strip()
+        if adapter is None or not volume_ref:
+            # Only an enrolled OAuth home has a provider-native usage reader.
+            return {"status": UsageCollectionStatus.NOT_SUPPORTED.value}
+        aliases = sorted(
+            (
+                await session.execute(
+                    select(ManagedAgentProviderProfile.profile_id).where(
+                        ManagedAgentProviderProfile.volume_ref == volume_ref
+                    )
+                )
+            ).scalars()
+        )
+        ledger = [
+            lease
+            for lease in await _active_ledger_leases(session, aliases)
+            if lease["lease_id"] != lease_id
+        ]
+    try:
+        await owner_expiry()
+    except OwnerLeaseRejected as rejected:
+        return {
+            "status": UsageCollectionStatus.OBSOLETE.value,
+            "reason": rejected.reason,
+        }
+    owners = [
+        owner
+        for owner in await resolve_credential_consumers(
+            aliases,
+            runtime_bindings=_runtime_bindings(env),
+            host_leases=_host_leases(env),
+            active_ledger_leases=ledger,
+        )
+        if not (
+            owner.kind == "runtime_binding" and owner.owner_ref == runtime_binding_ref
+        )
+    ]
+    if owners:
+        # Another lease or live host can use this home; only it may read now.
+        return {
+            "status": UsageCollectionStatus.DEFERRED.value,
+            "reason": "credential_home_busy",
+        }
+    blocked = await _with_service(
+        env, lambda service: service.owner_read_block(profile_id, credential_generation)
+    )
+    if blocked is not None:
+        return {"status": UsageCollectionStatus.DEFERRED.value, "reason": blocked.value}
+
+    home = await load_profile_credential_home(
+        env.session_factory,
+        profile_id=profile_id,
+        credential_generation=credential_generation,
+    )
+    probe_key = f"owner:{lease_id}:{phase}"
+    target = UsageCollectionTarget(
+        profile_id=profile_id,
+        credential_generation=credential_generation,
+        provider_id=provider_id,
+        runtime_id=runtime_id,
+        attempt_id=probe_key,
+        deadline_at=_now(env) + timedelta(seconds=MAX_PROBE_SECONDS),
+    )
+    plan = adapter.idle_probe(
+        IdleProbeContext(target=target, credential_home_path=home.target_path)
+    )
+    if plan is None:
+        return {"status": UsageCollectionStatus.DEFERRED.value, "reason": "no_probe"}
+    runner = _probe_runner(env)
+    try:
+        launch = await _resolve_launch(env, profile_id)
+        parsed = await _run_probe(
+            runner,
+            adapter,
+            plan,
+            probe_key=probe_key,
+            target=target,
+            launch=launch,
+            home=home,
+            # The executing step's Activity owns its own heartbeat details.
+            heartbeat=False,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "Account usage %s probe failed for profile %s: %s",
+            phase,
+            profile_id,
+            type(exc).__name__,
+        )
+        try:
+            await runner.cleanup(probe_key)
+        except Exception:
+            # The container stops itself at its own deadline.
+            logger.warning(
+                "Account usage probe cleanup for profile %s was not verified",
+                profile_id,
+            )
+        parsed = ProbeResult(failure=AccountUsageFailureCode.INTERNAL_ERROR)
+    if parsed.recovery_required:
+        # The stored login expired. Renewing it belongs to the runtime that
+        # runs on it; the read before this step releases the profile sees it.
+        return {
+            "status": UsageCollectionStatus.DEFERRED.value,
+            "reason": "credential_renewal_required",
+        }
+    try:
+        expires_at = await owner_expiry()
+    except OwnerLeaseRejected as rejected:
+        return {
+            "status": UsageCollectionStatus.OBSOLETE.value,
+            "reason": rejected.reason,
+        }
+    if parsed.report is None:
+        failure = parsed.failure or AccountUsageFailureCode.INTERNAL_ERROR
+        recorded = await _with_service(
+            env,
+            lambda service: service.record_owner_failure(
+                profile_id=profile_id,
+                credential_generation=credential_generation,
+                owner_expires_at=expires_at,
+                code=failure,
+                retry_after=parsed.retry_after,
+            ),
+        )
+        if not recorded.accepted:
+            return {
+                "status": UsageCollectionStatus.OBSOLETE.value,
+                "reason": recorded.rejection.value if recorded.rejection else None,
+            }
+        return {"status": UsageCollectionStatus.FAILED.value, "failure": failure.value}
+    observation = bind_native_owner_event(
+        owner_lease={
+            "profileId": profile_id,
+            "credentialGeneration": credential_generation,
+            "expiresAt": expires_at,
+        },
+        provider_id=provider_id,
+        runtime_id=runtime_id,
+        report=parsed.report,
+    )
+    return _published(
+        await _with_service(
+            env, lambda service: service.ingest_observation(observation)
+        )
+    )
+
+
+def _published(result: Any) -> dict[str, Any]:
+    if not result.accepted:
+        return {
+            "status": UsageCollectionStatus.OBSOLETE.value,
+            "rejection": result.rejection.value if result.rejection else None,
+        }
+    return {
+        "status": UsageCollectionStatus.OBSERVED.value,
+        "snapshotRevision": result.snapshot_revision,
+    }
+
+
 async def cleanup_probe(request: Mapping[str, Any]) -> dict[str, Any]:
     """Prove the grant's probe container is gone; defer a preempted attempt."""
 
@@ -570,6 +848,7 @@ async def provider_account_usage_cleanup(request: Mapping[str, Any]) -> dict[str
 
 __all__ = [
     "UsageCollectionEnvironment",
+    "capture_owned_usage",
     "cleanup_probe",
     "collect_from_owner",
     "provider_account_usage_cleanup",

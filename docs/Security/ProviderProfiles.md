@@ -257,13 +257,12 @@ credentials are verified."
 
 ### 5.6 Account and usage observations
 
-Settings also shows the connected account and its provider-reported usage. This
-is an observation, not configuration: `ProviderAccountUsageService` runs in the
-API process on the existing database and keeps the latest snapshot per profile
-in `provider_account_usage_observations`. Writes there never change the
-profile's `updated_at`, readiness, defaults, tiers, priority, enablement, or
-scheduler cooldowns. List and detail return a nullable `account_usage`
-projection loaded in one batched query, and never collect.
+Settings also shows the connected account and its provider-reported usage, an
+observation rather than configuration: `ProviderAccountUsageService` keeps the
+latest snapshot per profile in `provider_account_usage_observations`. Writes
+there never change the profile's `updated_at`, readiness, defaults, tiers,
+priority, enablement, or scheduler cooldowns. List and detail return a nullable
+`account_usage` projection in one batched query and never collect.
 
 Collectors publish one schema-versioned contract
 (`moonmind/provider_profiles/account_usage.py`) that accepts allowlisted fields
@@ -281,56 +280,57 @@ A new generation invalidates the cache; editing the provider, credential source,
 volume, or secret refs advances it. A full snapshot replaces the window set; a
 partial native observation updates only the windows it carries and cannot
 restore one a newer full snapshot removed. Identity, each window, and refresh
-state update independently, and times come from the observation, so
-re-delivered telemetry keeps its time.
+state update independently, with times from the observation.
 
-`POST /api/v1/provider-profiles/account-usage/refresh` requests collection for up
-to 50 profiles. Per profile it reports `already_fresh`, `accepted` (requested,
-not refreshed), `deferred_busy`, `backoff`, `not_supported`, `not_connected`, or
-`disabled`. Coordination is a compare-and-set on the observation row, and a
-claim also fences the rows of other profiles on the same verified account. Tabs,
-API workers, retries, and those profiles therefore coalesce onto one attempt,
-which completes for all of them; equal email never pools profiles. A visibility
-request collects once the last success is five minutes old, or once per passed
-reset boundary. Manual requests are limited to one per minute per verified
-account and never beat a provider `Retry-After`. Each attempt has an ID and a
-two-minute deadline, so a lost acknowledgment expires instead of staying
-running. OAuth success requests an initial collection after the session workflow
-releases enrollment ownership. The server never polls, and disabled or
-disconnected profiles never collect automatically. Each accepted attempt starts
-`MoonMind.ProviderAccountUsageCollection`. OAuth `claude_code` and `codex_cli`
-profiles have collectors ([ClaudeAnthropicOAuth.md §12](../ManagedAgents/ClaudeAnthropicOAuth.md),
+`POST /api/v1/provider-profiles/account-usage/refresh` requests collection for
+up to 50 profiles. Per profile it reports `already_fresh`, `accepted`
+(requested, not refreshed), `deferred_busy`, `backoff`, `not_supported`,
+`not_connected`, or `disabled`. Coordination is a compare-and-set on the
+observation row, and a claim also fences the rows of other profiles on the same
+verified account. Tabs, API workers, retries, and those profiles therefore share
+one attempt; equal email never pools profiles. A visibility request collects
+once the last success is five minutes old, or once per passed reset boundary.
+Manual requests are limited to one per minute per verified account and never
+beat a provider `Retry-After`. Each attempt has a two-minute deadline, so a lost
+acknowledgment expires. OAuth success requests an initial collection after the
+session workflow releases enrollment ownership. The server never polls, and
+disabled or disconnected profiles never collect automatically. Each accepted
+attempt starts `MoonMind.ProviderAccountUsageCollection`. OAuth `claude_code`
+and `codex_cli` profiles have collectors
+([ClaudeAnthropicOAuth.md §12](../ManagedAgents/ClaudeAnthropicOAuth.md),
 [CodexCliManagedSessions.md §10.1](../ManagedAgents/CodexCliManagedSessions.md));
 other runtimes report `not_supported`.
-Credentials are read only through their owner: while a generic host binding or
-ledger lease uses the home, the adapter asks that owner, and the attempt is
-deferred if it cannot answer. Otherwise the workflow takes a
-`usage_observation` grant (§9.3) and runs the adapter's bounded probe in the
-installed host image on the restricted egress network, mounting the home
-read-only unless the native runtime may renew and must persist rotated tokens.
-Results are fenced on generation, grant, and attempt
-before access and before persistence; failures change only observation state.
+Only a credential home's holder reads it. While a generic host binding or ledger
+lease uses it, attempts are deferred; the step holding the profile reads under
+its lease as its host launches and, even after failure or cancellation, once the
+host is gone and before release, so Settings shows the last run's reading during
+the next. Step reads skip while anything else uses the home or backoff applies,
+and leave expired logins to the runtime. Otherwise the workflow takes a
+`usage_observation` grant (§9.3). Either way the adapter's bounded probe, never
+a model turn, runs in the installed host image on the restricted egress network,
+mounting the home read-only unless the native runtime may renew and must persist
+rotated tokens. Results are fenced on generation and on grant and attempt or
+held lease before access and persistence; failures change only observation
+state.
 
-Settings → Providers & Secrets renders the account email with each row's
-identity, the weekly reading in its Weekly usage column, the rest of the account
-and every reported window in that row's details, and all of it in a read-only
-**Account & usage** editor section, never in the profile draft. The
-provider-reported email and organization name are attribution from the provider,
-separate from the operator's `account_label`. Only the general
-weekly window is the weekly allowance; short, model-scoped, and other windows
-keep their reported labels in separate groups, and a missing weekly window is
-reported as missing. Resets are formatted from the UTC instant in the browser's
-locale and time zone, so daylight saving follows the zone. A passed reset shows
-the old value as last known, never as refilled. "Updated" ages come from
-observation times, so a failed or deferred refresh keeps the real age. While
-visible, the page sends one batched `visibility` request for stale or deferred
-profiles on load, on return, and about every five minutes. After `accepted` it
-re-reads the cached list for up to two minutes; after `already_fresh` or a
-refresh state that differs from the cached one, it re-reads the list once.
-Refresh sends `manual` and stays disabled until the backend's next allowed
-time. A result applies only to the credential generation it was requested for.
-API-key profiles show only the unsupported-method notice, so a failed key
-validation never receives OAuth recovery guidance.
+Settings → Providers & Secrets shows the account email with each row's identity,
+the weekly reading in its Weekly usage column, and everything in the row's
+details and a read-only **Account & usage** editor section, never the profile
+draft. The provider-reported email and organization name stay separate from the
+operator's `account_label`. Only the general weekly window is the weekly
+allowance; short, model-scoped, and other windows keep their reported labels in
+separate groups, and a missing weekly window is reported as missing. Resets
+render from the UTC instant in the browser's locale and time zone, so daylight
+saving follows the zone. A passed reset, or a later failed read, shows the old
+value as last known, never as refilled. "Updated" ages come from observation
+times, so a failed or deferred refresh keeps the real age. While visible, the
+page sends one batched `visibility` request for stale or deferred profiles on
+load, on return, and about every five minutes. After `accepted` it re-reads the
+cached list for up to two minutes, and after `already_fresh` or a changed
+refresh state, once. Refresh sends `manual` and stays disabled until the
+backend's next allowed time. A result applies only to the credential generation
+it was requested for. API-key profiles show only the unsupported-method notice,
+so a failed key validation never receives OAuth recovery guidance.
 
 ---
 

@@ -355,21 +355,20 @@ Both report the general weekly window as `seven_day` and the short window as
 `five_hour`, so a reading from either source replaces only an older reading of
 the same window.
 
-- **Native status line, during a session.** The claude-native harness reads
-  `rate_limits.five_hour` and `rate_limits.seven_day` from Claude Code's
-  statusLine stdin, whether or not `context_window` is present. The
-  operator's chained statusLine command still runs. The statusLine hook only
-  writes locally, and the forwarder posts the block on `session.usage` when
-  it changes. Claude Code re-renders cached limits, so each window carries
-  the time its values last changed. MoonMind binds the event to the step's
-  held Provider Profile lease, looked up in its own database, and stores it
-  as a partial observation. Headless and direct Claude launches have no
-  status line, so they report no native usage. Native forwarding needs a
-  deployed Omnigent server and host that include this change. Without it,
-  collection during a session defers and the next idle read updates Settings.
-- **Idle read.** While no owner uses the credential home, the collection
-  workflow runs a bounded probe in the installed host image under the
-  exclusive `usage_observation` grant. The probe reads the stored access
+- **Native status line, during a session.** Claude Code's statusLine stdin
+  carries `rate_limits.five_hour` and `rate_limits.seven_day`. MoonMind
+  accepts that block on `session.usage`, binds it to the step's held Provider
+  Profile lease, looked up in its own database, and stores it as a partial
+  observation; each window carries the time its values last changed, because
+  Claude Code re-renders cached limits. The deployed Omnigent forwarder does
+  not relay the block yet, and headless or direct launches have no status
+  line, so a refresh during a session defers and Settings shows the step's
+  run-boundary reads.
+- **Idle and run-boundary read.** While no owner uses the credential home,
+  the collection workflow runs a bounded probe in the installed host image
+  under the exclusive `usage_observation` grant. A step holding the profile
+  runs the same probe under its lease as its host launches and after the
+  host is gone, before release. The probe reads the stored access
   token once. With that token it calls the internal
   `GET https://api.anthropic.com/api/oauth/usage` and `/api/oauth/profile`
   routes, sending `anthropic-beta: oauth-2025-04-20`. It follows no
@@ -395,8 +394,9 @@ the same window.
     `credential_recovery_unsupported`, and Settings advises updating or
     reconnecting.
 
-  During a session, collection defers to it, because only the running
-  session may renew its own credentials.
+  During a session, collection defers to it, and run-boundary reads leave
+  renewal to it, because only the running session may renew its own
+  credentials.
 
 Each failure maps to a typed code:
 

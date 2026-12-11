@@ -264,6 +264,25 @@ describe('ProviderProfileAccountUsage', () => {
     );
   });
 
+  it('marks a recent reading as last known once a newer read failed', () => {
+    // Observed two minutes ago, so still inside its fresh age, but the read
+    // after it failed: the value is shown, never as current.
+    renderUsage(
+      projection({
+        status: 'unavailable',
+        windows: [usageWindow({ last_known: true })],
+        refresh: { last_failure: 'rate_limited', last_failure_at: '2026-11-18T19:59:00Z' },
+      }),
+    );
+
+    const region = usageRegion();
+    expect(within(region).getByText('36% remaining')).toBeTruthy();
+    expect(text(region)).toContain('Usage temporarily unavailable: the provider is limiting requests.');
+    expect(text(screen.getByRole('group', { name: 'Account and usage for codex-oauth' }))).toContain(
+      'Updated 2 minutes ago · Last known',
+    );
+  });
+
   it('marks a plainly stale weekly reading as last known in the row', () => {
     vi.setSystemTime(Date.parse('2026-11-18T20:40:00Z'));
     renderUsage(projection({ status: 'stale' }));

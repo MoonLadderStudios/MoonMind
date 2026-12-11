@@ -34,6 +34,60 @@ from moonmind.provider_profiles.usage_collection import (
 
 logger = logging.getLogger(__name__)
 
+
+class OwnerLeaseRejected(Exception):
+    """The Provider Profile lease no longer authorizes an owner observation."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def held_owner_lease_expiry(
+    session: Any,
+    *,
+    lease_id: str,
+    profile_id: str,
+    credential_generation: int | None,
+    now: datetime,
+) -> datetime:
+    """Return when the held lease that makes its holder the owner expires.
+
+    Raises :class:`OwnerLeaseRejected` unless the ledger lease is held,
+    unreleased and unexpired, and was granted for ``credential_generation``.
+    """
+
+    from sqlalchemy import select
+
+    from api_service.db.models import ProviderProfileSlotLease
+
+    lease = (
+        await session.execute(
+            select(ProviderProfileSlotLease).where(
+                ProviderProfileSlotLease.lease_id == lease_id,
+                ProviderProfileSlotLease.profile_id == profile_id,
+            )
+        )
+    ).scalar_one_or_none()
+    expires_at = getattr(lease, "expires_at", None)
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if (
+        lease is None
+        or lease.lease_state != "held"
+        or lease.released_at is not None
+        or expires_at is None
+        or expires_at <= now
+    ):
+        raise OwnerLeaseRejected("owner_expired")
+    if (
+        lease.credential_generation is not None
+        and lease.credential_generation != credential_generation
+    ):
+        raise OwnerLeaseRejected("stale_generation")
+    return expires_at
+
+
 PUBLISH_TIMEOUT_SECONDS = 5.0
 _LEASE_REF_PREFIX = "provider-profile-lease:"
 #: Event field -> (collector that owns it, translator to an owner report).
@@ -122,41 +176,22 @@ class NativeAccountUsagePublisher:
         return async_session_maker
 
     async def _publish(self, report: Any, collector: type) -> str:
-        from sqlalchemy import select
-
-        from api_service.db.models import (
-            ManagedAgentProviderProfile,
-            ProviderProfileSlotLease,
-        )
+        from api_service.db.models import ManagedAgentProviderProfile
         from api_service.services.provider_account_usage import (
             ProviderAccountUsageService,
         )
 
         async with self._sessions()() as session:
-            lease = (
-                await session.execute(
-                    select(ProviderProfileSlotLease).where(
-                        ProviderProfileSlotLease.lease_id == self._lease_id,
-                        ProviderProfileSlotLease.profile_id == self._profile_id,
-                    )
+            try:
+                expires_at = await held_owner_lease_expiry(
+                    session,
+                    lease_id=self._lease_id,
+                    profile_id=self._profile_id,
+                    credential_generation=self._generation,
+                    now=self._clock(),
                 )
-            ).scalar_one_or_none()
-            expires_at = getattr(lease, "expires_at", None)
-            if expires_at is not None and expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=UTC)
-            if (
-                lease is None
-                or lease.lease_state != "held"
-                or lease.released_at is not None
-                or expires_at is None
-                or expires_at <= self._clock()
-            ):
-                return "owner_expired"
-            if (
-                lease.credential_generation is not None
-                and lease.credential_generation != self._generation
-            ):
-                return "stale_generation"
+            except OwnerLeaseRejected as rejected:
+                return rejected.reason
             profile = await session.get(ManagedAgentProviderProfile, self._profile_id)
             if profile is None:
                 return "profile_missing"
@@ -167,7 +202,7 @@ class NativeAccountUsagePublisher:
                 return "not_supported"
             observation = bind_native_owner_event(
                 owner_lease={
-                    "profileId": lease.profile_id,
+                    "profileId": self._profile_id,
                     "credentialGeneration": self._generation,
                     "expiresAt": expires_at,
                 },
@@ -183,4 +218,9 @@ class NativeAccountUsagePublisher:
         return result.rejection.value if result.rejection else "rejected"
 
 
-__all__ = ["PUBLISH_TIMEOUT_SECONDS", "NativeAccountUsagePublisher"]
+__all__ = [
+    "PUBLISH_TIMEOUT_SECONDS",
+    "NativeAccountUsagePublisher",
+    "OwnerLeaseRejected",
+    "held_owner_lease_expiry",
+]

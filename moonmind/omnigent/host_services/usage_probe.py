@@ -111,8 +111,8 @@ class UsageProbeRunner:
         _require(
             bool(_SAFE_PATH.fullmatch(home.target_path)), "credential path is invalid"
         )
-        # A writable home is authority to rotate tokens; only the exclusive
-        # idle grant carries it.
+        # A writable home is authority to rotate tokens; only exclusive use
+        # carries it: the idle grant, or a held lease no host is using.
         _require(
             not plan.writes_credentials or exclusive_grant,
             "credential recovery requires the exclusive idle grant",

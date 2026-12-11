@@ -338,21 +338,21 @@ reading is dropped.
   The usage `accountId` binds the reading and the workspace-routing
   `chatgptAccountId` binds the identity, so one email in two workspaces stays
   two accounts; two different IDs are rejected as an account mismatch.
-- **During a session.** The native Codex forwarder reads on the session's
-  existing app-server connection after it connects and when Codex sends
-  `account/rateLimits/updated`. That notification is sparse, so it only
-  schedules a read: bursts coalesce into one read per minute, failures back
-  off, and a rejected token is renewed at most once per session. MoonMind binds
-  the relayed reading to the step's held lease as a full snapshot, and a
-  refresh request while the session runs defers to it. This needs a deployed
-  Omnigent server and host that include the forwarder change.
-- **Idle.** The collection workflow runs `codex app-server` over stdio in the
-  installed host image under the exclusive `usage_observation` grant, with the
-  enrolled home writable. Codex renews an expired access token when its
-  app-server starts and rotates the refresh token into `auth.json`; a read-only
-  home would lose that rotation, and Codex cannot start without writing its
-  state there. A token the provider still rejects requests recovery, which
-  asks Codex for one forced renewal (`refreshToken: true`) and reads once more.
+- **During a session.** MoonMind accepts a reading relayed from the session's
+  own app-server and binds it to the step's held lease as a full snapshot, but
+  the deployed Omnigent forwarder does not relay one yet. A refresh request
+  while the session runs defers, and Settings shows the step's run-boundary
+  reads.
+- **Idle and run boundaries.** The collection workflow runs `codex app-server`
+  over stdio in the installed host image under the exclusive
+  `usage_observation` grant, with the enrolled home writable. A step holding
+  the profile does the same under its lease as its host launches and after the
+  host is gone, before release, but leaves recovery to its session. Codex
+  renews an expired access token when its app-server starts and rotates the
+  refresh token into `auth.json`; a read-only home would lose that rotation,
+  and Codex cannot start without writing its state there. A token the provider
+  still rejects requests recovery, which asks Codex for one forced renewal
+  (`refreshToken: true`) and reads once more.
 - **Failures.** API-key and other non-ChatGPT logins report
   `usage_access_missing`, a home without `auth.json` reports
   `reconnect_required`, and a token still rejected after recovery reports

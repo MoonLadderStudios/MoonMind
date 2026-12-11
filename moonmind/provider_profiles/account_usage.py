@@ -37,6 +37,10 @@ ACCOUNT_USAGE_SCHEMA_VERSION = 1
 STALE_AFTER = timedelta(minutes=5)
 #: One manual refresh per verified account (or profile binding) per minute.
 MANUAL_REFRESH_INTERVAL = timedelta(minutes=1)
+#: A step reads its profile's usage as it starts and before it releases the
+#: profile. A read this recent stands in for the next one, so back-to-back
+#: steps do not re-read an allowance that cannot have moved.
+OWNER_READ_INTERVAL = timedelta(minutes=1)
 #: Queued/running attempts past this deadline are abandoned and reclaimable.
 ATTEMPT_DEADLINE = timedelta(minutes=2)
 #: A busy profile is not probed again before this delay.
