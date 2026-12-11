@@ -278,17 +278,19 @@ function AdvancedSettings({ id, label, children }: { id: string; label: string; 
   const [opened, setOpened] = useState(hash === `#${id}`);
   const [loaded, setLoaded] = useState(opened);
   useEffect(() => { if (hash === `#${id}`) { setOpened(true); setLoaded(true); } }, [hash, id]);
-  return <details id={id} open={opened} onToggle={event => { setOpened(event.currentTarget.open); if (event.currentTarget.open) setLoaded(true); }} className="rounded-3xl border border-mm-border/80 p-6">
-    <summary className="cursor-pointer font-semibold">{label}</summary>
-    {loaded ? children : null}
+  // A flat disclosure: a divider and heading-sized summary separate it, so the
+  // generated settings inside do not sit in a card within a card.
+  return <details id={id} open={opened} onToggle={event => { setOpened(event.currentTarget.open); if (event.currentTarget.open) setLoaded(true); }} className="border-t border-mm-border/80 pt-6">
+    <summary className="cursor-pointer text-lg font-semibold text-slate-900 dark:text-white">{label}</summary>
+    {loaded ? <div className="mt-5">{children}</div> : null}
   </details>;
 }
 
 function DashboardPreferencesSettings() {
   const [notice, setNotice] = useState<Notice | null>(null);
-  return <section id="dashboard-preferences" className="rounded-3xl border border-mm-border/80 p-6">
-    <h3 className="font-semibold">Dashboard preferences</h3>
-    <p>Clear browser-local list layouts, selected workflows and recurring schedules, and other dashboard choices. Saved server configuration is unchanged.</p>
+  return <section id="dashboard-preferences" className="space-y-3 border-t border-mm-border/80 pt-6">
+    <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Dashboard preferences</h3>
+    <p className="max-w-3xl text-sm text-slate-600 dark:text-slate-400">Clear browser-local list layouts, selected workflows and recurring schedules, and other dashboard choices. Saved server configuration is unchanged.</p>
     <Button variant="ghost" onClick={() => {
       resetDashboardPreferences();
       setNotice({ level: 'ok', text: 'Dashboard preferences reset.' });
