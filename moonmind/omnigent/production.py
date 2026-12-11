@@ -173,6 +173,9 @@ def build_generic_omnigent_execution_services(
     from moonmind.workflows.temporal.activities.omnigent_session_activities import (
         bind_remediation_context_inputs,
     )
+    from moonmind.workflows.temporal.activities.provider_account_usage_activities import (
+        capture_owned_usage,
+    )
     from moonmind.workflows.temporal.scoped_artifacts import (
         ScopedTemporalArtifactService,
     )
@@ -339,6 +342,8 @@ def build_generic_omnigent_execution_services(
         ),
         host_capacity_admission=host_capacity_admission,
         execution_state_notifier=notify_execution_state,
+        # Each run leaves its OAuth profiles' account usage for Settings.
+        account_usage_capture=capture_owned_usage,
     )
     registry = OmnigentExecutionRealizerRegistry()
     registry.register(realizer)

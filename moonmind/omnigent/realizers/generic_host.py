@@ -169,6 +169,10 @@ def _storage_save_exhausted(
 #: license a successor Step Execution beside a possibly running predecessor.
 _PREDECESSOR_STOP_RETRY_DELAYS_SECONDS = (5, 15, 45)
 
+#: Bounds one run-boundary account-usage read: its probe kills itself within
+#: about a minute, and a slow read must not hold up a launch or a release.
+_ACCOUNT_USAGE_CAPTURE_SECONDS = 90.0
+
 
 @dataclass(frozen=True)
 class _CapabilityRenewalSchedule:
@@ -264,6 +268,9 @@ def _records_completed_compute(binding: StableRuntimeBinding) -> bool:
 class GenericOmnigentHostRealizer:
     ref = "generic-omnigent-host@1"
     authority_kinds = ("model", "repository")
+    #: Reads a held profile's account usage as its owner (see
+    #: :func:`capture_owned_usage`); ``None`` skips run-boundary reads.
+    _account_usage_capture: Callable[..., Awaitable[Any]] | None = None
 
     def __init__(
         self,
@@ -289,6 +296,7 @@ class GenericOmnigentHostRealizer:
         ) = None,
         deployment_validator: Callable[[Any], Awaitable[None]] | None = None,
         execution_owner: Callable[[], dict[str, str] | None] | None = None,
+        account_usage_capture: Callable[..., Awaitable[Any]] | None = None,
         heartbeat_interval_seconds: float = 60.0,
         heartbeat_ttl_seconds: int = 900,
     ) -> None:
@@ -321,6 +329,7 @@ class GenericOmnigentHostRealizer:
         self._bind_request_inputs = request_input_binder
         self._artifacts = artifact_gateway
         self._execution_owner = execution_owner
+        self._account_usage_capture = account_usage_capture
         self._turn_commands = turn_command_service
         # The generic host is one cleanup owner of a canonical session. It shares
         # the control-plane cleanup aggregate with the legacy session supervisor
@@ -862,6 +871,10 @@ class GenericOmnigentHostRealizer:
                     cleanup_handle=authority,
                 )
 
+            # Session start: the last moment no host uses the credential home.
+            await self._capture_account_usage(
+                acquired, phase="session_start", binding=binding
+            )
             host_context = await self._host_runtime.realize(
                 request=request,
                 plan=plan,
@@ -2149,7 +2162,11 @@ class GenericOmnigentHostRealizer:
                     binding.bindingId,
                     getattr(exc, "code", type(exc).__name__),
                 )
-        # Provider capacity releases after all credential-consuming state.
+        # The host is gone and the lease is still held: read the usage this
+        # run leaves behind, then release capacity after all credential state.
+        await self._capture_account_usage(
+            acquired, phase="before_release", binding=binding
+        )
         await self._provider_leases.release_all(acquired)
         attestation_refs = dict(binding.attestationRefs)
         if evidence_ref:
@@ -2166,6 +2183,57 @@ class GenericOmnigentHostRealizer:
             },
         )
         return binding, host_lease
+
+    async def _capture_account_usage(
+        self,
+        acquired: tuple[Any, ...],
+        *,
+        phase: str,
+        binding: StableRuntimeBinding,
+    ) -> None:
+        """Persist each held profile's provider-reported usage at a run boundary.
+
+        Every profile this execution holds is read once as its host is about
+        to launch and once after the host is gone, before release, so a
+        completed, failed or cancelled run leaves a reading Settings can show
+        while the next run holds the profile. Each read is bounded and
+        advisory: its outcome never changes the step's result or cleanup.
+        """
+
+        capture = self._account_usage_capture
+        if capture is None:
+            return
+        # Workflow-admitted profiles share one lease reference, so a profile's
+        # use is its profile and lease together; extra slots read once.
+        read: set[tuple[str, str]] = set()
+        for item in acquired:
+            use = (item.provider_profile_ref, item.provider_lease_ref)
+            if use in read:
+                continue
+            read.add(use)
+            try:
+                async with asyncio.timeout(_ACCOUNT_USAGE_CAPTURE_SECONDS):
+                    outcome = await capture(
+                        profile_id=item.provider_profile_ref,
+                        provider_lease_ref=item.provider_lease_ref,
+                        credential_generation=item.credential_generation,
+                        phase=phase,
+                        runtime_binding_ref=binding.bindingId,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Account usage %s read for profile %s did not complete (%s)",
+                    phase,
+                    item.provider_profile_ref,
+                    type(exc).__name__,
+                )
+                continue
+            logger.info(
+                "Account usage %s read for profile %s: %s",
+                phase,
+                item.provider_profile_ref,
+                (outcome or {}).get("status") if isinstance(outcome, dict) else None,
+            )
 
     async def _drain_bound_session(
         self,

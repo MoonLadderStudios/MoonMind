@@ -13,6 +13,7 @@ from api_service.services.provider_account_usage import ProviderAccountUsageServ
 from moonmind.provider_profiles.account_usage import (
     AccountUsageFailureCode,
     ObservationRejection,
+    RefreshOutcome,
     RefreshTrigger,
     UsageInput,
     merge_usage,
@@ -683,3 +684,160 @@ async def test_stored_snapshot_contains_only_allowlisted_fields(env) -> None:
         "source_version",
         "observed_at",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_failure_inside_the_fresh_window_marks_older_readings_last_known(
+    env,
+) -> None:
+    """A failed read never leaves the previous reading looking fresh."""
+
+    await env["call"](
+        "ingest_observation",
+        observation("alpha", usage=usage("full", T0, window("weekly", used=25))),
+    )
+    assert (await env["project"]("alpha"))["status"] == "fresh"
+
+    # Two minutes later the reading is still age-fresh, but the next read fails.
+    env["clock"].advance(minutes=2)
+    [claimed] = await env["call"](
+        "request_refresh", ["alpha"], trigger=RefreshTrigger.MANUAL
+    )
+    await env["call"](
+        "record_collection_failure",
+        profile_id="alpha",
+        credential_generation=1,
+        attempt_id=claimed.request_id,
+        code=AccountUsageFailureCode.RATE_LIMITED,
+    )
+
+    projected = await env["project"]("alpha")
+    assert projected["status"] == "unavailable"
+    assert projected["refresh"]["last_failure"] == "rate_limited"
+    [kept] = projected["usage"]["windows"]
+    assert kept["used_percent"] == 25 and kept["observed_at"] == T0
+    assert kept["freshness"] == "fresh" and kept["last_known"] is True
+
+    # A reading taken after the failure is current again.
+    env["clock"].advance(seconds=30)
+    await env["call"](
+        "ingest_observation",
+        observation(
+            "alpha",
+            usage=usage("partial", env["clock"].now, window("weekly", used=30)),
+        ),
+    )
+    projected = await env["project"]("alpha")
+    assert projected["status"] == "fresh"
+    assert projected["usage"]["windows"][0]["last_known"] is False
+
+
+@pytest.mark.asyncio
+async def test_owner_read_failure_keeps_the_last_reading_and_backs_off(env) -> None:
+    """A failed read by the profile's active owner changes observation state only."""
+
+    owner_expires_at = T0 + timedelta(hours=1)
+    await env["call"](
+        "ingest_observation",
+        observation("alpha", usage=usage("full", T0, window("weekly", used=25))),
+    )
+    env["clock"].advance(minutes=2)
+    assert await env["call"]("owner_read_block", "alpha", 1) is None
+
+    failed = await env["call"](
+        "record_owner_failure",
+        profile_id="alpha",
+        credential_generation=1,
+        owner_expires_at=owner_expires_at,
+        code=AccountUsageFailureCode.RATE_LIMITED,
+        retry_after=600,
+    )
+    assert failed.accepted
+    assert failed.next_allowed_at >= env["clock"].now + timedelta(seconds=600)
+    projected = await env["project"]("alpha")
+    assert projected["status"] == "unavailable"
+    assert projected["refresh"]["state"] == "backoff"
+    assert projected["refresh"]["last_failure"] == "rate_limited"
+    [kept] = projected["usage"]["windows"]
+    assert kept["used_percent"] == 25 and kept["last_known"] is True
+
+    # The provider's Retry-After holds back the next owner read.
+    assert await env["call"]("owner_read_block", "alpha", 1) is RefreshOutcome.BACKOFF
+    env["clock"].now = failed.next_allowed_at
+    assert await env["call"]("owner_read_block", "alpha", 1) is None
+
+    # An owner whose lease has lapsed, or an old credential generation, writes nothing.
+    expired = await env["call"](
+        "record_owner_failure",
+        profile_id="alpha",
+        credential_generation=1,
+        owner_expires_at=env["clock"].now,
+        code=AccountUsageFailureCode.TIMEOUT,
+    )
+    assert expired.rejection is ObservationRejection.OWNER_EXPIRED
+    stale = await env["call"](
+        "record_owner_failure",
+        profile_id="alpha",
+        credential_generation=2,
+        owner_expires_at=owner_expires_at,
+        code=AccountUsageFailureCode.TIMEOUT,
+    )
+    assert stale.rejection is ObservationRejection.STALE_GENERATION
+    row = await observation_row(env["sessions"], "alpha")
+    assert row["last_failure_code"] == "rate_limited"
+    assert row["consecutive_failures"] == 1
+
+    # A later good reading clears the failure.
+    await env["call"](
+        "ingest_observation",
+        observation(
+            "alpha",
+            usage=usage("full", env["clock"].now, window("weekly", used=31)),
+        ),
+    )
+    projected = await env["project"]("alpha")
+    assert projected["status"] == "fresh"
+    assert projected["refresh"]["last_failure"] is None
+
+
+@pytest.mark.asyncio
+async def test_owner_reads_follow_the_automatic_refresh_limits(env) -> None:
+    """Run-boundary reads are throttled like any other automatic collection."""
+
+    from api_service.db.models import ManagedAgentProviderProfile
+
+    # Nothing cached yet: the owner may read.
+    assert await env["call"]("owner_read_block", "alpha", 1) is None
+    await env["call"](
+        "ingest_observation",
+        observation("alpha", usage=usage("full", T0, window("weekly", used=25))),
+    )
+    # Back-to-back runs do not re-read an allowance read moments ago.
+    env["clock"].advance(seconds=20)
+    assert (
+        await env["call"]("owner_read_block", "alpha", 1)
+        is RefreshOutcome.ALREADY_FRESH
+    )
+    env["clock"].advance(minutes=1)
+    assert await env["call"]("owner_read_block", "alpha", 1) is None
+
+    # Repeated failures stop automatic reads until a manual refresh or success.
+    for _ in range(5):
+        result = await env["call"](
+            "record_owner_failure",
+            profile_id="alpha",
+            credential_generation=1,
+            owner_expires_at=env["clock"].now + timedelta(days=1),
+            code=AccountUsageFailureCode.PROVIDER_UNAVAILABLE,
+        )
+        env["clock"].now = result.next_allowed_at
+    assert await env["call"]("owner_read_block", "alpha", 1) is RefreshOutcome.BACKOFF
+
+    async with env["sessions"]() as session:
+        profile = await session.get(ManagedAgentProviderProfile, "alpha")
+        profile.auth_state = ProviderProfileAuthState.DISCONNECTED
+        await session.commit()
+    assert (
+        await env["call"]("owner_read_block", "alpha", 1)
+        is RefreshOutcome.NOT_CONNECTED
+    )

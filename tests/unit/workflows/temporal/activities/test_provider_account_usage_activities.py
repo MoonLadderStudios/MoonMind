@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,8 +20,10 @@ from pydantic import ValidationError
 from api_service.db.models import (
     Base,
     ManagedAgentProviderProfile,
+    ProviderCredentialSource,
     ProviderProfileAuthState,
     ProviderProfileSlotLease,
+    RuntimeMaterializationMode,
 )
 from api_service.services.provider_account_usage import ProviderAccountUsageService
 from moonmind.provider_profiles.account_usage import (
@@ -559,3 +562,267 @@ async def test_profile_without_an_enrolled_home_fails_typed(env) -> None:
         "failure": "usage_access_missing",
     }
     assert env.leases.acquires == [] and env.runner.runs == []
+
+
+# ---------------------------------------------------------------------------
+# Run-boundary reads by the step that holds the profile (#5632)
+# ---------------------------------------------------------------------------
+
+
+async def _hold(env, lease_id="lease-run-a", *, profile_id="alpha", **overrides):
+    """Record a held execution lease, as the Provider Profile manager does."""
+
+    values = {
+        "runtime_id": "codex_cli",
+        "workflow_id": f"agent-{lease_id}",
+        "profile_id": profile_id,
+        "lease_id": lease_id,
+        "owner_id": f"agent-{lease_id}",
+        "credential_generation": 1,
+        "lease_state": "held",
+        "expires_at": env.clock.now + timedelta(hours=1),
+    }
+    values.update(overrides)
+    async with env.sessions() as session:
+        session.add(ProviderProfileSlotLease(**values))
+        await session.commit()
+    return f"provider-profile-lease:{lease_id}"
+
+
+async def _release(env, lease_id="lease-run-a") -> None:
+    from sqlalchemy import update
+
+    async with env.sessions() as session:
+        await session.execute(
+            update(ProviderProfileSlotLease)
+            .where(ProviderProfileSlotLease.lease_id == lease_id)
+            .values(lease_state="released", released_at=env.clock.now)
+        )
+        await session.commit()
+
+
+async def _capture(lease_ref, phase="session_start", **overrides):
+    values = {
+        "profile_id": "alpha",
+        "provider_lease_ref": lease_ref,
+        "credential_generation": 1,
+        "phase": phase,
+    }
+    values.update(overrides)
+    return await usage.capture_owned_usage(**values)
+
+
+async def _settings(env, profile_id="alpha"):
+    async with env.sessions() as session:
+        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        service = ProviderAccountUsageService(
+            session, dispatcher=FakeDispatcher(), clock=env.clock
+        )
+        return (await service.load_projections([profile]))[profile_id]
+
+
+async def test_owner_read_runs_under_the_held_lease_without_an_idle_grant(
+    env,
+) -> None:
+    env.adapter.parses = [ProbeResult(report=_report(42, clock=env.clock))]
+    lease = await _hold(env)
+
+    result = await _capture(lease)
+
+    assert result == {"status": "observed", "snapshotRevision": 1}
+    [run] = env.runner.runs
+    # The step's own exclusive lease is the authority: no usage grant is taken.
+    assert env.leases.acquires == []
+    assert run["exclusive_grant"] is True
+    assert run["lease_id"] == "owner:lease-run-a:alpha:session_start"
+    assert (run["home"].volume_ref, run["home"].target_path) == (
+        "shared-home",
+        "/home/app/.codex",
+    )
+    row = await observation_row(env.sessions, "alpha")
+    assert row["usage_json"]["windows"]["weekly"]["used_percent"] == 42
+    # No refresh attempt is claimed or completed by an owner read.
+    assert row["refresh_state"] == "idle" and row["refresh_attempt_id"] is None
+    assert row["last_success_at"] is not None
+
+
+async def test_consecutive_runs_each_leave_their_reading_for_settings(env) -> None:
+    # Run A reads as it starts and again before it releases the profile.
+    run_a = await _hold(env, "lease-run-a")
+    env.adapter.parses = [ProbeResult(report=_report(40, clock=env.clock))]
+    assert (await _capture(run_a))["status"] == "observed"
+    env.clock.advance(minutes=20)
+    env.adapter.parses = [ProbeResult(report=_report(55, clock=env.clock))]
+    assert (await _capture(run_a, "before_release"))["status"] == "observed"
+    run_a_read_at = env.clock.now
+    await _release(env, "lease-run-a")
+
+    # Run B starts seconds later: run A's reading stands in for its start read.
+    env.clock.advance(seconds=10)
+    run_b = await _hold(env, "lease-run-b")
+    assert await _capture(run_b) == {"status": "deferred", "reason": "already_fresh"}
+    assert len(env.runner.runs) == 2
+    during_b = await _settings(env)
+    [weekly] = during_b["usage"]["windows"]
+    assert weekly["used_percent"] == 55
+    assert weekly["observed_at"] == run_a_read_at
+
+    # Run B's own reading before release replaces run A's.
+    env.clock.advance(minutes=30)
+    env.adapter.parses = [ProbeResult(report=_report(70, clock=env.clock))]
+    assert (await _capture(run_b, "before_release"))["status"] == "observed"
+    [weekly] = (await _settings(env))["usage"]["windows"]
+    assert weekly["used_percent"] == 70
+
+
+async def test_failed_owner_read_keeps_the_last_reading_and_never_raises(
+    env,
+) -> None:
+    lease = await _hold(env)
+    env.adapter.parses = [ProbeResult(report=_report(42, clock=env.clock))]
+    await _capture(lease)
+    env.clock.advance(minutes=2)
+    env.adapter.parses = [
+        ProbeResult(failure=AccountUsageFailureCode.RATE_LIMITED, retry_after=300)
+    ]
+
+    result = await _capture(lease, "before_release")
+
+    assert result == {"status": "failed", "failure": "rate_limited"}
+    projected = await _settings(env)
+    assert projected["status"] == "unavailable"
+    [kept] = projected["usage"]["windows"]
+    assert kept["used_percent"] == 42 and kept["last_known"] is True
+    assert projected["refresh"]["last_failure"] == "rate_limited"
+
+    # The provider asked for a pause: the next boundary does not probe.
+    env.clock.advance(minutes=1)
+    assert await _capture(lease) == {"status": "deferred", "reason": "backoff"}
+    assert len(env.runner.runs) == 2
+
+    # A probe that cannot run is a typed failure, never an exception, and its
+    # container is removed before the lease can be released.
+    env.clock.advance(hours=1)
+    await _release(env)
+    lease = await _hold(env, "lease-run-b")
+
+    async def broken():
+        raise RuntimeError(f"docker said {TOKEN}")
+
+    env.runner.on_run = broken
+    assert await _capture(lease) == {"status": "failed", "failure": "internal_error"}
+    assert env.runner.cleanups == ["owner:lease-run-b:alpha:session_start"]
+    [kept] = (await _settings(env))["usage"]["windows"]
+    assert kept["used_percent"] == 42
+
+
+async def test_owner_read_waits_while_another_consumer_uses_the_home(env) -> None:
+    lease = await _hold(env)
+    # The alias shares the enrolled home; its lease is another writer.
+    await _hold(env, "lease-other", profile_id="alias")
+    assert await _capture(lease) == {
+        "status": "deferred",
+        "reason": "credential_home_busy",
+    }
+    await _release(env, "lease-other")
+
+    # A live generic host bound to the home is also an owner, unless it is the
+    # caller's own binding, which has not launched its host yet.
+    env.bindings.bindings = [
+        SimpleNamespace(
+            bindingId="binding-run-a",
+            hostLeaseRef="host-lease-a",
+            providerLeases={"codex": {"providerProfileRef": "alpha"}},
+            phaseResults={},
+        )
+    ]
+    assert (await _capture(lease))["reason"] == "credential_home_busy"
+    env.adapter.parses = [ProbeResult(report=_report(clock=env.clock))]
+    assert (await _capture(lease, runtime_binding_ref="binding-run-a"))[
+        "status"
+    ] == "observed"
+    assert len(env.runner.runs) == 1
+
+
+async def test_owner_read_needs_the_held_lease_and_its_generation(env) -> None:
+    assert (await _capture("provider-profile-lease:missing"))["status"] == "obsolete"
+    assert (await _capture("not-a-lease-ref"))["status"] == "obsolete"
+    released = await _hold(env, "lease-released", lease_state="released")
+    assert (await _capture(released))["status"] == "obsolete"
+    expired = await _hold(env, "lease-expired", expires_at=env.clock.now)
+    assert (await _capture(expired))["status"] == "obsolete"
+    rotated = await _hold(env, "lease-rotated", credential_generation=2)
+    assert await _capture(rotated) == {
+        "status": "obsolete",
+        "reason": "stale_generation",
+    }
+    lease = await _hold(env)
+    assert (await _capture(lease, credential_generation=2))["status"] == "obsolete"
+    assert env.runner.runs == []
+
+    # Until the manager settles them, held leases still count as consumers.
+    assert (await _capture(lease))["reason"] == "credential_home_busy"
+    await _release(env, "lease-expired")
+    await _release(env, "lease-rotated")
+
+    # The lease is checked again before anything is written.
+    env.adapter.parses = [ProbeResult(report=_report(clock=env.clock))]
+
+    async def lose_lease():
+        await _release(env)
+
+    env.runner.on_run = lose_lease
+    assert (await _capture(lease))["status"] == "obsolete"
+    assert await observation_row(env.sessions, "alpha") is None or (
+        (await observation_row(env.sessions, "alpha"))["usage_json"] is None
+    )
+
+
+async def test_unsupported_profiles_stay_unsupported(env) -> None:
+    await add_profiles(
+        env.sessions,
+        make_profile("claude-on-codex", provider_id="anthropic"),
+        make_profile(
+            "api-key",
+            credential_source=ProviderCredentialSource.SECRET_REF,
+            runtime_materialization_mode=RuntimeMaterializationMode.API_KEY_ENV,
+            volume_ref=None,
+            volume_mount_path=None,
+        ),
+    )
+    for profile_id in ("claude-on-codex", "api-key"):
+        lease = await _hold(env, f"lease-{profile_id}", profile_id=profile_id)
+        assert await _capture(lease, profile_id=profile_id) == {
+            "status": "not_supported"
+        }
+        assert await observation_row(env.sessions, profile_id) is None
+    assert env.runner.runs == []
+
+
+async def test_owner_read_leaves_credential_renewal_to_the_runtime(env) -> None:
+    lease = await _hold(env)
+    env.adapter.parses = [ProbeResult(recovery_required=True)]
+
+    assert await _capture(lease) == {
+        "status": "deferred",
+        "reason": "credential_renewal_required",
+    }
+    [run] = env.runner.runs
+    assert run["plan"].argv[0] == "usage-status"
+    row = await observation_row(env.sessions, "alpha")
+    assert row is None or row["last_failure_code"] is None
+
+
+async def test_cancelled_owner_read_removes_its_probe_first(env) -> None:
+    lease = await _hold(env)
+    env.runner.block = asyncio.Event()
+    task = asyncio.create_task(_capture(lease, "before_release"))
+    async with asyncio.timeout(5):
+        while not env.runner.runs and not task.done():
+            await asyncio.sleep(0)
+    assert not task.done()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert env.runner.cleanups == ["owner:lease-run-a:alpha:before_release"]

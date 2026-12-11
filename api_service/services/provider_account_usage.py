@@ -47,6 +47,7 @@ from moonmind.provider_profiles.account_usage import (
     BUSY_RETRY_AFTER,
     MANUAL_REFRESH_INTERVAL,
     MAX_AUTOMATIC_FAILURES,
+    OWNER_READ_INTERVAL,
     STALE_AFTER,
     AccountUsageFailureCode,
     AccountUsageObservation,
@@ -597,8 +598,9 @@ class ProviderAccountUsageService:
         )
         identity = (current or {}).get("identity_json") or {}
         usage = (current or {}).get("usage_json") or None
-        windows = self._project_windows(usage, now)
         refresh = self._project_refresh(current, now)
+        failure_current, failed_at = self._current_failure(current, refresh)
+        windows = self._project_windows(usage, now, failed_at=failed_at)
         return {
             "schema_version": ACCOUNT_USAGE_SCHEMA_VERSION,
             "profile_id": profile.profile_id,
@@ -608,7 +610,7 @@ class ProviderAccountUsageService:
             "runtime_id": profile.runtime_id,
             "binding_verified": bool((current or {}).get("account_key")),
             "status": self._status(
-                profile, current, usage, windows, refresh, now
+                profile, usage, windows, refresh, failure_current
             ).value,
             "account": {
                 "status": identity.get("status") or "unknown",
@@ -629,8 +631,13 @@ class ProviderAccountUsageService:
 
     @staticmethod
     def _project_windows(
-        usage: Mapping[str, Any] | None, now: datetime
+        usage: Mapping[str, Any] | None,
+        now: datetime,
+        *,
+        failed_at: datetime | None = None,
     ) -> list[dict[str, Any]]:
+        """Project cached windows; one read before a newer failure is last known."""
+
         projected = []
         for window in ((usage or {}).get("windows") or {}).values():
             observed_at = _aware(window["observed_at"])
@@ -655,7 +662,8 @@ class ProviderAccountUsageService:
                     "observed_at": observed_at,
                     "fresh_until": window_fresh_until(observed_at, reset_at),
                     "freshness": freshness.value,
-                    "last_known": freshness is not WindowFreshness.FRESH,
+                    "last_known": freshness is not WindowFreshness.FRESH
+                    or (failed_at is not None and observed_at <= failed_at),
                 }
             )
         projected.sort(
@@ -706,27 +714,39 @@ class ProviderAccountUsageService:
             "next_allowed_at": row.get("next_allowed_at"),
         }
 
+    @staticmethod
+    def _current_failure(
+        row: Mapping[str, Any] | None, refresh: Mapping[str, Any]
+    ) -> tuple[bool, datetime | None]:
+        """Whether the last failure is newer than the last success, and when.
+
+        The time is ``None`` when no recorded failure time is newer than the
+        last success (an abandoned attempt carries none of its own).
+        """
+
+        failure = refresh.get("last_failure")
+        failure_at = (row or {}).get("last_failure_at")
+        success_at = (row or {}).get("last_success_at")
+        recorded_after_success = failure_at is not None and (
+            success_at is None or failure_at >= success_at
+        )
+        current = bool(failure) and (
+            failure == AccountUsageFailureCode.ATTEMPT_ABANDONED.value
+            or recorded_after_success
+        )
+        return current, failure_at if current and recorded_after_success else None
+
     def _status(
         self,
         profile: AccountUsageProfileRef,
-        row: Mapping[str, Any] | None,
         usage: Mapping[str, Any] | None,
         windows: list[dict[str, Any]],
         refresh: Mapping[str, Any],
-        now: datetime,
+        failure_current: bool,
     ) -> AccountUsageStatus:
         if profile.auth_state in _RECONNECT_AUTH_STATES:
             return AccountUsageStatus.RECONNECT_REQUIRED
         failure = refresh.get("last_failure")
-        failure_at = (row or {}).get("last_failure_at")
-        success_at = (row or {}).get("last_success_at")
-        failure_current = bool(failure) and (
-            failure == AccountUsageFailureCode.ATTEMPT_ABANDONED.value
-            or (
-                failure_at is not None
-                and (success_at is None or failure_at >= success_at)
-            )
-        )
         if (
             failure_current
             and failure == AccountUsageFailureCode.RECONNECT_REQUIRED.value
@@ -745,9 +765,9 @@ class ProviderAccountUsageService:
             return AccountUsageStatus.UNKNOWN
         if not windows and usage.get("reported") is False:
             return AccountUsageStatus.NOT_REPORTED
-        if windows and all(
-            w["freshness"] == WindowFreshness.FRESH.value for w in windows
-        ):
+        # A window read before a newer failure is last known even while it is
+        # young: the read that should have replaced it did not succeed.
+        if windows and not any(w["last_known"] for w in windows):
             return AccountUsageStatus.FRESH
         if failure_current:
             return AccountUsageStatus.UNAVAILABLE
@@ -788,12 +808,12 @@ class ProviderAccountUsageService:
         return [results[pid] for pid in ordered]
 
     def _lifecycle_block(
-        self, profile: AccountUsageProfileRef, trigger: RefreshTrigger
+        self, profile: AccountUsageProfileRef, *, automatic: bool
     ) -> RefreshOutcome | None:
         if profile.auth_state != ProviderProfileAuthState.CONNECTED:
             return RefreshOutcome.NOT_CONNECTED
         if not profile.enabled and (
-            trigger.automatic or profile.disabled_reason in _LIFECYCLE_BLOCKED_REASONS
+            automatic or profile.disabled_reason in _LIFECYCLE_BLOCKED_REASONS
         ):
             return RefreshOutcome.DISABLED
         return None
@@ -841,7 +861,7 @@ class ProviderAccountUsageService:
 
         if not self._dispatcher.supports(profile):
             return _Decision(result(RefreshOutcome.NOT_SUPPORTED, RefreshState.IDLE))
-        blocked = self._lifecycle_block(profile, trigger)
+        blocked = self._lifecycle_block(profile, automatic=trigger.automatic)
         if blocked is not None:
             return _Decision(result(blocked, RefreshState.IDLE))
 
@@ -1218,22 +1238,13 @@ class ProviderAccountUsageService:
                 return _Decision(
                     FailureResult(False, ObservationRejection.OWNER_EXPIRED)
                 )
-            failures = row["consecutive_failures"] + 1
-            delay = backoff_delay(
-                consecutive_failures=failures,
-                retry_after=parse_retry_after(retry_after, now=now),
-                rng=self._rng,
-            )
             row.update(
                 refresh_state=RefreshState.IDLE.value,
                 refresh_attempt_id=None,
                 refresh_deadline_at=None,
-                last_failure_code=code.value,
-                last_failure_at=now,
-                consecutive_failures=failures,
-                next_allowed_at=now + delay,
             )
-            return _Decision(FailureResult(True, next_allowed_at=now + delay))
+            next_allowed = self._apply_failure(row, now, code, retry_after)
+            return _Decision(FailureResult(True, next_allowed_at=next_allowed))
 
         try:
             decision = await self._transact(
@@ -1268,6 +1279,119 @@ class ProviderAccountUsageService:
                 except _ProfileChanged:
                     continue
         return decision.result
+
+    def _apply_failure(
+        self,
+        row: dict[str, Any],
+        now: datetime,
+        code: AccountUsageFailureCode,
+        retry_after: Any,
+    ) -> datetime:
+        """Record one typed failure on ``row`` and return when to try again."""
+
+        failures = row["consecutive_failures"] + 1
+        delay = backoff_delay(
+            consecutive_failures=failures,
+            retry_after=parse_retry_after(retry_after, now=now),
+            rng=self._rng,
+        )
+        row.update(
+            last_failure_code=code.value,
+            last_failure_at=now,
+            consecutive_failures=failures,
+            next_allowed_at=now + delay,
+        )
+        return now + delay
+
+    # -- reads by the credential's active owner ------------------------------
+
+    async def owner_read_block(
+        self, profile_id: str, credential_generation: int
+    ) -> RefreshOutcome | None:
+        """Why the profile's active owner should not read usage now, or ``None``.
+
+        A step reads its profile's usage as it starts and before it releases
+        the profile. Those reads are automatic, so they keep the limits every
+        automatic refresh keeps: the provider's ``Retry-After`` and failure
+        backoff (across a verified account), the automatic failure cap, and
+        lifecycle state. A reading newer than ``OWNER_READ_INTERVAL`` stands
+        in for another. A profile that is gone or rebound returns
+        ``not_connected``: the binding this owner holds no longer exists.
+        """
+
+        profile = (await self._profiles([profile_id])).get(profile_id)
+        if profile is None or profile.credential_generation != credential_generation:
+            return RefreshOutcome.NOT_CONNECTED
+        blocked = self._lifecycle_block(profile, automatic=True)
+        if blocked is not None:
+            return blocked
+        row = (await self._rows([profile_id])).get(profile_id)
+        if row is None:
+            return None
+        logical = self._logical(row, profile)
+        now = self._now()
+        peers = await self._verified_peers(profile, logical["account_key"])
+        next_allowed = max(
+            [
+                value
+                for value in [logical.get("next_allowed_at")]
+                + [peer.get("next_allowed_at") for _, peer in peers]
+                if value is not None
+            ],
+            default=None,
+        )
+        if next_allowed is not None and now < next_allowed:
+            return RefreshOutcome.BACKOFF
+        if logical["consecutive_failures"] >= MAX_AUTOMATIC_FAILURES:
+            return RefreshOutcome.BACKOFF
+        succeeded = logical.get("last_success_at")
+        if succeeded is not None and now - succeeded < OWNER_READ_INTERVAL:
+            return RefreshOutcome.ALREADY_FRESH
+        return None
+
+    async def record_owner_failure(
+        self,
+        *,
+        profile_id: str,
+        credential_generation: int,
+        owner_expires_at: datetime,
+        code: AccountUsageFailureCode,
+        retry_after: Any = None,
+    ) -> FailureResult:
+        """Record a failed read by the profile's active owner; cached data is kept.
+
+        The owner holds the profile's lease (until ``owner_expires_at``), not a
+        refresh attempt, so refresh-attempt state is left alone. Like a failed
+        attempt, the failure backs off later automatic reads and marks the
+        cached reading last known; only this table changes.
+        """
+
+        profile = (await self._profiles([profile_id])).get(profile_id)
+        if profile is None:
+            return FailureResult(False, ObservationRejection.PROFILE_MISSING)
+        if profile.credential_generation != credential_generation:
+            return FailureResult(False, ObservationRejection.STALE_GENERATION)
+        expires_at = _aware(owner_expires_at)
+
+        def decide(row: dict[str, Any], now: datetime) -> _Decision:
+            if expires_at is None or expires_at <= now:
+                return _Decision(
+                    FailureResult(False, ObservationRejection.OWNER_EXPIRED)
+                )
+            next_allowed = self._apply_failure(row, now, code, retry_after)
+            return _Decision(FailureResult(True, next_allowed_at=next_allowed))
+
+        try:
+            return (await self._transact(profile, decide)).result
+        except _ProfileChanged as changed:
+            return FailureResult(
+                False,
+                (
+                    ObservationRejection.PROFILE_MISSING
+                    if changed.profile is None
+                    else ObservationRejection.STALE_GENERATION
+                ),
+            )
 
     # -- observation ingestion ----------------------------------------------
 

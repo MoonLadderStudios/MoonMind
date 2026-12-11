@@ -392,9 +392,10 @@ class ClaudeUsageCollector:
     async def request_from_owner(
         self, request: OwnerUsageRequest
     ) -> OwnerUsageReport | None:
-        # An active claude-native session already forwards its status-line
-        # quota. Only it may renew its credentials, so a request while it
-        # runs defers rather than reading or refreshing a second time.
+        # Only an active Claude session may renew its credentials, so a
+        # request while it runs defers rather than reading a second time; the
+        # step holding the profile reads at its run boundaries instead
+        # (``capture_owned_usage``).
         return None
 
     def idle_probe(self, context: IdleProbeContext) -> UsageProbePlan:

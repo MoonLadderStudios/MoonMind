@@ -344,9 +344,9 @@ class CodexUsageCollector:
     async def request_from_owner(
         self, request: OwnerUsageRequest
     ) -> OwnerUsageReport | None:
-        # A running native Codex session reads on its own app-server
-        # connection and publishes through its lease; only it may renew its
-        # credentials, so a request while it runs defers to it.
+        # Only a running Codex session may renew its credentials, so a request
+        # while it runs defers; the step holding the profile reads at its run
+        # boundaries instead (``capture_owned_usage``).
         return None
 
     def idle_probe(self, context: IdleProbeContext) -> UsageProbePlan:
