@@ -300,6 +300,9 @@ async def check_prerequisites(
     if not refs:
         return []
     lookup = lookup if lookup is not None else PrerequisiteLookup()
+    # Keep credentials local to this read batch. Each repository needs its
+    # own authorization, even when the references appear in the same issue.
+    tokens: dict[str, str] = {}
     async with httpx.AsyncClient(timeout=30.0) as client:
         for dependency_repo, number, scope in refs:
             key = (dependency_repo.casefold(), number)
@@ -310,11 +313,17 @@ async def check_prerequisites(
                         "GitHub issue selection exceeded the 100-request prerequisite lookup budget; "
                         "select an explicit issue or narrow the issue search."
                     )
-                token, _error = await github_service.resolve_github_token(
-                    repo=dependency_repo, operations=ISSUE_OPERATIONS
-                )
+                token = tokens.get(key[0])
                 if not token:
-                    raise ValueError("GitHub prerequisite lookup is unavailable.")
+                    token, error = await github_service.resolve_github_token(
+                        repo=dependency_repo, operations=ISSUE_OPERATIONS
+                    )
+                    if not token:
+                        raise ValueError(
+                            f"GitHub prerequisite lookup is unavailable for {dependency_repo}#{number}: "
+                            f"{error or 'No authorized GitHub credential.'}"
+                        )
+                    tokens[key[0]] = token
                 lookup.requests += 1
                 try:
                     response = await client.get(

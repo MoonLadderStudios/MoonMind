@@ -9,6 +9,7 @@ import json
 import re
 import time as _time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import urlparse
@@ -8738,11 +8739,17 @@ async def update_github_issue_status(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
     *,
-    github_service_factory: Callable[[], GitHubService] = GitHubService,
+    github_service_factory: Callable[[], GitHubService] | None = None,
     merged_pull_request: Mapping[str, Any] | None = None,
 ) -> ToolResult:
     try:
         receipt = await IssueClaimStore().for_execution(claim_owner(_context))
+        if github_service_factory is None:
+            # A merge child finishes the parent's issue using its durable claim.
+            github_service_factory = (
+                partial(GitHubService, claim_owner=receipt.owner)
+                if receipt else GitHubService
+            )
         context = {**dict(_context or {}), "verified_issue_claim": False}
         if receipt:
             repository, number = _github_issue_inputs(inputs)

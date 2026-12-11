@@ -55,6 +55,41 @@ def declared_completion_dependencies(body, repository):
     ]
 
 
+@pytest.mark.asyncio
+async def test_prerequisites_share_one_authorization_per_repository(activity_boundary):
+    service = GitHubService()
+    other = "example/other"
+    for repo, number in [(REPOSITORY, 10), (REPOSITORY, 11), (other, 12)]:
+        activity_boundary.dependency_details[f"/repos/{repo}/issues/{number}"] = issue(
+            number, state="closed", html_url=f"https://github.com/{repo}/issues/{number}"
+        )
+    service.resolve_github_token.side_effect = [
+        ("first-scope", None), ("other-scope", None)
+    ]
+    assert await check_prerequisites(
+        issue=issue(body=f"Depends on #10, #11, {other}#12."),
+        repository=REPOSITORY, github_service=service,
+    ) == []
+    assert [request.headers["authorization"] for request in activity_boundary.requests] == [
+        "Bearer first-scope", "Bearer first-scope", "Bearer other-scope"
+    ]
+    assert [call.kwargs["repo"] for call in service.resolve_github_token.await_args_list] == [
+        REPOSITORY, other
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_denial_names_the_unavailable_dependency(activity_boundary):
+    service = GitHubService()
+    service.resolve_github_token.return_value = ("", "Repository connection is unavailable")
+    with pytest.raises(ValueError, match=r"example/other#12.*Repository connection is unavailable"):
+        await check_prerequisites(
+            issue=issue(body="Depends on example/other#12."),
+            repository=REPOSITORY, github_service=service,
+        )
+    assert not activity_boundary.requests
+
+
 def issue(number=4025, **overrides):
     # Minimized incident mm:66e24e5f: search selected #4025 but the following
     # native load Activity received repository="" and no issueNumber.

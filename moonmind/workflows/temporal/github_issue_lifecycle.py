@@ -681,6 +681,12 @@ def plan_label_mutation(
         # as part of the close.
         to_remove.append(origin)
         to_remove.extend(_retained_open_statuses(present, origin, destination))
+    elif to_target == TO_CLOSED and from_settled == SETTLED_CLOSED:
+        # A PR can close the issue before MoonMind finishes its status update.
+        # Retire ordinary work labels on verified closure, preserving holds.
+        open_statuses = present & CANONICAL_OPEN_LABELS
+        if open_statuses <= {STATUS_IN_PROGRESS, STATUS_CODE_REVIEW}:
+            to_remove.extend(sorted(open_statuses))
     return LabelMutationPlan(
         labels_to_add=tuple(to_add),
         labels_to_remove=tuple(to_remove),
