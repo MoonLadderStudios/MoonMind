@@ -459,6 +459,29 @@ def decide_issue_reconciliation(
             retain_labels=tuple(sorted(interpretation.canonical_present)),
         )
 
+    # The finalizer only publishes a released handoff after observing its
+    # destination. A settled attention disposition still blocks admission,
+    # but that is not an interrupted release needing preservation checks.
+    # This is read-only: in particular, never clear a hold or the advisory
+    # status based on this receipt.
+    if (
+        from_settled == lifecycle.SETTLED_NEEDS_ATTENTION
+        and _string(intended_to_target) == lifecycle.TO_NEEDS_ATTENTION
+        and _string((remote_handoff or {}).get("activity")) == "released"
+        and _truthy((remote_handoff or {}).get("writersStopped"))
+        and _string((remote_handoff or {}).get("pendingDisposition"))
+        == lifecycle.TO_NEEDS_ATTENTION
+        and not _unknown_external_block(pr_state)
+        and not _unknown_mutations(mutation_evidence)
+    ):
+        return ReconciliationDecision(
+            action=ACTION_NO_ACTION,
+            reason_code="attention_release_observed",
+            summary="The prior attempt released to Needs attention; explicit resolution is still required.",
+            from_settled=from_settled,
+            retain_labels=tuple(sorted(interpretation.canonical_present)),
+        )
+
     # Uncertain ownership: silence, old timestamps, sleep, unavailable
     # local records, or unreachable deployments never authorize release or
     # takeover (Req 3). Surface needs-attention, retaining the old status.

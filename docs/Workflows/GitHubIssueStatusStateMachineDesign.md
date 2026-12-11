@@ -250,7 +250,7 @@ Publication authority is unchanged: None permits no recovery push/PR/merge, and 
 
 Mutate only lifecycle-owned labels using targeted operations [1]. Add destination status before removing old blockers; Available has no destination label, so first record trustworthy stopped/no-work evidence and retry disposition. Intermediate combinations block admission.
 
-Every retry rereads issue/attempt evidence and abandons obsolete transitions after a successor/operator decision. This is eventual reconciliation, not compare-and-swap: GitHub label/comment APIs offer no documented conditional ownership acquisition [1–3]. Missing labels cannot override unresolved attempts; delayed mutations can still race reads.
+Every retry rereads issue/attempt evidence and abandons obsolete transitions after a successor/operator decision. This is eventual reconciliation, not compare-and-swap: GitHub label/comment APIs offer no documented conditional ownership acquisition [1–3]. Missing labels cannot override unresolved attempts; delayed mutations can still race reads. A released attempt is not necessarily Available: a receipt matching the current Needs attention destination is settled and keeps its admission block.
 
 ### 8.2 PR and merge effects
 
