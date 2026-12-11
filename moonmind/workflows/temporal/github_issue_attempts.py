@@ -614,7 +614,7 @@ def _readable_summary(handoff: AttemptHandoff, issue_ref: str) -> str:
             "to_recovery_needed": "Continue from the recorded handoff.",
             "to_code_review": "It is awaiting code review.",
             "to_closed": "The issue was closed.",
-            "to_available": "It is eligible for fresh admission, subject to retry policy.",
+            "to_available": "The issue is available for fresh admission, subject to retry policy.",
         }
         disposition = handoff.pending_disposition.strip().lower()
         detail = destinations.get(disposition) or (

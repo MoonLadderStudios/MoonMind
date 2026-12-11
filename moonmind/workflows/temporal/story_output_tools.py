@@ -8268,7 +8268,11 @@ def _github_attempt_handoff_for_transition(
         predecessor_comment_id=_string(_first("predecessorCommentId", "predecessor_comment_id")),
         last_report=_string(_first("lastReport", "last_report", "reason", "transitionReason", "transition_reason")),
         writers_stopped=writers_stopped,
-        pending_disposition=_string(_first("pendingDisposition", "pending_disposition")),
+        pending_disposition=(
+            _GITHUB_STATUS_MODE_TO_TARGET[mode]
+            if mode in {"available", "needs_attention", "recovery_needed", "code_review", "done"}
+            else _string(_first("pendingDisposition", "pending_disposition"))
+        ),
         pr_url=pr_url,
         pr_head=pr_head,
         pr_base=pr_base,
