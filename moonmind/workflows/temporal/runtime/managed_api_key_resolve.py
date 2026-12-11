@@ -452,15 +452,20 @@ async def load_admitted_repository_access(workflow_id: str) -> tuple[str, bool]:
 
 
 async def _admitted_repository_record(
-    workflow_id: str,
+    workflow_id: str, *, claim_namespace: str | None = None,
 ) -> tuple[str, str, Mapping[str, Any]]:
     """Read the nearest admitted owner, including Temporal-started schedules."""
 
+    from temporalio import activity
+
     from api_service.db.base import async_session_maker
-    from api_service.db.models import TemporalExecutionCanonicalRecord
-    from moonmind.workflows.executions.repository_contract import (
-        RepositoryContractError,
+    from api_service.db.models import (
+        TemporalExecutionCanonicalRecord,
+        TemporalExecutionRecord,
     )
+    from moonmind.workflows.executions.repository_contract import RepositoryContractError
+    from moonmind.workflows.temporal.client import TemporalClientAdapter
+    from moonmind.workflows.temporal.service import TemporalExecutionService
 
     requested = owner = str(workflow_id or "").strip()
     for _ in range(_ADMITTED_OWNER_MAX_DEPTH):
@@ -469,6 +474,8 @@ async def _admitted_repository_record(
         async with async_session_maker() as session:
             record = await session.get(TemporalExecutionCanonicalRecord, owner)
             if record is not None:
+                if claim_namespace is not None and record.namespace != claim_namespace:
+                    break
                 if not isinstance(record.parameters, Mapping):
                     break
                 return (
@@ -481,31 +488,35 @@ async def _admitted_repository_record(
             owner = parent
             continue
 
-        from temporalio import activity
-
-        if activity.in_activity():
-            from moonmind.workflows.temporal.client import TemporalClientAdapter
-            from moonmind.workflows.temporal.service import TemporalExecutionService
-
-            # Schedules start runs without an API source row. Reuse the exact
-            # start-input recovery owner, never Visibility parameters or the
-            # schedule's subsequently edited target, as repository authority.
-            try:
-                async with async_session_maker() as session:
+        # Schedules start without an API source row. The projection identifies
+        # the occurrence, and only its verified Temporal start input grants access.
+        try:
+            async with async_session_maker() as session:
+                if activity.in_activity():
                     service = TemporalExecutionService(
                         session, client_adapter=TemporalClientAdapter(activity.client())
                     )
                     projection = await service.describe_execution(owner)
-                    source = await service.read_scheduled_execution_source(projection)
-                return owner, source.run_id, source.parameters
-            except Exception as exc:
-                raise RepositoryContractError(
-                    "REPOSITORY_CONNECTION_UNAVAILABLE",
-                    f"run {requested!r} has no recorded repository authority; "
-                    f"admitted inputs of root {owner!r} could not be read "
-                    f"({type(exc).__name__}); no other connection is substituted",
-                ) from exc
-        break
+                elif claim_namespace is not None:
+                    # An API step retry already has a projected root and no
+                    # Activity client. Read its exact run without rewriting it.
+                    projection = await session.get(TemporalExecutionRecord, owner)
+                    service = TemporalExecutionService(session)
+                else:
+                    break
+                if projection is None or (
+                    claim_namespace is not None and projection.namespace != claim_namespace
+                ):
+                    break
+                source = await service.read_scheduled_execution_source(projection)
+            return owner, source.run_id, source.parameters
+        except Exception as exc:
+            raise RepositoryContractError(
+                "REPOSITORY_CONNECTION_UNAVAILABLE",
+                f"run {requested!r} has no recorded repository authority; "
+                f"admitted inputs of root {owner!r} could not be read "
+                f"({type(exc).__name__}); no other connection is substituted",
+            ) from exc
     raise RepositoryContractError(
         "REPOSITORY_CONNECTION_UNAVAILABLE",
         f"run {requested!r} has no recorded repository authority; no other "
@@ -601,6 +612,7 @@ async def acquire_admitted_repository_use(
     workflow_id: str, *, repository: str, operation: str,
     expected_api_base: str | None = None,
     github_tool_operations: tuple[str, ...] = (),
+    claim_namespace: str | None = None,
 ) -> tuple[str | None, Any | None]:
     """Acquire frozen server authority, or validate a historical recorded target.
 
@@ -626,7 +638,9 @@ async def acquire_admitted_repository_use(
         _load_verified_execution_plan,
     )
 
-    owner, run_id, parameters = await _admitted_repository_record(workflow_id)
+    owner, run_id, parameters = await _admitted_repository_record(
+        workflow_id, claim_namespace=claim_namespace
+    )
     raw_binding = parameters.get("omnigentExecutionPlan")
     if github_tool_operations and not isinstance(raw_binding, Mapping):
         return None, None
@@ -636,6 +650,7 @@ async def acquire_admitted_repository_use(
             binding,
             workflow_id=owner,
             run_id=run_id,
+            namespace=claim_namespace or "default",
             access=ArtifactAccessContext.for_execution(owner),
         )
         access = plan.payload.resolvedTools.get("repositoryAccess", {})
@@ -710,7 +725,7 @@ async def acquire_admitted_repository_use(
 
 
 async def workflow_github_tool_token(
-    repository: str, operations: tuple[str, ...]
+    repository: str, operations: tuple[str, ...], *, claim_owner: str | None = None
 ) -> tuple[str, str | None] | None:
     """Use the workflow's GitHub tool binding, if its plan records one."""
     from temporalio import activity
@@ -718,19 +733,34 @@ async def workflow_github_tool_token(
     from moonmind.utils.logging import redact_sensitive_text
     from moonmind.workflows.temporal.hard_switch_cutover import RENAMED_USER_WORKFLOW_TYPE
 
-    if not activity.in_activity():
-        return None
-    info = activity.info()
-    if info.workflow_type != RENAMED_USER_WORKFLOW_TYPE and info.activity_type not in {
-        "mm.tool.execute", "mm.skill.execute",
-    }:
-        return None
+    claim_namespace = None
+    if claim_owner is not None:
+        # The caller has already verified the durable receipt. Renewal,
+        # failed-step retry and maintenance all act for that same claimant.
+        from moonmind.config.settings import settings
+
+        claim_namespace, _, workflow_id = claim_owner.partition("/")
+        current_namespace = (
+            activity.info().namespace if activity.in_activity() else settings.temporal.namespace
+        )
+        if claim_namespace != current_namespace or not workflow_id:
+            return "", "The issue claim has no workflow owner in this Temporal namespace."
+    else:
+        if not activity.in_activity():
+            return None
+        info = activity.info()
+        if info.workflow_type != RENAMED_USER_WORKFLOW_TYPE and info.activity_type not in {
+            "mm.tool.execute", "mm.skill.execute",
+        }:
+            return None
+        workflow_id = info.workflow_id
 
     actions = operations or ("read",)
     try:
         api_base, acquired = await acquire_admitted_repository_use(
-            info.workflow_id, repository=repository, operation=actions[0],
+            workflow_id, repository=repository, operation=actions[0],
             expected_api_base="https://api.github.com", github_tool_operations=actions,
+            claim_namespace=claim_namespace,
         )
         if api_base is None:
             return None

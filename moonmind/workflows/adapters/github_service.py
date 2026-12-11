@@ -490,7 +490,7 @@ def _pull_request_has_merge_conflicts(pr_data: Mapping[str, Any]) -> bool:
 class GitHubService:
     """Thin wrapper around the GitHub REST API for pull-request operations.
 
-    This service is stateless and safe to share across activity invocations.
+    A claim-scoped instance acts for the workflow named by its durable receipt.
     Repository tools use an explicit token when given, or the connection
     recorded for those tools in the workflow plan. Deployment jobs and
     older plans use the default connection. Issue helpers require ``issues``.
@@ -506,9 +506,16 @@ class GitHubService:
     connection for their operation and report it unavailable on failure.
     """
 
-    def __init__(self, *, timeout: float = 30.0, connection: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = 30.0,
+        connection: Any | None = None,
+        claim_owner: str | None = None,
+    ) -> None:
         self._timeout = timeout
         self._connection = connection
+        self._claim_owner = claim_owner
 
     async def read_actions_evidence(
         self,
@@ -1234,8 +1241,8 @@ class GitHubService:
             return None
         return match.group(1), match.group(2), match.group(3)
 
-    @staticmethod
     async def resolve_github_token(
+        self,
         explicit_token: str | None = None,
         *,
         repo: str | None = None,
@@ -1254,7 +1261,9 @@ class GitHubService:
             resolved = await resolve_github_credential(explicit_token, repo=repo)
         else:
             if repo:
-                bound = await managed_api_key_resolve.workflow_github_tool_token(repo, operations)
+                bound = await managed_api_key_resolve.workflow_github_tool_token(
+                    repo, operations, claim_owner=self._claim_owner
+                )
                 if bound is not None:
                     return bound
             resolved = (

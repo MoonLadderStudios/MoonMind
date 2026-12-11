@@ -130,7 +130,7 @@ async def test_startup_installs_automatic_recovery_and_restart_releases_claim(
         clients, "GITHUB_ISSUE_RECONCILE_WORKFLOW_ID_BASE", queue + ":maintenance"
     )
     monkeypatch.setattr(
-        "moonmind.workflows.adapters.github_service.GitHubService", lambda: service
+        "moonmind.workflows.adapters.github_service.GitHubService", lambda **kwargs: service
     )
     monkeypatch.setattr(
         "moonmind.workflows.temporal.activities.github_issue_reconciliation_activities._state_dir",

@@ -212,8 +212,15 @@ async def test_scheduled_recovery_releases_failed_claim_and_next_search_selects_
         "moonmind.workflows.temporal.client.get_temporal_client",
         AsyncMock(return_value=client),
     )
+    recovery_owners = []
+
+    def github_service(*, claim_owner=None):
+        if claim_owner is not None:
+            recovery_owners.append(claim_owner)
+        return service
+
     monkeypatch.setattr(
-        "moonmind.workflows.adapters.github_service.GitHubService", lambda: service
+        "moonmind.workflows.adapters.github_service.GitHubService", github_service
     )
     boundary = TemporalIntegrationActivities().github_issue_reconcile_handoffs
     first = await ActivityEnvironment().run(boundary, {"stateDir": str(tmp_path)})
@@ -223,6 +230,7 @@ async def test_scheduled_recovery_releases_failed_claim_and_next_search_selects_
     await ActivityEnvironment().run(boundary, {"stateDir": str(tmp_path)})
     receipt = await store.get(owner)
     assert receipt.released, first
+    assert set(recovery_owners) == {owner}
     handoff = parse_attempt_comment(state["comments"][0]["body"]).handoff
     assert handoff.activity == "released" and handoff.writers_stopped
     assert handoff.next_action == "fresh_retry" and handoff.outcome == "no_work"

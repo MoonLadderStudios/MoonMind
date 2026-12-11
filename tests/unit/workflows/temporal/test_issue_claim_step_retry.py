@@ -50,8 +50,13 @@ async def test_retry_reacquires_only_after_replay_and_keeps_workflow_and_step(
         service=github, repository="example/repo", issue_number=3970
     )
     assert state["labels"] == []
+
+    def claimant_service(*, claim_owner):
+        assert claim_owner == owner
+        return github
+
     monkeypatch.setattr(
-        "moonmind.workflows.adapters.github_service.GitHubService", lambda: github
+        "moonmind.workflows.adapters.github_service.GitHubService", claimant_service
     )
     replay = AsyncMock(return_value=None if replayable else "history changed")
     monkeypatch.setattr(retry_from_step, "replay_failure_before_reset", replay)

@@ -293,8 +293,9 @@ async def test_routed_owner_token_is_bound_to_one_repository_and_rechecked_on_re
 
 
 @pytest.mark.parametrize("project", [False, True], ids=["issues", "project"])
+@pytest.mark.parametrize("caller", ["workflow", "claim-recovery"])
 async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
-    repository_consumers, monkeypatch, project,
+    repository_consumers, monkeypatch, project, caller,
 ):
     from temporalio import activity
     from api_service.services.repository_connections import RepositoryConnectionService
@@ -320,7 +321,7 @@ async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
     compiled = await context.compile(repository=repository, workflow={"steps": [{"tool": tool}]})
     async with context.sessions() as session:
         session.add(models.TemporalExecutionCanonicalRecord(
-            workflow_id=_WORKFLOW, run_id="run-1", entry="run",
+            workflow_id=_WORKFLOW, run_id="run-1", namespace="default", entry="run",
             workflow_type=models.TemporalWorkflowType.USER_WORKFLOW,
             parameters={
                 "repository": repository,
@@ -330,9 +331,12 @@ async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
         await session.commit()
     monkeypatch.setattr(activity, "in_activity", lambda: True)
     monkeypatch.setattr(activity, "info", lambda: SimpleNamespace(
-        workflow_type="MoonMind.UserWorkflow", workflow_id=_WORKFLOW,
+        namespace="default",
+        workflow_type="MoonMind.UserWorkflow" if caller == "workflow" else "MoonMind.GitHubIssueReconcile",
+        workflow_id=_WORKFLOW if caller == "workflow" else "maintenance",
+        activity_type="mm.tool.execute" if caller == "workflow" else "github_issue.reconcile_handoffs",
     ))
-    service = GitHubService()
+    service = GitHubService(claim_owner=f"default/{_WORKFLOW}" if caller == "claim-recovery" else None)
     requests = []
 
     def respond(request):
@@ -350,6 +354,10 @@ async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
     else:
         assert (await service.get_issue(repo=repository, issue_number=7))["ok"]
     assert [request.headers["Authorization"] for request in requests] == ["Bearer owner-issue-canary"]
+    if caller == "claim-recovery":
+        foreign = GitHubService(claim_owner=f"other/{_WORKFLOW}")
+        token, error = await foreign.resolve_github_token(repo=repository, operations=operations)
+        assert not token and "namespace" in error
     other, error = await service.resolve_github_token(
         repo="g3-qrtr/sibling", operations=operations
     )

@@ -551,7 +551,6 @@ async def renew_execution_claim(lease, *, store=None, service=None, owner=None):
     )
 
     store = store or IssueClaimStore()
-    service = service or GitHubService()
     receipt = await store.for_execution(owner or claim_owner())
     # Trusted continuation discovery uses the Activity's recorded ancestry,
     # never an owner supplied by the workflow input. It grants no expired lease.
@@ -574,7 +573,7 @@ async def renew_execution_claim(lease, *, store=None, service=None, owner=None):
     try:
         receipt = await renew_owned_claim(
             store=store,
-            service=service,
+            service=service or GitHubService(claim_owner=receipt.owner),
             owner=receipt.owner,
             reacquire_expired=not discovering
             and lease.get(REVIVE_AFTER_RATE_LIMIT) is True,

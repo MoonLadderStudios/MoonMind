@@ -672,7 +672,6 @@ async def reconcile_local_claims(
     from moonmind.workflows.temporal.client import get_temporal_client
 
     store = store or IssueClaimStore()
-    service = service or GitHubService()
     client_factory = client_factory or get_temporal_client
     now = now or datetime.now(UTC)
     query = select(GitHubIssueClaim).where(GitHubIssueClaim.released.is_(False))
@@ -753,11 +752,12 @@ async def reconcile_local_claims(
                 )
                 if capacity_backoff:
                     agents = []
+                claim_service = service or GitHubService(claim_owner=receipt.owner)
                 checkpoints = await _runtime_no_work(
                     store,
                     agents,
                     receipt,
-                    service,
+                    claim_service,
                     undispatched_agents=undispatched_agents,
                     compare_verdicts=state.setdefault("compareVerdicts", {}),
                 )
@@ -795,7 +795,7 @@ async def reconcile_local_claims(
                         or handoff.saved_branch
                     ):
                         raise ValueError("existing_handoff_requires_recovery")
-                    listed = await service.list_issue_comments(
+                    listed = await claim_service.list_issue_comments(
                         repo=receipt.repository, issue_number=receipt.issue_number
                     )
                     if not listed.get("ok") or not isinstance(
@@ -902,7 +902,7 @@ async def reconcile_local_claims(
                             remaining_requirements=retained_requirements,
                             reason=recovery_reason,
                             next_action=next_action,
-                            service=service,
+                            service=claim_service,
                             claim_store=store,
                             claim_receipt=receipt,
                         )
