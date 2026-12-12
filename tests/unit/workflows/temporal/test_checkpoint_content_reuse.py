@@ -96,7 +96,7 @@ async def test_adopting_a_verified_blob_creates_a_reference_without_writing(
         assert restored == payload
 
 
-@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "pending_deletion"])
 async def test_adoption_refuses_a_blob_that_is_gone_or_does_not_match(
     tmp_path: Path, damage: str
 ) -> None:
@@ -111,8 +111,16 @@ async def test_adoption_refuses_a_blob_that_is_gone_or_does_not_match(
         blob = store.resolve_storage_key(first.storage_key)
         if damage == "missing":
             blob.unlink()
-        else:
+        elif damage == "corrupt":
             blob.write_bytes(b"deterministic checkpoint archivf")
+        else:
+            # Cleanup committed to deleting the only reference; the bytes are
+            # still present until the sweeper converges.
+            await service.soft_delete(artifact_id=first.artifact_id, principal="system")
+            await service._repository.record_deletion_intent(
+                artifact_id=first.artifact_id, principal="system"
+            )
+            await service._repository.commit()
 
         adopted = await service.adopt_content_addressed_blob(
             principal="system",
