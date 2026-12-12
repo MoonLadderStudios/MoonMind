@@ -279,6 +279,10 @@ def authored_repository_mutation_required(request: AgentExecutionRequest) -> boo
     return authored_github_mutation_required(request)
 
 
+def _has_github_mutation(operations: tuple[str, ...]) -> bool:
+    return any(operation not in {"read", "security_read"} for operation in operations)
+
+
 def authored_github_operations(
     request: AgentExecutionRequest, *, for_publication: bool = False
 ) -> tuple[str, ...]:
@@ -433,13 +437,13 @@ def authored_github_operations(
     if (
         github_action_relevant
         and (publish_mode == "auto" or skill_publish_mode == "auto")
-        and not any(op != "read" for op in publish_operations + parameter_operations)
+        and not _has_github_mutation(publish_operations + parameter_operations)
     ):
         invalid("auto publication requires explicit githubOperations")
     if (
         gh_required
         and kind not in {"", "enqueue_children", "merge_pull_request"}
-        and not any(op != "read" for op in operations)
+        and not _has_github_mutation(operations)
     ):
         invalid("GitHub side effects require explicit githubOperations")
     generic_write = bool(mutation_required) or repository_operation == "write"
@@ -447,7 +451,7 @@ def authored_github_operations(
         gh_required
         and generic_write
         and not publication
-        and not any(op != "read" for op in operations)
+        and not _has_github_mutation(operations)
     ):
         invalid("GitHub mutation requires explicit githubOperations")
     if for_publication:
@@ -460,7 +464,7 @@ def authored_github_operations(
 
 
 def authored_github_mutation_required(request: AgentExecutionRequest) -> bool:
-    return any(operation != "read" for operation in authored_github_operations(request))
+    return _has_github_mutation(authored_github_operations(request))
 
 
 def _authored_saved_work_policy(request: AgentExecutionRequest) -> str | None:
