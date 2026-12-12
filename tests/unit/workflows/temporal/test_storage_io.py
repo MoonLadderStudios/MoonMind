@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -63,12 +64,15 @@ class _MemoryS3:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[bytes, str | None]] = {}
         self.requests: list[str] = []
+        self.by_key = defaultdict(Counter)
+        self.checksums = True
 
     def head_bucket(self, **kwargs):
         self.requests.append("head_bucket")
 
     def put_object(self, *, Bucket, Key, Body, ContentType=None, ChecksumAlgorithm=None):
         self.requests.append("put_object")
+        self.by_key[Key]["PUT"] += 1
         checksum = (
             base64.b64encode(hashlib.sha256(Body).digest()).decode()
             if ChecksumAlgorithm == "SHA256"
@@ -78,25 +82,31 @@ class _MemoryS3:
 
     def head_object(self, *, Bucket, Key, ChecksumMode=None):
         self.requests.append("head_object")
+        self.by_key[Key]["HEAD"] += 1
         if Key not in self.objects:
             raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
         body, checksum = self.objects[Key]
         response = {"ContentLength": len(body)}
-        if ChecksumMode == "ENABLED" and checksum:
+        if self.checksums and ChecksumMode == "ENABLED" and checksum:
             response["ChecksumSHA256"] = checksum
         return response
 
     def get_object(self, *, Bucket, Key):
         self.requests.append("get_object")
+        self.by_key[Key]["GET"] += 1
         body = self.objects[Key][0]
+        counts = self.by_key[Key]
 
         class _Body:
             def read(self):
+                counts["read"] += len(body)
                 return body
 
             def iter_chunks(self, size):
                 for offset in range(0, len(body), size):
-                    yield body[offset : offset + size]
+                    chunk = body[offset : offset + size]
+                    counts["read"] += len(chunk)
+                    yield chunk
 
             def close(self):
                 pass

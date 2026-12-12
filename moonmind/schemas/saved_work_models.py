@@ -101,9 +101,7 @@ SAVED_WORK_FORMAT_SIZE_LIMITS: dict[str, int] = {
     "max_file_count": 20_000,
     "max_file_bytes": 100 * 1024 * 1024,
     "max_total_bytes": 2 * 1024 * 1024 * 1024,
-    # Bounded in-process spool for one streamed export chunk/write. Larger
-    # exports must stream through the temp-file spool path, never by growing
-    # an unbounded in-memory buffer.
+    # Bound the working window separately from the compressed result.
     "max_spool_chunk_bytes": 8 * 1024 * 1024,
 }
 
@@ -476,9 +474,74 @@ def _export_findings_in_text(text: str, location: str) -> int:
 # Bytes of overlap retained between streamed scan windows. Any single secret
 # construct no longer than this overlap is fully contained in at least one
 # window even when it spans a chunk boundary. 8 KiB covers the largest
-# supported construct (a multi-kilobyte PEM private-key block) with margin,
-# while staying negligible next to the multi-megabyte spool chunk size.
+# supported construct (a multi-kilobyte PEM private-key block) with margin.
 _SCAN_CHUNK_OVERLAP_BYTES = 8 * 1024
+
+
+class SavedWorkExportScanner:
+    """Apply the export policy to consecutive windows from a reader or writer."""
+
+    def __init__(self, *, location: str, high_security_mode: bool):
+        self.location = location
+        self.enabled = high_security_mode
+        self.tail = b""
+        self.findings = 0
+        self.decodable = True
+
+    def update(self, chunk: bytes) -> None:
+        if not self.enabled:
+            return
+        window = self.tail + bytes(chunk)
+        try:
+            text = window.decode("utf-8")
+        except UnicodeDecodeError:
+            self.decodable = False
+            text = window.decode("utf-8", errors="ignore")
+        self.findings += _export_findings_in_text(text, self.location)
+        self.tail = window[-_SCAN_CHUNK_OVERLAP_BYTES:]
+
+    def result(self, *, export_digest: str) -> dict[str, Any]:
+        if not self.enabled:
+            return {
+                "disposition": "not_scanned",
+                "policyRef": SAVED_WORK_SCAN_POLICY_REF,
+                "exportDigest": export_digest,
+                "location": self.location,
+                "coverage": "none",
+                "limitations": [
+                    "outbound secret scanning is disabled by MOONMIND_HIGH_SECURITY_MODE"
+                ],
+            }
+        if self.findings:
+            return {
+                "disposition": "blocked",
+                "policyRef": SAVED_WORK_SCAN_POLICY_REF,
+                "exportDigest": export_digest,
+                "location": self.location,
+                "coverage": "export-bytes",
+                "limitations": [],
+                "detail": "credential-shaped content detected in exported bytes",
+            }
+        if not self.decodable:
+            return {
+                "disposition": "unsupported",
+                "policyRef": SAVED_WORK_SCAN_POLICY_REF,
+                "exportDigest": export_digest,
+                "location": self.location,
+                "coverage": "export-bytes-text-projection",
+                "limitations": [
+                    "binary export is not fully inspectable as text; "
+                    "no clean-scan claim is made for non-text bytes"
+                ],
+            }
+        return {
+            "disposition": "clean",
+            "policyRef": SAVED_WORK_SCAN_POLICY_REF,
+            "exportDigest": export_digest,
+            "location": self.location,
+            "coverage": "export-bytes",
+            "limitations": [],
+        }
 
 
 def scan_saved_work_export_stream(
@@ -497,60 +560,15 @@ def scan_saved_work_export_stream(
     policy. Disabled scanning is recorded explicitly, never as a clean scan;
     direct scanner callers retain strict scanning by default.
     """
-    if not high_security_mode:
-        return {
-            "disposition": "not_scanned",
-            "policyRef": SAVED_WORK_SCAN_POLICY_REF,
-            "exportDigest": export_digest,
-            "location": location,
-            "coverage": "none",
-            "limitations": [
-                "outbound secret scanning is disabled by MOONMIND_HIGH_SECURITY_MODE"
-            ],
-        }
-    findings = 0
-    decodable = True
-    tail = b""
-    for chunk in chunks:
-        window = tail + bytes(chunk)
-        try:
-            window.decode("utf-8")
-        except UnicodeDecodeError:
-            decodable = False
-        findings += _export_findings_in_text(
-            window.decode("utf-8", errors="ignore"), location
-        )
-        tail = window[-_SCAN_CHUNK_OVERLAP_BYTES:]
-    if findings:
-        return {
-            "disposition": "blocked",
-            "policyRef": SAVED_WORK_SCAN_POLICY_REF,
-            "exportDigest": export_digest,
-            "location": location,
-            "coverage": "export-bytes",
-            "limitations": [],
-            "detail": "credential-shaped content detected in exported bytes",
-        }
-    if not decodable:
-        return {
-            "disposition": "unsupported",
-            "policyRef": SAVED_WORK_SCAN_POLICY_REF,
-            "exportDigest": export_digest,
-            "location": location,
-            "coverage": "export-bytes-text-projection",
-            "limitations": [
-                "binary export is not fully inspectable as text; "
-                "no clean-scan claim is made for non-text bytes"
-            ],
-        }
-    return {
-        "disposition": "clean",
-        "policyRef": SAVED_WORK_SCAN_POLICY_REF,
-        "exportDigest": export_digest,
-        "location": location,
-        "coverage": "export-bytes",
-        "limitations": [],
-    }
+    scanner = SavedWorkExportScanner(
+        location=location, high_security_mode=high_security_mode
+    )
+    if scanner.enabled:
+        for chunk in chunks:
+            scanner.update(chunk)
+    return scanner.result(export_digest=export_digest)
+
+
 def scan_saved_work_export(
     payload: bytes, *, export_digest: str, location: str
 ) -> dict[str, Any]:

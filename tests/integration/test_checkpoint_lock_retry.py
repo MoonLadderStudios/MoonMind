@@ -94,3 +94,118 @@ async def test_checkpoint_retries_real_dependency_row_lock(
             rows = (await observer.scalars(select(TemporalArtifact))).all()
             # Failed attempts roll back logical rows; accepted parts stay intact.
             assert len(rows) == (2 if release else 1)
+
+
+@pytest.mark.parametrize("fault", ["interrupted", "lost_ack"])
+async def test_cleanup_during_save_preserves_recovery(
+    tmp_path, monkeypatch, control_plane_postgres_url, fault
+):
+    """Run cleanup before the gateway commits, then lose the original host."""
+    import asyncio
+    import shutil
+    from datetime import UTC, datetime, timedelta
+
+    from api_service.db.models import Base
+    from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+    from moonmind.omnigent.workspace_publication import (
+        OmnigentWorkspacePublicationService,
+    )
+    from moonmind.publish.saved_work_source import (
+        SavedPublicationError,
+        materialize_saved_work,
+    )
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactService
+    from moonmind.workflows.temporal.runtime.workspace_locators import (
+        SandboxWorkspaceRecordStore,
+    )
+    from tests.support.isolated_postgres import isolated_postgres
+    from tests.unit.omnigent.test_generic_saved_work_index import _sandbox
+
+    monkeypatch.setenv("MOONMIND_TEST_POSTGRES_URL", control_plane_postgres_url)
+    monkeypatch.setattr(settings.workflow, "temporal_artifact_backend", "local_fs")
+    monkeypatch.setattr(
+        settings.workflow, "temporal_artifact_root", str(tmp_path / "artifacts")
+    )
+    source, request = _sandbox(tmp_path)
+    (source / "work").write_bytes(b"only recoverable work")
+    records = SandboxWorkspaceRecordStore(tmp_path)
+    async with isolated_postgres(list(Base.metadata.sorted_tables)) as sessions:
+        gateway = TemporalOmnigentArtifactGateway(sessions)
+        publisher = OmnigentWorkspacePublicationService(
+            tmp_path, artifact_gateway=gateway
+        )
+        read = TemporalArtifactService.read
+        observed = []
+
+        async def sweep_before_readback(service, **kwargs):
+            async with sessions() as observer:
+                await asyncio.wait_for(
+                    _service(observer, tmp_path).sweep_lifecycle(
+                        principal="service:lifecycle",
+                        now=datetime.now(UTC) + timedelta(days=2),
+                    ),
+                    timeout=5,
+                )
+                assert not (await observer.scalars(select(TemporalArtifactLink))).all()
+            artifact, data = await read(service, **kwargs)
+            observed.append(
+                (
+                    artifact.artifact_id,
+                    service._store.read_path(artifact.storage_key),
+                    data,
+                )
+            )
+            session = service._repository._session
+            commit = session.commit
+
+            async def fail_commit():
+                if fault == "lost_ack":
+                    await commit()
+                raise ConnectionError(fault)
+
+            patch.setattr(session, "commit", fail_commit)
+            return artifact, data
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TemporalArtifactService, "read", sweep_before_readback)
+            with pytest.raises(HarnessPlatformError, match=fault):
+                await publisher.save_request_workspace(request)
+        assert (source / "work").read_bytes() == b"only recoverable work"
+        assert not records.save_is_current(source.parent.name)
+        ((archive_id, path, original),) = observed
+        assert path.read_bytes() == original
+        async with sessions() as observer:
+            links = (await observer.scalars(select(TemporalArtifactLink))).all()
+            assert [link.artifact_id for link in links] == (
+                [archive_id] if fault == "lost_ack" else []
+            )
+        damaged = original[:-1] + bytes([original[-1] ^ 1])
+        if fault == "lost_ack":
+            path.write_bytes(damaged)
+            with pytest.raises(HarnessPlatformError, match="differs"):
+                await publisher.save_request_workspace(request)
+            assert (source / "work").read_bytes() == b"only recoverable work"
+            path.write_bytes(original)
+
+        saved = await publisher.save_request_workspace(request)
+        if fault == "lost_ack":
+            assert saved["archiveRef"] == "artifact://" + archive_id
+        shutil.rmtree(source)
+
+        async def restore():
+            async def read_saved(ref, _types):
+                return await gateway.read_bytes(ref)
+
+            return await materialize_saved_work(
+                read=read_saved,
+                saved_work_ref=saved["savedWorkRef"],
+                saved_work_digest=saved["savedWorkDigest"],
+                root=tmp_path / "restored",
+            )
+
+        path.write_bytes(damaged)
+        with pytest.raises(SavedPublicationError, match="snapshot bytes differ"):
+            await restore()
+        path.write_bytes(original)
+        restored = await restore()
+        assert (restored.root / "work").read_bytes() == b"only recoverable work"

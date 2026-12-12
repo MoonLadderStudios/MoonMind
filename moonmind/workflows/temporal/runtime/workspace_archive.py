@@ -8,13 +8,43 @@ import os
 import stat
 import tarfile
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from moonmind.schemas.saved_work_models import (
     SAVED_WORK_FORMAT_SIZE_LIMITS,
+    SavedWorkExportScanner,
     saved_work_path_exclusion,
-    scan_saved_work_export_stream,
 )
+
+
+@contextmanager
+def write_workspace_tar(
+    compressed: BinaryIO, *, high_security_mode: bool
+) -> Iterator[tuple[tarfile.TarFile, SavedWorkExportScanner]]:
+    """Scan exactly the tar bytes going to gzip, including headers and padding."""
+    scanner = SavedWorkExportScanner(
+        location="checkpoint.archive.tar", high_security_mode=high_security_mode
+    )
+    with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as output:
+
+        class Sink:
+            def write(self, chunk: bytes) -> int:
+                scanner.update(chunk)
+                return output.write(chunk)
+
+        # Group small tar writes so overlap is a fraction of each scan window.
+        with tarfile.open(
+            fileobj=Sink(),
+            mode="w|",
+            bufsize=min(
+                SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"], 256 * 1024
+            ),
+            format=tarfile.PAX_FORMAT,
+        ) as archive:
+            yield archive, scanner
 
 
 def build_workspace_archive(
@@ -34,10 +64,11 @@ def build_workspace_archive(
         if members is None
         else (workspace / name for name in members)
     )
-    with tempfile.TemporaryFile() as spool:
-        with tarfile.open(
-            fileobj=spool, mode="w", format=tarfile.PAX_FORMAT
-        ) as archive:
+    with tempfile.TemporaryFile() as compressed:
+        with write_workspace_tar(compressed, high_security_mode=high_security_mode) as (
+            archive,
+            scanner,
+        ):
             for path in sorted(paths):
                 relative = path.relative_to(workspace).as_posix()
                 if saved_work_path_exclusion(relative) or relative in (
@@ -106,26 +137,12 @@ def build_workspace_archive(
                 after.st_mode,
             ) != expected:
                 raise ValueError("workspace changed during archive capture")
-        spool.seek(0)
-        scan = scan_saved_work_export_stream(
-            iter(lambda: spool.read(limits["max_spool_chunk_bytes"]), b""),
-            export_digest="pending",
-            location="checkpoint.archive.tar",
-            high_security_mode=high_security_mode,
-        )
-        if scan["disposition"] == "blocked":
+        if scanner.result(export_digest="pending")["disposition"] == "blocked":
             raise ValueError("workspace archive failed export secret scanning")
-        spool.seek(0)
-        with tempfile.TemporaryFile() as compressed:
-            with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as output:
-                for chunk in iter(
-                    lambda: spool.read(limits["max_spool_chunk_bytes"]), b""
-                ):
-                    output.write(chunk)
-            if compressed.tell() > limits["max_total_bytes"]:
-                raise ValueError(
-                    "workspace archive exceeds saved-work limits: "
-                    f"compressed bytes {compressed.tell()} > {limits['max_total_bytes']}"
-                )
-            compressed.seek(0)
-            return compressed.read(), entries
+        if compressed.tell() > limits["max_total_bytes"]:
+            raise ValueError(
+                "workspace archive exceeds saved-work limits: "
+                f"compressed bytes {compressed.tell()} > {limits['max_total_bytes']}"
+            )
+        compressed.seek(0)
+        return compressed.read(), entries

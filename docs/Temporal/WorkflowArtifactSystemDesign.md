@@ -284,10 +284,9 @@ blob only after the final logical reference is hard-deleted.
 
 ## 7.3 Integrity
 
-Finalization, reuse and dependency sealing prove stored bytes match `sha256`
-and `size_bytes`: by the SHA-256 S3 verified at write (a HEAD), else by a full
-read. The local store remembers digests bound to file identity (inode, size,
-mtime, ctime), so a rewrite forces a full read.
+Finalization, reuse and dependency sealing check size and SHA-256 using a
+server-verified whole-object checksum or a full read. Local proofs bind to
+inode, size, mtime and ctime so rewrites force a full read.
 
 ## 7.4 Immutability
 
@@ -755,12 +754,14 @@ later child seals cannot redefine it. Admission, retention and recovery consume 
 proof rather than rediscovering references. Canonical task/plan pointers into the
 checkpoint's own Temporal history remain history references, not artifact dependencies.
 
-Checkpoint publication retries dependency-lock contention up to five attempts,
-closing the failed transaction before backoff (0.25, 0.5, 1 and 2 seconds).
-Each attempt reconciles the same bytes against accepted outputs before publishing;
-links and dependency seals still commit together. Other authority, access and
-integrity failures are not retried by this boundary. Exhaustion preserves the
-original error and logs the contended artifact ID and operation.
+Omnigent reads back each locked checkpoint before linking it. Within one seal,
+identical storage keys, backends, sizes and digests share a successful byte check.
+Each role retains its own authority and availability checks. Links and seals
+commit together. Retries and restores reverify storage.
+
+Only lock contention retries. Each retry closes the transaction, waits 0.25,
+0.5, 1 or 2 seconds and reconciles accepted outputs. Exhaustion logs the
+artifact ID and operation and preserves the error.
 
 Required dependencies remain protected for their root's intrinsic lifetime: expiry,
 pins, live claims, current definitions or active execution. Incoming edges alone do

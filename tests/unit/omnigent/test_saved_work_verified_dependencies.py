@@ -982,3 +982,117 @@ async def test_publication_admission_uses_required_sealed_descendants_only(
                 link.workflow_id == target
                 for link in await service._repository.list_links(extra.artifact_id)
             )
+
+
+async def test_duplicate_roles_verify_one_locked_object_per_seal(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from moonmind.workflows.temporal.artifacts import (
+        ArtifactAccessContext,
+        ArtifactDependency,
+        TemporalArtifactStateError,
+    )
+
+    async with temporal_db(tmp_path) as sessions, sessions() as session:
+        service = _service(session, tmp_path)
+        access = ArtifactAccessContext.for_service("owner")
+        archive = await _complete_artifact(service, principal="owner")
+        manifest = await _complete_artifact(
+            service, principal="owner", payload=b"manifest"
+        )
+        checkpoint = await _complete_artifact(
+            service, principal="owner", payload=b"step"
+        )
+        nested = ArtifactDependency(archive.artifact_id, archive.sha256, True, "nested")
+        direct = ArtifactDependency(archive.artifact_id, archive.sha256, True, "direct")
+        await service.record_verified_dependencies(
+            root_artifact_id=manifest.artifact_id, access=access, dependencies=[nested]
+        )
+        checks = Counter()
+        matches = service._store.object_matches
+
+        def count(key, **kwargs):
+            checks[key] += 1
+            return matches(key, **kwargs)
+
+        monkeypatch.setattr(service._store, "object_matches", count)
+        dependencies = [
+            direct,
+            ArtifactDependency(manifest.artifact_id, manifest.sha256),
+        ]
+        for attempt in (1, 2):
+            closure = await service.record_verified_dependencies(
+                root_artifact_id=checkpoint.artifact_id,
+                access=access,
+                dependencies=dependencies,
+            )
+            assert direct in closure.dependencies and nested in closure.dependencies
+            assert checks[archive.storage_key] == attempt
+            assert checks[checkpoint.storage_key] == attempt
+
+        # A later consumer must detect a same-length substitution.
+        path = service._store.read_path(archive.storage_key)
+        path.write_bytes(b"x" * archive.size_bytes)
+        with pytest.raises(TemporalArtifactStateError, match="digest mismatch"):
+            await service.verified_dependencies(
+                root_artifact_id=checkpoint.artifact_id, access=access
+            )
+        assert checks[archive.storage_key] == 3
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "foreign", "expired", "quarantined", "digest", "size"]
+)
+async def test_shared_blob_still_checks_each_logical_dependency(
+    tmp_path, monkeypatch, fault
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    from moonmind.workflows.temporal.artifacts import (
+        ArtifactAccessContext,
+        ArtifactDependency,
+        TemporalArtifactStateError,
+    )
+
+    async with temporal_db(tmp_path) as sessions, sessions() as session:
+        service = _service(session, tmp_path)
+        args = dict(
+            principal="owner",
+            payload=b"same bytes",
+            content_type="application/octet-stream",
+            scope="checkpoint_archive",
+        )
+        root, _ = await service.put_content_addressed_payload_complete(**args)
+        alias, reused = await service.put_content_addressed_payload_complete(**args)
+        assert reused and root.storage_key == alias.storage_key
+        if fault == "foreign":
+            alias.created_by_principal = "foreign"
+        elif fault == "expired":
+            alias.expires_at = datetime.now(UTC) - timedelta(days=1)
+        elif fault == "quarantined":
+            alias.metadata_json = {"quarantine": True}
+        elif fault == "size":
+            alias.size_bytes += 1
+        await session.commit()
+        check = Mock(wraps=service._store.object_matches)
+        monkeypatch.setattr(service._store, "object_matches", check)
+        dependency = ArtifactDependency(
+            alias.artifact_id, "0" * 64 if fault == "digest" else alias.sha256
+        )
+        seal = service.record_verified_dependencies(
+            root_artifact_id=root.artifact_id,
+            dependencies=[dependency],
+            access=ArtifactAccessContext.for_service("owner"),
+        )
+        if fault:
+            with pytest.raises(
+                TemporalArtifactAuthorizationError
+                if fault == "foreign"
+                else TemporalArtifactStateError
+            ):
+                await seal
+            assert root.dependency_closure_version is None
+        else:
+            assert (await seal).dependencies == (dependency,)
+            check.assert_called_once()

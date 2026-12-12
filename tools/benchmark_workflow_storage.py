@@ -54,6 +54,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactService,
     TemporalArtifactStore,
 )
+from moonmind.workflows.temporal.runtime import workspace_archive
 from moonmind.workflows.temporal.runtime.cleanup import (
     DockerReferenceState,
     ManagedRuntimeCleanupConfig,
@@ -121,7 +122,7 @@ class _Workload:
         self.phases: list[dict[str, Any]] = []
         self.run_store = ManagedRunStore(root / "managed_runs")
         self.sandbox = SandboxWorkspaceRecordStore(root)
-        self.archive_builds = 0
+        self.archive_writer = mock.Mock(wraps=workspace_archive.write_workspace_tar)
         self.captures: dict[str, dict[str, Any]] = {}
 
     @contextmanager
@@ -129,12 +130,12 @@ class _Workload:
         os.sync()
         record: dict[str, Any] = {"phase": name}
         started = time.perf_counter()
-        builds = self.archive_builds
+        builds = self.archive_writer.call_count
         with storage_io_scope(caller) as scope:
             yield record
             os.sync()
         record["seconds"] = round(time.perf_counter() - started, 4)
-        record["archiveBuilds"] = self.archive_builds - builds
+        record["archiveBuilds"] = self.archive_writer.call_count - builds
         record.update(scope.summary())
         self.phases.append(record)
 
@@ -228,14 +229,9 @@ async def _artifact_service(maker, root: Path):
 async def _run_mode(root: Path, origin: Path, *, reuse: bool) -> dict[str, Any]:
     root.mkdir(parents=True)
     work = _Workload(root, origin, reuse=reuse)
-    original_open = activity_runtime.tarfile.open
-
-    def counting_open(*args: Any, **kwargs: Any):
-        if kwargs.get("mode") == "w":
-            work.archive_builds += 1
-        return original_open(*args, **kwargs)
-
-    patches = [mock.patch.object(activity_runtime.tarfile, "open", counting_open)]
+    patches = [
+        mock.patch.object(workspace_archive, "write_workspace_tar", work.archive_writer)
+    ]
     if not reuse:
         patches += [
             mock.patch.object(

@@ -180,6 +180,11 @@ class TemporalArtifactExpiredError(TemporalArtifactNotFoundError):
 class TemporalArtifactStateError(TemporalArtifactError):
     """Raised when an operation is invalid for current artifact state."""
 
+
+class TemporalArtifactReadbackError(TemporalArtifactStateError):
+    """The remote publication differs from the candidate or locked row."""
+
+
 class TemporalArtifactValidationError(TemporalArtifactError):
     """Raised when an artifact request is malformed or exceeds policy."""
 
@@ -1648,6 +1653,29 @@ _ASSESSMENT_PRODUCER = db_models.ASSESSMENT_PRODUCER
 _ASSESSMENT_ROOT_LINKS = ("security.scan", "security.comparison")
 # The artifact identity form a dependency seal accepts.
 ARTIFACT_ID_PATTERN = re.compile(r"art_[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True, repr=False)
+class ArtifactPublication:
+    """Candidate bytes to read back under the root lock before linking."""
+
+    payload: bytes
+    read_access: ArtifactAccessContext
+    link: ExecutionRef | None  # Already linked on a lost-ack retry.
+
+
+# Only valid inside one locked closure. Logical rows sharing storage still
+# need independent authorization, retention and declared digest checks.
+_StorageIdentity = tuple[str, str, str, int]
+
+
+def _storage_identity(artifact: db_models.TemporalArtifact) -> _StorageIdentity:
+    return (
+        artifact.storage_backend,
+        artifact.storage_key,
+        artifact.sha256,
+        artifact.size_bytes,
+    )
 
 
 @dataclass(frozen=True)
@@ -5561,6 +5589,7 @@ class TemporalArtifactService:
         *,
         access: ArtifactAccessContext,
         expected_sha256: str | None,
+        verified: set[_StorageIdentity],
     ) -> None:
         # Integrity verification returns no raw bytes and creates no raw grant.
         # Preserve metadata-authorized restricted-input admission separately
@@ -5572,6 +5601,9 @@ class TemporalArtifactService:
             or (expected_sha256 is not None and artifact.sha256 != expected_sha256)
         ):
             raise TemporalArtifactStateError("Dependency artifact digest mismatch")
+        identity = _storage_identity(artifact)
+        if identity in verified:
+            return
         try:
             matches = await _settled_storage_call(
                 lambda: self._store.object_matches(
@@ -5591,6 +5623,56 @@ class TemporalArtifactService:
             raise TemporalArtifactStateError(
                 "Dependency artifact bytes unavailable or digest mismatch"
             )
+        verified.add(identity)
+
+    async def _lock_dependencies(
+        self, root_artifact_id: str, entries: tuple[ArtifactDependency, ...]
+    ) -> dict[str, db_models.TemporalArtifact]:
+        """Keep the same nonblocking lock order for admission and later use."""
+        locked = {}
+        required_ids = {entry.artifact_id for entry in entries if entry.required} | {
+            root_artifact_id
+        }
+        for artifact_id in sorted(
+            {entry.artifact_id for entry in entries} | {root_artifact_id}
+        ):
+            try:
+                locked[artifact_id] = await self._repository.get_artifact_for_update(
+                    artifact_id, wait=False
+                )
+            except TemporalArtifactNotFoundError:
+                if artifact_id in required_ids:
+                    raise
+        return locked
+
+    async def _read_back_publication(
+        self,
+        root: db_models.TemporalArtifact,
+        publication: ArtifactPublication,
+        *,
+        principal: str,
+    ) -> None:
+        if self._transaction_ownership is not ArtifactTransactionOwnership.CALLER:
+            raise TemporalArtifactValidationError(
+                "Verified publication requires a caller-owned transaction"
+            )
+        # Raw access is checked before the new link can confer any rights.
+        # A matching payload alone cannot certify a different row identity.
+        _, restored = await self.read(
+            artifact_id=root.artifact_id, access=publication.read_access
+        )
+        if restored != publication.payload or self._compute_digest_and_size(
+            restored
+        ) != (root.sha256, root.size_bytes):
+            raise TemporalArtifactReadbackError(
+                "Remote checkpoint differs from the saved candidate"
+            )
+        if publication.link is not None:
+            await self.link_artifact(
+                artifact_id=root.artifact_id,
+                principal=principal,
+                execution_ref=publication.link,
+            )
 
     async def record_verified_dependencies(
         self,
@@ -5599,8 +5681,13 @@ class TemporalArtifactService:
         dependencies: Iterable[ArtifactDependency],
         access: ArtifactAccessContext,
         bytes_only_roles: Iterable[str] = (),
+        publication: ArtifactPublication | None = None,
     ) -> ArtifactDependencyClosure:
         """Atomically seal producer-verified immutable input identities.
+
+        A publication reads back its locked root and stages any new link in
+        this same transaction. Only positive storage checks can be shared,
+        and only until this call returns.
 
         Entries in ``bytes_only_roles`` keep only their own exact bytes: history
         a root cites but does not consume, whose own closure follows that
@@ -5614,17 +5701,21 @@ class TemporalArtifactService:
         root = await self._repository.get_artifact_for_update(
             root_artifact_id, wait=False
         )
+        verified: set[_StorageIdentity] = set()
+        if publication is not None:
+            await self._read_back_publication(
+                root, publication, principal=access.principal
+            )
+            verified.add(_storage_identity(root))
         request_digest = _dependency_digest(root.sha256, entries)
-        if (
-            await self._repository.get_verified_dependencies(root_artifact_id)
-            is not None
-        ):
+        previous = await self._repository.get_verified_dependencies(root_artifact_id)
+        if previous is not None:
             if root.dependency_request_sha256 != request_digest:
                 raise TemporalArtifactStateError(
                     "Immutable artifact dependency request already differs"
                 )
-            return await self.verified_dependencies(
-                root_artifact_id=root_artifact_id, access=access
+            return await self._verify_sealed_entries(
+                root_artifact_id, previous, access, verified
             )
         expanded = list(entries)
         observed_closures = {}
@@ -5654,20 +5745,7 @@ class TemporalArtifactService:
             raise TemporalArtifactValidationError(
                 "Artifact dependency closure cannot contain its root"
             )
-        locked = {}
-        required_ids = {entry.artifact_id for entry in entries if entry.required} | {
-            root_artifact_id
-        }
-        for artifact_id in sorted(
-            {entry.artifact_id for entry in entries} | {root_artifact_id}
-        ):
-            try:
-                locked[artifact_id] = await self._repository.get_artifact_for_update(
-                    artifact_id, wait=False
-                )
-            except TemporalArtifactNotFoundError:
-                if artifact_id in required_ids:
-                    raise
+        locked = await self._lock_dependencies(root_artifact_id, entries)
         for artifact_id, observed in observed_closures.items():
             if artifact_id not in locked:
                 continue
@@ -5680,7 +5758,7 @@ class TemporalArtifactService:
                 )
         root = locked[root_artifact_id]
         await self._verify_dependency_bytes(
-            root, access=access, expected_sha256=root.sha256
+            root, access=access, expected_sha256=root.sha256, verified=verified
         )
         available, missing = [], []
         for entry in entries:
@@ -5693,7 +5771,10 @@ class TemporalArtifactService:
             self._assert_not_quarantined(artifact)
             try:
                 await self._verify_dependency_bytes(
-                    artifact, access=access, expected_sha256=entry.sha256
+                    artifact,
+                    access=access,
+                    expected_sha256=entry.sha256,
+                    verified=verified,
                 )
             except (TemporalArtifactNotFoundError, TemporalArtifactStateError):
                 if entry.required:
@@ -5751,6 +5832,7 @@ class TemporalArtifactService:
             root,
             access=ArtifactAccessContext.require(access),
             expected_sha256=root.sha256,
+            verified=set(),
         )
         return await self._repository.get_verified_dependencies(root_artifact_id)
 
@@ -5758,29 +5840,32 @@ class TemporalArtifactService:
         self, *, root_artifact_id: str, access: ArtifactAccessContext
     ) -> ArtifactDependencyClosure | None:
         """Verify retained closure availability without adding permission links."""
-        entries = await self.dependency_proof(
-            root_artifact_id=root_artifact_id, access=access
-        )
-        if entries is None:
-            return None
         access = ArtifactAccessContext.require(access)
-        locked = {}
-        required_ids = {entry.artifact_id for entry in entries if entry.required} | {
-            root_artifact_id
-        }
-        for artifact_id in sorted(
-            {entry.artifact_id for entry in entries} | {root_artifact_id}
-        ):
-            try:
-                locked[artifact_id] = await self._repository.get_artifact_for_update(
-                    artifact_id, wait=False
-                )
-            except TemporalArtifactNotFoundError:
-                if artifact_id in required_ids:
-                    raise
+        root = await self._repository.get_artifact(root_artifact_id)
+        # Authorize before inspecting references, but defer storage I/O until
+        # the complete set is locked. Unsealed roots have no set to lock.
+        await self.validate_dependency_availability(root, access=access)
+        entries = await self._repository.get_verified_dependencies(root_artifact_id)
+        if entries is None:
+            await self._verify_dependency_bytes(
+                root, access=access, expected_sha256=root.sha256, verified=set()
+            )
+            return None
+        return await self._verify_sealed_entries(
+            root_artifact_id, entries, access, set()
+        )
+
+    async def _verify_sealed_entries(
+        self,
+        root_artifact_id: str,
+        entries: tuple[ArtifactDependency, ...],
+        access: ArtifactAccessContext,
+        verified: set[_StorageIdentity],
+    ) -> ArtifactDependencyClosure:
+        locked = await self._lock_dependencies(root_artifact_id, entries)
         root = locked[root_artifact_id]
         await self._verify_dependency_bytes(
-            root, access=access, expected_sha256=root.sha256
+            root, access=access, expected_sha256=root.sha256, verified=verified
         )
         # No expansion here: a child's newly sealed closure cannot redefine
         # the exact immutable revision already admitted by this root.
@@ -5803,7 +5888,10 @@ class TemporalArtifactService:
                 continue
             try:
                 await self._verify_dependency_bytes(
-                    artifact, access=access, expected_sha256=entry.sha256
+                    artifact,
+                    access=access,
+                    expected_sha256=entry.sha256,
+                    verified=verified,
                 )
             except (TemporalArtifactNotFoundError, TemporalArtifactStateError):
                 if entry.required:
