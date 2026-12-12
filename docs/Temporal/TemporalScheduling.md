@@ -154,22 +154,26 @@ snapshot-only definition the same way, after advancing a managed-bootstrap
 snapshot to the active launch policy; one whose snapshot does not match its
 durable usage is named in the refresh failures and is not changed.
 
-An Omnigent schedule stores the Agent Profile snapshot, launch policy, and execution plan
-admitted when it was last planned; an image release does not rewrite them. Each
-schedule-started occurrence is a fresh attempt: before planning, it compiles those frozen
-inputs (task input, Agent Profile snapshot, Provider Profile, model selection, and Skills) against the
-installed same-repository server and host images, and Continue-As-New keeps that admitted
-plan; an interrupted step's successor is admitted again the same way. An explicitly requested
-Host Class stays exact. When the
-compile is refused (for example a foreign host family), the occurrence launches its stored
-plan under the normal launch-time checks and logs why. Deployment maintenance therefore never
-reconciles a schedule-pinned digest against the current Host Class, and already-started
-occurrences retain their immutable inputs. Provider selection, authored model and effort
-overrides (including nulls), and task inputs remain authoritative per occurrence. An omitted
-or tier selection resolves the Provider Profile's current tier policy; the occurrence's plan,
-not the model recorded when the schedule was saved, owns that pair at launch and for its
-interrupted steps' successors. A change to
-those authored inputs requires an explicit schedule revision.
+Ordinary repository schedules, including paused ones, keep a digest of the inputs
+used for their saved plan. Bootstrap checks the retained artifacts and repeats
+repository selection for the original principal. Unchanged inputs and grants
+leave the plan, revision and Temporal action intact across restarts. A changed
+grant or missing comparison requires fresh admission. If validation fails, the
+last saved inputs remain available for recovery. Strict admission rechecks
+time-limited evidence.
+
+Each occurrence compiles its frozen inputs against the installed server and host.
+An explicit Host Class stays exact. If compilation fails, the occurrence logs why
+and can use the recorded plan only under normal launch checks, including current
+repository permissions. An image update leaves saved schedules and in-flight
+history intact. Continue-As-New keeps the admitted plan. An interrupted step's
+successor goes through admission again.
+
+The schedule retains its Provider Profile, task, model and effort overrides
+(including nulls). Omitted and tier selections use the profile's current tier
+policy at occurrence admission. The resulting plan owns the resolved pair for
+that occurrence and its step successors. Editing authored inputs requires a
+schedule revision.
 
 #### Authored policy and Auto
 

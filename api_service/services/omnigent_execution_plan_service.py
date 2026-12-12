@@ -1128,6 +1128,7 @@ async def _admit_repository_plan_inputs(
     initial_source_snapshot: Mapping[str, Any] | None = None,
     prepare_local_source: bool = False,
     access: ArtifactAccessContext,
+    check_only: bool = False,
 ) -> dict[str, Any]:
     """Derive transport/tool roles and freeze selection through existing owners.
 
@@ -1547,18 +1548,22 @@ async def _admit_repository_plan_inputs(
                     raise ValueError(
                         "child repository authority must preserve or narrow the parent"
                     )
+            payload = {
+                "selection": snapshot.model_dump(by_alias=True, mode="json"),
+                "workflowId": workflow_id,
+                "repositoryIdentity": identity.model_dump(by_alias=True, mode="json"),
+                "assignmentRevision": assignment.revision if assignment else None,
+            }
+            if check_only:
+                # A refresh needs the same live route and operation checks, but
+                # no new artifact identities or credential bindings.
+                result.setdefault("snapshots", {})[slot] = payload
+                continue
             artifact_id, digest = await persist_json_artifact(
                 artifact_service=artifact_service,
                 principal=principal,
                 artifact_class="omnigent.repository_access_snapshot",
-                payload={
-                    "selection": snapshot.model_dump(by_alias=True, mode="json"),
-                    "workflowId": workflow_id,
-                    "repositoryIdentity": identity.model_dump(
-                        by_alias=True, mode="json"
-                    ),
-                    "assignmentRevision": assignment.revision if assignment else None,
-                },
+                payload=payload,
             )
             snapshot_ref = "repository-access-snapshot:" + digest
             result["access"][slot] = {
@@ -2634,6 +2639,15 @@ async def frozen_execution_artifact_access(
     db_session: Any, binding: OmnigentExecutionPlanBinding, *, workflow_id: str
 ) -> ArtifactAccessContext:
     """Recover only a persisted plan's admitted closure, never creator authority."""
+    _, access = await _frozen_plan_and_access(
+        db_session, binding, workflow_id=workflow_id
+    )
+    return access
+
+
+async def _frozen_plan_and_access(
+    db_session: Any, binding: OmnigentExecutionPlanBinding, *, workflow_id: str
+) -> tuple[OmnigentExecutionPlanEnvelope, ArtifactAccessContext]:
     from moonmind.omnigent.bridge_artifacts import (
         _artifact_ids,
         _execution_plan_input_refs,
@@ -2676,9 +2690,96 @@ async def frozen_execution_artifact_access(
         if dependencies is not None
         else _artifact_ids(_execution_plan_input_refs(plan, binding))
     )
-    return ArtifactAccessContext.for_execution(
+    return plan, ArtifactAccessContext.for_execution(
         workflow_id, principal="service:execution-plan"
     )._with_verified_inputs(ids)
+
+
+async def scheduled_repository_plan_current(
+    *,
+    db_session: Any,
+    artifact_service: Any,
+    workflow_id: str,
+    principal: str,
+    initial_parameters: Mapping[str, Any],
+    binding: OmnigentExecutionPlanBinding,
+) -> bool:
+    """Check a saved ordinary schedule without issuing any new authority."""
+    from moonmind.workflows.temporal.artifacts import (
+        TemporalArtifactRepository,
+        TemporalArtifactService,
+    )
+
+    plan, access = await _frozen_plan_and_access(
+        db_session, binding, workflow_id=workflow_id
+    )
+    payload = plan.payload
+    recorded = payload.resolvedTools.get("repositoryAccess")
+    if (
+        not recorded
+        or payload.admissionAuthority is None
+        or payload.admissionAuthority.admissionMode != "ordinary"
+        or logical_step_plan_digests(
+            initial_parameters.get("omnigentStepExecutionPlans")
+        )
+        != (payload.logicalStepPlans or {})
+    ):
+        return False
+    artifacts = artifact_service or TemporalArtifactService(
+        TemporalArtifactRepository(db_session),
+        transaction_ownership=ArtifactTransactionOwnership.CALLER,
+    )
+    if (
+        await artifacts.verified_dependencies(
+            root_artifact_id=temporal_artifact_id(binding.plan_artifact_ref),
+            access=access,
+        )
+        is None
+    ):
+        return False
+
+    # The saved Skill manifest owns the operations admitted by this plan.
+    _, manifest = await artifacts.read(
+        artifact_id=temporal_artifact_id(payload.resolvedSkills["resolvedSkillSetRef"]),
+        access=access,
+    )
+    if _sha256(manifest) != payload.resolvedSkills["resolvedSkillSetDigest"]:
+        raise ValueError("scheduled Skill manifest digest mismatch")
+    current = await _admit_repository_plan_inputs(
+        session_factory=None,
+        db_session=db_session,
+        artifact_service=artifacts,
+        principal=principal,
+        workflow_id=workflow_id,
+        initial_parameters=initial_parameters,
+        requires_github="gh" in payload.resolvedTools["tools"],
+        parent_plan=None,
+        typed_authority=selected_realizer_consumes_repository_authority(
+            harness_id=payload.harnessId
+        ),
+        native_review=_native_review_graph(initial_parameters) is not None,
+        resolved_skills=AgentResolvedSkillSet.model_validate_json(manifest),
+        access=access,
+        check_only=True,
+    )
+    snapshots = current.get("snapshots", {})
+    if snapshots.keys() != recorded.keys():
+        return False
+    if current.get("githubToolAccess") != payload.resolvedTools.get("githubToolAccess"):
+        return False
+    for slot, entry in recorded.items():
+        _, body = await artifacts.read(
+            artifact_id=temporal_artifact_id(entry["artifactRef"]), access=access
+        )
+        if "repository-access-snapshot:" + _sha256(body) != entry["snapshotRef"]:
+            raise ValueError(f"repository access snapshot {slot} digest mismatch")
+        saved = json.loads(body)
+        # Only the observation time changes on every successful selection.
+        saved["selection"].pop("authorizedAt")
+        snapshots[slot]["selection"].pop("authorizedAt")
+        if saved != snapshots[slot]:
+            return False
+    return True
 
 
 async def compile_frozen_execution_plan(
@@ -3249,6 +3350,7 @@ __all__ = [
     "json_artifact_digest",
     "persist_json_artifact",
     "readmit_frozen_execution_plan",
+    "scheduled_repository_plan_current",
     "selected_skill_names",
     "load_protected_execution_support_evidence",
 ]
