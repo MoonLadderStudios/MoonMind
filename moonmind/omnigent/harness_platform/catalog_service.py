@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from moonmind.omnigent.harness_platform.catalog import (
     HarnessCapabilities,
@@ -33,10 +34,10 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformFailure,
 )
 
-# Bounded observation history per endpoint. Launch readiness and planning only
-# consume the newest observation plus authority snapshots pinned by trust
-# records or Agent Profile versions, so older observations are pruned.
+logger = logging.getLogger(__name__)
+
 _MAX_SNAPSHOTS_PER_ENDPOINT = 50
+_PRUNE_BATCH_SIZE = 64
 
 
 class OmnigentInventoryClient(Protocol):
@@ -335,6 +336,7 @@ class InMemoryHarnessCatalogRepository:
 class DbHarnessCatalogRepository:
     def __init__(self, session_factory: Any) -> None:
         self._session_factory = session_factory
+
     async def persist(
         self, result: HarnessCatalogSyncResult
     ) -> HarnessCatalogSyncResult:
@@ -351,9 +353,18 @@ class DbHarnessCatalogRepository:
                     "catalog persistence conflict",
                     code=HarnessPlatformFailure.OMNIGENT_EXECUTION_PLAN_CONFLICT,
                 ) from exc
-            await self._prune_observations(
-                session, endpoint_ref=result.snapshot.endpointRef
-            )
+            try:
+                await self._prune_observations(
+                    session, endpoint_ref=result.snapshot.endpointRef
+                )
+            except SQLAlchemyError:
+                # The observation is already durable. Closing this session rolls
+                # back both deletion and progress for the next refresh.
+                logger.warning(
+                    "Catalog pruning deferred for %s",
+                    result.snapshot.endpointRef,
+                    exc_info=True,
+                )
         return result
 
     @staticmethod
@@ -465,76 +476,75 @@ class DbHarnessCatalogRepository:
         await session.flush()
         return result
 
-    @staticmethod
-    async def _pinned_catalog_refs(session: Any) -> set[str]:
-        """Catalog refs that authority records still bind and must survive."""
-
-        from api_service.db.models import (
-            OmnigentAgentProfileVersion,
-            OmnigentExecutionPlanRecord,
-            OmnigentHarnessTrustRecord as DbTrustRecord,
-        )
-
-        pinned = set(
-            (await session.execute(select(DbTrustRecord.catalog_ref))).scalars()
-        )
-        documents = (
-            await session.execute(select(OmnigentAgentProfileVersion.document))
-        ).scalars()
-        for document in documents:
-            if not isinstance(document, dict):
-                continue
-            harness = document.get("harness")
-            candidates = [document.get("catalogRef")]
-            candidates.append(
-                harness.get("catalogRef") if isinstance(harness, dict) else None
-            )
-            for candidate in candidates:
-                if isinstance(candidate, str) and candidate:
-                    pinned.add(candidate)
-        # Persisted execution plans pin their compiled harness-catalog
-        # snapshot: launch-time host resolution loads it by ref. Read only the
-        # distinct refs; the full plan payloads are large and unbounded.
-        plan_catalog_ref = OmnigentExecutionPlanRecord.payload_json[
-            "harnessCatalogRef"
-        ].as_string()
-        plan_refs = (
-            await session.execute(select(plan_catalog_ref).distinct())
-        ).scalars()
-        pinned.update(ref for ref in plan_refs if ref)
-        return pinned
-
     async def _prune_observations(self, session: Any, *, endpoint_ref: str) -> None:
-        """Bound per-endpoint observation history without touching authority."""
-
-        from api_service.db.models import OmnigentHarnessCatalogSnapshotRecord
-
-        refs = list(
-            (
-                await session.execute(
-                    select(OmnigentHarnessCatalogSnapshotRecord.catalog_ref)
-                    .where(
-                        OmnigentHarnessCatalogSnapshotRecord.endpoint_ref
-                        == endpoint_ref
-                    )
-                    .order_by(
-                        OmnigentHarnessCatalogSnapshotRecord.observed_at.desc()
-                    )
-                )
-            ).scalars()
+        """Sweep one page toward older rows, then wrap to revisit released pins."""
+        from api_service.db.models import (
+            OmnigentAgentProfileVersion as Profile,
+            OmnigentCatalogPruneCursor as Cursor,
+            OmnigentExecutionPlanRecord as Plan,
+            OmnigentHarnessCatalogSnapshotRecord as Snapshot,
+            OmnigentHarnessTrustRecord as Trust,
         )
-        candidates = refs[_MAX_SNAPSHOTS_PER_ENDPOINT:]
-        if not candidates:
-            return
-        pinned = await self._pinned_catalog_refs(session)
-        stale = [ref for ref in candidates if ref not in pinned]
-        if not stale:
-            return
-        await session.execute(
-            sa_delete(OmnigentHarnessCatalogSnapshotRecord).where(
-                OmnigentHarnessCatalogSnapshotRecord.catalog_ref.in_(tuple(stale))
+
+        cursor = await session.get(Cursor, endpoint_ref, with_for_update=True)
+        ref, observed = Snapshot.catalog_ref, Snapshot.observed_at
+        ordered = (
+            select(observed, ref)
+            .where(Snapshot.endpoint_ref == endpoint_ref)
+            .order_by(observed.desc(), ref.desc())
+        )
+        # The key is unique even when several observations share a timestamp.
+        window = ordered.offset(_MAX_SNAPSHOTS_PER_ENDPOINT - 1).limit(1)
+        page = ordered.where(tuple_(observed, ref) < window.scalar_subquery())
+        if cursor is not None:
+            page = page.where(
+                tuple_(observed, ref) < (cursor.observed_at, cursor.catalog_ref)
             )
-        )
+        rows = (await session.execute(page.limit(_PRUNE_BATCH_SIZE))).all()
+
+        if not rows and cursor is None:
+            return
+
+        if rows:
+            # Publishers take KEY SHARE on the exact snapshot. Lock only this
+            # page, skipping active writers, then recheck in a *new* statement
+            # so a publisher that just committed is visible at READ COMMITTED.
+            locked = await session.scalars(
+                select(ref)
+                .where(ref.in_([row.catalog_ref for row in rows]))
+                .with_for_update(skip_locked=True)
+            )
+
+            # Probe only the first owner even for a snapshot shared by many plans.
+            def unpinned(owner, column):
+                return (
+                    select(1)
+                    .select_from(owner)
+                    .where(column == ref)
+                    .limit(1)
+                    .scalar_subquery()
+                    .is_(None)
+                )
+
+            await session.execute(
+                sa_delete(Snapshot)
+                .where(
+                    Snapshot.endpoint_ref == endpoint_ref,
+                    ref.in_(locked.all()),
+                    unpinned(Trust, Trust.catalog_ref),
+                    *(unpinned(Plan, pin) for pin in Plan.catalog_pins.values()),
+                    *(unpinned(Profile, pin) for pin in Profile.catalog_pins.values()),
+                )
+                .execution_options(synchronize_session=False)
+            )
+
+        if len(rows) == _PRUNE_BATCH_SIZE:
+            if cursor is None:
+                cursor = Cursor(endpoint_ref=endpoint_ref)
+                session.add(cursor)
+            cursor.observed_at, cursor.catalog_ref = rows[-1]
+        elif cursor is not None:
+            await session.delete(cursor)
         await session.commit()
 
     async def load(self, catalog_ref: str) -> HarnessCatalogSyncResult | None:
@@ -588,7 +598,10 @@ class DbHarnessCatalogRepository:
                         OmnigentHarnessCatalogSnapshotRecord.endpoint_ref
                         == endpoint_ref
                     )
-                    .order_by(OmnigentHarnessCatalogSnapshotRecord.observed_at.desc())
+                    .order_by(
+                        OmnigentHarnessCatalogSnapshotRecord.observed_at.desc(),
+                        OmnigentHarnessCatalogSnapshotRecord.catalog_ref.desc(),
+                    )
                     .limit(1)
                 )
             ).scalar_one_or_none()
