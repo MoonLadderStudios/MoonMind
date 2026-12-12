@@ -367,8 +367,8 @@ the same window.
 - **Idle and run-boundary read.** While no owner uses the credential home,
   the collection workflow runs a bounded probe in the installed host image
   under the exclusive `usage_observation` grant. A step holding the profile
-  runs the same probe under its lease as its host launches and after the
-  host is gone, before release. The probe reads the stored access
+  runs the same probe under its lease before credential preparation and
+  after host removal, before release. The probe reads the stored access
   token once. With that token it calls the internal
   `GET https://api.anthropic.com/api/oauth/usage` and `/api/oauth/profile`
   routes, sending `anthropic-beta: oauth-2025-04-20`. It follows no

@@ -43,10 +43,11 @@ pytestmark = pytest.mark.asyncio
 
 
 def _observe(realizer: Any, *, capture: Any = None) -> list[tuple]:
-    """Record launch, host removal, usage reads and release, in order."""
+    """Record credential preparation, host lifetime, usage reads and release."""
 
     events: list[tuple] = []
     leases, runtime = realizer._provider_leases, realizer._host_runtime
+    materialize = realizer._credentials.materialize_all
     release_all, realize, cleanup = (
         leases.release_all,
         runtime.realize,
@@ -56,6 +57,10 @@ def _observe(realizer: Any, *, capture: Any = None) -> list[tuple]:
     async def recorded_release(items):
         events.append(("release", tuple(item.provider_lease_ref for item in items)))
         return await release_all(items)
+
+    async def recorded_materialize(**kwargs):
+        events.append(("materialize",))
+        return await materialize(**kwargs)
 
     async def recorded_realize(**kwargs):
         events.append(("launch",))
@@ -81,6 +86,7 @@ def _observe(realizer: Any, *, capture: Any = None) -> list[tuple]:
         return {"status": "observed"}
 
     leases.release_all = recorded_release
+    realizer._credentials.materialize_all = recorded_materialize
     runtime.realize = recorded_realize
     runtime.cleanup = recorded_cleanup
     realizer._account_usage_capture = recorded_capture
@@ -91,6 +97,9 @@ def _expected(run: str) -> list[tuple]:
     lease = f"provider-profile-lease:lease-{run}"
     return [
         ("usage", "session_start", ZEN_PROFILE, lease, 4),
+        # Even a failed usage probe can leave Codex's installation_id at
+        # 0644. Credential preparation restores 0600 for host attestation.
+        ("materialize",),
         ("launch",),
         ("host_removed",),
         ("usage", "before_release", ZEN_PROFILE, lease, 4),

@@ -749,6 +749,11 @@ class GenericOmnigentHostRealizer:
                 )
                 return seeds
 
+            # Even a failed usage read can change OAuth home permissions.
+            # Let the materializer restore private modes before host attestation.
+            await self._capture_account_usage(
+                acquired, phase="session_start", binding=binding
+            )
             credential_handles = await self._credentials.materialize_all(
                 request=request,
                 plan=plan,
@@ -871,10 +876,6 @@ class GenericOmnigentHostRealizer:
                     cleanup_handle=authority,
                 )
 
-            # Session start: the last moment no host uses the credential home.
-            await self._capture_account_usage(
-                acquired, phase="session_start", binding=binding
-            )
             host_context = await self._host_runtime.realize(
                 request=request,
                 plan=plan,
@@ -2193,11 +2194,9 @@ class GenericOmnigentHostRealizer:
     ) -> None:
         """Persist each held profile's provider-reported usage at a run boundary.
 
-        Every profile this execution holds is read once as its host is about
-        to launch and once after the host is gone, before release, so a
-        completed, failed or cancelled run leaves a reading Settings can show
-        while the next run holds the profile. Each read is bounded and
-        advisory: its outcome never changes the step's result or cleanup.
+        Read each profile before credential preparation and after host removal,
+        while the step still holds the lease. Each read is bounded and advisory
+        so Settings can show usage without changing the step's result or cleanup.
         """
 
         capture = self._account_usage_capture

@@ -345,14 +345,14 @@ reading is dropped.
   reads.
 - **Idle and run boundaries.** The collection workflow runs `codex app-server`
   over stdio in the installed host image under the exclusive
-  `usage_observation` grant, with the enrolled home writable. A step holding
-  the profile does the same under its lease as its host launches and after the
-  host is gone, before release, but leaves recovery to its session. Codex
-  renews an expired access token when its app-server starts and rotates the
-  refresh token into `auth.json`; a read-only home would lose that rotation,
-  and Codex cannot start without writing its state there. A token the provider
-  still rejects requests recovery, which asks Codex for one forced renewal
-  (`refreshToken: true`) and reads once more.
+  `usage_observation` grant. The writable home lets Codex renew an expired
+  token at startup and persist the rotation in `auth.json`. If the provider
+  still rejects it, idle recovery requests one forced renewal
+  (`refreshToken: true`) and reads once more. A step reads under its lease
+  before preparing credentials and again after host removal, before release.
+  It leaves recovery to the session. Codex can reset `installation_id` to
+  `0644` during a read, so preparation restores `0600` on top-level files
+  before the host checks them.
 - **Failures.** API-key and other non-ChatGPT logins report
   `usage_access_missing`, a home without `auth.json` reports
   `reconnect_required`, and a token still rejected after recovery reports
