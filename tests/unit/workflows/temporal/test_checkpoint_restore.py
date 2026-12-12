@@ -1267,7 +1267,8 @@ async def test_cold_restore_type_changes(tmp_path):
     assert (restored / "folder").readlink() == Path("tracked.txt")
     assert not (restored / "link").is_symlink()
     assert (restored / "link").read_bytes() == b"\x00\x01"
-    assert subprocess.check_output(status, cwd=restored) == expected
+    restored_status = subprocess.check_output(status, cwd=restored)
+    assert restored_status == expected
 
 
 @pytest.mark.asyncio
@@ -1292,7 +1293,8 @@ async def test_restore_leaves_only_exclusions_and_empty_gitlinks_to_git(tmp_path
     service, request = await _hostless_restore(tmp_path, source, base)
     await service.restore(request, access=access_for_test("workflow:source"))
     restored = tmp_path / "new-run/repo"
-    assert not subprocess.check_output(["git", "branch", "--show-current"], cwd=restored)
+    branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=restored)
+    assert branch == b""
     assert not list((restored / "empty").iterdir())
     assert (restored / excluded.relative_to(source)).read_bytes() == b"base\r\n"
 
