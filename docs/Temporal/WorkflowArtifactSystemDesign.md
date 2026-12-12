@@ -277,19 +277,17 @@ Immutable checkpoint payloads use a content-addressed blob key:
 ```
 
 Each checkpoint boundary still receives its own logical `artifact_id`, owner,
-links, retention class, expiry, and pin state. Logical artifact rows may share
-the same storage key only when the trusted publisher computed identical bytes
-for the same checkpoint scope. Lifecycle deletion locks all rows for the shared
-key and removes the blob only after the final logical reference is hard-deleted.
+links, retention class, expiry, and pin state. Logical rows share a storage key
+only when the trusted publisher computed or proved identical bytes for the same
+scope. Lifecycle deletion locks all rows for the shared key and removes the
+blob only after the final logical reference is hard-deleted.
 
 ## 7.3 Integrity
 
-Store and validate:
-
-* `sha256`
-* `size_bytes`
-
-`write_complete` or equivalent finalization should verify integrity.
+Finalization, reuse and dependency sealing prove stored bytes match `sha256`
+and `size_bytes`: by the SHA-256 S3 verified at write (a HEAD), else by a full
+read. The local store remembers digests bound to file identity (inode, size,
+mtime, ctime), so a rewrite forces a full read.
 
 ## 7.4 Immutability
 

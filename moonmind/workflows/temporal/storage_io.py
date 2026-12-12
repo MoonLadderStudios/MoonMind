@@ -166,12 +166,13 @@ def read_block_io(
     io_pressure: Path = _IO_PRESSURE,
     process_io: Path = _PROCESS_IO,
 ) -> dict[str, int] | None:
-    """Sample cumulative block I/O for this container, or this process.
+    """Sample cumulative block I/O for this container and this process.
 
     Reads three small kernel files; never walks a filesystem. The cgroup
     counters cover every process in the container, including child processes
-    such as ``git``; ``/proc/self/io`` is the fallback without cgroup v2.
-    Returns ``None`` when neither source is readable.
+    such as ``git``, and storage-layer reads served from page cache do not
+    appear in them. ``process*`` counters are this process's read and write
+    calls and bytes, cached or not. Returns ``None`` when nothing is readable.
     """
 
     sample: dict[str, int] = {}
@@ -192,9 +193,10 @@ def read_block_io(
         sample.setdefault("readOps", 0)
         sample.setdefault("writeOps", 0)
     except OSError:
-        sample = _process_io(process_io)
-        if sample is None:
-            return None
+        sample = {}
+    sample.update(_process_io(process_io) or {})
+    if not sample:
+        return None
     try:
         for line in io_pressure.read_text(encoding="ascii").splitlines():
             if line.startswith("some "):
@@ -217,10 +219,10 @@ def _process_io(path: Path) -> dict[str, int] | None:
     except OSError:
         return None
     names = {
-        "read_bytes": "readBytes",
-        "write_bytes": "writeBytes",
-        "syscr": "readOps",
-        "syscw": "writeOps",
+        "rchar": "processReadBytes",
+        "wchar": "processWriteBytes",
+        "syscr": "processReadCalls",
+        "syscw": "processWriteCalls",
     }
     sample = {
         name: int(values[key].strip())

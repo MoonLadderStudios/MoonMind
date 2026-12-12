@@ -14,6 +14,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -1037,11 +1038,62 @@ class TemporalArtifactStore:
     ) -> str:
         raise NotImplementedError
 
+# Digests of files a local store wrote or fully read, keyed by absolute path
+# and bound to the file's identity. Any write changes ctime, which userspace
+# cannot set, so a remembered digest never outlives the bytes it describes.
+# Process-wide (stores are created per call) and bounded.
+_LOCAL_VERIFIED_LIMIT = 4096
+_LOCAL_VERIFIED: OrderedDict[str, tuple[tuple[int, ...], str, int]] = OrderedDict()
+_LOCAL_VERIFIED_LOCK = threading.Lock()
+
+
 class LocalTemporalArtifactStore(TemporalArtifactStore):
     """Filesystem-backed blob store for local development fallback mode."""
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
+
+    @staticmethod
+    def _file_identity(path: Path) -> tuple[int, ...] | None:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _remember_digest(self, path: Path, sha256: str, size: int) -> None:
+        identity = self._file_identity(path)
+        if identity is None:
+            return
+        with _LOCAL_VERIFIED_LOCK:
+            _LOCAL_VERIFIED[str(path)] = (identity, sha256, size)
+            _LOCAL_VERIFIED.move_to_end(str(path))
+            while len(_LOCAL_VERIFIED) > _LOCAL_VERIFIED_LIMIT:
+                _LOCAL_VERIFIED.popitem(last=False)
+
+    def object_matches(
+        self,
+        storage_key: str,
+        *,
+        sha256: str,
+        size_bytes: int,
+    ) -> bool:
+        expected = _validate_sha256(sha256)
+        path = self.resolve_storage_key(storage_key)
+        with _LOCAL_VERIFIED_LOCK:
+            remembered = _LOCAL_VERIFIED.get(str(path))
+        if (
+            expected is not None
+            and remembered is not None
+            and remembered[0] == self._file_identity(path)
+        ):
+            return remembered[1:] == (expected, size_bytes)
+        matches = super().object_matches(
+            storage_key, sha256=sha256, size_bytes=size_bytes
+        )
+        if matches and expected is not None:
+            self._remember_digest(path, expected, size_bytes)
+        return matches
 
     @property
     def backend(self) -> db_models.TemporalArtifactStorageBackend:
@@ -1087,6 +1139,11 @@ class LocalTemporalArtifactStore(TemporalArtifactStore):
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, destination)
+            self._remember_digest(
+                destination,
+                hashlib.sha256(payload, usedforsecurity=False).hexdigest(),
+                len(payload),
+            )
             directory = destination.parent
             while directory.is_relative_to(self.root.resolve()):
                 directory_fd = os.open(directory, os.O_RDONLY)

@@ -192,7 +192,9 @@ def test_block_io_reads_cgroup_counters_and_io_pressure(tmp_path: Path) -> None:
     }
 
 
-def test_block_io_falls_back_to_process_counters(tmp_path: Path) -> None:
+def test_block_io_includes_process_read_and_write_calls(tmp_path: Path) -> None:
+    """Page-cache hits never reach the block counters; process calls do."""
+
     process_io = tmp_path / "io"
     process_io.write_text(
         "rchar: 1\nwchar: 2\nsyscr: 3\nsyscw: 4\nread_bytes: 5\nwrite_bytes: 6\n",
@@ -202,7 +204,12 @@ def test_block_io_falls_back_to_process_counters(tmp_path: Path) -> None:
 
     assert read_block_io(
         cgroup_io_stat=missing, io_pressure=missing, process_io=process_io
-    ) == {"readBytes": 5, "writeBytes": 6, "readOps": 3, "writeOps": 4}
+    ) == {
+        "processReadBytes": 1,
+        "processWriteBytes": 2,
+        "processReadCalls": 3,
+        "processWriteCalls": 4,
+    }
     assert (
         read_block_io(cgroup_io_stat=missing, io_pressure=missing, process_io=missing)
         is None
@@ -307,3 +314,35 @@ async def test_service_reads_count_toward_the_issuing_scope(tmp_path: Path) -> N
     assert data == b"retained"
     assert save.summary()["operations"]["PUT"] == {"count": 1, "bytes": 8}
     assert restore.summary()["operations"]["GET"]["bytes"] == 8
+
+
+def test_local_store_proves_unchanged_bytes_without_rereading_them(
+    tmp_path: Path,
+) -> None:
+    """A digest the store wrote or read stays proof until the file changes.
+
+    Any write to the file changes its ctime (which userspace cannot reset),
+    so corrupt same-size bytes are still read and rejected.
+    """
+
+    store = LocalTemporalArtifactStore(tmp_path / "artifacts")
+    payload = b"deterministic checkpoint archive"
+    digest = hashlib.sha256(payload).hexdigest()
+    store.write_bytes("ns/blob", payload, content_type=None)
+
+    with storage_io_scope("workflow_save", sample_block_io=False) as written:
+        assert store.object_matches("ns/blob", sha256=digest, size_bytes=len(payload))
+    assert "GET" not in written.summary()["operations"]
+
+    store.resolve_storage_key("ns/blob").write_bytes(b"deterministic checkpoint archivf")
+    with storage_io_scope("workflow_save", sample_block_io=False) as corrupted:
+        assert not store.object_matches(
+            "ns/blob", sha256=digest, size_bytes=len(payload)
+        )
+    assert corrupted.summary()["operations"]["GET"]["count"] == 1
+
+    store.resolve_storage_key("ns/blob").write_bytes(payload)
+    assert store.object_matches("ns/blob", sha256=digest, size_bytes=len(payload))
+    with storage_io_scope("workflow_save", sample_block_io=False) as verified:
+        assert store.object_matches("ns/blob", sha256=digest, size_bytes=len(payload))
+    assert "GET" not in verified.summary()["operations"]
