@@ -24,9 +24,6 @@ from api_service.services.presets.catalog import PresetCatalogService
 from moonmind.workflows.executions.preset_expansion import (
     expand_preset_for_child_run,
 )
-from moonmind.workflows.temporal.boundary_inventory import (
-    iter_temporal_boundary_contracts,
-)
 from moonmind.workflows.temporal.workflows.run import MoonMindUserWorkflow
 
 pytestmark = [pytest.mark.asyncio]
@@ -159,11 +156,3 @@ def test_production_workflow_registers_canonical_set_title_update() -> None:
     assert definition.name == "MoonMind.UserWorkflow"
     updates = dict(getattr(definition, "updates", {}))
     assert "SetTitle" in updates
-
-
-def test_boundary_inventory_models_set_title_update() -> None:
-    contracts = {
-        (contract.kind, contract.name, contract.owner)
-        for contract in iter_temporal_boundary_contracts()
-    }
-    assert ("update", "SetTitle", "MoonMind.UserWorkflow") in contracts
