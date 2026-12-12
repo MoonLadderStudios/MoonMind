@@ -298,3 +298,129 @@ async def test_changed_content_or_policy_or_missing_blob_builds_the_archive(
         assert "sha256:" + hashlib.sha256(archive).hexdigest() == (
             rebuilt["workspace"]["archiveDigest"]
         )
+
+
+async def test_reused_capture_restores_exact_work_after_the_workspace_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture that adopted an earlier archive is as restorable as a built one."""
+
+    import json
+    import shutil
+
+    from moonmind.workflows.temporal.runtime.checkpoint_restore import (
+        ManagedCheckpointRestoreService,
+    )
+
+    def git(path: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(path), *args]
+        ).decode().strip()
+
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    _git(remote, "init", "-q")
+    (remote / "tracked.txt").write_text("base\n")
+    _git(remote, "add", ".")
+    _git(remote, "commit", "-qm", "baseline")
+    repo = tmp_path / "agent-run-1" / "repo"
+    subprocess.run(["git", "clone", "-q", str(remote), str(repo)], check=True)
+    (repo / "candidate.txt").write_text("unpublished commit")
+    _git(repo, "add", "candidate.txt")
+    _git(repo, "commit", "-qm", "unpublished candidate")
+    head = git(repo, "rev-parse", "HEAD")
+    (repo / "tracked.txt").write_text("staged candidate")
+    _git(repo, "add", "tracked.txt")
+    (repo / "tracked.txt").write_text("unstaged candidate")
+    (repo / "untracked.bin").write_bytes(b"\x00\xff\x01")
+    now = datetime.now(UTC)
+    run_store = ManagedRunStore(tmp_path / "managed_runs")
+    run_store.save(
+        ManagedRunRecord(
+            runId="agent-run-1", workflowId="wf-1", agentId="codex_cli",
+            ownerRunId="run-1", logicalStepId="implement", executionOrdinal=1,
+            runtimeId="codex_cli", status="completed", startedAt=now,
+            finishedAt=now, workspacePath=str(repo),
+        )
+    )
+    builds = _ArchiveBuilds(monkeypatch)
+    async with _service(tmp_path) as (service, _store):
+        service.link_artifact = AsyncMock()
+        activities = TemporalAgentRuntimeActivities(
+            run_store=run_store, artifact_service=service, client_adapter=object()
+        )
+        await _capture(activities, "capture-1")
+        reused, _ = await _capture(activities, "capture-2")
+        assert builds.count == 1
+        workspace = reused["workspace"]
+        checkpoint, _upload = await service.create(
+            principal="system",
+            content_type="application/vnd.moonmind.step-execution-checkpoint+json;version=1",
+        )
+        await service.write_complete(
+            artifact_id=checkpoint.artifact_id,
+            principal="system",
+            payload=json.dumps(
+                {
+                    "contentType": "application/vnd.moonmind.step-execution-checkpoint+json;version=1",
+                    "source": {
+                        "workflowId": "wf-1", "runId": "run-1",
+                        "logicalStepId": "implement", "executionOrdinal": 1,
+                    },
+                    "boundary": "after_execution",
+                    "workspace": workspace,
+                }
+            ).encode(),
+        )
+        shutil.rmtree(repo)
+        authority = tmp_path / "authority"
+        restore = ManagedCheckpointRestoreService(
+            authority_root=authority,
+            artifact_service=service,
+            repository_source_root=remote,
+        )
+        await restore.restore(
+            {
+                "schemaVersion": "v1",
+                "recoveryIdentity": {
+                    "workflowId": "recovery", "runId": "recovery-run",
+                    "logicalStepId": "implement", "executionOrdinal": 2,
+                },
+                "source": {
+                    "workflowId": "wf-1", "runId": "run-1",
+                    "logicalStepId": "implement", "executionOrdinal": 1,
+                    "checkpointRef": checkpoint.artifact_id,
+                    "checkpointBoundary": "after_execution",
+                    "sourceWorkspaceLocator": {
+                        "kind": "managed_runtime", "runtimeId": "codex_cli",
+                        "agentRunId": "agent-run-1", "relativePath": "repo",
+                    },
+                },
+                "checkpoint": {
+                    "kind": "worktree_archive",
+                    "baseCommit": head,
+                    "archiveRef": workspace["archiveRef"],
+                    "archiveDigest": workspace["archiveDigest"],
+                    "manifestRef": workspace["manifestRef"],
+                    "manifestDigest": workspace["manifestDigest"],
+                },
+                "destination": {
+                    "runtimeId": "codex_cli", "agentRunId": "new-run",
+                    "repository": "MoonLadderStudios/MoonMind",
+                    "relativePath": "repo",
+                },
+                "workspacePolicy": "restore_pre_execution",
+                "resumePhase": "rerun_failed_step",
+                "capabilitySetVersion": "runtime-execution-capabilities-v1",
+                "capabilityDigest": "sha256:capability",
+                "idempotencyKey": "restore-key",
+            },
+            access=access_for_test("system"),
+        )
+
+    restored = authority / "new-run" / "repo"
+    assert git(restored, "rev-parse", "HEAD") == head
+    assert (restored / "candidate.txt").read_text() == "unpublished commit"
+    assert git(restored, "show", ":tracked.txt") == "staged candidate"
+    assert (restored / "tracked.txt").read_text() == "unstaged candidate"
+    assert (restored / "untracked.bin").read_bytes() == b"\x00\xff\x01"
