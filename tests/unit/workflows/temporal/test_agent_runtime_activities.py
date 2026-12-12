@@ -6606,6 +6606,9 @@ async def test_agent_runtime_cleanup_managed_runtime_files_returns_observability
 ) -> None:
     from moonmind.workflows.temporal.runtime import cleanup as cleanup_module
 
+    monkeypatch.setenv(
+        "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES", str(5 << 30)
+    )
     run_store = ManagedRunStore(tmp_path / "managed_runs")
     cleanup_calls: list[dict[str, object]] = []
     heartbeat_payloads: list[dict[str, object]] = []
@@ -6644,6 +6647,7 @@ async def test_agent_runtime_cleanup_managed_runtime_files_returns_observability
                 "session_store_root": session_store.store_root,
                 "runtime_store_root": config.runtime_store_root,
                 "pressure_watermark_percent": config.pressure_watermark_percent,
+                "pressure_free_floor_bytes": config.pressure_free_floor_bytes,
                 "docker_reference_provider": docker_reference_provider,
                 "progress_callback": progress_callback,
                 "storage_usage_provider": storage_usage_provider,
@@ -6702,6 +6706,8 @@ async def test_agent_runtime_cleanup_managed_runtime_files_returns_observability
 
     assert cleanup_call["storage_usage_provider"] is filesystem_usage
     assert cleanup_call["pressure_watermark_percent"] == 90
+    # A payload that names other settings keeps the environment's free floor.
+    assert cleanup_call["pressure_free_floor_bytes"] == 5 << 30
     assert heartbeat_payloads == [
         {
             "activityType": "agent_runtime.cleanup_managed_runtime_files",

@@ -12614,7 +12614,10 @@ class TemporalAgentRuntimeActivities:
             )
         if isinstance(payload, Mapping) and isinstance(payload.get("config"), Mapping):
             config_payload = payload["config"]
-            config = ManagedRuntimeCleanupConfig(
+            # Settings the payload omits, such as the storage-pressure bounds,
+            # keep their environment values.
+            config = replace(
+                config,
                 enabled=bool(config_payload.get("enabled", config.enabled)),
                 dry_run=bool(config_payload.get("dryRun", config.dry_run)),
                 workspace_retention=timedelta(
@@ -12658,7 +12661,6 @@ class TemporalAgentRuntimeActivities:
                     config_payload.get("runtimeStoreRoot", config.runtime_store_root)
                 ),
                 artifact_root=Path(config_payload.get("artifactRoot", config.artifact_root)),
-                pressure_watermark_percent=config.pressure_watermark_percent,
             )
         session_store = ManagedSessionStore(config.runtime_store_root / "managed_sessions")
         docker_state: DockerReferenceState | Mapping[str, object] | None = None

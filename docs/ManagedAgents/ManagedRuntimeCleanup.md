@@ -297,7 +297,7 @@ eligibility:
   deleteWhen:
     - Temporal reports the owner workflow closed (or no longer retains its history)
     - every unexpired existing-workspace claim belongs to a closed workflow
-    - newest activity (owner close time, record files, path mtime) is older than workspace retention, or than grace at the critical storage watermark once a current verified save exists
+    - newest activity (owner close time, record files, path mtime) is older than workspace retention, or than grace under critical storage pressure once a current verified save exists
     - no live container mounts the workspace path or its volume subpath
     - no unexpired unsaved-work marker records a failed required save
   deleteWith:
@@ -344,9 +344,11 @@ finished turn never restarts, which would bill it again: its save waits up to
 75 minutes for storage, then the step stops with `do_not_retry` and this marker
 keeps the workspace.
 
-At or above `MOONMIND_DOCKER_STORAGE_CRITICAL_WATERMARK_PERCENT` (default 90),
-the janitor evicts saved sandbox workspaces oldest first, skipping roots that
-exceed the remaining byte budget. Only a verified stopped-boundary save writes
+Storage is critical at the percent watermark or below the available-bytes free
+floor; percent excludes reserved blocks, so it can miss a nearly full disk. The
+janitor then evicts saved sandbox workspaces oldest first, within the byte
+budget, until usage is below the watermark and available bytes reach the free
+target, or reports what protected each remaining workspace. Only a verified stopped-boundary save writes
 `<workspace_id>.saved.json`; writable launch or reuse removes it, and later
 owner-record, readiness or claim changes invalidate it. A missing unsaved marker
 proves nothing. Without current save evidence, workspaces keep full retention;
@@ -638,6 +640,8 @@ Environment variables:
 | `MOONMIND_MANAGED_RUNTIME_JANITOR_MAX_DELETE_BYTES` | unset | Optional per-pass estimated byte cap. |
 | `MOONMIND_MANAGED_RUNTIME_JANITOR_LOCK_PATH` | `/work/agent_jobs/.janitor.lock` | Process-level janitor lock. |
 | `MOONMIND_DOCKER_STORAGE_CRITICAL_WATERMARK_PERCENT` | `90` | Usage at which sandbox workspaces with a current verified save lose remaining retention; shared with Docker maintenance. |
+| `MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES` | `10737418240` | Available bytes below which the same eviction starts; `0` disables it. |
+| `MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_TARGET_BYTES` | `21474836480` | Available bytes that eviction restores; at least the floor. |
 
 ### 8.7.1 Upgrade behavior
 
@@ -662,8 +666,8 @@ Before deleting a workspace or artifact root, the janitor must verify all of the
    liveness evidence; active MoonMind owner/correlation labels provide that
    evidence.
 9. The newest relevant timestamp is older than both retention (none for a
-   sandbox workspace with a current verified save at the critical storage
-   watermark) and grace windows,
+   sandbox workspace with a current verified save under critical storage
+   pressure) and grace windows,
    and no unexpired unsaved-work marker protects a sandbox workspace.
 10. The candidate is still eligible after a second just-before-delete scan.
 11. The per-pass path and byte budgets allow deletion.
@@ -707,45 +711,23 @@ deletion.
 
 ### 8.10 Result shape
 
-The activity should return a compact structured result:
-
-```python
-@dataclass(frozen=True)
-class ManagedRuntimeCleanupResult:
-    disabled: bool
-    dry_run: bool
-    scanned_run_records: int
-    scanned_session_records: int
-    scanned_workspace_roots: int
-    scanned_artifact_dirs: int
-    protected_roots: int
-    eligible_roots: int
-    deleted_roots: int
-    deleted_artifact_dirs: int
-    deleted_record_files: int
-    estimated_deleted_bytes: int
-    skipped_active: int
-    skipped_recent: int
-    skipped_unsafe_path: int
-    skipped_ambiguous_owner: int
-    errors: tuple[str, ...]
-```
-
+`ManagedRuntimeCleanupResult` counts scanned, protected, eligible, deleted
+and skipped roots by reason and estimated deleted bytes. Under storage
+pressure it adds evictions, usage percent and available bytes before and
+after, the free target, and, when unmet, the protections that kept workspaces.
 The Temporal-facing result contains aggregate counters, bounded errors, and
 bounded candidate/deletion samples only. The janitor may retain complete
 per-candidate decisions in process while calculating the summary, but it must
 not serialize that unbounded list into Activity results, Workflow results, or a
-later scheduled run's `lastCompletionResult`. A future need for the complete
-report must use an artifact reference.
+later scheduled run's `lastCompletionResult`.
 
 The retained-state filesystem pass runs off the agent-runtime worker's async
 event loop. The Activity owner emits bounded timer-driven heartbeats while that
 pass runs so recursive scanning or deletion cannot starve live runtime status,
 control, or result Activities that share the worker fleet. Activity cancellation
 sets a cooperative stop signal, and the Activity retains ownership until the
-janitor thread exits and releases its process lock. Cleanup errors remain complete
-in the in-process result and are bounded exactly once when projected into the
-Temporal result, preserving an accurate omitted-error count.
+janitor thread exits and releases its process lock. Errors are bounded only at
+that projection, so the omitted-error count stays accurate.
 
 ---
 

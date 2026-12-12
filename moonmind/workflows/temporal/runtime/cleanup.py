@@ -93,6 +93,11 @@ _MAX_REPORTED_CLEANUP_ERRORS = 20
 
 _FALSEY = frozenset({"", "0", "false", "no", "off"})
 
+PRESSURE_FREE_FLOOR_ENV = "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES"
+PRESSURE_FREE_TARGET_ENV = "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_TARGET_BYTES"
+DEFAULT_PRESSURE_FREE_FLOOR_BYTES = 10 << 30
+DEFAULT_PRESSURE_FREE_TARGET_BYTES = 20 << 30
+
 
 def _bounded_cleanup_errors(errors: Sequence[str]) -> tuple[str, ...]:
     bounded = tuple(errors[:_MAX_REPORTED_CLEANUP_ERRORS])
@@ -118,6 +123,11 @@ class ManagedRuntimeCleanupConfig:
     # Filesystem usage at which saved sandbox workspaces lose their remaining
     # retention, oldest first. Shared with Docker storage maintenance.
     pressure_watermark_percent: int = DEFAULT_CRITICAL_WATERMARK_PERCENT
+    # Available bytes (excluding root-reserved blocks) below which the same
+    # eviction starts, and the available bytes it then restores. Raw percent
+    # alone misses a disk whose reserved blocks hide how little is left.
+    pressure_free_floor_bytes: int = DEFAULT_PRESSURE_FREE_FLOOR_BYTES
+    pressure_free_target_bytes: int = DEFAULT_PRESSURE_FREE_TARGET_BYTES
 
     @classmethod
     def from_env(
@@ -139,6 +149,9 @@ class ManagedRuntimeCleanupConfig:
                 artifact_root = Path(raw_artifact_root or str(runtime_store_root))
                 if artifact_root.name != "artifacts":
                     artifact_root = artifact_root / "artifacts"
+        floor = _env_non_negative_int(
+            source, PRESSURE_FREE_FLOOR_ENV, DEFAULT_PRESSURE_FREE_FLOOR_BYTES
+        )
         return cls(
             enabled=_env_bool(
                 source, "MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED", True
@@ -182,6 +195,15 @@ class ManagedRuntimeCleanupConfig:
             runtime_store_root=runtime_store_root,
             artifact_root=artifact_root,
             pressure_watermark_percent=_pressure_watermark(source),
+            pressure_free_floor_bytes=floor,
+            pressure_free_target_bytes=max(
+                floor,
+                _env_non_negative_int(
+                    source,
+                    PRESSURE_FREE_TARGET_ENV,
+                    DEFAULT_PRESSURE_FREE_TARGET_BYTES,
+                ),
+            ),
         )
 
 
@@ -282,6 +304,7 @@ class ManagedRuntimeCleanupResult:
     pressure_evicted_roots: int = 0
     storage_usage_percent_before: int | None = None
     storage_usage_percent_after: int | None = None
+    storage_pressure: "StoragePressureOutcome | None" = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -315,6 +338,30 @@ class ManagedRuntimeCleanupResult:
             "pressureEvictedRoots": self.pressure_evicted_roots,
             "storageUsagePercentBefore": self.storage_usage_percent_before,
             "storageUsagePercentAfter": self.storage_usage_percent_after,
+            **(self.storage_pressure.to_dict() if self.storage_pressure else {}),
+        }
+
+
+@dataclass(frozen=True)
+class StoragePressureOutcome:
+    """What one pass did about a full shared disk, in available bytes."""
+
+    usage_percent_before: int
+    usage_percent_after: int
+    free_bytes_before: int
+    free_bytes_after: int
+    free_target_bytes: int
+    relieved: bool
+    # Why each remaining workspace was kept while pressure persisted.
+    protections: Mapping[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "storageFreeBytesBefore": self.free_bytes_before,
+            "storageFreeBytesAfter": self.free_bytes_after,
+            "storageFreeTargetBytes": self.free_target_bytes,
+            "storagePressureRelieved": self.relieved,
+            "storagePressureProtections": dict(self.protections),
         }
 
 
@@ -552,7 +599,7 @@ class ManagedRuntimeWorkspaceJanitor:
                     budget=budget,
                 )
             )
-        storage_usage = self._relieve_storage_pressure(
+        storage_pressure = self._relieve_storage_pressure(
             candidates,
             decisions,
             docker_state=docker_state,
@@ -572,7 +619,7 @@ class ManagedRuntimeWorkspaceJanitor:
             scanned_session_records=len(session_records),
             unreadable_owner_records=len(unreadable),
             errors=tuple(errors),
-            storage_usage=storage_usage,
+            storage_pressure=storage_pressure,
         )
 
     def _relieve_storage_pressure(
@@ -583,23 +630,26 @@ class ManagedRuntimeWorkspaceJanitor:
         docker_state: DockerReferenceState,
         budget: _CleanupBudget,
         errors: list[str],
-    ) -> tuple[int | None, int | None]:
+    ) -> StoragePressureOutcome | None:
         """Evict the oldest saved sandbox workspaces while the disk is critical.
 
         Retention keeps finished checkouts for debugging, never at the cost of
-        the shared disk every artifact write needs. At the critical watermark,
-        closed-owner sandbox workspaces past the grace window whose verified
-        save is current lose their remaining retention, oldest first, until
-        usage falls below it. A workspace without that positive evidence may
-        hold the only copy of its work and keeps full retention. Every other
-        gate still applies: open owners or claims, live mounts and an
-        unexpired unsaved-work marker keep the workspace. Returns usage
-        percent before and after.
+        the shared disk every artifact write needs. The disk is critical at the
+        percent watermark or when available bytes fall below the free floor;
+        ``free`` excludes root-reserved blocks, which raw percent also omits.
+        Closed-owner sandbox workspaces past the grace window whose verified
+        save is current then lose their remaining retention, oldest first,
+        until usage is below the watermark and available bytes reach the free
+        target. A workspace without that positive evidence may hold the only
+        copy of its work and keeps full retention. Every other gate still
+        applies: open owners or claims, live mounts and an unexpired
+        unsaved-work marker keep the workspace. When the target is not met,
+        the outcome counts the protections that kept the remaining workspaces.
         """
 
         provider = self._storage_usage_provider
         if provider is None:
-            return None, None
+            return None
         root = self._config.runtime_store_root
         try:
             usage = provider(root)
@@ -608,10 +658,17 @@ class ManagedRuntimeWorkspaceJanitor:
                 raise ValueError("filesystem reported a non-positive size")
         except (OSError, ValueError) as exc:
             errors.append(f"storage usage unavailable: {exc}")
-            return None, None
-        used = usage.used
-        before = _percent(used, total)
+            return None
+        used, free = usage.used, usage.free
+        before_percent, before_free = _percent(used, total), free
         watermark = self._config.pressure_watermark_percent
+        floor = self._config.pressure_free_floor_bytes
+        target = max(floor, self._config.pressure_free_target_bytes) if floor else 0
+
+        def relieved() -> bool:
+            return used * 100 < total * watermark and free >= target
+
+        critical = used * 100 >= total * watermark or free < floor
         order = sorted(
             (
                 index
@@ -620,8 +677,8 @@ class ManagedRuntimeWorkspaceJanitor:
             ),
             key=lambda index: decisions[index].newest_activity_at,  # type: ignore[arg-type,return-value]
         )
-        for index in order:
-            if used * 100 < total * watermark:
+        for index in order if critical else ():
+            if relieved():
                 break
             decision = self._classify_candidate(
                 candidates[index],
@@ -649,13 +706,52 @@ class ManagedRuntimeWorkspaceJanitor:
                 break
             if decision.classification == "eligible":
                 used -= decision.estimated_bytes
+                free += decision.estimated_bytes
             elif decision.classification == "deleted":
                 try:
-                    used = provider(root).used
+                    usage = provider(root)
                 except (OSError, ValueError) as exc:
                     errors.append(f"storage usage unavailable: {exc}")
                     break
-        return before, _percent(used, total)
+                used, free = usage.used, usage.free
+        done = not critical or relieved()
+        return StoragePressureOutcome(
+            usage_percent_before=before_percent,
+            usage_percent_after=_percent(used, total),
+            free_bytes_before=before_free,
+            free_bytes_after=free,
+            free_target_bytes=target,
+            relieved=done,
+            protections={} if done else self._pressure_protections(
+                candidates, decisions
+            ),
+        )
+
+    def _pressure_protections(
+        self,
+        candidates: Sequence[ManagedRuntimeCleanupCandidate],
+        decisions: Sequence[ManagedRuntimeCleanupDecision],
+    ) -> dict[str, int]:
+        """Count why each remaining workspace survived a critical disk."""
+
+        counts: dict[str, int] = {}
+        for candidate, decision in zip(candidates, decisions):
+            if candidate.kind != "workspace" or decision.classification in {
+                "deleted",
+                "eligible",
+                "already_absent",
+            }:
+                continue
+            reason: str = decision.classification
+            if reason == "protected_recent":
+                owner = candidate.sandbox_owner
+                reason = (
+                    "within_grace"
+                    if owner is not None and owner.save_current
+                    else "save_not_confirmed"
+                )
+            counts[reason] = counts.get(reason, 0) + 1
+        return dict(sorted(counts.items()))
 
     def _pressure_evictable(
         self,
@@ -1709,7 +1805,7 @@ class ManagedRuntimeWorkspaceJanitor:
         scanned_session_records: int,
         errors: tuple[str, ...],
         unreadable_owner_records: int = 0,
-        storage_usage: tuple[int | None, int | None] = (None, None),
+        storage_pressure: StoragePressureOutcome | None = None,
     ) -> ManagedRuntimeCleanupResult:
         all_errors = list(errors)
         all_errors.extend(
@@ -1819,8 +1915,13 @@ class ManagedRuntimeWorkspaceJanitor:
             pressure_evicted_roots=sum(
                 1 for d in decisions if d.pressure and d.classification == "deleted"
             ),
-            storage_usage_percent_before=storage_usage[0],
-            storage_usage_percent_after=storage_usage[1],
+            storage_usage_percent_before=(
+                storage_pressure.usage_percent_before if storage_pressure else None
+            ),
+            storage_usage_percent_after=(
+                storage_pressure.usage_percent_after if storage_pressure else None
+            ),
+            storage_pressure=storage_pressure,
         )
 
 
@@ -1916,6 +2017,11 @@ def _env_int(source: Mapping[str, str], key: str, default: int) -> int:
         return int(raw)
     except ValueError:
         return default
+
+
+def _env_non_negative_int(source: Mapping[str, str], key: str, default: int) -> int:
+    value = _env_int(source, key, default)
+    return value if value >= 0 else default
 
 
 def _pressure_watermark(source: Mapping[str, str]) -> int:

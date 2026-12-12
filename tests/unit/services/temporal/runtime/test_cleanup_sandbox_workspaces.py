@@ -749,7 +749,13 @@ def test_cleared_unsaved_decision_returns_workspace_to_ordinary_cleanup(
 
 
 class _Disk:
-    """Filesystem usage that falls as sandbox workspaces are removed."""
+    """Filesystem usage that falls as sandbox workspaces are removed.
+
+    One percent is 10 GiB, so the default available-bytes floor and target
+    stay satisfied and these cases exercise the percent watermark alone.
+    """
+
+    PERCENT = 10 << 30
 
     def __init__(self, root: Path, *, base_percent: int, per_workspace: int = 5):
         self.root = root
@@ -766,7 +772,11 @@ class _Disk:
             if child.is_dir() and not child.name.startswith(".")
         )
         used = self.base_percent + live * self.per_workspace
-        return DiskUsageSnapshot(total=100, used=used, free=100 - used)
+        return DiskUsageSnapshot(
+            total=100 * self.PERCENT,
+            used=used * self.PERCENT,
+            free=(100 - used) * self.PERCENT,
+        )
 
 
 def _mark_saved(root: Path, *workspace_ids: str) -> None:
@@ -974,3 +984,218 @@ def test_dry_run_reports_pressure_eviction_without_deleting(tmp_path: Path) -> N
     assert (decision.classification, decision.pressure) == ("eligible", True)
     assert "storage pressure" in decision.reason
     assert workspace.exists()
+
+
+GIB = 1 << 30
+
+
+class _ReservedDisk:
+    """A filesystem whose reserved blocks count as neither used nor available.
+
+    ``statvfs`` reports ``used = blocks - bfree`` and ``free = bavail``, so the
+    root-reserved blocks between them vanish from both: raw utilization can sit
+    below the critical watermark while space for normal workloads is nearly gone.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        total: int = 100 * GIB,
+        reserved: int = 8 * GIB,
+        base_used: int = 74 * GIB,
+        per_workspace: int = 3 * GIB,
+    ) -> None:
+        self.root = root
+        self.total = total
+        self.reserved = reserved
+        self.base_used = base_used
+        self.per_workspace = per_workspace
+
+    def __call__(self, path: Path) -> DiskUsageSnapshot:
+        sandbox = self.root / "temporal_sandbox"
+        live = sum(
+            1
+            for child in sandbox.iterdir()
+            if child.is_dir() and not child.name.startswith(".")
+        )
+        used = self.base_used + live * self.per_workspace
+        return DiskUsageSnapshot(
+            total=self.total, used=used, free=self.total - used - self.reserved
+        )
+
+
+def _floor_janitor(
+    root: Path,
+    closures,
+    disk,
+    *,
+    floor: int,
+    target: int,
+    dry_run: bool = False,
+) -> ManagedRuntimeWorkspaceJanitor:
+    from dataclasses import replace
+
+    janitor = _pressure_janitor(root, closures, disk, dry_run=dry_run)
+    janitor._config = replace(
+        janitor._config,
+        pressure_free_floor_bytes=floor,
+        pressure_free_target_bytes=target,
+    )
+    return janitor
+
+
+def test_low_available_bytes_with_reserved_blocks_evicts_to_the_free_target(
+    tmp_path: Path,
+) -> None:
+    """Raw utilization below the watermark does not hide a nearly full disk.
+
+    Four saved workspaces put raw usage at 86% (below the 90% watermark) while
+    8 GiB of reserved blocks leave only 6 GiB for normal workloads. The pass
+    evicts oldest first until available bytes reach the configured target.
+    """
+
+    root = tmp_path / "agent_jobs"
+    owners = {
+        "a" * 24: "mm:oldest",
+        "b" * 24: "mm:older",
+        "c" * 24: "mm:newer",
+        "d" * 24: "mm:newest",
+    }
+    workspaces = {
+        workspace_id: _sandbox_workspace(root, workspace_id, owner=owner)
+        for workspace_id, owner in owners.items()
+    }
+    _mark_saved(root, *owners)
+    closures = _Closures(
+        {
+            "mm:oldest": NOW - timedelta(days=5),
+            "mm:older": NOW - timedelta(days=4),
+            "mm:newer": NOW - timedelta(days=3),
+            "mm:newest": NOW - timedelta(days=2),
+        }
+    )
+    disk = _ReservedDisk(root)
+    before = disk(root)
+    assert before.used * 100 < before.total * 90
+    assert before.used + before.free < before.total
+
+    result = _floor_janitor(
+        root, closures, disk, floor=10 * GIB, target=12 * GIB
+    ).run()
+
+    assert not workspaces["a" * 24].exists()
+    assert not workspaces["b" * 24].exists()
+    assert workspaces["c" * 24].exists()
+    assert workspaces["d" * 24].exists()
+    assert result.pressure_evicted_roots == 2
+    payload = result.to_dict()
+    assert payload["storageFreeBytesBefore"] == 6 * GIB
+    assert payload["storageFreeBytesAfter"] == 12 * GIB
+    assert payload["storageFreeTargetBytes"] == 12 * GIB
+    assert payload["storagePressureRelieved"] is True
+    assert payload["storagePressureProtections"] == {}
+
+
+def test_free_floor_reports_the_protections_that_prevent_its_target(
+    tmp_path: Path,
+) -> None:
+    """When nothing restorable is left, the pass names what kept the bytes.
+
+    Live, unsaved, pinned (claimed by an open workflow), ambiguous and
+    unconfirmed-save workspaces are never evicted to meet the free target.
+    """
+
+    root = tmp_path / "agent_jobs"
+    unsaved = _sandbox_workspace(root, "a" * 24, owner="mm:unsaved")
+    running = _sandbox_workspace(root, "b" * 24, owner="mm:running")
+    pinned = _sandbox_workspace(root, "c" * 24, owner="mm:pinned")
+    unconfirmed = _sandbox_workspace(root, "d" * 24, owner="mm:unconfirmed")
+    ambiguous = _sandbox_workspace(root, "e" * 24, owner=None)
+    saved = _sandbox_workspace(root, "f" * 24, owner="mm:saved")
+    store = SandboxWorkspaceRecordStore(root)
+    _mark_saved(root, "a" * 24, "b" * 24, "c" * 24, "f" * 24)
+    store.mark_unsaved(
+        "a" * 24, reason_code="WORKSPACE_SAVE_UNAVAILABLE", recorded_at=NOW
+    )
+    _age(store.store_root)
+    _grant(
+        root,
+        grantee="mm:open-grantee",
+        expires_at=NOW + timedelta(days=1),
+        workspace_id="c" * 24,
+    )
+    closures = _Closures(
+        {
+            "mm:unsaved": NOW - timedelta(days=6),
+            "mm:pinned": NOW - timedelta(days=5),
+            "mm:unconfirmed": NOW - timedelta(days=4),
+            "mm:saved": NOW - timedelta(days=3),
+        }
+    )
+    disk = _ReservedDisk(root, base_used=68 * GIB)
+
+    result = _floor_janitor(
+        root, closures, disk, floor=10 * GIB, target=20 * GIB
+    ).run()
+
+    assert not saved.exists()
+    for kept in (unsaved, running, pinned, unconfirmed, ambiguous):
+        assert kept.exists()
+    assert _decision(result, pinned).classification == "protected_shared"
+    payload = result.to_dict()
+    assert payload["pressureEvictedRoots"] == 1
+    assert payload["storagePressureRelieved"] is False
+    assert payload["storageFreeBytesAfter"] == 9 * GIB
+    assert payload["storagePressureProtections"] == {
+        "protected_active": 1,
+        "protected_shared": 1,
+        "protected_unsaved": 1,
+        "save_not_confirmed": 1,
+        "skipped_ambiguous_owner": 1,
+    }
+
+
+def test_available_bytes_above_the_floor_keep_retention(tmp_path: Path) -> None:
+    root = tmp_path / "agent_jobs"
+    workspace = _sandbox_workspace(root)
+    _mark_saved(root, WORKSPACE_ID)
+    disk = _ReservedDisk(root, base_used=50 * GIB)
+
+    result = _floor_janitor(
+        root,
+        _Closures({OWNER: NOW - timedelta(days=2)}),
+        disk,
+        floor=10 * GIB,
+        target=20 * GIB,
+    ).run()
+
+    assert workspace.exists()
+    assert result.pressure_evicted_roots == 0
+    payload = result.to_dict()
+    assert payload["storagePressureRelieved"] is True
+    assert payload["storagePressureProtections"] == {}
+
+
+def test_dry_run_counts_estimated_bytes_toward_the_free_target(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "agent_jobs"
+    first = _sandbox_workspace(root, "a" * 24, owner="mm:first")
+    second = _sandbox_workspace(root, "b" * 24, owner="mm:second")
+    _mark_saved(root, "a" * 24, "b" * 24)
+    disk = _ReservedDisk(root, base_used=84 * GIB, per_workspace=1)
+
+    result = _floor_janitor(
+        root,
+        _Closures({"mm:first": NOW - timedelta(days=3), "mm:second": NOW - timedelta(days=2)}),
+        disk,
+        floor=10 * GIB,
+        target=10 * GIB,
+        dry_run=True,
+    ).run()
+
+    assert first.exists() and second.exists()
+    assert _decision(result, first).classification == "eligible"
+    assert _decision(result, second).classification == "eligible"
+    assert result.to_dict()["storagePressureRelieved"] is False
