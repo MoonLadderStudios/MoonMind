@@ -676,3 +676,48 @@ def test_scan_scope_independent_of_eligible_candidate_filter() -> None:
         assert result["inScope"] is expected, labels
         if expected:
             assert lifecycle.interpret_issue({"state": "open", "labels": labels}).eligible_for_implement is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activity", ["released", "releasing"])
+async def test_attention_destination_distinguishes_released_from_interrupted(
+    tmp_path, activity
+) -> None:
+    """A stopped failed attempt can release ownership without reopening work."""
+    handoff = with_lease(
+        AttemptHandoff(
+            attempt_id=ATTEMPT_ID,
+            deployment_id="deploy-a",
+            repository=REPO,
+            issue_number=11,
+            activity=activity,
+            writers_stopped=True,
+            pending_disposition="to_needs_attention",
+            outcome="failed",
+            next_action="obtain_attention",
+        )
+    )
+    body = render_attempt_comment(handoff)
+    service = FakeGitHubService(
+        issues={11: _issue("status: needs-attention", "status: in-progress", "bug")},
+        comments={11: [body]},
+    )
+
+    result = await acts.reconcile_github_issue_handoffs(
+        repository=REPO, issue_numbers=[11], state_dir=str(tmp_path), service=service
+    )
+    outcome = result["results"][0]
+    if activity == "released":
+        assert outcome["action"] == recon.ACTION_NO_ACTION, outcome
+        assert outcome["reasonCode"] == "attention_release_observed"
+        assert "needs attention" in body.splitlines()[0].lower()
+        assert "eligible for fresh admission" not in body
+        assert service.created == []
+    else:
+        assert outcome["action"] == recon.ACTION_ATTENTION, outcome
+        assert outcome["reasonCode"] == "interrupted_transition_inconclusive"
+
+    assert service.added == service.removed == []
+    assert service.issues[11] == _issue(
+        "status: needs-attention", "status: in-progress", "bug"
+    )

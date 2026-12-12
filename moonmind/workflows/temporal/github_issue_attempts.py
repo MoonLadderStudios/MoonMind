@@ -606,6 +606,21 @@ def _readable_summary(handoff: AttemptHandoff, issue_ref: str) -> str:
         )
     if handoff.pr_url and handoff.activity == ATTEMPT_ACTIVITY_AWAITING_REVIEW:
         return f"Implementation pull request: {handoff.pr_url}"
+    if handoff.activity == ATTEMPT_ACTIVITY_RELEASED:
+        destinations = {
+            "to_needs_attention": (
+                "It still needs attention before work can continue."
+            ),
+            "to_recovery_needed": "Continue from the recorded handoff.",
+            "to_code_review": "It is awaiting code review.",
+            "to_closed": "The issue was closed.",
+            "to_available": "The issue is available for fresh admission, subject to retry policy.",
+        }
+        disposition = handoff.pending_disposition.strip().lower()
+        detail = destinations.get(disposition) or (
+            "Check the current issue status before continuing."
+        )
+        return f"MoonMind released its claim for {issue_ref}. {detail}"
     summaries = {
         ATTEMPT_ACTIVITY_PREPARING: f"MoonMind started implementation for {issue_ref}.",
         ATTEMPT_ACTIVITY_ACTIVE: f"MoonMind started implementation for {issue_ref}.",
@@ -618,10 +633,6 @@ def _readable_summary(handoff: AttemptHandoff, issue_ref: str) -> str:
         ATTEMPT_ACTIVITY_RELEASING: (
             f"MoonMind recorded a continuation handoff for {issue_ref}; "
             "resume from the preserved work instead of starting fresh."
-        ),
-        ATTEMPT_ACTIVITY_RELEASED: (
-            f"MoonMind released {issue_ref} to available with terminal proof; "
-            "it is eligible for fresh admission."
         ),
         ATTEMPT_ACTIVITY_ATTENTION: (
             f"MoonMind flagged {issue_ref} as needing attention; "
