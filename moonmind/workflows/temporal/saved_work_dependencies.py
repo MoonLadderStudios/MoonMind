@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from moonmind.core.artifacts import (
+    SAVED_WORK_DEPENDENCY_CONTENT_KINDS,
+    SAVED_WORK_DEPENDENCY_KINDS,
+)
 from moonmind.schemas.saved_work_models import saved_work_artifact_dependencies
 from moonmind.schemas.saved_work_retention import (
     SAVED_WORK_MAX_DEPENDENCIES,
@@ -15,13 +19,6 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactNotFoundError,
     TemporalArtifactStateError,
 )
-
-SAVED_WORK_DEPENDENCY_CONTENT_KINDS = {
-    "application/vnd.moonmind.saved-work-manifest+json;version=1": "saved_work_manifest",
-    "application/vnd.moonmind.managed-workspace-checkpoint-manifest+json;version=1": "checkpoint_manifest",
-    "application/vnd.moonmind.step-execution-checkpoint+json;version=1": "step_execution_checkpoint",
-}
-SAVED_WORK_DEPENDENCY_KINDS = frozenset(SAVED_WORK_DEPENDENCY_CONTENT_KINDS.values())
 
 
 async def verify_saved_work_dependencies(

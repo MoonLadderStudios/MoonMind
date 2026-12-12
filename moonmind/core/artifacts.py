@@ -30,6 +30,14 @@ def durable_artifact_ref(value: Any) -> str | None:
     return None
 
 
+SAVED_WORK_DEPENDENCY_CONTENT_KINDS = {
+    "application/vnd.moonmind.saved-work-manifest+json;version=1": "saved_work_manifest",
+    "application/vnd.moonmind.managed-workspace-checkpoint-manifest+json;version=1": "checkpoint_manifest",
+    "application/vnd.moonmind.step-execution-checkpoint+json;version=1": "step_execution_checkpoint",
+}
+SAVED_WORK_DEPENDENCY_KINDS = frozenset(SAVED_WORK_DEPENDENCY_CONTENT_KINDS.values())
+
+
 class TemporalArtifactStorageBackend(str, enum.Enum):
     """Supported backing stores for Temporal artifact bytes."""
     S3 = "s3"

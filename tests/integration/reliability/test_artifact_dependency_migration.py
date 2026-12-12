@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import MetaData, inspect, select, text
+from sqlalchemy import Index, MetaData, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from api_service.db.models import Base
@@ -21,6 +21,15 @@ def previous_tables():
     schedules = Base.metadata.tables["recurring_workflow_definitions"].to_metadata(
         metadata
     )
+    # Before migration 406 the deletion index covered deleted_at directly.
+    # The later unsealed-root predicate needs the columns removed below.
+    for index in list(artifacts.indexes):
+        if index.name in {
+            "ix_temporal_artifacts_unsealed_roots",
+            "ix_temporal_artifacts_pending_delete",
+        }:
+            artifacts.indexes.remove(index)
+    Index("ix_temporal_artifacts_deleted_at", artifacts.c.deleted_at)
     for name in (
         "dependency_closure_version",
         "dependency_closure_sha256",
