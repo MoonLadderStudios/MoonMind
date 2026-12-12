@@ -12044,6 +12044,7 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
     };
   }
 
+  const lookupInputs = { query: "alpha", limit: 3, archived: false, tags: ["docs", "ui"] };
   const mixedSteps = [
     {
       id: "tpl:lookup-preset:1:01",
@@ -12051,7 +12052,7 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
       type: "tool",
       repositoryOperation: "read",
       instructions: "Look up alpha.",
-      tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } },
+      tool: { type: "tool", id: "demo.lookup", inputs: lookupInputs },
       inputAttachments: [stepAttachment],
       source: toolSource,
     },
@@ -12081,7 +12082,12 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
           inputSchema: {
             type: "object",
             required: ["query"],
-            properties: { query: { type: "string", title: "Query" } },
+            // Discovery describes only part of the saved Tool's open schema.
+            properties: {
+              query: { type: "string", title: "Query" },
+              limit: { type: "integer", title: "Limit" },
+              archived: { type: "boolean", title: "Archived" },
+            },
           },
         }],
       }],
@@ -12255,7 +12261,7 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
       type: "tool",
       repositoryOperation: "read",
       instructions: "Look up alpha.",
-      tool: { type: "tool", id: "demo.lookup", inputs: { query: "alpha" } },
+      tool: { type: "tool", id: "demo.lookup", inputs: lookupInputs },
       inputAttachments: [stepAttachment],
       source: toolSource,
     });
@@ -12271,6 +12277,24 @@ describe("MoonLadderStudios/MoonMind#5623 existing Tool and Skill steps", () => 
       id: "demo.summarize",
       inputs: { topic: "Authored topic", notes: "keep" },
     });
+  });
+
+  it("replaces a retained Tool explicitly through Action without changing the next Skill", async () => {
+    await openSavedWorkflowForEdit("mm:mixed-tool-skill");
+    const step = (await screen.findByText("Step 1")).closest("section") as HTMLElement;
+    await within(step).findByLabelText("Query");
+    fireEvent.pointerDown(actionCombobox(step));
+    expect(within(step).queryByRole("option", { name: /demo.lookup/ })).toBeNull();
+    fireEvent.pointerDown(await within(step).findByRole("option", { name: "Custom instructions" }));
+    expect(within(step).queryByLabelText("Query")).toBeNull();
+    fireEvent.change(within(step).getByLabelText("Instructions"), { target: { value: "Inspect the record." } });
+    fireEvent.click(screen.getByRole("button", { name: "Run edited workflow" }));
+    await waitFor(() => expect(latestUpdateSteps("mm:mixed-tool-skill")).toHaveLength(2));
+    const [replacement, retained] = latestUpdateSteps("mm:mixed-tool-skill");
+    expect(replacement).toMatchObject({ instructions: "Inspect the record.", inputAttachments: [stepAttachment] });
+    expect(replacement).not.toHaveProperty("tool");
+    expect(replacement?.source).toEqual({ ...toolSource, kind: "detached" });
+    expect(retained).toMatchObject(mixedSteps[1]!);
   });
 
   async function reconstructedSkillArgs(): Promise<{

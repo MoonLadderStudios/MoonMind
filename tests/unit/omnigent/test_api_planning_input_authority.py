@@ -1,8 +1,10 @@
 """Normal API admission delegates immutable inputs before Temporal can read."""
 
 import json
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
@@ -12,12 +14,15 @@ from api_service.api.routers import executions
 from api_service.db import base as db_base
 from api_service.db.models import (
     ManagedAgentProviderProfile,
+    RecurringWorkflowDefinition,
     TemporalArtifact,
     TemporalArtifactLink,
     TemporalArtifactRedactionLevel,
     TemporalExecutionCanonicalRecord,
 )
 from api_service.services import omnigent_execution_plan_service as plan_service
+from api_service.services.presets.catalog import PresetCatalogService
+from api_service.services.recurring_workflows_service import RecurringWorkflowsService
 from moonmind.config.settings import settings
 from moonmind.omnigent.harness_platform.planner import compile_execution_plan
 from moonmind.omnigent.harness_platform.stores import SessionExecutionPlanStore
@@ -157,6 +162,130 @@ async def _api_context(sessions, monkeypatch, *, corruption=None):
         plan_service, "compile_and_persist_execution_plan", compile_selected_runtime
     )
     return SimpleNamespace(actor=actor, skills=skills, compiled=compiled)
+
+
+@pytest.mark.parametrize(
+    "action,recurring",
+    [
+        ("custom", False),
+        ("skill", False),
+        ("preset", False),
+        ("edited", False),
+        ("custom", True),
+        ("preset", True),
+    ],
+)
+async def test_create_action_reaches_runtime_planner(
+    artifacts, monkeypatch, action, recurring
+):
+    """Consume the requests exercised by the served workflow-start form."""
+    handoffs = json.loads(
+        Path("frontend/src/runtime/fixtures/action-submission.json").read_text()
+    )
+    task = handoffs["tasks"][action]
+    payload = {**handoffs["context"], "task": deepcopy(task)}
+    payload["task"]["idempotencyKey"] = "create:action-handoff"
+    if recurring:
+        payload["schedule"] = handoffs["schedule"]
+    monkeypatch.setattr(db_base, "async_session_maker", artifacts)
+    monkeypatch.setattr(settings.workflow, "default_runtime", "codex_cli")
+    monkeypatch.setattr(settings.temporal_dashboard, "submit_enabled", True)
+    adapter = SimpleNamespace(
+        start_workflow=AsyncMock(return_value=SimpleNamespace(run_id="action-run")),
+        namespace_retention_seconds=AsyncMock(return_value=86400),
+        resolve_workflow_task_queue=Mock(return_value="mm.workflow.user.v2"),
+        create_schedule=AsyncMock(return_value="mm-schedule:action"),
+        update_schedule=AsyncMock(),
+    )
+    async with artifacts() as session:
+        service = TemporalExecutionService(session, client_adapter=adapter)
+        response = await executions.create_execution(
+            payload={"type": "task", "priority": 0, "maxAttempts": 3, "payload": payload},
+            service=service,
+            session=session,
+            user=OperatorAdmission(via="loopback"),
+            _submit_enabled=None,
+            principal_context={},
+            authorization=None,
+            execution_fanout=None,
+            access=access_for_test("operator"),
+        )
+        await session.commit()
+    async with artifacts() as session:
+        if recurring:
+            definitions = await session.scalars(select(RecurringWorkflowDefinition))
+            definition = definitions.one()
+            assert str(definition.id) == response.definition_id
+            if action == "preset":
+                # The same slug now resolves to different work. A schedule edit
+                # must keep the concrete steps and evidence it originally saved.
+                current = await PresetCatalogService(session).create_template(
+                    slug="review-docs",
+                    title="New review",
+                    description="Replacement definition",
+                    tags=[],
+                    inputs_schema=[],
+                    steps=[{"instructions": "Only review the new scope."}],
+                )
+                original = task["appliedStepTemplates"][0]
+                assert current["presetDigest"] != original["presetDigest"]
+            scheduled = adapter.create_schedule.await_args.kwargs["workflow_input"]
+            parameters = scheduled["initial_parameters"]
+            assert definition.target["initialParameters"]["task"] == parameters["task"]
+            schedules = RecurringWorkflowsService(
+                session, temporal_client_adapter=adapter
+            )
+            updated = await schedules.update_definition(definition, name="Nightly docs")
+            assert "workflow_input" not in adapter.update_schedule.await_args.kwargs
+            saved = updated.target["initialParameters"]["task"]
+            assert saved == parameters["task"]
+        else:
+            records = await session.scalars(select(TemporalExecutionCanonicalRecord))
+            record = records.one()
+            assert record.workflow_id == response.workflow_id
+            reader = TemporalArtifactService(TemporalArtifactRepository(session))
+            _, body = await reader.read(
+                artifact_id=record.memo["task_input_snapshot_ref"],
+                access=access_for_test("operator"),
+            )
+            saved = json.loads(body)["draft"]["workflow"]
+            start = adapter.start_workflow.await_args.kwargs["input_args"]
+            parameters = start["initial_parameters"]
+    assert "taskTemplate" not in saved and "presetSchedule" not in saved
+    assert saved["instructions"] == task["instructions"]
+    plan = _build_runtime_planner()(
+        inputs={},
+        parameters=parameters,
+        snapshot=SimpleNamespace(digest="reg:test", artifact_ref="art_registry_test"),
+    )
+    nodes = plan["nodes"]
+    agent = nodes[0]
+    assert agent["tool"]["type"] == "agent_runtime"
+    assert task["instructions"] in agent["inputs"]["instructions"]
+    assert agent["inputs"]["repository"] == "MoonLadderStudios/MoonMind"
+    assert agent["inputs"]["branch"] == "feature/docs"
+    assert agent["inputs"]["publishMode"] == "none"
+    if action == "custom":
+        assert len(nodes) == 1
+        assert saved["tool"]["name"] == "auto"
+        assert agent["inputs"]["selectedSkill"] == "auto"
+        return
+    assert agent["inputs"]["selectedSkill"] == "document-health-review"
+    assert agent["inputs"]["inputs"]["target_scope"] == task["inputs"]["target_scope"]
+    first = saved["steps"][0]
+    assert first["skill"]["id"] == "document-health-review"
+    assert first["skill"]["inputs"]["target_scope"] == task["inputs"]["target_scope"]
+    if action == "skill":
+        assert len(nodes) == 1
+        return
+    assert len(nodes) == 2
+    assert nodes[1]["id"] == task["steps"][1]["id"]
+    assert nodes[1]["tool"]["name"] == "document.discover"
+    assert nodes[1]["inputs"]["directory"] == "docs/UI"
+    assert saved["appliedStepTemplates"] == task["appliedStepTemplates"]
+    assert [step["source"] for step in saved["steps"]] == [
+        step["source"] for step in task["steps"]
+    ]
 
 
 @pytest.mark.parametrize(

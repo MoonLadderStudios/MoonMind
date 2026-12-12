@@ -9,6 +9,7 @@ import {
   type MockInstance,
 } from "vitest";
 
+import handoffs from "../runtime/fixtures/action-submission.json";
 import type { BootPayload } from "../boot/parseBootPayload";
 import {
   actionCombobox,
@@ -17,13 +18,14 @@ import {
   chooseSkillAction,
 } from "../utils/actionPickerTestUtils";
 import { renderWithClient } from "../utils/test-utils";
+import { DashboardApp } from "./dashboard-app";
 import { WorkflowStartPage } from "./workflow-start";
 
 vi.mock("../lib/navigation", () => ({
   navigateTo: vi.fn(),
 }));
 
-const mockPayload: BootPayload = {
+const mockPayload = {
   page: "workflow-start",
   apiBase: "/api",
   initialData: {
@@ -68,7 +70,7 @@ const mockPayload: BootPayload = {
       },
     },
   },
-};
+} satisfies BootPayload;
 
 const savedWorkflowEndpoint = "/api/executions/mm%3Asaved-titles";
 
@@ -606,7 +608,35 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
       headers: { "Content-Type": "application/json" },
     });
 
+  const reviewPreset = {
+    slug: "review-docs", title: "Review docs", presetDigest: "digest-review",
+    inputSchema: { type: "object", required: ["directory"], properties: {
+      directory: { type: "string", title: "Directory" },
+    } },
+  };
+
+  function reviewExpansion(body: ExpandBody) {
+    const { directory } = body.inputs;
+    const { slug, presetDigest } = reviewPreset;
+    const source = { kind: "preset-derived", presetSlug: slug, presetDigest, includePath: [slug] };
+    const steps = [
+      { id: "tpl:review-docs:01:ba6cf1b9", type: "skill", title: "Review scope",
+        instructions: `Review ${directory}.`, skill: { id: "document-health-review", args: { target_scope: directory } }, source },
+      { id: "tpl:review-docs:02:ba6cf1b9", type: "tool", title: "List documents",
+        instructions: "List documents.", tool: { id: "document.discover", inputs: { directory } }, source },
+    ];
+    return {
+      steps,
+      appliedTemplate: {
+        slug, presetDigest, inputs: body.inputs, stepIds: steps.map((step) => step.id),
+        appliedAt: "2026-12-09T00:00:00+00:00",
+      },
+      warnings: [],
+    };
+  }
+
   function presetExpansion(slug: string, body: ExpandBody) {
+    if (slug === "review-docs") return reviewExpansion(body);
     const repository = String(body.context.repository || "");
     const branch = String(body.context.branch || "default");
     if (slug === "one-step") {
@@ -681,8 +711,23 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
       .spyOn(window, "fetch")
       .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url === "/api/ui/info") {
+          return Promise.resolve(json({
+            app: "moonmind", buildId: "action-test", apiBase: "/api",
+            features: { workflowList: true, workflowActions: true, workflowLiveUpdates: false },
+            ...mockPayload.initialData,
+          }));
+        }
         if (url.startsWith("/api/workflows/skills")) {
-          return Promise.resolve(json({ items: { worker: ["moonspec-orchestrate"] } }));
+          return Promise.resolve(json({
+            items: { worker: ["moonspec-orchestrate", "document-health-review"] },
+            legacyItems: [{
+              id: "document-health-review", label: "Document health",
+              inputSchema: { type: "object", required: ["target_scope"], properties: {
+                target_scope: { type: "string", title: "Target scope" },
+              } },
+            }],
+          }));
         }
         if (url.startsWith("/api/github/branches")) {
           return Promise.resolve(
@@ -704,6 +749,7 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
           return Promise.resolve(
             json({
               items: [
+                reviewPreset,
                 {
                   slug: "one-step",
                   title: "One Step Check",
@@ -720,6 +766,7 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
             }),
           );
         }
+        if (url === "/api/presets/review-docs") return Promise.resolve(json(reviewPreset));
         if (url === "/api/presets/one-step") {
           return Promise.resolve(
             json({
@@ -775,6 +822,7 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/executions");
 
   const PRESET_TITLES: Record<string, string> = {
+    "review-docs": "Review docs",
     "one-step": "One Step Check",
     "nested-flow": "Nested Flow",
   };
@@ -792,6 +840,98 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     };
     return body.payload?.task || {};
   }
+
+  it.each([
+    ["custom", false], ["skill", false], ["preset", false], ["edited", false],
+    ["custom", true], ["preset", true],
+  ] as const)(
+    "sends the %s Action to execution admission (recurring %s)",
+    async (action, scheduled) => {
+      const { unmount } = renderWithClient(<DashboardApp payload={{ page: "dashboard", apiBase: "/api" }} />);
+      const step = (await screen.findByText("Step 1", {}, { timeout: 5000 })).closest("section")!;
+      fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feature/docs" } });
+      fireEvent.change(screen.getByLabelText("Publish Mode"), { target: { value: "none" } });
+      if (scheduled) {
+        fireEvent.change(screen.getByLabelText("Schedule Mode"), { target: { value: "recurring" } });
+        fireEvent.change(screen.getByLabelText("Cron Expression"), { target: { value: "0 8 * * *" } });
+      }
+      if (action === "custom") {
+        fireEvent.change(within(step).getByLabelText("Instructions"), {
+          target: { value: "Run the security plan for MM-747." },
+        });
+      } else if (action === "skill") {
+        const picker = actionCombobox(step);
+        picker.focus();
+        fireEvent.change(picker, { target: { value: "health" } });
+        await within(step).findByRole("option", { name: "Document health, Skill" });
+        fireEvent.keyDown(picker, { key: "Enter" });
+        expect(document.activeElement).toBe(picker);
+        fireEvent.change(await within(step).findByLabelText(/Target scope/), { target: { value: "docs/UI" } });
+        fireEvent.change(within(step).getByLabelText("Instructions"), { target: { value: "Review docs/UI." } });
+      } else {
+        await choosePresetAction(step, "Review docs");
+        fireEvent.change(await within(step).findByLabelText(/Directory/), { target: { value: "docs/UI" } });
+        if (action === "edited") {
+          fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+          const scope = await screen.findByLabelText(/Target scope/);
+          expect((scope as HTMLInputElement).value).toBe("docs/UI");
+          fireEvent.change(scope, { target: { value: "docs/Steps" } });
+          fireEvent.change(await screen.findByDisplayValue("Review docs/UI."), {
+            target: { value: "Review docs/UI for stale examples." },
+          });
+        }
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+      await waitFor(() => expect(executionPosts()).toHaveLength(1));
+      const request = JSON.parse(String(executionPosts()[0]?.[1]?.body));
+      // These same payloads drive real admission, stored input and planning in
+      // test_api_planning_input_authority.py. Only the request key varies.
+      expect(request.type).toBe("task");
+      expect(request.payload).toEqual({
+        ...handoffs.context,
+        task: { ...handoffs.tasks[action], idempotencyKey: expect.any(String) },
+        ...(scheduled ? { schedule: handoffs.schedule } : {}),
+      });
+      if (action === "preset" || action === "edited") {
+        expect(expandRequests).toMatchObject([{
+          slug: "review-docs",
+          body: {
+            inputs: { directory: "docs/UI" },
+            context: { repository: "MoonLadderStudios/MoonMind", branch: "feature/docs" },
+          },
+        }]);
+      } else {
+        expect(expandRequests).toHaveLength(0);
+      }
+      if (action === "skill") {
+        unmount();
+        renderSavedSteps(fetchSpy, request.payload.task.steps);
+        const reopened = await screen.findByLabelText(/Target scope/);
+        expect((reopened as HTMLInputElement).value).toBe("docs/UI");
+        expect(actionCombobox(reopened.closest("section")!).value).toBe("Document health");
+        const [submitted] = await submitEditedSteps(fetchSpy);
+        expect(submitted?.skill).toMatchObject({ id: "document-health-review", inputs: { target_scope: "docs/UI" } });
+      }
+    },
+  );
+
+  it("keeps an edited required input on a later generated Skill", async () => {
+    expandOverride = (_slug, body) => {
+      const expanded = reviewExpansion(body);
+      expanded.steps.reverse();
+      expanded.appliedTemplate.stepIds.reverse();
+      return Promise.resolve(json(expanded));
+    };
+    const step = await choosePreset("review-docs");
+    fireEvent.change(await within(step).findByLabelText(/Directory/), { target: { value: "docs/UI" } });
+    fireEvent.click(within(step).getByRole("button", { name: "Apply" }));
+    const scope = await screen.findByLabelText(/Target scope/);
+    fireEvent.change(scope, { target: { value: "docs/Steps" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    const steps = latestTask().steps as Array<{ skill?: { inputs?: unknown; args?: unknown } }>;
+    expect(steps[1]?.skill?.inputs ?? steps[1]?.skill?.args).toEqual({ target_scope: "docs/Steps" });
+  });
 
   it("keeps a chosen preset as one compact card with its scope and View steps", async () => {
     const step = await choosePreset("nested-flow");
@@ -876,6 +1016,61 @@ describe("Compact preset View steps, Apply, and Reapply", () => {
     ).toBeTruthy();
     expect(within(step).queryByText("Plan for Other/Repo")).toBeNull();
     expect(renderedSteps()).toHaveLength(1);
+  });
+
+  it.each(["Target", "Branch"])("discards late Start expansion after editing %s and retries with the new draft", async (field) => {
+    const step = await choosePreset("one-step");
+    const target = await within(step).findByLabelText(/Target/);
+    fireEvent.change(target, { target: { value: "src/app" } });
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => { resolve = done; });
+    expandOverride = () => pending;
+    const start = screen.getByRole("button", { name: "Start Workflow" });
+    fireEvent.click(start);
+    await waitFor(() => expect(expandRequests).toHaveLength(1));
+
+    const control = field === "Target" ? target : screen.getByLabelText("Branch");
+    fireEvent.change(control, { target: { value: "feature/docs" } });
+    await act(async () => {
+      resolve(json(presetExpansion("one-step", expandRequests[0]!.body)));
+    });
+    await waitFor(() => expect(start.getAttribute("aria-busy")).toBe("false"));
+    expect(executionPosts()).toHaveLength(0);
+    expect((control as HTMLInputElement).value).toBe("feature/docs");
+
+    expandOverride = null;
+    fireEvent.click(start);
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    expect(expandRequests).toHaveLength(2);
+    const expected = field === "Target" ? "feature/docs" : "src/app";
+    expect(expandRequests[1]?.body.inputs.target).toBe(expected);
+    if (field === "Branch") expect(expandRequests[1]?.body.context.branch).toBe("feature/docs");
+    expect(latestTask().steps).toMatchObject([{ tool: { inputs: { target: expected } } }]);
+  });
+
+  it("focuses the rejected preset input on Start and submits the correction", async () => {
+    const step = await choosePreset("one-step");
+    const target = await within(step).findByLabelText(/Target/);
+    fireEvent.change(target, { target: { value: "/absolute" } });
+    expandOverride = () => Promise.resolve(json({
+      detail: {
+        code: "template_validation_error",
+        message: "Invalid target.",
+        errors: [{ path: "preset.inputs.target", message: "Use a relative path.", code: "invalid" }],
+      },
+    }, 422));
+    const start = screen.getByRole("button", { name: "Start Workflow" });
+    start.focus();
+    fireEvent.click(start);
+    await within(step).findByText("Use a relative path.");
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect((target as HTMLInputElement).value).toBe("/absolute");
+    expect(executionPosts()).toHaveLength(0);
+    expandOverride = null;
+    fireEvent.change(target, { target: { value: "src/app" } });
+    fireEvent.click(start);
+    await waitFor(() => expect(executionPosts()).toHaveLength(1));
+    expect(latestTask().steps).toMatchObject([{ tool: { inputs: { target: "src/app" } } }]);
   });
 
   it("starts an unapplied preset without View steps or Apply, expanding it once at submit", async () => {

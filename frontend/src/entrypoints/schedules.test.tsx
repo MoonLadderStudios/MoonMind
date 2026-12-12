@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
+import handoffs from "../runtime/fixtures/action-submission.json";
 import type { BootPayload } from "../boot/parseBootPayload";
 import { renderWithClient } from "../utils/test-utils";
 import { SchedulesPage } from "./schedules";
@@ -1276,6 +1277,24 @@ describe("SchedulesPage", () => {
     const patch = JSON.parse(String(fetchSpy.mock.calls.find(([, init]) => init?.method === 'PATCH')![1]!.body));
     expect(patch.target.initialParameters.assessmentReview).toEqual(review);
     expect(patch.target.initialParameters.workflow.instructions).toBe('Changed instructions');
+  });
+
+  it.each(["custom", "preset"] as const)("reopens the saved %s Action and keeps it on a schedule-only edit", async (action) => {
+    const target = {
+      workflowType: "MoonMind.UserWorkflow",
+      initialParameters: { ...handoffs.context, task: handoffs.tasks[action] },
+    };
+    mockScheduleDetailFetch(fetchSpy, { target });
+    renderWithClient(<SchedulesPage payload={detailPayload} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit schedule" }));
+    const params = screen.getByLabelText("Target Workflow Parameters") as HTMLTextAreaElement;
+    expect(JSON.parse(params.value)).toEqual(target);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Nightly docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
+    const edits = () => fetchSpy.mock.calls.filter(([, init]) => init?.method === "PATCH");
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(JSON.parse(String(edits()[0]?.[1]?.body))).toEqual({ name: "Nightly docs", version: 1 });
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/presets"))).toBe(false);
   });
 
   it("keeps update requests keyed by the route definition id", async () => {

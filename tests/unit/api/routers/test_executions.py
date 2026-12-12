@@ -17442,7 +17442,12 @@ def test_exact_rerun_reuses_snapshot_tool_and_skill_steps_unchanged(
             "tool": {
                 "type": "tool",
                 "id": "jira.get_issue",
-                "inputs": {"issueKey": "MM-5623"},
+                "inputs": {
+                    "issueKey": "MM-5623",
+                    "fields": ["summary"],
+                    "limit": 3,
+                    "expand": False,
+                },
                 "requiredCapabilities": ["jira"],
             },
             "inputAttachments": [

@@ -2894,7 +2894,7 @@ function stableValueSignature(value: unknown): string {
   );
 }
 
-function generatedToolInputs(tool: PresetStepSkill): Record<string, unknown> {
+function generatedStepInputs(tool: PresetStepSkill): Record<string, unknown> {
   return tool.inputs && typeof tool.inputs === "object"
     ? tool.inputs
     : tool.args && typeof tool.args === "object"
@@ -2927,7 +2927,7 @@ function executableGeneratedToolPayload(
   const editorInputs = parseToolInputsText(step.toolInputs);
   return editorInputs.ok &&
     stableValueSignature(editorInputs.value) ===
-      stableValueSignature(generatedToolInputs(generated))
+      stableValueSignature(generatedStepInputs(generated))
     ? generated
     : null;
 }
@@ -3707,12 +3707,7 @@ function mapExpandedStepToState(
   const isToolStep = isExpandedToolStep(step);
   const tool = step.tool || step.skill || {};
   const runtime = recordValue(step.runtime ?? step.skill?.runtime);
-  const inlineInputs =
-    tool.inputs && typeof tool.inputs === "object"
-      ? tool.inputs
-      : tool.args && typeof tool.args === "object"
-        ? tool.args
-        : {};
+  const inlineInputs = generatedStepInputs(tool);
   const stepId = String(step.id || "").trim();
   const instructions = String(step.instructions || "").trim();
   const storyOutput =
@@ -3757,6 +3752,7 @@ function mapExpandedStepToState(
       : {},
     skillId: isToolStep ? "" : String(tool.name || tool.id || "").trim(),
     skillArgs: isToolStep ? "" : stringifySkillArgs(inlineInputs),
+    presetInputValues: isToolStep ? {} : { ...inlineInputs },
     // Capabilities declared by an expanded preset's generated tool/skill are
     // derived (non-removable) chips computed from generatedTool/generatedSkill,
     // so the explicit authoring field starts empty for expanded steps.
@@ -4141,8 +4137,15 @@ function schemaToolInputs(
   const aliases = assessmentInputAliases(detail.inputSchema, explicitValues);
   const rawValues = resolveSchemaCapabilityValues(detail, aliases.values);
   const required = schemaRequired(detail.inputSchema);
-  const values: Record<string, unknown> = {};
-  for (const [name, rawSchema] of Object.entries(schemaProperties(detail.inputSchema))) {
+  const properties = schemaProperties(detail.inputSchema);
+  // Discovery can describe only part of a saved Tool's inputs. Keep additional
+  // authored values without restoring cleared fields or bypassing closed schemas.
+  const allowExtraInputs = detail.inputSchema?.additionalProperties !== false &&
+    !supportsAssessmentDefaults(detail.inputSchema);
+  const values: Record<string, unknown> = allowExtraInputs
+    ? Object.fromEntries(Object.entries(aliases.values).filter(([key]) => !Object.hasOwn(properties, key)))
+    : {};
+  for (const [name, rawSchema] of Object.entries(properties)) {
     const fieldSchema = recordValue(rawSchema);
     const value = rawValues[name];
     // Assessment nulls are authored values too. Keep them for admission to
@@ -10442,7 +10445,13 @@ function WorkflowStartPageContent({
       if (generatedToolPayload) {
         stepPayload.tool = generatedToolPayload;
       } else if (generatedSkillPayload) {
-        stepPayload.skill = generatedSkillPayload;
+        // Keep the generated binding, but submit the same edited values the
+        // form just validated. A preset can supply its inputs under args.
+        const { args: _args, ...binding } = generatedSkillPayload;
+        stepPayload.skill = stableValueSignature(stepSkillArgs) ===
+          stableValueSignature(generatedStepInputs(generatedSkillPayload))
+          ? generatedSkillPayload
+          : { ...binding, inputs: stepSkillArgs };
       } else if (step.stepType === "tool") {
         const toolPayload = manualToolPayload(step, stepToolInputs, stepToolCaps);
         if (toolPayload) {
