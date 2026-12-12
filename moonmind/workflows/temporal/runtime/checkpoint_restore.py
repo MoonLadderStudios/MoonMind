@@ -13,6 +13,8 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from collections import deque
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -30,6 +32,7 @@ from moonmind.schemas.workspace_locator_models import (
     ManagedWorkspaceLocator,
     SandboxWorkspaceLocator,
 )
+from moonmind.utils.workspace_paths import open_directory, open_regular_file
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
 from .git_auth import build_github_token_git_environment
@@ -81,6 +84,19 @@ class ManagedCheckpointRestoreService:
         )
         self._locks: dict[str, asyncio.Lock] = {}
 
+    @staticmethod
+    def _check_destination(path: Path) -> None:
+        # Even a link within the authority root could select another run.
+        try:
+            with open_directory(path):
+                pass
+        except FileNotFoundError:
+            return  # Cold destinations need not exist yet.
+        except OSError as exc:
+            raise CheckpointRestoreError(
+                "CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "unsafe restore directory"
+            ) from exc
+
     def _destination(self, req):
         if isinstance(req.destination, SandboxRestoreDestination):
             from .workspace_locators import (
@@ -94,6 +110,9 @@ class ManagedCheckpointRestoreService:
             owner = SandboxWorkspaceRecordStore(self.root).load(expected)
             if owner is None:
                 raise CheckpointRestoreError("CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "sandbox destination has no durable owner")
+            self._check_destination(
+                self.root / "temporal_sandbox" / expected / locator.relative_path
+            )
             return resolve_sandbox_workspace_locator(
                 locator, workspace_root=self.root, expected_workspace_id=expected, owner_record=owner,
                 expected_workflow_id=req.recovery_identity.workflow_id,
@@ -101,8 +120,9 @@ class ManagedCheckpointRestoreService:
             ), locator
         locator = ManagedWorkspaceLocator(runtimeId="codex_cli", agentRunId=req.destination.agent_run_id, relativePath="repo")
         workspace = self.root / req.destination.agent_run_id / "repo"
-        if not workspace.resolve().is_relative_to(self.root):
+        if not workspace.is_relative_to(self.root):
             raise CheckpointRestoreError("CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "destination escaped managed authority")
+        self._check_destination(workspace)
         return workspace, locator
 
     async def _read(
@@ -174,7 +194,7 @@ class ManagedCheckpointRestoreService:
     def _safe_name(name: str) -> PurePosixPath:
         path = PurePosixPath(name)
         if (
-            not name
+            not path.parts
             or path.is_absolute()
             or any(p in {"", ".", ".."} for p in path.parts)
         ):
@@ -198,12 +218,67 @@ class ManagedCheckpointRestoreService:
             ) from exc
 
     @staticmethod
-    def _clear_existing(target: Path) -> None:
-        """Remove any existing filesystem entry at ``target`` without following it."""
-        if target.is_symlink() or target.is_file():
-            target.unlink()
-        elif target.is_dir():
-            shutil.rmtree(target)
+    def _install_member(target: Path, member: tarfile.TarInfo, payload: bytes | None):
+        # Pin the parent before inspecting or replacing the leaf. A swapped
+        # symlink or hard link must never redirect either the write or chmod.
+        try:
+            with open_directory(target.parent, create=True) as parent:
+                name = target.name
+                try:
+                    existing = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if stat.S_ISDIR(existing.st_mode):
+                        shutil.rmtree(name, dir_fd=parent)
+                    else:
+                        os.unlink(name, dir_fd=parent)
+                if payload is None:
+                    os.symlink(member.linkname, name, dir_fd=parent)
+                else:
+                    mode = member.mode & 0o777
+                    fd = os.open(
+                        name,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        mode,
+                        dir_fd=parent,
+                    )
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(payload)
+                        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+                            os.fchmod(fd, mode)  # Undo a restrictive umask.
+        except NotADirectoryError as exc:
+            raise CheckpointRestoreError(
+                "CHECKPOINT_SYMLINK_ESCAPE", "unsafe archive parent"
+            ) from exc
+
+    @staticmethod
+    def _check_link(staging: Path, path: PurePosixPath) -> None:
+        # Expand one component at a time with lstat/readlink. Resolving the
+        # whole path first could inspect files beyond the staging boundary.
+        parent = staging
+        pending = deque(path.parts)
+        hops = 0
+        while pending:
+            part = pending.popleft()
+            if part == "..":
+                if parent == staging:
+                    raise CheckpointRestoreError(
+                        "CHECKPOINT_SYMLINK_ESCAPE", "symlink target escapes workspace"
+                    )
+                parent = parent.parent
+                continue
+            child = parent / part
+            if not child.is_symlink():
+                parent = child
+                continue
+            destination = child.readlink()
+            hops += 1
+            if destination.is_absolute() or hops > 40:
+                raise CheckpointRestoreError(
+                    "CHECKPOINT_SYMLINK_ESCAPE", "absolute or excessive symlink chain"
+                )
+            pending.extendleft(reversed(destination.parts))
 
     def _extract(
         self, archive: bytes, staging: Path, manifest: Mapping[str, Any], *,
@@ -211,6 +286,7 @@ class ManagedCheckpointRestoreService:
     ) -> tuple[int, int]:
         expected = {entry["path"]: entry for entry in manifest.get("entries", [])}
         seen: set[str] = set()
+        links = []
         total = 0
         with tarfile.open(fileobj=BytesIO(archive), mode="r:*") as tar:
             for member in tar:
@@ -227,15 +303,6 @@ class ManagedCheckpointRestoreService:
                     )
                 seen.add(name)
                 target = staging.joinpath(*path.parts)
-                for parent in target.parents:
-                    if parent == staging:
-                        break
-                    if parent.is_symlink():
-                        raise CheckpointRestoreError(
-                            "CHECKPOINT_SYMLINK_ESCAPE",
-                            "archive traverses a symlink parent",
-                        )
-                target.parent.mkdir(parents=True, exist_ok=True)
                 item = expected[name]
                 if member.isreg():
                     if item.get("type") != "file":
@@ -262,12 +329,7 @@ class ManagedCheckpointRestoreService:
                         raise CheckpointRestoreError(
                             "CHECKPOINT_ENTRY_DIGEST_MISMATCH", "archive mode mismatch"
                         )
-                    # Drop any entry the base checkout left here first. Writing over
-                    # a checked-out symlink would follow it and could materialize
-                    # (and chmod) a file outside the staging tree.
-                    self._clear_existing(target)
-                    target.write_bytes(payload)
-                    os.chmod(target, expected_mode)
+                    self._install_member(target, member, payload)
                 elif member.issym():
                     if item.get("type") != "symlink" or member.linkname != item.get(
                         "target"
@@ -275,14 +337,8 @@ class ManagedCheckpointRestoreService:
                         raise CheckpointRestoreError(
                             "CHECKPOINT_ENTRY_DIGEST_MISMATCH", "symlink mismatch"
                         )
-                    resolved = (target.parent / member.linkname).resolve(strict=False)
-                    if not resolved.is_relative_to(staging):
-                        raise CheckpointRestoreError(
-                            "CHECKPOINT_SYMLINK_ESCAPE",
-                            "symlink target escapes workspace",
-                        )
-                    self._clear_existing(target)
-                    target.symlink_to(member.linkname)
+                    self._install_member(target, member, None)
+                    links.append(path)
                 else:
                     raise CheckpointRestoreError(
                         "CHECKPOINT_SPECIAL_FILE_UNSUPPORTED",
@@ -293,6 +349,9 @@ class ManagedCheckpointRestoreService:
                 "CHECKPOINT_ENTRY_DIGEST_MISMATCH",
                 "manifest entry missing from archive",
             )
+        # A forward reference can change what a later ".." traverses.
+        for path in links:
+            self._check_link(staging, path)
         return len(seen), total
 
     @staticmethod
@@ -330,19 +389,21 @@ class ManagedCheckpointRestoreService:
                 include_untracked=True,
                 include_ignored=False,
             )
-        # A symlink is a leaf entry even when it points at a directory, so exclude
-        # only real directories; ``is_dir()`` alone would follow directory symlinks
-        # and drop them from the set, spuriously failing valid restores.
-        return {
-            str(path.relative_to(staging))
-            for path in staging.rglob("*")
-            if ".git" not in path.relative_to(staging).parts
-            and (selected is None or path.relative_to(staging).as_posix() in selected)
-            and not self._excluded_from_capture(
-                path.relative_to(staging).as_posix(), manifest
-            )
-            and not (path.is_dir() and not path.is_symlink())
-        }
+        # Directory symlinks are leaves. Skip object stores in every repo.
+        paths = set()
+        for directory, subdirs, files in staging.walk(follow_symlinks=False):
+            if ".git" in subdirs:
+                subdirs.remove(".git")
+            relative = directory.relative_to(staging)
+            for filename in files:
+                if filename == ".git":
+                    continue
+                name = (relative / filename).as_posix()
+                if selected is not None and name not in selected:
+                    continue
+                if not self._excluded_from_capture(name, manifest):
+                    paths.add(name)
+        return paths
 
     def _verify_materialized(
         self, staging: Path, manifest: Mapping[str, Any], *, selected_only=False
@@ -364,12 +425,18 @@ class ManagedCheckpointRestoreService:
             if item.get("type") == "symlink":
                 if not path.is_symlink() or os.readlink(path) != item.get("target"):
                     raise CheckpointRestoreError("CHECKPOINT_ENTRY_DIGEST_MISMATCH", "symlink mismatch")
-            elif path.is_symlink() or not path.is_file():
-                raise CheckpointRestoreError("CHECKPOINT_ENTRY_DIGEST_MISMATCH", "file type mismatch")
             else:
-                if _digest(path.read_bytes()) != item.get("digest"):
+                try:
+                    with open_regular_file(path) as stream:
+                        mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
+                        digest = _digest(stream.read())
+                except OSError as exc:
+                    raise CheckpointRestoreError(
+                        "CHECKPOINT_ENTRY_DIGEST_MISMATCH", "cannot verify regular file"
+                    ) from exc
+                if digest != item.get("digest"):
                     raise CheckpointRestoreError("CHECKPOINT_ENTRY_DIGEST_MISMATCH", "file digest mismatch")
-                if path.stat().st_mode & 0o777 != self._expected_mode(item):
+                if mode != self._expected_mode(item):
                     raise CheckpointRestoreError("CHECKPOINT_ENTRY_DIGEST_MISMATCH", "file mode mismatch")
 
     @staticmethod
@@ -532,8 +599,6 @@ class ManagedCheckpointRestoreService:
 
     @staticmethod
     def _verify_projection_file(path, item, *, baseline_owned=False) -> bool:
-        from moonmind.utils.workspace_paths import open_regular_file
-
         try:
             # Pin every parent and the leaf. A rename after the collision
             # check must not redirect this read outside the workspace.
@@ -674,7 +739,8 @@ class ManagedCheckpointRestoreService:
         for module in manifest.get("git", {}).get("submodules", []):
             name = self._safe_name(module["path"])
             target = workspace.joinpath(*name.parts)
-            if target.resolve() != target or not (target / ".git").exists():
+            self._check_destination(target)
+            if not (target / ".git").exists():
                 raise CheckpointRestoreError(
                     "CHECKPOINT_ENTRY_DIGEST_MISMATCH",
                     "saved submodule is missing or replaced",
@@ -691,10 +757,7 @@ class ManagedCheckpointRestoreService:
         ):
             name = self._safe_name(module["path"])
             target = workspace.joinpath(*name.parts)
-            if target.resolve() != target:
-                raise CheckpointRestoreError(
-                    "CHECKPOINT_PATH_ESCAPE", "submodule directory is replaced"
-                )
+            self._check_destination(target)
             parent_name = max(
                 (p for p in parents if not p or str(name).startswith(p + "/")), key=len
             )
@@ -742,7 +805,7 @@ class ManagedCheckpointRestoreService:
             self._git_bytes(
                 ["index-pack", "--stdin", "--strict"], target, input_bytes=payload
             )
-            self._git(["checkout", "--detach", module["baseCommit"]], target)
+            self._restore_base(target, module["baseCommit"], manifest, prefix=f"{name}/")
             await self._restore_index(target, module, access=access)
             parents[str(name)] = target
 
@@ -776,25 +839,36 @@ class ManagedCheckpointRestoreService:
         excluded = manifest.get("excludedPaths", [])
         return any(name == path or name.startswith(path + "/") for path in excluded)
 
-    def _replay_deletions(self, staging: Path, manifest: Mapping[str, Any]) -> None:
-        """Drop worktree entries the checkpoint deleted relative to ``baseCommit``.
+    def _restore_base(
+        self, workspace: Path, base: str, manifest: Mapping[str, Any],
+        *, branch: str | None = None, prefix: str = "",
+    ) -> None:
+        """Restore HEAD and the index without writing the selected files twice."""
+        if branch:
+            self._git(["symbolic-ref", "HEAD", f"refs/heads/{branch}"], workspace)
+            self._git(["update-ref", "HEAD", base], workspace)
+        else:
+            self._git(["update-ref", "--no-deref", "HEAD", base], workspace)
+        self._git(["read-tree", base], workspace)
 
-        The base commit is checked out before the archive is overlaid, so a file
-        that existed at base but was removed in the checkpointed worktree stays on
-        disk and is absent from the manifest. Left in place it would fail
-        ``_verify_materialized`` as an extra path, so remove any non-``.git`` entry
-        that the manifest does not list. A symlink (even one pointing at a
-        directory) is treated as a leaf, matching ``_verify_materialized``.
-        """
-        expected = {entry["path"] for entry in manifest.get("entries", [])}
-        for path in staging.rglob("*"):
-            relative = path.relative_to(staging)
-            if ".git" in relative.parts:
+        # Only Git knows the base bytes (including smudge filters) of excluded
+        # paths. Preserve empty gitlink directories too. All other worktree
+        # bytes come from the archive, so deletions require no second walk.
+        checkout = []
+        index = self._git_bytes(["ls-files", "--stage", "-z"], workspace)
+        for entry in index.split(b"\0"):
+            if not entry:
                 continue
-            if path.is_dir() and not path.is_symlink():
-                continue
-            if str(relative) not in expected and not self._excluded_from_capture(relative.as_posix(), manifest):
-                self._clear_existing(path)
+            metadata, name = entry.split(b"\t", 1)
+            if metadata.startswith(b"160000 ") or self._excluded_from_capture(
+                prefix + os.fsdecode(name), manifest
+            ):
+                checkout.append(name)
+        if checkout:
+            self._git_bytes(
+                ["checkout-index", "-z", "--stdin"], workspace,
+                input_bytes=b"\0".join(checkout) + b"\0",
+            )
 
     async def _admitted_git_read(self, req) -> AdmittedGitRead:
         try:
@@ -1345,6 +1419,7 @@ class ManagedCheckpointRestoreService:
             status_digest = self._verify_git_candidate(workspace, manifest, req.checkpoint.base_commit)
             count = len(entries)
             size = sum(entry.get("bytes", 0) for entry in entries)
+            installation = nullcontext()
         else:
             workspace_parent.mkdir(parents=True, exist_ok=True)
             staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=workspace_parent))
@@ -1483,20 +1558,16 @@ class ManagedCheckpointRestoreService:
                 self._git(
                     ["cat-file", "-e", f"{req.checkpoint.base_commit}^{{commit}}"], staging
                 )
-                branch = self._saved_sandbox_branch(manifest)
-                if branch:
-                    self._git(["checkout", "-B", branch, req.checkpoint.base_commit], staging)
-                else:
-                    self._git(["checkout", "--detach", req.checkpoint.base_commit], staging)
+                self._restore_base(
+                    staging, req.checkpoint.base_commit, manifest,
+                    branch=self._saved_sandbox_branch(manifest),
+                )
                 await self._restore_index(staging, manifest, access=access)
                 await self._restore_submodules(staging, manifest, access=access)
                 count, size = self._extract(
                     archive, staging, manifest,
                     max_entries=req.max_entry_count, max_bytes=req.max_restored_bytes,
                 )
-                # The base checkout materializes files the checkpoint deleted; replay
-                # those deletions so the tree matches the manifest before verifying.
-                self._replay_deletions(staging, manifest)
                 self._verify_materialized(staging, manifest)
                 actual = self._git(
                     ["rev-parse", "HEAD"], staging, "CHECKPOINT_BASE_COMMIT_MISMATCH"
@@ -1510,30 +1581,12 @@ class ManagedCheckpointRestoreService:
                     self._restore_initial_refs(staging, checkpoint, manifest)
                 elif isinstance(history, dict) and "localRefs" in history:
                     self._restore_saved_local_refs(staging, history, manifest)
-                status_payload = self._git_bytes(
-                    ["status", "--porcelain=v1", "-z", "--untracked-files=all"], staging
+                status_digest = self._verify_git_candidate(
+                    staging, manifest, req.checkpoint.base_commit
                 )
-                status_digest = _digest(status_payload)
-                self._verify_git_candidate(staging, manifest, req.checkpoint.base_commit)
-                expected_status = manifest.get("gitStatusDigest") or manifest.get("git", {}).get("statusDigest")
-                if expected_status and status_digest != expected_status:
-                    raise CheckpointRestoreError(
-                        "CHECKPOINT_ENTRY_DIGEST_MISMATCH", "Git status digest mismatch"
-                    )
-                backup = workspace_parent / ".restore-previous"
-                if backup.exists():
-                    shutil.rmtree(backup)
-                if workspace.exists():
-                    if req.restores_original_owner:
-                        raise CheckpointRestoreError("CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "original workspace appeared during cold restore")
-                    os.replace(workspace, backup)
-                try:
-                    os.replace(staging, workspace)
-                except BaseException:
-                    if backup.exists() and not workspace.exists():
-                        os.replace(backup, workspace)
-                    raise
-                shutil.rmtree(backup, ignore_errors=True)
+                installation = self._install_workspace(
+                    staging, workspace, req.restores_original_owner
+                )
             except BaseException:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise
@@ -1567,24 +1620,67 @@ class ManagedCheckpointRestoreService:
             },
             "createdAt": datetime.now(UTC).isoformat(),
         }
-        evidence_bytes = _canonical(evidence)
-        evidence_ref = await self._write(evidence_bytes)
-        result = ManagedWorkspaceRestoreResult(
-            checkpointRef=req.source.checkpoint_ref,
-            destinationWorkspaceLocator=locator,
-            restorationEvidenceRef=evidence_ref,
-            restorationEvidenceDigest=_digest(evidence_bytes),
-            baseCommit=req.checkpoint.base_commit,
-            restoredEntryCount=count,
-            restoredBytes=size,
-            gitStatusDigest=status_digest,
-            idempotencyKey=req.idempotency_key,
-        ).model_dump(by_alias=True, mode="json")
-        record.update(status="ready", evidenceRef=evidence_ref, result=result)
-        tmp = record_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, record_path)
-        return result
+        with installation:
+            evidence_bytes = _canonical(evidence)
+            evidence_ref = await self._write(evidence_bytes)
+            result = ManagedWorkspaceRestoreResult(
+                checkpointRef=req.source.checkpoint_ref,
+                destinationWorkspaceLocator=locator,
+                restorationEvidenceRef=evidence_ref,
+                restorationEvidenceDigest=_digest(evidence_bytes),
+                baseCommit=req.checkpoint.base_commit,
+                restoredEntryCount=count,
+                restoredBytes=size,
+                gitStatusDigest=status_digest,
+                idempotencyKey=req.idempotency_key,
+            ).model_dump(by_alias=True, mode="json")
+            record.update(status="ready", evidenceRef=evidence_ref, result=result)
+            tmp = record_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, record_path)
+            return result
+
+    @staticmethod
+    @contextmanager
+    def _install_workspace(staging: Path, workspace: Path, original_owner: bool):
+        """Keep the previous worktree recoverable until the ready record is durable."""
+        previous = workspace.with_name(".restore-previous")
+        rollback = previous
+        try:
+            if workspace.is_symlink() or previous.is_symlink():
+                raise CheckpointRestoreError(
+                    "CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "replaced restore directory"
+                )
+            if workspace.exists():
+                if original_owner:
+                    raise CheckpointRestoreError(
+                        "CHECKPOINT_DESTINATION_IDENTITY_MISMATCH",
+                        "original workspace appeared during cold restore",
+                    )
+                # An interruption after installation can leave both trees.
+                # Keep both until this attempt commits.
+                if previous.exists():
+                    rollback = staging.with_name(staging.name + "-previous")
+                os.replace(workspace, rollback)
+            installed = False
+            try:
+                os.replace(staging, workspace)
+                installed = True
+                yield
+            except BaseException:
+                if installed:
+                    os.replace(workspace, staging)
+                # The previous tree can predate this attempt if the worker
+                # stopped between renames.
+                if rollback.exists() and not workspace.exists():
+                    os.replace(rollback, workspace)
+                raise
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        shutil.rmtree(rollback, ignore_errors=True)
+        if previous != rollback:
+            shutil.rmtree(previous, ignore_errors=True)
 
     def assert_ready_for_launch(
         self, *, agent_run_id: str, checkpoint_ref: str, capability_digest: str
