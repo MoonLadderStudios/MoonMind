@@ -469,16 +469,22 @@ class OmnigentWorkspacePublicationService:
                 )
 
             async def _put_checkpoint_bytes(self, payload, *, content_type, metadata=None):
+                name = str((metadata or {}).get("artifact_kind") or "checkpoint")
                 ref = await gateway.write_bytes(
-                    request=request, name=str((metadata or {}).get("artifact_kind") or "checkpoint"),
-                    payload=payload, content_type=content_type, link_type="evidence.recovery",
+                    request=request,
+                    name=name,
+                    payload=payload,
+                    content_type=content_type,
+                    link_type="evidence.recovery",
                 )
-                restored = await gateway.read_bytes(ref)
-                if hashlib.sha256(restored).digest() != hashlib.sha256(payload).digest():
-                    raise ValueError("Remote checkpoint bytes differ from the saved candidate")
+                if name not in getattr(gateway, "verified_checkpoint_kinds", ()):
+                    if await gateway.read_bytes(ref) != payload:
+                        raise ValueError(
+                            "Remote checkpoint bytes differ from the saved candidate"
+                        )
                 compact = "artifact://" + ref.removeprefix("artifact:").removeprefix("//")
-                if (metadata or {}).get("artifact_kind") == "checkpoint_manifest":
-                    verified_manifests[compact] = restored
+                if name == "checkpoint_manifest":
+                    verified_manifests[compact] = payload
                 return compact
 
         identity = request.step_execution

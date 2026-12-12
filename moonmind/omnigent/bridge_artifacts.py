@@ -42,6 +42,7 @@ from moonmind.workflows.provider_failures import (
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
     ArtifactTransactionOwnership,
+    TemporalArtifactReadbackError,
     TemporalArtifactUnavailableError,
 )
 
@@ -940,6 +941,19 @@ class OmnigentArtifactGateway:
 class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
     """Persist generic-host evidence through MoonMind's durable artifact store."""
 
+    # Successful evidence.recovery writes for these kinds include a locked
+    # remote comparison and a committed dependency seal, including on retry.
+    verified_checkpoint_kinds = frozenset(
+        {
+            "checkpoint_archive",
+            "checkpoint_manifest",
+            "checkpoint_history",
+            "checkpoint_index",
+            "checkpoint_patch",
+            "step_execution_checkpoint",
+        }
+    )
+
     def __init__(
         self,
         session_factory: Any,
@@ -1082,6 +1096,8 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                     link_type=link_type,
                     content_type=content_type,
                 )
+            except TemporalArtifactReadbackError as exc:
+                raise OmnigentArtifactError(str(exc)) from exc
             except TemporalArtifactUnavailableError as exc:
                 if (
                     exc.dependency != "authority"
@@ -1134,15 +1150,7 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
         checkpoint_kind = (
             name
             if link_type == "evidence.recovery"
-            and name
-            in {
-                "checkpoint_archive",
-                "checkpoint_manifest",
-                "checkpoint_history",
-                "checkpoint_index",
-                "checkpoint_patch",
-                "step_execution_checkpoint",
-            }
+            and name in self.verified_checkpoint_kinds
             else None
         )
         digest = hashlib.sha256(payload).hexdigest()
@@ -1166,8 +1174,11 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 # Reconcile this execution's accepted object before creating
                 # another row after a lost acknowledgement. Lookup/read errors
                 # remain failures, never permission to duplicate an output.
-                async def seal(root_id):
-                    from moonmind.workflows.temporal.artifacts import ArtifactDependency
+                async def seal(root_id, *, link):
+                    from moonmind.workflows.temporal.artifacts import (
+                        ArtifactDependency,
+                        ArtifactPublication,
+                    )
 
                     access = ArtifactAccessContext.for_execution(
                         execution_link.workflow_id, principal=self._principal
@@ -1186,6 +1197,12 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                         root_artifact_id=root_id,
                         dependencies=[ArtifactDependency(**entry) for entry in entries],
                         access=access,
+                        publication=ArtifactPublication(
+                            payload=payload,
+                            read_access=self._read_access
+                            or ArtifactAccessContext.for_service(self._principal),
+                            link=link,
+                        ),
                     )
 
                 existing = await service.list_for_execution(
@@ -1212,16 +1229,7 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                         ).lower()
                         == "complete"
                     ):
-                        _artifact, restored = await service.read(
-                            artifact_id=candidate.artifact_id,
-                            access=self._read_access
-                            or ArtifactAccessContext.for_service(self._principal),
-                        )
-                        if restored != payload:
-                            raise OmnigentArtifactError(
-                                "Remote checkpoint differs from the saved candidate"
-                            )
-                        await seal(candidate.artifact_id)
+                        await seal(candidate.artifact_id, link=None)
                         await session.commit()
                         return f"artifact:{candidate.artifact_id}"
                 # Stable part refs keep the index byte-identical when a save
@@ -1245,22 +1253,7 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                         "link_type": link_type,
                     },
                 )
-                _artifact, restored = await service.read(
-                    artifact_id=completed.artifact_id,
-                    access=self._read_access
-                    or ArtifactAccessContext.for_service(self._principal),
-                )
-                if restored != payload:
-                    raise OmnigentArtifactError(
-                        "Remote checkpoint differs from the saved candidate"
-                    )
-                await service.link_artifact(
-                    artifact_id=completed.artifact_id,
-                    principal=self._principal,
-                    execution_ref=execution_link,
-                )
-                # A failed seal rolls back this unpublished link and its grants.
-                await seal(completed.artifact_id)
+                await seal(completed.artifact_id, link=execution_link)
                 await session.commit()
                 return f"artifact:{completed.artifact_id}"
             artifact, _upload = await service.create(

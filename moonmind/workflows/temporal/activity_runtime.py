@@ -7,7 +7,6 @@ import contextlib
 import copy
 import fcntl
 import functools
-import gzip
 import hashlib
 import inspect
 import json
@@ -82,7 +81,6 @@ from moonmind.schemas.managed_checkpoint_models import (
 )
 from moonmind.schemas.saved_work_models import (
     SAVED_WORK_CAPTURE_CONTRACT_VERSION,
-    SAVED_WORK_FORMAT_SIZE_LIMITS,
     assert_single_capture_generation,
     build_saved_work_manifest,
     commit_saved_work_manifest,
@@ -90,7 +88,6 @@ from moonmind.schemas.saved_work_models import (
     parse_git_diff_raw_to_deltas,
     resolve_saved_work_format_profile,
     saved_work_artifact_metadata,
-    scan_saved_work_export_stream,
     snapshot_capture_generation,
     verify_captured_artifact_evidence,
 )
@@ -7060,113 +7057,52 @@ class TemporalAgentRuntimeActivities:
         policy: Any,
         high_security_mode: bool,
     ) -> tuple[bytes, str, dict[str, Any]]:
-        """Build, scan and compress the deterministic worktree archive.
+        """Stream the selected entries through the same export policy as sandbox saves."""
+        from .runtime.workspace_archive import write_workspace_tar
 
-        Bounded spool path outside the exported workspace tree: large
-        workspace exports stream through temp files in bounded chunks instead
-        of allocating the entire workspace in memory. Capture secrets and these
-        spool files never enter the exported tree. The uncompressed tar spools
-        first so export-byte secret controls can inspect the actual exported
-        bytes; gzip then streams from that spool with normalized metadata for
-        deterministic identities.
-        """
-
-        tar_spool = tempfile.TemporaryFile(prefix="saved-work-capture-tar-")
-        with tarfile.open(
-            fileobj=tar_spool, mode="w", format=tarfile.PAX_FORMAT
-        ) as archive:
-            for entry in entries:
-                # Archive construction is synchronous; yield between entries
-                # so the bounded heartbeat task keeps running.
-                await asyncio.sleep(0)
-                path = workspace / entry.path
-                tar_info = archive.gettarinfo(str(path), arcname=entry.path)
-                tar_info.uid = tar_info.gid = tar_info.mtime = 0
-                tar_info.uname = tar_info.gname = ""
-                if entry.type == "file":
-                    try:
-                        source = path.open("rb")
-                    except OSError as exc:
-                        raise temporal_exceptions.ApplicationError(
-                            f"unreadable file during capture: {entry.path}",
-                            type="CHECKPOINT_CAPTURE_UNREADABLE",
-                            non_retryable=True,
-                        ) from exc
-                    with source:
-                        await asyncio.to_thread(archive.addfile, tar_info, source)
-                else:
-                    archive.addfile(tar_info)
-        # When enabled, scan the actual exported tar bytes (not only manifest
-        # text) as a bounded chunk stream with overlap, so credential-shaped content
-        # spanning a chunk boundary is still detected without holding the
-        # whole export in memory. Binary/uninspectable regions stay explicit
-        # instead of a fabricated clean scan.
-        tar_spool.flush()
-        tar_spool.seek(0)
-
-        def _tar_spool_chunks() -> Any:
-            while True:
-                tar_chunk = tar_spool.read(
-                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
+        with tempfile.TemporaryFile() as spool:
+            with write_workspace_tar(spool, high_security_mode=high_security_mode) as (
+                archive,
+                scanner,
+            ):
+                for entry in entries:
+                    # Archive construction is synchronous; yield between entries
+                    # so the bounded heartbeat task keeps running.
+                    await asyncio.sleep(0)
+                    path = workspace / entry.path
+                    tar_info = archive.gettarinfo(str(path), arcname=entry.path)
+                    tar_info.uid = tar_info.gid = tar_info.mtime = 0
+                    tar_info.uname = tar_info.gname = ""
+                    if entry.type == "file":
+                        try:
+                            source = path.open("rb")
+                        except OSError as exc:
+                            raise temporal_exceptions.ApplicationError(
+                                f"unreadable file during capture: {entry.path}",
+                                type="CHECKPOINT_CAPTURE_UNREADABLE",
+                                non_retryable=True,
+                            ) from exc
+                        with source:
+                            await asyncio.to_thread(archive.addfile, tar_info, source)
+                    else:
+                        archive.addfile(tar_info)
+            tar_scan = scanner.result(export_digest="pending-tar-stream")
+            if tar_scan["disposition"] == "blocked":
+                raise temporal_exceptions.ApplicationError(
+                    "checkpoint archive failed export secret scanning",
+                    type="CHECKPOINT_CAPTURE_SECRET_DETECTED",
+                    non_retryable=True,
                 )
-                if not tar_chunk:
-                    return
-                yield tar_chunk
-
-        tar_scan = scan_saved_work_export_stream(
-            _tar_spool_chunks(),
-            export_digest="pending-tar-stream",
-            location="checkpoint.archive.tar",
-            high_security_mode=high_security_mode,
-        )
-        if tar_scan["disposition"] == "blocked":
-            # Quarantine before any upload: a credential-shaped export must
-            # never be persisted as a normal COMPLETE artifact, even though
-            # capture reports failure. The digest-bound re-check below stays
-            # as defense-in-depth after the final export digest is known.
-            tar_spool.close()
-            raise temporal_exceptions.ApplicationError(
-                "checkpoint archive failed export secret scanning",
-                type="CHECKPOINT_CAPTURE_SECRET_DETECTED",
-                non_retryable=True,
-            )
-        tar_spool.seek(0)
-        gzip_spool = tempfile.TemporaryFile(prefix="saved-work-capture-gz-")
-        with gzip.GzipFile(fileobj=gzip_spool, mode="wb", mtime=0) as compressed:
-            while True:
-                tar_chunk = tar_spool.read(
-                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
+            spool_size = spool.tell()
+            if spool_size > policy.max_total_bytes:
+                raise temporal_exceptions.ApplicationError(
+                    "maximum total size exceeded",
+                    type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED",
+                    non_retryable=True,
                 )
-                if not tar_chunk:
-                    break
-                compressed.write(tar_chunk)
-        tar_spool.close()
-        spool = gzip_spool
-        # Flush the bounded spool, then stream the archive identity in chunks
-        # and enforce explicit size limits: oversized exports fail explicitly
-        # rather than being silently truncated or reported as no output.
-        spool.flush()
-        spool_size = os.fstat(spool.fileno()).st_size
-        if spool_size > policy.max_total_bytes:
-            spool.close()
-            raise temporal_exceptions.ApplicationError(
-                "maximum total size exceeded",
-                type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED",
-                non_retryable=True,
-            )
-        spool.seek(0)
-        archive_hasher = hashlib.sha256()
-        while True:
-            spool_chunk = spool.read(
-                SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
-            )
-            if not spool_chunk:
-                break
-            archive_hasher.update(spool_chunk)
-        archive_digest = "sha256:" + archive_hasher.hexdigest()
-        spool.seek(0)
-        archive_payload = spool.read()
-        spool.close()
+            spool.seek(0)
+            archive_payload = spool.read()
+        archive_digest = "sha256:" + hashlib.sha256(archive_payload).hexdigest()
         if len(archive_payload) != spool_size:
             raise temporal_exceptions.ApplicationError(
                 "capture spool changed during read",
