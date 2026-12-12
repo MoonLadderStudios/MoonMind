@@ -23,6 +23,7 @@ from moonmind.omnigent.bridge_artifacts import (
 )
 from moonmind.omnigent.bridge_store import (
     FIRST_MESSAGE_ITEM_FRONTIER_KEY,
+    JOURNAL_TAIL_KEY,
     SEALED_JOURNAL_CHUNKS_KEY,
     OmnigentDigestMismatchError,
 )
@@ -272,11 +273,12 @@ async def test_active_heartbeat_only_turn_keeps_its_stall_ambiguous(
     assert interruptions == []
     assert "progress" in str(failure.value)
     assert not store.terminal_calls
-    assert store.row.raw_events_ref and store.row.normalized_events_ref
-    _, events = await _restore_active_journals(
+    raw, events = await _restore_active_journals(
         artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
         durable_row=store.row,
+        batches=store.batches,
     )
+    assert raw and events
     assert events[-1]["metadata"]["reconciliation"]["turnProgressSignature"]
     assert events[-1]["metadata"]["reconciliation"]["turnLastProgressAt"] > 0
 
@@ -1418,6 +1420,7 @@ class _RecordingBridgeStore:
     """Permissive bridge-store double that records terminal finalization only."""
 
     def __init__(self) -> None:
+        self.batches = []
         self.terminal_calls: list[dict[str, Any]] = []
         self.row = SimpleNamespace(
             bridge_session_id="bridge-never-started",
@@ -1438,6 +1441,13 @@ class _RecordingBridgeStore:
     async def list_events(self, *_args: object, **_kwargs: object) -> list[dict]:
         return []
 
+    async def stage_journal_batch(self, _, batch, **kwargs):
+        self.batches.append(batch)
+        self.row.metadata_.setdefault(JOURNAL_TAIL_KEY, batch.start)
+
+    async def read_journal_batches(self, _):
+        return self.batches
+
     async def attach_active_journal_refs(
         self,
         _bridge_session_id: str,
@@ -1445,7 +1455,11 @@ class _RecordingBridgeStore:
         raw_ref: str,
         normalized_ref: str,
         new_chunk: bool = False,
+        batches=(),
     ) -> SimpleNamespace:
+        del self.batches[: len(batches)]
+        if not self.batches:
+            self.row.metadata_.pop(JOURNAL_TAIL_KEY, None)
         current = getattr(self.row, "normalized_events_ref", None)
         if new_chunk and current:
             self.row.metadata_.setdefault(SEALED_JOURNAL_CHUNKS_KEY, []).append(
@@ -1715,7 +1729,10 @@ async def test_provider_rejection_after_injection_completion(
                 request, artifact_gateway=gateway, run_store=store
             )
         assert not store.terminal_calls
-        assert store.row.raw_events_ref and store.row.normalized_events_ref
+        raw, restored = await _restore_active_journals(
+            artifact_gateway=gateway, durable_row=store.row, batches=store.batches
+        )
+        assert raw and any(e["normalizedStatus"] == "failed" for e in restored)
         retrying = True
     result = await run_omnigent_execution(
         request,
@@ -3531,8 +3548,8 @@ async def test_run_omnigent_execution_accepts_native_idle_turn_edge(
 _ACTIVE_JOURNAL_WRITE = re.compile(r"runtime\.omnigent\.sse\.(?:raw|normalized)\.\d")
 
 
-async def _durable_journal_harness(monkeypatch, tmp_path):
-    """Real bridge store and durable artifact gateway on SQLite.
+async def _durable_journal_harness(monkeypatch, tmp_path, database_url=None):
+    """Real bridge store and durable artifact gateway on SQLite or PostgreSQL.
 
     Records the line count of every live journal write and the rows touched by
     every event-index UPDATE, so tests can bound per-event persistence work.
@@ -3550,18 +3567,49 @@ async def _durable_journal_harness(monkeypatch, tmp_path):
         TemporalArtifactService,
     )
 
+    operations = {
+        "puts": 0,
+        "put_bytes": 0,
+        "gets": 0,
+        "get_bytes": 0,
+        "deletes": 0,
+        "index_inserts": 0,
+    }
+
+    class CountingStore(LocalTemporalArtifactStore):
+        def write_bytes(self, storage_key, payload, **kwargs):
+            super().write_bytes(storage_key, payload, **kwargs)
+            operations["puts"] += 1
+            operations["put_bytes"] += len(payload)
+
+        def read_bytes(self, storage_key):
+            payload = super().read_bytes(storage_key)
+            operations["gets"] += 1
+            operations["get_bytes"] += len(payload)
+            return payload
+
+        def delete(self, storage_key):
+            super().delete(storage_key)
+            operations["deletes"] += 1
+
+    blobs = CountingStore(tmp_path / "blobs")
     monkeypatch.setattr(
         TemporalArtifactService,
         "_build_store_from_settings",
-        staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "blobs")),
+        staticmethod(lambda: blobs),
     )
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/bridge.db")
+    engine = create_async_engine(
+        database_url or f"sqlite+aiosqlite:///{tmp_path}/bridge.db",
+        **({"pool_size": 1, "max_overflow": 0} if database_url else {}),
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     index_updates: list[int] = []
 
     def record_index_update(_conn, cursor, statement, *_args):
         sql = statement.lstrip().upper()
+        if sql.startswith("INSERT INTO OMNIGENT_BRIDGE_SESSION_EVENTS"):
+            operations["index_inserts"] += cursor.rowcount
         if sql.startswith("UPDATE OMNIGENT_BRIDGE_SESSION_EVENTS"):
             index_updates.append(cursor.rowcount)
 
@@ -3590,6 +3638,7 @@ async def _durable_journal_harness(monkeypatch, tmp_path):
         store=OmnigentBridgeSessionStore(sessions),
         gateway=gateway,
         index_updates=index_updates,
+        operations=operations,
     )
 
 
@@ -3657,27 +3706,30 @@ def _delta_frames(start: int, stop: int) -> list[dict[str, Any]]:
 
 
 async def _index_rows_without_evidence(harness, bridge_session_id: str) -> list:
-    """Return indexed events whose payload locator names missing evidence."""
-
-    from api_service.db.models import TemporalArtifactStatus
-    from moonmind.workflows.temporal.artifacts import TemporalArtifactRepository
-
+    """Resolve every provider row through its actual staged or sealed bytes."""
     rows = await harness.store.list_events(bridge_session_id)
     assert rows
     missing = []
-    async with harness.sessions() as session:
-        repository = TemporalArtifactRepository(session)
-        for row in rows:
-            if row.artifact_ref is None:
-                continue
-            artifact = await repository.get_artifact(
-                row.artifact_ref.removeprefix("artifact:")
+    batches = await harness.store.read_journal_batches(bridge_session_id)
+
+    def bodies(payload):
+        return {e["deduplicationKey"]: e for e in map(json.loads, payload.splitlines())}
+
+    payloads = {None: bodies("".join(b.normalized for b in batches))}
+    for row in rows:
+        if row.direction == "moonmind_system":
+            continue
+        if row.artifact_ref not in payloads:
+            payloads[row.artifact_ref] = bodies(
+                await harness.gateway.read_text(row.artifact_ref)
             )
-            if (
-                artifact.status is not TemporalArtifactStatus.COMPLETE
-                or artifact.hard_deleted_at is not None
-            ):
-                missing.append((row.sequence, row.event_type))
+        body = payloads[row.artifact_ref].get(row.deduplication_key)
+        if (
+            not body
+            or body["type"] != row.event_type
+            or body.get("textPreview") != row.text_preview
+        ):
+            missing.append((row.sequence, row.event_type))
     return missing
 
 
@@ -3706,61 +3758,168 @@ async def _settle_completed(**_kwargs: object):
     }
 
 
-@pytest.mark.asyncio
-@pytest.mark.timeout(120)
-async def test_live_journal_work_per_event_is_independent_of_journal_length(
-    monkeypatch, tmp_path
-) -> None:
-    """Replays the ingestion shape of mm:a81dd46f (6,897 events on one turn).
+async def _measure_journal(monkeypatch, tmp_path, batch_size, database_url=None):
+    """Replay identical paced or queued frames, including terminal capture."""
+    from time import perf_counter
 
-    Every event used to re-serialize the whole accumulated journal and re-point
-    every earlier index row, so ingestion fell over an hour behind the provider.
-    Durable work per flush must instead stay bounded by one journal chunk.
-    """
+    from moonmind.omnigent import execute
 
-    monkeypatch.setattr(
-        "moonmind.omnigent.execute._JOURNAL_CHUNK_MAX_EVENTS", 8, raising=False
-    )
-    monkeypatch.setattr(
-        "moonmind.omnigent.execute._JOURNAL_FLUSH_MAX_EVENTS", 4, raising=False
-    )
-    bound = 8 + 4
-    frames = _delta_frames(0, 60) + [{"type": "session.status", "status": "idle"}]
+    frames = _delta_frames(0, 512)
+    frames.append({"type": "session.status", "status": "idle"})
+    harness = await _durable_journal_harness(monkeypatch, tmp_path, database_url)
+    readable = asyncio.Event()
+    samples = []
+    visible_ids = []
+    started = 0.0
+    cursor = 0
+
+    class Client(_streamed_turn_client([frames])):
+        async def stream_events(self, session_id):
+            nonlocal started
+            delivered = 0
+            async for frame in super().stream_events(session_id):
+                if delivered % batch_size == 0:
+                    readable.clear()
+                    started = perf_counter()
+                yield frame
+                delivered += 1
+                if delivered % batch_size == 0:
+                    await readable.wait()
+
+    flush = execute._ActiveJournal.flush
+
+    async def observe(journal, **kwargs):
+        nonlocal cursor
+        pending = journal.pending
+        await flush(journal, **kwargs)
+        if not pending or journal.pending:
+            return
+        page = await harness.store.list_event_page(
+            journal._bridge_session_id, after=cursor
+        )
+        assert (
+            len([r for r in page.rows if r.direction != "moonmind_system"]) == pending
+        )
+        visible_ids.extend(r.event_id for r in page.rows)
+        cursor = page.rows[-1].sequence
+        if page.rows[-1].event_type == "response.output_text.delta":
+            assert (
+                page.rows[-1].text_preview
+                == f"token-{len(samples) * batch_size + batch_size - 1}"
+            )
+            samples.append(round(1000 * (perf_counter() - started), 3))
+            readable.set()
+
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
     monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
-    monkeypatch.setattr(
-        "moonmind.omnigent.execute.OmnigentHttpClient",
-        _streamed_turn_client([frames]),
-    )
-    monkeypatch.setattr(
-        "moonmind.omnigent.execute._await_marked_turn_terminal", _settle_completed
-    )
-    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    monkeypatch.setattr(execute, "OmnigentHttpClient", Client)
+    monkeypatch.setattr(execute, "_await_marked_turn_terminal", _settle_completed)
+    monkeypatch.setattr(execute._ActiveJournal, "flush", observe)
+    capture = execute._build_capture_bundle
+    phases = []
+
+    async def snapshot():
+        counters = dict(harness.operations)
+        counters["index_updates"] = sum(harness.index_updates)
+        counters["live_lines"] = sum(harness.gateway.active_writes)
+        if database_url:
+            counters.update(await _postgres_counters(harness.engine))
+        phases.append(counters)
+
+    live_peak_updates = 0
+
+    async def record_live(*args, **kwargs):
+        nonlocal live_peak_updates
+        live_peak_updates = max(harness.index_updates, default=0)
+        await snapshot()
+        return await capture(*args, **kwargs)
+
+    monkeypatch.setattr(execute, "_build_capture_bundle", record_live)
     try:
+        await snapshot()
         result = await run_omnigent_execution(
             _stream_request("long-turn"),
             artifact_gateway=harness.gateway,
             run_store=harness.store,
         )
+        await snapshot()
+        assert result.metadata["normalizedStatus"] == "completed", result.summary
         row = await harness.store.get_existing("idem-long-turn")
-        missing_evidence = await _index_rows_without_evidence(
-            harness, row.bridge_session_id
-        )
         final = await harness.gateway.read_text(row.normalized_events_ref)
+        assert await _index_rows_without_evidence(harness, row.bridge_session_id) == []
+        indexed = await harness.store.list_events(row.bridge_session_id)
+        assert [e.event_id for e in indexed] == visible_ids
+        assert await harness.store.read_journal_batches(row.bridge_session_id) == []
+        assert {
+            r.artifact_ref for r in indexed if r.direction != "moonmind_system"
+        } == {row.normalized_events_ref}
     finally:
         await harness.engine.dispose()
 
-    assert result.metadata["normalizedStatus"] == "completed"
-    assert harness.gateway.active_writes
-    assert max(harness.gateway.active_writes) <= bound
-    assert max(harness.index_updates, default=0) <= bound
-    assert missing_evidence == []
-    deltas = [
+    assert len(samples) == 512 // batch_size
+    assert [
         event["textPreview"]
         for event in map(json.loads, final.splitlines())
         if event["type"] == "response.output_text.delta"
-    ]
-    assert deltas == [f"token-{index}" for index in range(60)]
+    ] == [f"token-{index}" for index in range(512)]
+    initial, live, total = phases
+
+    def delta(end, start):
+        return {k: end[k] - start[k] for k in end}
+
+    metrics = {
+        "delivery": batch_size,
+        "live": delta(live, initial),
+        "capture": delta(total, live),
+        "total": delta(total, initial),
+        "mean_ms": round(sum(samples) / len(samples), 3),
+        "p95_ms": sorted(samples)[int(len(samples) * 0.95)],
+        "progress_ms": samples,
+    }
+    print(
+        "journal metrics",
+        json.dumps({k: v for k, v in metrics.items() if k != "progress_ms"}),
+    )
+    for i in range(0, len(samples), 40):
+        print("progress_ms", batch_size, i, samples[i : i + 40])
+    # Two complete default chunks and the short terminal tail, in both formats.
+    assert harness.gateway.active_writes == [256, 256, 256, 256, 1, 2]
+    assert max(harness.gateway.active_writes) <= 256 + 32
+    assert live_peak_updates <= 256 + 32
+    assert metrics["live"]["index_updates"] <= 512
+    assert metrics["live"]["live_lines"] == 1027
+    assert metrics["total"]["index_updates"] <= 2 * (len(frames) + 1)
+    assert metrics["live"]["deletes"] == 0
+    assert metrics["total"]["index_inserts"] == len(visible_ids)
+    return metrics
+
+
+async def _postgres_counters(engine):
+    """Force the single writer's stats out at each boundary in the test DB."""
+    from sqlalchemy import text
+
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT pg_stat_force_next_flush()"))
+    async with engine.connect() as conn:
+        result = await conn.execute(
+            text("""
+            SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0') AS wal_bytes,
+                   blks_read, blks_hit, tup_inserted, tup_updated, tup_deleted,
+                   (SELECT n_tup_ins FROM pg_stat_user_tables
+                    WHERE relname = 'omnigent_bridge_session_events') AS index_inserts
+              FROM pg_stat_database WHERE datname = current_database()
+        """)
+        )
+        return {k: int(v) for k, v in result.mappings().one().items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("batch_size", [1, 32], ids=["paced", "burst"])
+async def test_live_journal_work_per_event_is_independent_of_journal_length(
+    monkeypatch, tmp_path, batch_size
+) -> None:
+    await _measure_journal(monkeypatch, tmp_path, batch_size)
 
 
 @pytest.mark.asyncio
@@ -3832,16 +3991,150 @@ def _full_disk_journal_writes(monkeypatch, gateway, *, failures: int | None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_storage_outage_keeps_progress_readable_at_stream_boundaries(
+    monkeypatch, tmp_path
+):
+    """A failed upload must not hand control back with an in-memory-only tail."""
+    from moonmind.omnigent import execute
+
+    frames = [
+        {"type": "response.output_text.delta", "delta": "one", "token": "private"},
+        {"type": "response.elicitation_request", "requestId": "approval"},
+        {"type": "session.status", "status": "idle"},
+    ]
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    monkeypatch.setenv("OMNIGENT_ENABLED", "true")
+    monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+    monkeypatch.setattr(execute, "_JOURNAL_STORAGE_RETRY_DELAYS_SECONDS", (0.0,))
+    monkeypatch.setattr(execute, "_JOURNAL_CHUNK_MAX_EVENTS", 1)
+    monkeypatch.setattr(execute, "_await_marked_turn_terminal", _settle_completed)
+    outage = _full_disk_journal_writes(monkeypatch, harness.gateway, failures=3)
+    visible = asyncio.Event()
+    observed = []
+    flush = execute._ActiveJournal.flush
+
+    class Client(_streamed_turn_client([frames])):
+        async def stream_events(self, session_id):
+            async for frame in super().stream_events(session_id):
+                visible.clear()
+                yield frame
+                await visible.wait()
+
+    async def check_boundary(journal, **kwargs):
+        pending = journal.pending
+        await flush(journal, **kwargs)
+        if not pending:
+            return
+        row = await harness.store.get_existing("idem-boundaries")
+        indexed = await harness.store.list_events(row.bridge_session_id)
+        provider = [r for r in indexed if r.direction != "moonmind_system"]
+        assert len(provider) == len(journal.normalized_events)
+        assert [r.event_type for r in provider] == [
+            e["type"] for e in journal.normalized_events
+        ]
+        raw, normalized = await _restore_active_journals(
+            artifact_gateway=harness.gateway,
+            durable_row=row,
+            batches=await harness.store.read_journal_batches(row.bridge_session_id),
+        )
+        assert "private" not in json.dumps([raw, normalized])
+        assert [r.deduplication_key for r in provider] == [
+            e["deduplicationKey"] for e in normalized
+        ]
+        assert await _index_rows_without_evidence(harness, row.bridge_session_id) == []
+        observed.append(provider[-1].normalized_status)
+        visible.set()
+
+    monkeypatch.setattr(execute, "OmnigentHttpClient", Client)
+    monkeypatch.setattr(execute._ActiveJournal, "flush", check_boundary)
+    try:
+        result = await run_omnigent_execution(
+            _stream_request("boundaries"),
+            artifact_gateway=harness.gateway,
+            run_store=harness.store,
+        )
+        assert result.failure_class is None
+        assert outage["failed"] == 3
+        assert observed == ["running", "awaiting_approval", "idle", "completed"]
+    finally:
+        await harness.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_normalized_upload_retry_reuses_committed_raw_bytes(
+    monkeypatch, tmp_path
+):
+    from moonmind.omnigent import execute
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactStorageFullError
+
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    monkeypatch.setattr(execute, "_JOURNAL_STORAGE_RETRY_DELAYS_SECONDS", (0.0,))
+    monkeypatch.setattr(execute, "_JOURNAL_CHUNK_MAX_EVENTS", 1)
+    request = _stream_request("partial")
+    row = await harness.store.get_or_create(
+        request=request,
+        endpoint_ref="test",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    write = harness.gateway.write_text
+    failed = False
+
+    async def fail_second_upload(**kwargs):
+        nonlocal failed
+        if not failed and ".normalized." in kwargs["name"]:
+            failed = True
+            raise TemporalArtifactStorageFullError(
+                "art_journal", operation="write_complete"
+            )
+        return await write(**kwargs)
+
+    monkeypatch.setattr(harness.gateway, "write_text", fail_second_upload)
+    journal = execute._ActiveJournal(
+        artifact_gateway=harness.gateway,
+        request=request,
+        run_store=harness.store,
+        bridge_session_id=row.bridge_session_id,
+        raw_events=[],
+        normalized_events=[],
+    )
+    try:
+        for i in range(2):
+            raw = {"type": "session.terminal.activity", "event_id": f"paint-{i}"}
+            journal.raw_events.append(raw)
+            journal.append(
+                execute.build_omnigent_bridge_event(
+                    payload=raw,
+                    sequence=i + 1,
+                    request=request,
+                    omnigent_session_id="host",
+                    bridge_session_id=row.bridge_session_id,
+                ).event
+            )
+            await journal.flush()
+            assert (
+                await _index_rows_without_evidence(harness, row.bridge_session_id) == []
+            )
+        await journal.flush(wait_for_storage=True)
+        assert failed and harness.gateway.active_writes == [1, 1, 1, 1]
+        assert await harness.store.read_journal_batches(row.bridge_session_id) == []
+    finally:
+        await harness.engine.dispose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_live_turn_rides_out_a_full_artifact_store(monkeypatch, tmp_path) -> None:
     """Replays mm:c6eeb5e8-...T13:00:00Z: a full disk must not end a live turn.
 
     A journal flush failed while Codex was still working; the error escaped
     the stream loop and discarded 75 minutes of progress. The turn keeps
-    running, its events stay buffered, and they are committed with their
-    evidence once the cleanup frees space.
+    running and indexing while committed batches await upload.
     """
 
+    monkeypatch.setattr("moonmind.omnigent.execute._JOURNAL_CHUNK_MAX_EVENTS", 8)
     monkeypatch.setattr(
         "moonmind.omnigent.execute._JOURNAL_FLUSH_MAX_EVENTS", 4, raising=False
     )
@@ -3898,6 +4191,7 @@ async def test_storage_outage_past_its_window_ends_the_bridge_session(
 
     from moonmind.workflows.temporal.artifacts import TemporalArtifactUnavailableError
 
+    monkeypatch.setattr("moonmind.omnigent.execute._JOURNAL_CHUNK_MAX_EVENTS", 8)
     monkeypatch.setattr(
         "moonmind.omnigent.execute._JOURNAL_STORAGE_RETRY_DELAYS_SECONDS",
         (0.0,),
@@ -4036,7 +4330,7 @@ async def test_finished_turn_evidence_past_the_window_stops_without_a_retry(
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() -> None:
-    """A long outage cannot buffer more events than one index write carries.
+    """Indexing proceeds during an outage and recovered uploads stay bounded.
 
     asyncpg accepts 32,767 query arguments and the bridge store binds one per
     event (plus the session) to deduplicate them, so the backlog a recovered
@@ -4049,6 +4343,7 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
     max_query_arguments = 32_767
     storage = {"full": True}
     indexed: list[dict] = []
+    uploaded = []
 
     class Gateway:
         async def write_text(self, *, name, **_kwargs):
@@ -4056,9 +4351,14 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
                 raise TemporalArtifactStorageFullError(
                     "art_journal", operation="write_complete"
                 )
+            if ".normalized." in name:
+                uploaded.append(_kwargs["payload"].count("\n"))
             return f"art_{name}"
 
     class Store:
+        async def stage_journal_batch(self, *args, **kwargs):
+            pass
+
         async def attach_active_journal_refs(self, *_args, **_kwargs):
             return None
 
@@ -4080,13 +4380,19 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
     for index in range(max_query_arguments):
         journal.raw_events.append({"type": "delta", "index": index})
         journal.append({"type": "delta", "sequence": index})
+        if journal.pending == 32:
+            await journal.flush()
     await journal.flush()
-    assert journal.pending == max_query_arguments
+    assert journal.pending == 0
+    assert len(indexed) == max_query_arguments
+    assert uploaded == []
 
     storage["full"] = False
     await journal.flush(wait_for_storage=True)
 
     assert journal.pending == 0
+    assert sum(uploaded) == max_query_arguments
+    assert max(uploaded) <= 256
     assert [event["sequence"] for event in indexed] == list(
         range(max_query_arguments)
     )
@@ -4095,8 +4401,9 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("compact_before_retry", [False, True])
+@pytest.mark.parametrize("crash_after", [16, 20], ids=["staged", "sealed"])
 async def test_retry_restores_every_committed_journal_chunk(
-    monkeypatch, tmp_path, compact_before_retry
+    monkeypatch, tmp_path, compact_before_retry, crash_after
 ) -> None:
     """A crash between journal commit and index commit loses no evidence.
 
@@ -4136,7 +4443,7 @@ async def test_retry_restores_every_committed_journal_chunk(
         indexed["value"] += sum(
             event.get("type") == "response.output_text.delta" for event in events
         )
-        if indexed["value"] > 20:
+        if indexed["value"] > crash_after:
             raise WorkerCrash()
         return await append_events(bridge_session_id, events)
 
@@ -4148,12 +4455,24 @@ async def test_retry_restores_every_committed_journal_chunk(
                 request, artifact_gateway=harness.gateway, run_store=store
             )
         monkeypatch.setattr(store, "append_events", append_events)
+        before = await store.get_existing("idem-retry")
+        assert (JOURNAL_TAIL_KEY in before.metadata_) == (crash_after == 16)
+        assert (
+            await _index_rows_without_evidence(harness, before.bridge_session_id) == []
+        )
         if compact_before_retry:
             receipt = await store.compact_active_journals()
             assert receipt["compacted"] == 1
+            assert await store.read_journal_batches(before.bridge_session_id) == []
+            assert (
+                await _index_rows_without_evidence(harness, before.bridge_session_id)
+                == []
+            )
         durable_row = await store.get_existing("idem-retry")
         _, restored = await _restore_active_journals(
-            artifact_gateway=harness.gateway, durable_row=durable_row
+            artifact_gateway=harness.gateway,
+            durable_row=durable_row,
+            batches=await store.read_journal_batches(durable_row.bridge_session_id),
         )
         result = await run_omnigent_execution(
             request, artifact_gateway=harness.gateway, run_store=store
@@ -4171,8 +4490,8 @@ async def test_retry_restores_every_committed_journal_chunk(
         for event in restored
         if event["type"] == "response.output_text.delta"
     ]
-    # The crashed flush committed its chunk before the index append failed.
-    assert len(restored_deltas) > 20
+    # The failed append leaves the entire delivered batch durable.
+    assert len(restored_deltas) == crash_after + 4
     assert restored_deltas == [
         f"token-{index}" for index in range(len(restored_deltas))
     ]

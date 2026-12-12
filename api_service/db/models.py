@@ -601,12 +601,27 @@ class OmnigentPolicyEvent(Base):
     )
 
 
+class OmnigentJournalBatch(Base):
+    """Redacted JSONL awaiting publication as an immutable journal chunk."""
+
+    __tablename__ = "omnigent_journal_batches"
+
+    bridge_session_id: Mapped[str] = mapped_column(
+        String(255),
+        ForeignKey("omnigent_bridge_sessions.bridge_session_id"),
+        primary_key=True,
+    )
+    start_offset: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    raw_jsonl: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_jsonl: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class OmnigentBridgeSessionEvent(Base):
     """Durable index over the Omnigent bridge session event stream.
 
     Source design: docs/Omnigent/OmnigentBridge.md §7.2 (MM-1152, source MM-1140).
-    The DB rows are an index; full raw/normalized event bodies live in MoonMind
-    artifacts. ``normalized_status`` preserves the full, non-lossy normalized
+    Full bodies live in journal batches until sealed into MoonMind artifacts.
+    ``normalized_status`` preserves the full, non-lossy normalized
     status stream (contrasted with the coarse, coalesced session ``status``).
     """
 

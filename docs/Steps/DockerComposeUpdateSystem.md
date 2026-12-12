@@ -175,8 +175,8 @@ and unlabeled releases fall back to service names and the
 `agent_runtime`/`artifacts` fleets until upgrades and rollbacks to them are
 retired. Installed helper images and target recovery services are recorded
 separately. After storage qualification, the helper fences every consumer,
-including one-offs, and compacts chunks for retained JSONL readers; references
-and locators commit atomically, and original chunks survive until commit.
+including one-offs, and compacts chunks and pending database batches for older
+JSONL readers. Original evidence survives until references and locators commit together.
 Unavailable storage or consumer observations prevent recreation. Workers
 receive stop signals directly, so a `TEMPORAL_WORKER_COMMAND` override must
 forward signals and await drain. Interrupted Activities retain recovery owners
