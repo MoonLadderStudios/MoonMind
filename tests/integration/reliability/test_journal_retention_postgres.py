@@ -37,3 +37,9 @@ test_terminal_journal_metadata_cannot_keep_expired_unrelated_bytes = (
 test_completed_chunks_of_live_journal_survive_troubleshooting_expiry = (
     journal_cases.test_completed_chunks_of_live_journal_survive_troubleshooting_expiry
 )
+test_compaction_includes_unsealed_batches_and_reclaims_them = (
+    journal_cases.test_compaction_includes_unsealed_batches_and_reclaims_them
+)
+test_batch_retired_only_by_its_complete_immutable_pair = (
+    journal_cases.test_batch_retired_only_by_its_complete_immutable_pair
+)

@@ -1288,3 +1288,102 @@ async def test_terminal_journal_metadata_cannot_keep_expired_unrelated_bytes(
             now=datetime.now(UTC)
         )
         assert artifact_id in {item.artifact_id for item in expired}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_chunk", [False, True])
+async def test_compaction_includes_unsealed_batches_and_reclaims_them(
+    journals, first_chunk
+):
+    store, session_id, sessions, service, blobs, publish = journals
+    events = [
+        {
+            "sequence": i + 1,
+            "eventType": "response.delta",
+            "deduplicationKey": f"event-{i}",
+            "textPreview": f"token-{i}",
+        }
+        for i in range(3)
+    ]
+    previous = None
+    if first_chunk:
+        first = await publish(1, chunk=0, events=events[:1])
+        await store.attach_active_journal_refs(
+            session_id, raw_ref=first[0], normalized_ref=first[1], new_chunk=True
+        )
+        previous = first[1]
+        await store.append_events(session_id, [dict(events[0], artifactRef=previous)])
+
+    for i in range(int(first_chunk), len(events)):
+        line = json.dumps(events[i]) + "\n"
+        await store.stage_journal_batch(
+            session_id, bridge_store.JournalBatch(i, line, line), previous_ref=previous
+        )
+        await store.append_events(session_id, [events[i]])
+    before = await store.list_events(session_id)
+    assert before[-1].artifact_ref is None
+    await store.mark_terminal("journal-test", status="failed")
+    if first_chunk:
+        async with sessions() as session:
+            artifacts = service(session)
+            for ref in first:
+                artifact = await artifacts._repository.get_artifact(
+                    ref.removeprefix("artifact:")
+                )
+                artifact.expires_at = datetime.now(UTC) - timedelta(days=1)
+            await session.commit()
+            sweep = await artifacts.sweep_lifecycle(
+                principal="service:storage-maintenance"
+            )
+            assert sweep.soft_deleted_count == 0
+
+    receipt = await store.compact_active_journals()
+    assert receipt == {"scanned": 1, "compacted": 1, "events": len(events)}
+    assert await store.read_journal_batches(session_id) == []
+    row = await store.get_bridge_session(session_id)
+    assert bridge_store.JOURNAL_TAIL_KEY not in row.metadata_
+    after = await store.list_events(session_id)
+    assert [e.event_id for e in after] == [e.event_id for e in before]
+    assert {e.artifact_ref for e in after} == {row.normalized_events_ref}
+    for ref in (row.raw_events_ref, row.normalized_events_ref):
+        artifact = await _artifact(sessions, service, ref)
+        assert [
+            json.loads(line)
+            for line in blobs.read_bytes(artifact.storage_key).splitlines()
+        ] == events
+
+
+@pytest.mark.asyncio
+async def test_batch_retired_only_by_its_complete_immutable_pair(journals):
+    store, session_id, sessions, service, blobs, publish = journals
+    event = {
+        "deduplicationKey": "only",
+        "eventType": "response.delta",
+        "textPreview": "body",
+    }
+    line = json.dumps(event) + "\n"
+    batch = bridge_store.JournalBatch(0, line, line)
+    await store.stage_journal_batch(session_id, batch, previous_ref=None)
+    await store.append_events(session_id, [event])
+    before = (await store.list_events(session_id))[0]
+    unrelated = await publish(1, chunk=0, events=[{"textPreview": "different"}])
+    with pytest.raises(bridge_store.OmnigentIdempotencyError):
+        await store.attach_active_journal_refs(
+            session_id,
+            raw_ref=unrelated[0],
+            normalized_ref=unrelated[1],
+            new_chunk=True,
+            batches=[batch],
+        )
+    assert await store.read_journal_batches(session_id) == [batch]
+    pair = await publish(1, chunk=0, events=[event])
+    await store.attach_active_journal_refs(
+        session_id,
+        raw_ref=pair[0],
+        normalized_ref=pair[1],
+        new_chunk=True,
+        batches=[batch],
+    )
+    assert await store.read_journal_batches(session_id) == []
+    after = (await store.list_events(session_id))[0]
+    assert (after.event_id, after.artifact_ref) == (before.event_id, pair[1])
+    artifact = await _artifact(sessions, service, after.artifact_ref)
+    assert json.loads(blobs.read_bytes(artifact.storage_key)) == event

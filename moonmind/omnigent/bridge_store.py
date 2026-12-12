@@ -28,11 +28,15 @@ from logging import getLogger
 from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import delete, func, inspect, or_, select, update
+from sqlalchemy import and_, delete, func, inspect, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from api_service.db.models import OmnigentBridgeSession, OmnigentBridgeSessionEvent
+from api_service.db.models import (
+    OmnigentBridgeSession,
+    OmnigentBridgeSessionEvent,
+    OmnigentJournalBatch,
+)
 from moonmind.omnigent.bridge_events import (
     TURN_TERMINAL_EVENT_TYPES,
     _first_artifact_ref,
@@ -130,8 +134,9 @@ FIRST_MESSAGE_ITEM_FRONTIER_KEY = "first_message_pre_dispatch_item_ids"
 # first-message prepare/post.
 BRIDGE_EVENT_JOURNAL_KEY = "bridge_event_journal"
 # Completed live journal chunks, oldest first, as ``{"raw", "normalized"}`` ref
-# pairs. The durable journal is this history followed by the row's current refs.
+# pairs. Recovery reads these, the current pair, then the unsealed batches.
 SEALED_JOURNAL_CHUNKS_KEY = "sealedJournalChunks"
+JOURNAL_TAIL_KEY = "journalTailStart"
 SESSION_CREATED_EVENT_TYPE = "session.created"
 RESOURCE_HARVEST_COMPLETED_KEY = "resource_harvest_completed_at"
 PROVIDER_SESSION_DELETED_KEY = "provider_session_deleted_at"
@@ -463,6 +468,88 @@ class ChatBindingResolution(NamedTuple):
     logical_step_id: str | None
     capabilities: dict[str, bool]
     unavailable_reason: str | None
+
+
+class JournalBatch(NamedTuple):
+    start: int
+    raw: str
+    normalized: str
+
+    @property
+    def count(self) -> int:
+        return self.normalized.count("\n")
+
+
+async def _journal_batches(
+    session: AsyncSession, session_id: str, *, end: int | None = None
+) -> list[JournalBatch]:
+    table = OmnigentJournalBatch
+    query = (
+        select(table.start_offset, table.raw_jsonl, table.normalized_jsonl)
+        .where(table.bridge_session_id == session_id)
+        .order_by(table.start_offset)
+    )
+    if end is not None:
+        query = query.where(table.start_offset < end)
+    return [JournalBatch(*values) for values in await session.execute(query)]
+
+
+async def _seal_batches(
+    session: AsyncSession,
+    row: OmnigentBridgeSession,
+    batches: Sequence[JournalBatch],
+    normalized_ref: str,
+) -> None:
+    """Switch only covered locators and retire their staging bytes atomically."""
+    if not batches:
+        raise OmnigentIdempotencyError("Missing Omnigent journal tail")
+    end = batches[0].start
+    for batch in batches:
+        if batch.start != end or not batch.count:
+            raise OmnigentIdempotencyError("Discontinuous Omnigent journal tail")
+        end += batch.count
+    session_id = row.bridge_session_id
+    tail_start = (row.metadata_ or {}).get(JOURNAL_TAIL_KEY)
+    staged = await _journal_batches(session, session_id, end=end)
+    if tail_start != batches[0].start or staged != list(batches):
+        raise OmnigentIdempotencyError("Journal changed during chunk publication")
+    # Stream cursors can differ from index sequences due to lifecycle events.
+    # Deduplication keys identify exactly the provider rows in this chunk.
+    event = OmnigentBridgeSessionEvent
+    keys = [
+        _event_deduplication_key(json.loads(line))
+        for batch in batches
+        for line in batch.normalized.splitlines()
+    ]
+    for offset in range(0, len(keys), 512):
+        await session.execute(
+            update(event)
+            .where(
+                event.bridge_session_id == session_id,
+                event.artifact_ref.is_(None),
+                event.direction != "moonmind_system",
+                event.deduplication_key.in_(keys[offset : offset + 512]),
+            )
+            .values(artifact_ref=normalized_ref)
+        )
+    table = OmnigentJournalBatch
+    await session.execute(
+        delete(table).where(
+            table.bridge_session_id == session_id, table.start_offset < end
+        )
+    )
+    metadata = dict(row.metadata_)
+    metadata.pop(JOURNAL_TAIL_KEY)
+    next_start = await session.scalar(
+        select(func.min(table.start_offset)).where(
+            table.bridge_session_id == session_id
+        )
+    )
+    if next_start is not None:
+        if next_start != end:
+            raise OmnigentIdempotencyError("Discontinuous Omnigent journal tail")
+        metadata[JOURNAL_TAIL_KEY] = next_start
+    row.metadata_ = metadata
 
 
 class BridgeEventPage(NamedTuple):
@@ -3872,6 +3959,11 @@ class OmnigentBridgeSessionStore:
                     setattr(row, column, value)
                 if {"raw_events_ref", "normalized_events_ref"} <= set(canonical_refs):
                     # The capture bundle's journals hold the complete history.
+                    if JOURNAL_TAIL_KEY in (row.metadata_ or {}):
+                        batches = await _journal_batches(session, row.bridge_session_id)
+                        await _seal_batches(
+                            session, row, batches, terminal_normalized_ref
+                        )
                     row_metadata = dict(row.metadata_ or {})
                     if row_metadata.pop(SEALED_JOURNAL_CHUNKS_KEY, None) is not None:
                         row.metadata_ = row_metadata
@@ -3907,9 +3999,8 @@ class OmnigentBridgeSessionStore:
                 ):
                     session.add(event_row)
             elif terminal_normalized_ref:
-                # Profile-bound cleanup publishes the same final journals
-                # without rebuilding the provider index. Only this attempt's
-                # journal rows move; retained prior-attempt evidence stays put.
+                # Live ingestion already indexed this turn. Preserve event IDs,
+                # order, lifecycle rows and prior-attempt evidence at capture.
                 await session.execute(
                     update(OmnigentBridgeSessionEvent)
                     .where(
@@ -4047,7 +4138,9 @@ class OmnigentBridgeSessionStore:
             # delayed index rows to the complete prefix that still contains
             # their evidence, under the same session lock used by reclamation.
             current_id = _journal_artifact_id(row.normalized_events_ref)
-            if current_id is not None:
+            if current_id is not None and any(
+                event.get("artifactRef") for event in prepared_events
+            ):
                 from api_service.db.models import (
                     TemporalArtifact,
                     TemporalArtifactStatus,
@@ -4149,11 +4242,40 @@ class OmnigentBridgeSessionStore:
                 capability_authority["state"] = authority_state
                 row_metadata["capabilityAuthority"] = capability_authority
                 row.metadata_ = row_metadata
-            await session.commit()
+            # Every index field is supplied by _build_event_rows. Detach the
+            # flushed inserts before commit expires them, avoiding a read per row.
+            await session.flush()
             for event_row in rows:
-                await session.refresh(event_row)
                 session.expunge(event_row)
+            await session.commit()
             return rows
+
+    async def stage_journal_batch(
+        self, bridge_session_id: str, batch: JournalBatch, *, previous_ref: str | None
+    ) -> None:
+        """Commit only the new redacted bytes, before indexing their events."""
+        async with self._session_factory() as session:
+            row = await session.get(
+                OmnigentBridgeSession, bridge_session_id, with_for_update=True
+            )
+            if row is None or row.normalized_events_ref != previous_ref:
+                raise OmnigentIdempotencyError("Journal advanced before batch commit")
+            if JOURNAL_TAIL_KEY not in (row.metadata_ or {}):
+                row.metadata_ = {**(row.metadata_ or {}), JOURNAL_TAIL_KEY: batch.start}
+            session.add(
+                OmnigentJournalBatch(
+                    bridge_session_id=bridge_session_id,
+                    start_offset=batch.start,
+                    raw_jsonl=batch.raw,
+                    normalized_jsonl=batch.normalized,
+                )
+            )
+            await session.commit()
+
+    async def read_journal_batches(self, bridge_session_id: str) -> list[JournalBatch]:
+        """Read the unsealed tail for recovery under the bridge session owner."""
+        async with self._session_factory() as session:
+            return await _journal_batches(session, bridge_session_id)
 
     async def compact_active_journals(self) -> dict[str, int]:
         """Publish legacy-readable prefixes while deployment consumers are stopped.
@@ -4173,25 +4295,26 @@ class OmnigentBridgeSessionStore:
                 # absent bridge schema cannot contain chunked bridge journals;
                 # connection/inspection failures still propagate to the owner.
                 return receipt
+        bridge = OmnigentBridgeSession
+        has_tail = bridge.metadata_[JOURNAL_TAIL_KEY].as_string().is_not(None)
+        has_history = (
+            bridge.metadata_[SEALED_JOURNAL_CHUNKS_KEY].as_string().is_not(None)
+        )
+        needs_compaction = or_(
+            has_tail,
+            and_(
+                bridge.normalized_events_ref.is_not(None),
+                or_(bridge.status.not_in(_TERMINAL_STATUSES), has_history),
+            ),
+        )
         cursor = ""
         while True:
             async with self._session_factory() as session:
                 rows = list(
                     await session.scalars(
-                        select(OmnigentBridgeSession.bridge_session_id)
-                        .where(
-                            or_(
-                                OmnigentBridgeSession.status.not_in(_TERMINAL_STATUSES),
-                                OmnigentBridgeSession.metadata_[
-                                    SEALED_JOURNAL_CHUNKS_KEY
-                                ]
-                                .as_string()
-                                .is_not(None),
-                            ),
-                            OmnigentBridgeSession.normalized_events_ref.is_not(None),
-                            OmnigentBridgeSession.bridge_session_id > cursor,
-                        )
-                        .order_by(OmnigentBridgeSession.bridge_session_id)
+                        select(bridge.bridge_session_id)
+                        .where(needs_compaction, bridge.bridge_session_id > cursor)
+                        .order_by(bridge.bridge_session_id)
                         .limit(100)
                     )
                 )
@@ -4227,7 +4350,13 @@ class OmnigentBridgeSessionStore:
             sealed = copy.deepcopy(
                 (row.metadata_ or {}).get(SEALED_JOURNAL_CHUNKS_KEY) or []
             )
-            if not sealed:
+            tail_start = (row.metadata_ or {}).get(JOURNAL_TAIL_KEY)
+            batches = []
+            if tail_start is not None:
+                batches = await _journal_batches(session, bridge_session_id)
+                if not batches or batches[0].start != tail_start:
+                    raise OmnigentIdempotencyError("Missing Omnigent journal tail")
+            if not sealed and not batches:
                 current_id = _journal_artifact_id(row.normalized_events_ref)
                 if current_id is None:
                     return None
@@ -4249,7 +4378,7 @@ class OmnigentBridgeSessionStore:
                 "raw": row.raw_events_ref,
                 "normalized": row.normalized_events_ref,
             }
-            sources = [*sealed, current]
+            sources = [*sealed, current] if any(current.values()) or sealed else []
             artifacts = _journal_artifact_service(session)
             source_key = hashlib.sha256(
                 json.dumps([bridge_session_id, sources], sort_keys=True).encode()
@@ -4363,6 +4492,52 @@ class OmnigentBridgeSessionStore:
                     )
                 count += chunk_count or 0
 
+            if not sources:
+                # A deployment can precede the very first upload. Use the
+                # bridge owner, never provider payload fields, for its authority.
+                from api_service.db.models import (
+                    TemporalArtifactEncryption,
+                    TemporalArtifactRedactionLevel,
+                    TemporalArtifactRetentionClass,
+                )
+                from moonmind.omnigent.bridge_artifacts import (
+                    _GATEWAY_PRINCIPAL,
+                    TemporalOmnigentArtifactGateway,
+                )
+
+                await session.refresh(row, ["moonmind_run_id"])
+                for kind in payloads:
+                    link_type = f"runtime.omnigent.sse.{kind}"
+                    templates[kind] = {
+                        "principal": _GATEWAY_PRINCIPAL,
+                        "retention_class": TemporalArtifactRetentionClass.EPHEMERAL,
+                        "redaction_level": TemporalArtifactRedactionLevel.NONE,
+                        "encryption": TemporalArtifactEncryption.NONE,
+                        "metadata_json": {
+                            "correlation_id": row.moonmind_workflow_id,
+                            "link_type": link_type,
+                            "artifact_type": "omnigent.generic_host_evidence",
+                        },
+                        "links": [
+                            ExecutionRef(
+                                namespace=TemporalOmnigentArtifactGateway._execution_namespace(),
+                                workflow_id=row.moonmind_workflow_id,
+                                run_id=row.moonmind_run_id,
+                                link_type=link_type,
+                            )
+                        ]
+                        if row.moonmind_run_id
+                        else [],
+                    }
+            for batch in batches:
+                if batch.start != count or not batch.count:
+                    raise OmnigentIdempotencyError(
+                        "Discontinuous Omnigent journal tail"
+                    )
+                payloads["raw"].append(batch.raw.encode())
+                payloads["normalized"].append(batch.normalized.encode())
+                count += batch.count
+
         replacements = {}
         for kind in ("raw", "normalized"):
             replacements[kind] = await self._publish_compacted_journal(
@@ -4383,6 +4558,11 @@ class OmnigentBridgeSessionStore:
             if (
                 row is None
                 or row.status != source_status
+                or (row.metadata_ or {}).get(JOURNAL_TAIL_KEY) != tail_start
+                or (
+                    batches
+                    and await _journal_batches(session, bridge_session_id) != batches
+                )
                 or row.raw_events_ref != current["raw"]
                 or row.normalized_events_ref != current["normalized"]
                 or ((row.metadata_ or {}).get(SEALED_JOURNAL_CHUNKS_KEY) or [])
@@ -4417,6 +4597,8 @@ class OmnigentBridgeSessionStore:
                 )
                 .values(artifact_ref=replacements["normalized"])
             )
+            if batches:
+                await _seal_batches(session, row, batches, replacements["normalized"])
             row.raw_events_ref = replacements["raw"]
             row.normalized_events_ref = replacements["normalized"]
             metadata = dict(row.metadata_ or {})
@@ -4515,6 +4697,7 @@ class OmnigentBridgeSessionStore:
         raw_ref: str,
         normalized_ref: str,
         new_chunk: bool = False,
+        batches: Sequence[JournalBatch] = (),
     ) -> None:
         """Commit a complete journal pair before reclaiming superseded prefixes.
 
@@ -4539,7 +4722,9 @@ class OmnigentBridgeSessionStore:
             journal_versions: list[
                 tuple[str | None, str, Any | None, Any]
             ] = []
-            for old_ref, replacement_ref in zip(previous, replacements):
+            for kind, old_ref, replacement_ref in zip(
+                ("raw", "normalized"), previous, replacements, strict=True
+            ):
                 replacement_id = _journal_artifact_id(replacement_ref)
                 if replacement_id is None:
                     journal_versions.append((old_ref, replacement_ref, None, None))
@@ -4549,6 +4734,16 @@ class OmnigentBridgeSessionStore:
                     raise OmnigentIdempotencyError(
                         "Journal replacement must be complete"
                     )
+                if batches:
+                    digest = hashlib.sha256()
+                    for batch in batches:
+                        digest.update(
+                            (batch.raw if kind == "raw" else batch.normalized).encode()
+                        )
+                    if artifact.sha256 != digest.hexdigest():
+                        raise OmnigentIdempotencyError(
+                            "Journal replacement differs from staged evidence"
+                        )
                 old_id = _journal_artifact_id(old_ref)
                 old_artifact = (
                     await repository.get_artifact(old_id) if old_id is not None else None
@@ -4605,6 +4800,8 @@ class OmnigentBridgeSessionStore:
                         )
                         .values(artifact_ref=replacement_ref)
                     )
+            if batches:
+                await _seal_batches(session, row, batches, normalized_ref)
             if starts_new_chunk and any(previous) and previous != replacements:
                 metadata = dict(row.metadata_ or {})
                 metadata[SEALED_JOURNAL_CHUNKS_KEY] = [

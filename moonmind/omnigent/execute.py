@@ -9,7 +9,8 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections import deque
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -48,7 +49,9 @@ from moonmind.omnigent.bridge_store import (
     FIRST_MESSAGE_POSTED,
     FIRST_MESSAGE_POSTING,
     FIRST_MESSAGE_TERMINAL,
+    JOURNAL_TAIL_KEY,
     SEALED_JOURNAL_CHUNKS_KEY,
+    JournalBatch,
     OmnigentBridgeSessionStore,
     OmnigentDigestMismatchError,
 )
@@ -150,19 +153,15 @@ _LIVENESS_FRAME_TYPES = _HEARTBEAT_FRAME_TYPES | {
     "session.terminal.activity",
     "response.elicitation_request",
 }
-# Live journals persist in bounded chunks: a flush rewrites only the open
-# chunk, so per-event durable work never grows with the journal length.
+# Durable batches seal into immutable pairs at these limits.
 _JOURNAL_CHUNK_MAX_EVENTS = 256
 _JOURNAL_CHUNK_MAX_BYTES = 4 * 1024 * 1024
 # While further provider frames are already queued, the stream loop defers its
 # flush for at most this many events, amortizing fixed artifact and database
 # overhead instead of falling behind a fast stream.
 _JOURNAL_FLUSH_MAX_EVENTS = 32
-# A full or unreachable artifact store must not end a live turn. Its events stay
-# buffered (the whole history is kept in memory for the capture bundle anyway)
-# and later flushes retry with growing back-off. The flush that ends the turn
-# waits for storage instead. Both give up once the outage outlasts the window
-# artifact-writing Activities use, so the step restarts from its kept workspace.
+# A storage outage defers publication, never durable progress. The terminal
+# flush and capture share the same bounded window as live publication.
 _JOURNAL_STORAGE_RETRY_DELAYS_SECONDS = (15.0, 30.0, 60.0, 120.0, 300.0)
 _JOURNAL_STORAGE_OUTAGE_WINDOW_SECONDS = float(ARTIFACT_STORAGE_OUTAGE_WINDOW_SECONDS)
 # Statuses that end or pause the turn are committed before acting on them.
@@ -2719,15 +2718,11 @@ def _journal_jsonl(items: list[dict[str, Any]]) -> str:
 
 
 class _ActiveJournal:
-    """Crash-safe live raw/normalized journals, persisted in bounded chunks.
+    """Persist each flush, then publish bounded pairs of immutable artifacts.
 
-    ``raw_events`` and ``normalized_events`` keep the complete history for the
-    capture bundle and marked-turn reconciliation. A flush rewrites only the
-    open chunk, so durable work per event is bounded by the chunk limits rather
-    than by the journal length. Each chunk commits before the index rows that
-    locate events in it: a crash can leave an unindexed journal tail, never a
-    row whose evidence does not exist. The bridge store retains a completed
-    chunk in the row's chunk history when the next chunk begins.
+    A database batch precedes its index commit. While the batch is open the
+    session and event deduplication key locate the body. Sealing switches those
+    rows to the complete artifact and removes the batch in one transaction.
     """
 
     def __init__(
@@ -2739,6 +2734,8 @@ class _ActiveJournal:
         bridge_session_id: str | None,
         raw_events: list[dict[str, Any]],
         normalized_events: list[dict[str, Any]],
+        previous_ref: str | None = None,
+        batches: list[JournalBatch] | None = None,
     ) -> None:
         self._artifact_gateway = artifact_gateway
         self._request = request
@@ -2746,10 +2743,12 @@ class _ActiveJournal:
         self._bridge_session_id = bridge_session_id or ""
         self.raw_events = raw_events
         self.normalized_events = normalized_events
-        # Restored history is already durable, so the first flush opens a chunk.
+        self._previous_ref = previous_ref
+        self._uploaded_raw_ref: str | None = None
         self._raw_start = len(raw_events)
         self._normalized_start = len(normalized_events)
-        self._chunk_committed = False
+        self._batches = deque(batches or ())
+        self._bytes = sum(len(b.raw) + len(b.normalized) for b in self._batches)
         self._unindexed: list[dict[str, Any]] = []
         self._storage_outage_started: float | None = None
         self._storage_failures = 0
@@ -2760,36 +2759,52 @@ class _ActiveJournal:
         return len(self._unindexed)
 
     def append(self, event: dict[str, Any]) -> None:
-        """Record a normalized event; ``flush`` makes it durable and indexed."""
-
+        """Record a normalized event. Flush makes it durable and indexed."""
         self.normalized_events.append(event)
         if self._run_store is not None:
             self._unindexed.append(event)
 
     async def flush(self, *, wait_for_storage: bool = False) -> None:
-        """Commit buffered events, riding out an artifact storage outage.
-
-        ``wait_for_storage`` is for the flush that ends the turn: it waits for
-        storage with the same back-off instead of deferring.
-        """
-
-        if self._run_store is None or not self._unindexed:
+        if self._run_store is None:
             return
-        while True:
+        if self._normalized_start < len(self.normalized_events):
+            batch = JournalBatch(
+                self._normalized_start,
+                _journal_jsonl(redact_raw_events(self.raw_events[self._raw_start :])),
+                _journal_jsonl(self.normalized_events[self._normalized_start :]),
+            )
+            await self._run_store.stage_journal_batch(
+                self._bridge_session_id, batch, previous_ref=self._previous_ref
+            )
+            self._batches.append(batch)
+            self._bytes += len(batch.raw) + len(batch.normalized)
+            self._raw_start = len(self.raw_events)
+            self._normalized_start = len(self.normalized_events)
+            for event in self._unindexed:
+                event.pop("artifactRef", None)
+
+        # The committed batch is already recoverable. Only sealed chunks and
+        # the final partial chunk need object storage.
+        while self._batches and (
+            wait_for_storage
+            or self._normalized_start - self._batches[0].start
+            >= _JOURNAL_CHUNK_MAX_EVENTS
+            or self._bytes >= _JOURNAL_CHUNK_MAX_BYTES
+        ):
             if (
                 not wait_for_storage
                 and self._storage_retry_at is not None
                 and time.monotonic() < self._storage_retry_at
             ):
-                return
+                break
             try:
-                await self._commit_open_chunk()
+                await self._seal_chunk()
             except TemporalArtifactUnavailableError as exc:
                 delay = self.storage_retry_delay(exc)
                 if delay is None:
                     raise
                 if not wait_for_storage:
-                    return
+                    break
                 await asyncio.sleep(delay)
             else:
                 if self._storage_outage_started is not None:
@@ -2801,7 +2816,14 @@ class _ActiveJournal:
                 self._storage_outage_started = None
                 self._storage_failures = 0
                 self._storage_retry_at = None
-                return
+                if not wait_for_storage:
+                    # Return to stream observation between backlog chunks.
+                    break
+
+        while self._unindexed:
+            events = self._unindexed[:_JOURNAL_CHUNK_MAX_EVENTS]
+            await self._run_store.append_events(self._bridge_session_id, events)
+            del self._unindexed[: len(events)]
 
     def storage_retry_delay(
         self, exc: TemporalArtifactUnavailableError
@@ -2824,62 +2846,58 @@ class _ActiveJournal:
         self._storage_failures += 1
         self._storage_retry_at = now + delay
         _logger.warning(
-            "Artifact storage unavailable: %s (%s); %d journal events buffered, "
+            "Artifact storage unavailable: %s (%s); %d journal events staged, "
             "retrying in %.0fs",
             exc,
             exc.code,
-            len(self._unindexed),
+            self._normalized_start - self._batches[0].start if self._batches else 0,
             delay,
         )
         return delay
 
-    async def _commit_open_chunk(self) -> None:
-        count = len(self.normalized_events) - self._normalized_start
-        name = f"{self._normalized_start:08d}.{count:08d}"
-        raw_payload = _journal_jsonl(
-            redact_raw_events(self.raw_events[self._raw_start :])
-        )
-        normalized_payload = _journal_jsonl(
-            self.normalized_events[self._normalized_start :]
-        )
-        raw_ref = await self._artifact_gateway.write_text(
-            request=self._request,
-            name=f"runtime.omnigent.sse.raw.{name}.jsonl",
-            payload=raw_payload,
-            link_type="runtime.omnigent.sse.raw",
-            content_type="application/x-ndjson",
-        )
+    async def _seal_chunk(self) -> None:
+        # Drain an outage backlog one bounded chunk at a time.
+        batches = []
+        count = size = 0
+        for batch in self._batches:
+            batches.append(batch)
+            count += batch.count
+            size += len(batch.raw) + len(batch.normalized)
+            if count >= _JOURNAL_CHUNK_MAX_EVENTS or size >= _JOURNAL_CHUNK_MAX_BYTES:
+                break
+        start = batches[0].start
+        name = f"{start:08d}.{count:08d}"
+        # Until attachment commits, retries select this same immutable prefix
+        # even if more batches arrive behind it during a storage outage.
+        if self._uploaded_raw_ref is None:
+            self._uploaded_raw_ref = await self._artifact_gateway.write_text(
+                request=self._request,
+                name=f"runtime.omnigent.sse.raw.{name}.jsonl",
+                payload="".join(b.raw for b in batches),
+                link_type="runtime.omnigent.sse.raw",
+                content_type="application/x-ndjson",
+            )
         normalized_ref = await self._artifact_gateway.write_text(
             request=self._request,
             name=f"runtime.omnigent.sse.normalized.{name}.jsonl",
-            payload=normalized_payload,
+            payload="".join(b.normalized for b in batches),
             link_type="runtime.omnigent.sse.normalized",
             content_type="application/x-ndjson",
         )
         await self._run_store.attach_active_journal_refs(
             self._bridge_session_id,
-            raw_ref=raw_ref,
+            raw_ref=self._uploaded_raw_ref,
             normalized_ref=normalized_ref,
-            new_chunk=not self._chunk_committed,
+            new_chunk=True,
+            batches=batches,
         )
-        self._chunk_committed = True
-        # The committed version supersedes this chunk's earlier versions, so
-        # every event in it, indexed or not, is now located there.
-        for event in self.normalized_events[self._normalized_start :]:
+        self._uploaded_raw_ref = None
+        self._previous_ref = normalized_ref
+        for event in self.normalized_events[start : start + count]:
             event["artifactRef"] = normalized_ref
-        # A backlog buffered through a storage outage can exceed the query
-        # arguments one index write may bind, so it is indexed in batches.
-        while self._unindexed:
-            batch = self._unindexed[:_JOURNAL_CHUNK_MAX_EVENTS]
-            await self._run_store.append_events(self._bridge_session_id, batch)
-            del self._unindexed[: len(batch)]
-        if (
-            count >= _JOURNAL_CHUNK_MAX_EVENTS
-            or len(raw_payload) + len(normalized_payload) >= _JOURNAL_CHUNK_MAX_BYTES
-        ):
-            self._raw_start = len(self.raw_events)
-            self._normalized_start = len(self.normalized_events)
-            self._chunk_committed = False
+        self._bytes -= size
+        for _ in batches:
+            self._batches.popleft()
 
 
 async def _append_reconciled_terminal_snapshot(
@@ -2943,17 +2961,20 @@ async def _restore_active_journals(
     *,
     artifact_gateway: OmnigentArtifactGateway,
     durable_row: Any,
+    batches: Sequence[JournalBatch] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Restore every committed journal chunk for an Activity retry.
 
-    The durable journal is the row's retained chunk history followed by its
-    current refs. Refs are attached before the matching index commit, so the
-    last chunk may hold a harmless unindexed tail; the event store deduplicates
-    it when the retry reaches the same observation. Each restored event is
-    located in the chunk it was read from.
+    Read older complete pairs first, including pre-chunk journals. The
+    unsealed tail may include bytes committed just before an index failure.
+    Replay deduplicates both sources by event identity.
     """
 
     metadata = getattr(durable_row, "metadata_", None) or {}
+    if JOURNAL_TAIL_KEY in metadata and (
+        not batches or batches[0].start != metadata[JOURNAL_TAIL_KEY]
+    ):
+        raise OmnigentArtifactError("Missing Omnigent journal tail")
     chunks = [
         *(metadata.get(SEALED_JOURNAL_CHUNKS_KEY) or []),
         {
@@ -2972,6 +2993,13 @@ async def _restore_active_journals(
             for event in _parse_jsonl(await artifact_gateway.read_text(normalized_ref)):
                 event["artifactRef"] = normalized_ref
                 normalized_events.append(event)
+    for batch in batches:
+        if batch.start != len(normalized_events):
+            raise OmnigentArtifactError("Discontinuous Omnigent journal tail")
+        raw_events.extend(_parse_jsonl(batch.raw))
+        for event in _parse_jsonl(batch.normalized):
+            event.pop("artifactRef", None)
+            normalized_events.append(event)
     return raw_events, normalized_events
 
 
@@ -3736,15 +3764,26 @@ async def run_omnigent_execution(
                 external_state["firstMessage"]["state"] = "posted"
 
             durable_cursor = 0
+            batches = []
             if durable_row is not None and bridge_session_id:
+                if JOURNAL_TAIL_KEY in (getattr(durable_row, "metadata_", None) or {}):
+                    batches = await run_store.read_journal_batches(bridge_session_id)
                 raw_events, normalized_events = await _restore_active_journals(
                     artifact_gateway=artifact_gateway,
                     durable_row=durable_row,
+                    batches=batches,
                 )
                 if normalized_events:
-                    # Refs are switched before the matching index commit. Reconcile
-                    # any durable artifact tail first so a retry cannot lose it.
-                    await run_store.append_events(bridge_session_id, normalized_events)
+                    # Reconcile any unindexed tail in bounded queries.
+                    for start in range(
+                        0, len(normalized_events), _JOURNAL_CHUNK_MAX_EVENTS
+                    ):
+                        await run_store.append_events(
+                            bridge_session_id,
+                            normalized_events[
+                                start : start + _JOURNAL_CHUNK_MAX_EVENTS
+                            ],
+                        )
                 previous_rows = await run_store.list_events(bridge_session_id)
                 durable_cursor = max(
                     (
@@ -3765,6 +3804,8 @@ async def run_omnigent_execution(
                 bridge_session_id=bridge_session_id,
                 raw_events=raw_events,
                 normalized_events=normalized_events,
+                previous_ref=getattr(durable_row, "normalized_events_ref", None),
+                batches=batches,
             )
             if durable_cursor:
                 # The current Omnigent stream endpoint has no cursor/resume
@@ -4074,8 +4115,7 @@ async def run_omnigent_execution(
                         event_diagnostics.append(normalized_bridge_event.diagnostic)
                     journal.append(normalized_bridge_event.event)
                     normalized = normalized_bridge_event.event["normalizedStatus"]
-                    # Durability policy: commit the redacted journal chunk, then
-                    # its index rows. Every event is committed before the loop
+                    # Commit the redacted batch and its index before the loop
                     # waits for the provider or acts on a turn-ending status;
                     # only while further frames are already queued may a bounded
                     # batch share one commit, so a fast stream cannot outpace
@@ -4476,9 +4516,6 @@ async def run_omnigent_execution(
                     request.idempotency_key,
                     status=terminal_status,
                     terminal_refs=terminal_refs,
-                    # Persist the full, non-lossy normalized status stream into
-                    # the durable event index (OmnigentBridge §7.2).
-                    events=normalized_events,
                 )
             # §17: an optional resource-harvest failure resolves to
             # completed-with-diagnostics unless policy requires full evidence,

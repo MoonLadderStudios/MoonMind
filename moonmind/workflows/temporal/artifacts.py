@@ -2131,6 +2131,7 @@ class TemporalArtifactRepository:
 
     def _active_journal_reference_exists(self, artifact_id: Any) -> Any:
         from moonmind.omnigent.bridge_store import (
+            JOURNAL_TAIL_KEY,
             SEALED_JOURNAL_CHUNKS_KEY,
             _TERMINAL_STATUSES,
         )
@@ -2187,7 +2188,11 @@ class TemporalArtifactRepository:
         return exists().where(
             or_(
                 and_(
-                    or_(bridge.status.not_in(_TERMINAL_STATUSES), pending),
+                    or_(
+                        bridge.status.not_in(_TERMINAL_STATUSES),
+                        pending,
+                        bridge.metadata_[JOURNAL_TAIL_KEY].as_string().is_not(None),
+                    ),
                     or_(
                         matches(bridge.raw_events_ref),
                         matches(bridge.normalized_events_ref),
