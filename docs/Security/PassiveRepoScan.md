@@ -349,7 +349,12 @@ report text stay unsealed and follow their own retention.
 ### Imported GitHub alerts
 
 The `github-alerts` tool imports the repository's existing code-scanning,
-Dependabot and secret-scanning alerts. Select it with `"githubAlerts":
+Dependabot and secret-scanning alerts. For authorized fixes across the
+Security tab, [github-security-remediate](../../.agents/skills/github-security-remediate/SKILL.md)
+uses these records and checks gaps and repository advisories with `gh`.
+The `security_read` operation alone grants no write or publication access.
+
+Select the import with `"githubAlerts":
 {"repository": "owner/name"}`; optional fields are `ref` (`refs/heads/...`,
 default branch when omitted), `revision` (the assessed commit, else the ref's
 tip at import), `categories`, `state` (`open` or `all`), `includeAnalyses`, and

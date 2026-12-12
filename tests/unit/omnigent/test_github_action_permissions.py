@@ -119,6 +119,21 @@ async def test_resolved_skill_requires_exact_operations(skill_name, finish, oper
     assert authored_github_operations(built) == operations
 
 
+@pytest.mark.asyncio
+async def test_security_remediation_reads_alerts_without_extending_publication():
+    inventory = await run_request("github-security-remediate")
+    assert authored_github_operations(inventory) == ("read", "security_read")
+    assert not authored_repository_mutation_required(inventory)
+    assert not authored_github_operations(inventory, for_publication=True)
+
+    built = await run_request(
+        "github-security-remediate", parameters={"publishMode": "pr"}
+    )
+    publication = ("write", "branch_write", "review_request")
+    assert authored_github_operations(built) == ("read", *publication, "security_read")
+    assert authored_github_operations(built, for_publication=True) == publication
+
+
 @pytest.mark.parametrize(
     "parameters",
     [
@@ -126,6 +141,16 @@ async def test_resolved_skill_requires_exact_operations(skill_name, finish, oper
         {"skill": {"publish": {"mode": "auto"}}},
         {"repositoryMutationRequired": True},
         {"repositoryOperation": "write", "githubOperations": []},
+        {"repositoryOperation": "write", "githubOperations": ["security_read"]},
+        {"publishMode": "auto", "githubOperations": ["security_read"]},
+        {
+            "skill": {
+                "sideEffect": {
+                    "kind": "unknown_action",
+                    "githubOperations": ["security_read"],
+                }
+            }
+        },
         {"githubOperations": "merge_request"},
         {"githubOperations": ["admin"]},
         {"githubOperations": [False]},
