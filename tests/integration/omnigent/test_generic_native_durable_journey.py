@@ -20,6 +20,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
@@ -1569,6 +1570,56 @@ async def test_registered_generic_native_turn_saves_result_and_cleans_owned_reso
     terminal_status,
 ):
     await assert_native_turn_saved_and_cleaned(native_journey, terminal_status)
+
+
+@pytest.mark.parametrize("native_journey", ["codex-native"], indirect=True)
+async def test_codex_usage_read_leaves_an_attestable_home(
+    native_journey, tmp_path, monkeypatch
+):
+    journey = native_journey
+    home = tmp_path / "enrollment"
+    home.mkdir(mode=0o700)
+    login = home / "auth.json"
+    login.write_text("{}")
+    login.chmod(0o600)
+    installation = home / "installation_id"
+    installation.write_text("synthetic-id")
+    installation.chmod(0o600)
+    phases = []
+
+    async def capture(*, phase, **_kwargs):
+        phases.append(phase)
+        if phase == "session_start":
+            # Codex app-server rewrites the mode even on an existing file.
+            installation.chmod(0o644)
+        return {"status": "observed"}
+
+    # Run the emitted staging and exact-host checks against the same home
+    # instead of relying on the daemon double's canned generation reply.
+    command = journey.docker._command
+
+    async def local_home_command(argv, **kwargs):
+        reply = await command(argv, **kwargs)
+        if "-ceu" not in argv or reply[0]:
+            return reply
+        script, *args = argv[argv.index("-ceu") + 1 :]
+        if ".moonmind-generation" not in script:
+            return reply
+        script = script.replace("1000:1000", f"{os.getuid()}:{os.getgid()}")
+        args = ["." if arg == "/home/app/.codex" else arg for arg in args]
+        result = subprocess.run(
+            ["/bin/sh", "-ceu", script.replace("/credential", "."), *args],
+            cwd=home, capture_output=True, text=True,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    monkeypatch.setattr(journey.realizer, "_account_usage_capture", capture)
+    monkeypatch.setattr(journey.docker, "_command", local_home_command)
+    await assert_native_turn_saved_and_cleaned(journey)
+    assert phases == ["session_start", "before_release"]
+    assert installation.stat().st_mode & 0o777 == 0o600
+    assert installation.read_text() == "synthetic-id"
+    assert login.read_text() == "{}"
 
 
 def interrupt_observation_after_dispatch(journey, monkeypatch, error_type):

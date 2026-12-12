@@ -301,10 +301,10 @@ and `codex_cli` profiles have collectors
 [CodexCliManagedSessions.md §10.1](../ManagedAgents/CodexCliManagedSessions.md));
 other runtimes report `not_supported`.
 Only a credential home's holder reads it. While a generic host binding or ledger
-lease uses it, attempts are deferred; the step holding the profile reads under
-its lease as its host launches and, even after failure or cancellation, once the
-host is gone and before release, so Settings shows the last run's reading during
-the next. Step reads skip while anything else uses the home or backoff applies,
+lease uses it, idle collection defers. The step reads usage under its lease
+before credential preparation and after host removal, even on failure or
+cancellation. Settings can then show the last reading during the next run.
+Step reads skip while anything else uses the home or backoff applies,
 and leave expired logins to the runtime. Otherwise the workflow takes a
 `usage_observation` grant (§9.3). Either way the adapter's bounded probe, never
 a model turn, runs in the installed host image on the restricted egress network,
