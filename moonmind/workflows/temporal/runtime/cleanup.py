@@ -1817,6 +1817,11 @@ class ManagedRuntimeWorkspaceJanitor:
         for decision in decisions:
             key = f"resource.{decision.kind}.{decision.classification}"
             metrics[key] = metrics.get(key, 0) + 1
+            # Bytes come from the sizes this pass already measured; protected
+            # roots are never walked just to be counted.
+            if decision.estimated_bytes:
+                key = f"bytes.{decision.kind}.{decision.classification}"
+                metrics[key] = metrics.get(key, 0) + decision.estimated_bytes
         candidate_samples = tuple(
             ManagedRuntimeCleanupSample(
                 kind=decision.kind,

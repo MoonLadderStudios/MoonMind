@@ -48,6 +48,7 @@ from temporalio import activity as temporal_activity
 from temporalio import exceptions as temporal_exceptions
 
 from moonmind.workflows.temporal.artifacts import ArtifactTransactionOwnership
+from moonmind.workflows.temporal.storage_io import storage_io_scope
 from moonmind.auth.env_shaping import _should_filter_base_env_var
 from moonmind.config.settings import settings
 from moonmind.observability.metrics import increment_counter
@@ -337,6 +338,72 @@ def _checkpoint_payload_identity(payload: bytes) -> tuple[str, int]:
     """Return the expected (digest, size) identity for one capture candidate."""
 
     return "sha256:" + hashlib.sha256(payload).hexdigest(), len(payload)
+
+
+_CHECKPOINT_CONTENT_INDEX_LIMIT = 256
+
+
+def _checkpoint_content_key(
+    workspace_digest: str, capture_policy: Mapping[str, Any], high_security_mode: bool
+) -> str:
+    """Identify an archive by what it captures and how it was scanned."""
+
+    return hashlib.sha256(
+        _json_bytes(
+            {
+                "version": 1,
+                "workspaceDigest": workspace_digest,
+                "capturePolicy": dict(capture_policy),
+                "highSecurityMode": bool(high_security_mode),
+            }
+        )
+    ).hexdigest()
+
+
+def _read_checkpoint_content(
+    root: Path, key: str, workspace_digest: str
+) -> dict[str, Any] | None:
+    """Return a usable earlier capture of this exact content, if recorded."""
+
+    try:
+        record = json.loads((root / f"{key}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    digest = record.get("archiveDigest")
+    size = record.get("archiveBytes")
+    scan = record.get("tarScan")
+    if (
+        record.get("workspaceDigest") != workspace_digest
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+        or not isinstance(size, int)
+        or isinstance(size, bool)
+        or size <= 0
+        or not isinstance(scan, dict)
+        or scan.get("disposition") == "blocked"
+    ):
+        return None
+    return record
+
+
+def _record_checkpoint_content(root: Path, key: str, record: Mapping[str, Any]) -> None:
+    """Remember a committed archive; the index keeps only recent entries.
+
+    The index is an optimization: losing or pruning it costs one rebuild.
+    """
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        temporary = root / f".{key}.{uuid.uuid4().hex}.tmp"
+        temporary.write_text(json.dumps(dict(record), sort_keys=True), encoding="utf-8")
+        os.replace(temporary, root / f"{key}.json")
+        recorded = sorted(root.glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
+        for stale in recorded[:-_CHECKPOINT_CONTENT_INDEX_LIMIT]:
+            stale.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("managed_checkpoint_content_index_write_failed error=%s", exc)
 
 
 async def _seal_saved_work_artifact(
@@ -6138,15 +6205,21 @@ class TemporalAgentRuntimeActivities:
                     raise TemporalActivityRuntimeError(
                         "managed checkpoint capture requires run and artifact stores"
                     )
-                return await _await_with_activity_heartbeats(
-                    self._capture_managed_checkpoint_locked(
-                        model, locator, capture_started
-                    ),
-                    heartbeat_payload={
-                        "activity": "agent_runtime.capture_workspace_checkpoint",
-                        "phase": "capture",
-                    },
+                with storage_io_scope("workflow_save") as io_scope:
+                    result = await _await_with_activity_heartbeats(
+                        self._capture_managed_checkpoint_locked(
+                            model, locator, capture_started
+                        ),
+                        heartbeat_payload={
+                            "activity": "agent_runtime.capture_workspace_checkpoint",
+                            "phase": "capture",
+                        },
+                    )
+                logger.info(
+                    "managed_checkpoint_capture_storage_io %s",
+                    json.dumps(io_scope.summary(), sort_keys=True),
                 )
+                return result
             except Exception as exc:
                 failure_type = getattr(exc, "type", type(exc).__name__)
                 logger.warning(
@@ -6381,194 +6454,134 @@ class TemporalAgentRuntimeActivities:
         entries: list[ManagedCheckpointEntry] = []
         total = 0
         fingerprints: dict[str, str] = {}
-        # Bounded spool path outside the exported workspace tree: large
-        # workspace exports stream through temp files in bounded chunks
-        # instead of allocating the entire workspace in memory. Capture
-        # secrets and these spool files never enter the exported tree. The
-        # uncompressed tar spools first so export-byte secret controls can
-        # inspect the actual exported bytes; gzip then streams from that
-        # spool with normalized metadata for deterministic identities.
-        tar_spool = tempfile.TemporaryFile(prefix="saved-work-capture-tar-")
-
-        with tarfile.open(
-            fileobj=tar_spool, mode="w", format=tarfile.PAX_FORMAT
-        ) as archive:
-            for relative_text in selected:
-                # Archive construction is synchronous. Yield between entries so
-                # the bounded heartbeat task can run without enqueueing one
-                # heartbeat per file and flooding the Temporal SDK queue.
-                await asyncio.sleep(0)
-                path = workspace / relative_text
-                if not path.exists() and not path.is_symlink():
-                    # Tracked-but-absent: baseline-anchored deletion evidence,
-                    # never silently treated as complete content.
-                    absent_paths.append(relative_text)
-                    continue
+        for relative_text in selected:
+            # Yield between entries so the bounded heartbeat task can run
+            # without enqueueing one heartbeat per file and flooding the
+            # Temporal SDK queue.
+            await asyncio.sleep(0)
+            path = workspace / relative_text
+            if not path.exists() and not path.is_symlink():
+                # Tracked-but-absent: baseline-anchored deletion evidence,
+                # never silently treated as complete content.
+                absent_paths.append(relative_text)
+                continue
+            try:
+                info_stat = path.lstat()
+            except OSError as exc:
+                raise temporal_exceptions.ApplicationError(
+                    f"unreadable path during capture: {relative_text}",
+                    type="CHECKPOINT_CAPTURE_UNREADABLE",
+                    non_retryable=True,
+                ) from exc
+            fingerprints[relative_text] = (
+                f"{info_stat.st_mtime_ns}:{info_stat.st_size}"
+            )
+            if stat.S_ISLNK(info_stat.st_mode):
+                target = os.readlink(path)
+                resolved = (path.parent / target).resolve()
+                if not resolved.is_relative_to(workspace):
+                    raise temporal_exceptions.ApplicationError(
+                        f"symlink escapes workspace: {relative_text}",
+                        type=WORKSPACE_AUTHORITY_MISMATCH, non_retryable=True,
+                    )
+                payload = target.encode()
+                entry_type = "symlink"
+            elif stat.S_ISREG(info_stat.st_mode):
+                if info_stat.st_size > policy.max_file_bytes:
+                    raise temporal_exceptions.ApplicationError(
+                        "maximum per-file size exceeded",
+                        type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED", non_retryable=True,
+                    )
+                # Unreadable/skipped data is never treated as complete:
+                # hashing or opening failures fail the capture explicitly.
                 try:
-                    info_stat = path.lstat()
+                    digest = await asyncio.to_thread(_sha256_file, path)
                 except OSError as exc:
                     raise temporal_exceptions.ApplicationError(
-                        f"unreadable path during capture: {relative_text}",
+                        f"unreadable file during capture: {relative_text}",
                         type="CHECKPOINT_CAPTURE_UNREADABLE",
                         non_retryable=True,
                     ) from exc
-                fingerprints[relative_text] = (
-                    f"{info_stat.st_mtime_ns}:{info_stat.st_size}"
+                payload = None
+                target = None
+                entry_type = "file"
+            elif stat.S_ISDIR(info_stat.st_mode):
+                # Gitlinks are represented by repository metadata and should not
+                # recursively capture another repository's worktree.
+                continue
+            else:
+                raise temporal_exceptions.ApplicationError(
+                    f"unsupported file type: {relative_text}",
+                    type="CHECKPOINT_CAPTURE_POLICY_INVALID", non_retryable=True,
                 )
-                if stat.S_ISLNK(info_stat.st_mode):
-                    target = os.readlink(path)
-                    resolved = (path.parent / target).resolve()
-                    if not resolved.is_relative_to(workspace):
-                        raise temporal_exceptions.ApplicationError(
-                            f"symlink escapes workspace: {relative_text}",
-                            type=WORKSPACE_AUTHORITY_MISMATCH, non_retryable=True,
-                        )
-                    payload = target.encode()
-                    entry_type = "symlink"
-                elif stat.S_ISREG(info_stat.st_mode):
-                    if info_stat.st_size > policy.max_file_bytes:
-                        raise temporal_exceptions.ApplicationError(
-                            "maximum per-file size exceeded",
-                            type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED", non_retryable=True,
-                        )
-                    # Unreadable/skipped data is never treated as complete:
-                    # hashing or opening failures fail the capture explicitly.
-                    try:
-                        digest = await asyncio.to_thread(_sha256_file, path)
-                    except OSError as exc:
-                        raise temporal_exceptions.ApplicationError(
-                            f"unreadable file during capture: {relative_text}",
-                            type="CHECKPOINT_CAPTURE_UNREADABLE",
-                            non_retryable=True,
-                        ) from exc
-                    payload = None
-                    target = None
-                    entry_type = "file"
-                elif stat.S_ISDIR(info_stat.st_mode):
-                    # Gitlinks are represented by repository metadata and should not
-                    # recursively capture another repository's worktree.
-                    continue
-                else:
-                    raise temporal_exceptions.ApplicationError(
-                        f"unsupported file type: {relative_text}",
-                        type="CHECKPOINT_CAPTURE_POLICY_INVALID", non_retryable=True,
-                    )
-                payload_size = (
-                    len(payload) if payload is not None else info_stat.st_size
+            payload_size = (
+                len(payload) if payload is not None else info_stat.st_size
+            )
+            total += payload_size
+            if total > policy.max_total_bytes:
+                raise temporal_exceptions.ApplicationError(
+                    "maximum total size exceeded",
+                    type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED", non_retryable=True,
                 )
-                total += payload_size
-                if total > policy.max_total_bytes:
-                    raise temporal_exceptions.ApplicationError(
-                        "maximum total size exceeded",
-                        type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED", non_retryable=True,
-                    )
-                tar_info = archive.gettarinfo(str(path), arcname=relative_text)
-                tar_info.uid = tar_info.gid = tar_info.mtime = 0
-                tar_info.uname = tar_info.gname = ""
-                if entry_type == "file":
-                    try:
-                        source = path.open("rb")
-                    except OSError as exc:
-                        raise temporal_exceptions.ApplicationError(
-                            f"unreadable file during capture: {relative_text}",
-                            type="CHECKPOINT_CAPTURE_UNREADABLE",
-                            non_retryable=True,
-                        ) from exc
-                    with source:
-                        await asyncio.to_thread(archive.addfile, tar_info, source)
-                else:
-                    archive.addfile(tar_info)
-                entries.append(
-                    ManagedCheckpointEntry(
-                        path=relative_text,
-                        type=entry_type,
-                        mode=f"{stat.S_IMODE(info_stat.st_mode):06o}",
-                        size=payload_size,
-                        sha256=(
-                            digest
-                            if entry_type == "file"
-                            else hashlib.sha256(payload).hexdigest()
-                        ),
-                        linkTarget=target,
-                    )
+            entries.append(
+                ManagedCheckpointEntry(
+                    path=relative_text,
+                    type=entry_type,
+                    mode=f"{stat.S_IMODE(info_stat.st_mode):06o}",
+                    size=payload_size,
+                    sha256=(
+                        digest
+                        if entry_type == "file"
+                        else hashlib.sha256(payload).hexdigest()
+                    ),
+                    linkTarget=target,
                 )
-        # When enabled, scan the actual exported tar bytes (not only manifest
-        # text) as a bounded chunk stream with overlap, so credential-shaped content
-        # spanning a chunk boundary is still detected without holding the
-        # whole export in memory. Binary/uninspectable regions stay explicit
-        # instead of a fabricated clean scan.
-        tar_spool.flush()
-        tar_spool.seek(0)
-
-        def _tar_spool_chunks() -> Any:
-            while True:
-                tar_chunk = tar_spool.read(
-                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
-                )
-                if not tar_chunk:
-                    return
-                yield tar_chunk
-
-        tar_scan = scan_saved_work_export_stream(
-            _tar_spool_chunks(),
-            export_digest="pending-tar-stream",
-            location="checkpoint.archive.tar",
-            high_security_mode=high_security_mode,
+            )
+        entry_documents = [
+            entry.model_dump(by_alias=True, mode="json", exclude_none=True)
+            for entry in entries
+        ]
+        workspace_digest = _workspace_content_digest(entry_documents)
+        # An earlier committed capture of exactly this content, policy and
+        # scan mode already stored and verified the deterministic archive.
+        content_key = _checkpoint_content_key(
+            workspace_digest,
+            policy.model_dump(by_alias=True, mode="json"),
+            high_security_mode,
         )
-        if tar_scan["disposition"] == "blocked":
-            # Quarantine before any upload: a credential-shaped export must
-            # never be persisted as a normal COMPLETE artifact, even though
-            # capture reports failure. The digest-bound re-check below stays
-            # as defense-in-depth after the final export digest is known.
-            tar_spool.close()
-            raise temporal_exceptions.ApplicationError(
-                "checkpoint archive failed export secret scanning",
-                type="CHECKPOINT_CAPTURE_SECRET_DETECTED",
-                non_retryable=True,
+        content_index = self._checkpoint_content_index_root()
+        prior = (
+            _read_checkpoint_content(content_index, content_key, workspace_digest)
+            if content_index is not None
+            else None
+        )
+        adopted_archive_ref = (
+            await self._adopt_managed_checkpoint_archive(
+                prior["archiveDigest"], prior["archiveBytes"]
             )
-        tar_spool.seek(0)
-        gzip_spool = tempfile.TemporaryFile(prefix="saved-work-capture-gz-")
-        with gzip.GzipFile(fileobj=gzip_spool, mode="wb", mtime=0) as compressed:
-            while True:
-                tar_chunk = tar_spool.read(
-                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
-                )
-                if not tar_chunk:
-                    break
-                compressed.write(tar_chunk)
-        tar_spool.close()
-        spool = gzip_spool
-        # Flush the bounded spool, then stream the archive identity in chunks
-        # and enforce explicit size limits: oversized exports fail explicitly
-        # rather than being silently truncated or reported as no output.
-        spool.flush()
-        spool_size = os.fstat(spool.fileno()).st_size
-        if spool_size > policy.max_total_bytes:
-            spool.close()
-            raise temporal_exceptions.ApplicationError(
-                "maximum total size exceeded",
-                type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED",
-                non_retryable=True,
+            if prior is not None
+            else None
+        )
+        if adopted_archive_ref is not None:
+            archive_payload = b""
+            archive_digest = prior["archiveDigest"]
+            archive_size = prior["archiveBytes"]
+            tar_scan = dict(prior["tarScan"])
+        else:
+            (
+                archive_payload,
+                archive_digest,
+                tar_scan,
+            ) = await self._build_managed_checkpoint_archive(
+                workspace, entries, policy, high_security_mode
             )
-        spool.seek(0)
-        archive_hasher = hashlib.sha256()
-        while True:
-            spool_chunk = spool.read(
-                SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
-            )
-            if not spool_chunk:
-                break
-            archive_hasher.update(spool_chunk)
-        archive_digest = "sha256:" + archive_hasher.hexdigest()
-        spool.seek(0)
-        archive_payload = spool.read()
-        spool.close()
-        if len(archive_payload) != spool_size:
-            raise temporal_exceptions.ApplicationError(
-                "capture spool changed during read",
-                type="CHECKPOINT_CAPTURE_CONCURRENT_MUTATION",
-                non_retryable=False,
-            )
+            archive_size = len(archive_payload)
+        logger.info(
+            "managed_checkpoint_capture_io archive_bytes_generated=%s "
+            "archive_content_reused=%s",
+            0 if adopted_archive_ref is not None else archive_size,
+            adopted_archive_ref is not None,
+        )
         # Close the single consistency boundary: re-read HEAD/status and
         # re-stat captured files. Drift retries/blocks explicitly through a
         # retryable error; the idempotency record is only written after a
@@ -6635,7 +6648,7 @@ class TemporalAgentRuntimeActivities:
         index_ref = await self._put_managed_checkpoint_artifact(
             index_payload, "application/vnd.moonmind.git-index-patch", "checkpoint_index",
         ) if index_payload else None
-        archive_ref = await self._put_managed_checkpoint_artifact(
+        archive_ref = adopted_archive_ref or await self._put_managed_checkpoint_artifact(
             archive_payload,
             "application/vnd.moonmind.worktree-archive",
             "checkpoint_archive",
@@ -6650,13 +6663,12 @@ class TemporalAgentRuntimeActivities:
             "workspaceLocator": model.workspace_locator.model_dump(by_alias=True, mode="json"),
             "git": {"baseCommit": head, "headCommit": head, "branch": branch, "isDirty": bool(status), "statusDigest": "sha256:" + hashlib.sha256(status.encode()).hexdigest(), "indexPatch": {"ref": index_ref, "digest": "sha256:" + hashlib.sha256(index_payload).hexdigest(), "paths": index_paths}, "submodules": []},
             "capturePolicy": policy.model_dump(by_alias=True, mode="json"),
-            "entries": [entry.model_dump(by_alias=True, mode="json", exclude_none=True) for entry in entries],
-            "archive": {"ref": archive_ref, "sha256": archive_digest, "size": len(archive_payload)},
+            "entries": entry_documents,
+            "archive": {"ref": archive_ref, "sha256": archive_digest, "size": archive_size},
             "gitHistory": history,
             "excludedPaths": [item["path"] for item in exclusions if item["reason"] != "absent-from-worktree"],
             "createdAt": created_at,
         }
-        workspace_digest = _workspace_content_digest(manifest["entries"])
         manifest["workspaceDigest"] = workspace_digest
         manifest_payload = _json_bytes(manifest)
         scan = scan_outbound_bundle(
@@ -6678,7 +6690,7 @@ class TemporalAgentRuntimeActivities:
             "checkpoint_manifest",
         )
         logger.info("managed_checkpoint_capture_files files=%s", len(entries))
-        logger.info("managed_checkpoint_capture_bytes bytes=%s", len(archive_payload))
+        logger.info("managed_checkpoint_capture_bytes bytes=%s", archive_size)
         # Bind the streamed tar-scan evidence to the final export digest.
         # Confidentiality controls therefore cover the actual exported bytes
         # and reachable history, not only the manifest text; unsupported
@@ -6778,7 +6790,7 @@ class TemporalAgentRuntimeActivities:
                 status="self_contained",
                 ref=archive_ref,
                 digest=archive_digest,
-                size_bytes=len(archive_payload),
+                size_bytes=archive_size,
                 detail=(
                     "worktree snapshot of captured bytes; history "
                     "reconstruction requires the recorded baseline dependency"
@@ -6973,12 +6985,23 @@ class TemporalAgentRuntimeActivities:
                     principal="system",
                     execution_ref=execution_link,
                 )
+        if content_index is not None:
+            _record_checkpoint_content(
+                content_index,
+                content_key,
+                {
+                    "workspaceDigest": workspace_digest,
+                    "archiveDigest": archive_digest,
+                    "archiveBytes": archive_size,
+                    "tarScan": tar_scan,
+                },
+            )
         compact = ManagedWorkspaceCheckpointCaptureResult(
             status="captured",
             workspace={
                 "kind": "worktree_archive", "baseCommit": head,
                 "archiveRef": archive_ref, "archiveDigest": archive_digest,
-                "archiveBytes": len(archive_payload),
+                "archiveBytes": archive_size,
                 "workspaceDigest": workspace_digest,
                 "workspaceIdentityDigest": _workspace_identity_digest(workspace),
                 "manifestRef": manifest_ref, "manifestDigest": manifest_digest,
@@ -6993,6 +7016,165 @@ class TemporalAgentRuntimeActivities:
         )
         return compact.model_dump(by_alias=True, mode="json", exclude_none=True)
 
+    def _checkpoint_content_index_root(self) -> Path | None:
+        store_root = getattr(self._run_store, "store_root", None)
+        if store_root is None:
+            return None
+        return Path(store_root) / "checkpoint_captures" / "content"
+
+    async def _adopt_managed_checkpoint_archive(
+        self, archive_digest: str, archive_size: int
+    ) -> str | None:
+        """Reference a stored archive of identical content, or return None."""
+
+        adopt = getattr(self._artifact_service, "adopt_content_addressed_blob", None)
+        if adopt is None:
+            return None
+        completed = await adopt(
+            principal="system",
+            sha256=archive_digest.removeprefix("sha256:"),
+            size_bytes=archive_size,
+            content_type="application/vnd.moonmind.worktree-archive",
+            scope="checkpoint_archive",
+            metadata_json={"artifact_kind": "checkpoint_archive"},
+        )
+        if completed is None:
+            return None
+        verify_captured_artifact_evidence(
+            expected_digest=archive_digest,
+            expected_size_bytes=archive_size,
+            artifact=completed,
+        )
+        await _seal_saved_work_artifact(
+            self._artifact_service,
+            completed,
+            artifact_kind="checkpoint_archive",
+            payload=b"",
+        )
+        return _compact_artifact_ref_text(build_artifact_ref(completed))
+
+    async def _build_managed_checkpoint_archive(
+        self,
+        workspace: Path,
+        entries: Sequence[ManagedCheckpointEntry],
+        policy: Any,
+        high_security_mode: bool,
+    ) -> tuple[bytes, str, dict[str, Any]]:
+        """Build, scan and compress the deterministic worktree archive.
+
+        Bounded spool path outside the exported workspace tree: large
+        workspace exports stream through temp files in bounded chunks instead
+        of allocating the entire workspace in memory. Capture secrets and these
+        spool files never enter the exported tree. The uncompressed tar spools
+        first so export-byte secret controls can inspect the actual exported
+        bytes; gzip then streams from that spool with normalized metadata for
+        deterministic identities.
+        """
+
+        tar_spool = tempfile.TemporaryFile(prefix="saved-work-capture-tar-")
+        with tarfile.open(
+            fileobj=tar_spool, mode="w", format=tarfile.PAX_FORMAT
+        ) as archive:
+            for entry in entries:
+                # Archive construction is synchronous; yield between entries
+                # so the bounded heartbeat task keeps running.
+                await asyncio.sleep(0)
+                path = workspace / entry.path
+                tar_info = archive.gettarinfo(str(path), arcname=entry.path)
+                tar_info.uid = tar_info.gid = tar_info.mtime = 0
+                tar_info.uname = tar_info.gname = ""
+                if entry.type == "file":
+                    try:
+                        source = path.open("rb")
+                    except OSError as exc:
+                        raise temporal_exceptions.ApplicationError(
+                            f"unreadable file during capture: {entry.path}",
+                            type="CHECKPOINT_CAPTURE_UNREADABLE",
+                            non_retryable=True,
+                        ) from exc
+                    with source:
+                        await asyncio.to_thread(archive.addfile, tar_info, source)
+                else:
+                    archive.addfile(tar_info)
+        # When enabled, scan the actual exported tar bytes (not only manifest
+        # text) as a bounded chunk stream with overlap, so credential-shaped content
+        # spanning a chunk boundary is still detected without holding the
+        # whole export in memory. Binary/uninspectable regions stay explicit
+        # instead of a fabricated clean scan.
+        tar_spool.flush()
+        tar_spool.seek(0)
+
+        def _tar_spool_chunks() -> Any:
+            while True:
+                tar_chunk = tar_spool.read(
+                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
+                )
+                if not tar_chunk:
+                    return
+                yield tar_chunk
+
+        tar_scan = scan_saved_work_export_stream(
+            _tar_spool_chunks(),
+            export_digest="pending-tar-stream",
+            location="checkpoint.archive.tar",
+            high_security_mode=high_security_mode,
+        )
+        if tar_scan["disposition"] == "blocked":
+            # Quarantine before any upload: a credential-shaped export must
+            # never be persisted as a normal COMPLETE artifact, even though
+            # capture reports failure. The digest-bound re-check below stays
+            # as defense-in-depth after the final export digest is known.
+            tar_spool.close()
+            raise temporal_exceptions.ApplicationError(
+                "checkpoint archive failed export secret scanning",
+                type="CHECKPOINT_CAPTURE_SECRET_DETECTED",
+                non_retryable=True,
+            )
+        tar_spool.seek(0)
+        gzip_spool = tempfile.TemporaryFile(prefix="saved-work-capture-gz-")
+        with gzip.GzipFile(fileobj=gzip_spool, mode="wb", mtime=0) as compressed:
+            while True:
+                tar_chunk = tar_spool.read(
+                    SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
+                )
+                if not tar_chunk:
+                    break
+                compressed.write(tar_chunk)
+        tar_spool.close()
+        spool = gzip_spool
+        # Flush the bounded spool, then stream the archive identity in chunks
+        # and enforce explicit size limits: oversized exports fail explicitly
+        # rather than being silently truncated or reported as no output.
+        spool.flush()
+        spool_size = os.fstat(spool.fileno()).st_size
+        if spool_size > policy.max_total_bytes:
+            spool.close()
+            raise temporal_exceptions.ApplicationError(
+                "maximum total size exceeded",
+                type="CHECKPOINT_CAPTURE_LIMIT_EXCEEDED",
+                non_retryable=True,
+            )
+        spool.seek(0)
+        archive_hasher = hashlib.sha256()
+        while True:
+            spool_chunk = spool.read(
+                SAVED_WORK_FORMAT_SIZE_LIMITS["max_spool_chunk_bytes"]
+            )
+            if not spool_chunk:
+                break
+            archive_hasher.update(spool_chunk)
+        archive_digest = "sha256:" + archive_hasher.hexdigest()
+        spool.seek(0)
+        archive_payload = spool.read()
+        spool.close()
+        if len(archive_payload) != spool_size:
+            raise temporal_exceptions.ApplicationError(
+                "capture spool changed during read",
+                type="CHECKPOINT_CAPTURE_CONCURRENT_MUTATION",
+                non_retryable=False,
+            )
+        return archive_payload, archive_digest, tar_scan
+
     async def _put_managed_checkpoint_artifact(
         self,
         payload: bytes,
@@ -7002,7 +7184,7 @@ class TemporalAgentRuntimeActivities:
     ) -> str:
         (
             completed,
-            _reused,
+            reused,
         ) = await self._artifact_service.put_content_addressed_payload_complete(
             principal="system",
             payload=payload,
@@ -7024,6 +7206,12 @@ class TemporalAgentRuntimeActivities:
             expected_digest=digest,
             expected_size_bytes=size,
             artifact=completed,
+        )
+        logger.info(
+            "managed_checkpoint_artifact_stored kind=%s bytes=%s blob_reused=%s",
+            artifact_kind,
+            size,
+            bool(reused),
         )
         await _seal_saved_work_artifact(
             self._artifact_service,
@@ -7051,21 +7239,27 @@ class TemporalAgentRuntimeActivities:
             # Heartbeat while it runs so Temporal does not time out and retry an
             # attempt that may still be mutating the destination. Outside an
             # activity context this simply awaits the coroutine.
-            return await _await_with_activity_heartbeats(
-                asyncio.to_thread(
-                    lambda: asyncio.run(
-                        self._checkpoint_restore.restore(
-                            request,
-                            access=ArtifactAccessContext.for_activity(
-                                principal="system:agent_runtime"
-                            ),
+            with storage_io_scope("workflow_restore") as io_scope:
+                restored = await _await_with_activity_heartbeats(
+                    asyncio.to_thread(
+                        lambda: asyncio.run(
+                            self._checkpoint_restore.restore(
+                                request,
+                                access=ArtifactAccessContext.for_activity(
+                                    principal="system:agent_runtime"
+                                ),
+                            )
                         )
-                    )
-                ),
-                heartbeat_payload={
-                    "activity": "agent_runtime.restore_workspace_checkpoint"
-                },
+                    ),
+                    heartbeat_payload={
+                        "activity": "agent_runtime.restore_workspace_checkpoint"
+                    },
+                )
+            logger.info(
+                "managed_checkpoint_restore_storage_io %s",
+                json.dumps(io_scope.summary(), sort_keys=True),
             )
+            return restored
         except CheckpointRestoreError as exc:
             # CheckpointRestoreError is a plain RuntimeError, so Temporal would
             # record type="CheckpointRestoreError" and the catalog's

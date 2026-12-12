@@ -1199,3 +1199,30 @@ def test_dry_run_counts_estimated_bytes_toward_the_free_target(
     assert _decision(result, first).classification == "eligible"
     assert _decision(result, second).classification == "eligible"
     assert result.to_dict()["storagePressureRelieved"] is False
+
+
+def test_pass_metrics_report_bytes_by_category_from_existing_estimates(
+    tmp_path: Path,
+) -> None:
+    """Reclaimed and still-reclaimable bytes are counted without a disk scan."""
+
+    from dataclasses import replace
+
+    root = tmp_path / "agent_jobs"
+    large = _sandbox_workspace(root, "a" * 24, owner="mm:large")
+    small = _sandbox_workspace(root, "b" * 24, owner="mm:small")
+    (large / "repo" / "README.md").write_bytes(b"x" * 4096)
+    _age(large)
+    janitor = _janitor(
+        root,
+        _Closures({"mm:large": OLD, "mm:small": OLD}),
+    )
+    janitor._config = replace(janitor._config, max_delete_bytes=64)
+
+    result = janitor.run()
+
+    assert _decision(result, large).classification == "budget_exhausted"
+    assert _decision(result, small).classification == "deleted"
+    metrics = result.to_dict()["metrics"]
+    assert metrics["bytes.workspace.deleted"] == len("checkout")
+    assert metrics["bytes.workspace.budget_exhausted"] == 4096

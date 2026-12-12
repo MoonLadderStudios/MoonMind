@@ -29,6 +29,7 @@ from moonmind.schemas.temporal_artifact_models import (
     LinkArtifactRequest,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.workflows.temporal.storage_io import attribute_storage_io
 from moonmind.workflows.temporal.artifacts import (
     ArtifactTransactionOwnership,
     COLLECTION_CATEGORY_LINK_PREFIXES,
@@ -464,6 +465,7 @@ async def download_artifact(
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ):
+    attribute_storage_io("user_read")
     try:
         artifact, path = await service.read_path(artifact_id=artifact_id, access=access)
         is_json = (artifact.content_type or "").split(";", 1)[0].strip().lower() == "application/json"
