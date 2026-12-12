@@ -860,3 +860,97 @@ async def test_assessment_backfill_preserves_unvisited_evidence_during_sweep(
             )
         statuses = await _statuses(sessions)
         assert all(statuses[ref] == "deleted" for ref in evidence)
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_publisher_after_empty_backfill_cannot_lose_assessment_evidence(
+    tmp_path, monkeypatch, control_plane_postgres_server_url, unavailable
+):
+    """A producer commits after the empty page and before expiry takes its lock."""
+    from datetime import UTC, datetime, timedelta
+
+    from api_service.db.models import (
+        MoonMindWorkflowState,
+        TemporalExecutionCanonicalRecord,
+        TemporalWorkflowType,
+    )
+    from moonmind.workflows.skills import security_assessment
+    from tests.integration.security.test_recurring_assessments import inputs, invoke
+
+    monkeypatch.setenv("MOONMIND_TEST_POSTGRES_URL", control_plane_postgres_server_url)
+
+    async def pre_seal_producer(self, root, dependencies):
+        return None
+
+    monkeypatch.setattr(
+        security_assessment.AssessmentExecution, "seal", pre_seal_producer
+    )
+    store = LocalTemporalArtifactStore(tmp_path / "bytes")
+    async with isolated_postgres(list(Base.metadata.sorted_tables)) as sessions:
+        async with sessions() as writer, sessions() as reader:
+            publisher = _service(writer, store, standalone=True)
+            sweeper = _service(reader, store, standalone=True)
+            request, _, _ = await inputs(publisher)
+            evidence = {request["inventoryRef"], request["feedRef"]}
+            now = datetime.now(UTC)
+            for ref in evidence:
+                row = await publisher._repository.get_artifact(ref)
+                row.expires_at = now + timedelta(minutes=15)
+            await writer.commit()
+            lock = sweeper._repository.get_artifact_for_update
+            published = {}
+
+            async def publish_before_lock(artifact_id, **kwargs):
+                if artifact_id in evidence and not published:
+                    published.update(await invoke(publisher, request))
+                    writer.add(
+                        TemporalExecutionCanonicalRecord(
+                            namespace="default",
+                            workflow_id="assessment",
+                            run_id="run",
+                            workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+                            owner_id="operator",
+                            state=MoonMindWorkflowState.COMPLETED,
+                            entry="run",
+                        )
+                    )
+                    await writer.commit()
+                return await lock(artifact_id, **kwargs)
+
+            monkeypatch.setattr(
+                sweeper._repository, "get_artifact_for_update", publish_before_lock
+            )
+
+            async def busy(*args, artifact, **kwargs):
+                raise TemporalArtifactUnavailableError(
+                    artifact.artifact_id, dependency="authority", operation="seal"
+                )
+
+            if unavailable:
+                with monkeypatch.context() as patch:
+                    patch.setattr(
+                        security_assessment, "seal_retained_assessment_root", busy
+                    )
+                    blocked = await sweeper.drain_lifecycle(
+                        principal="service:sweeper",
+                        now=now + timedelta(minutes=30),
+                        limit=1,
+                        time_budget=timedelta(seconds=10),
+                    )
+                assert not blocked.drained
+                assert blocked.soft_deleted_count == 0
+                sweeper = _service(reader, store, standalone=True)
+
+            result = await sweeper.drain_lifecycle(
+                principal="service:sweeper",
+                now=now + timedelta(minutes=30),
+                limit=1,
+                time_budget=timedelta(seconds=10),
+            )
+            assert published and result.pages > 1
+            statuses = await _statuses(sessions)
+            assert all(statuses[ref] == "complete" for ref in evidence)
+            proof = await sweeper._repository.get_verified_dependencies(
+                published["comparisonRef"]
+            )
+            assert proof is not None and evidence <= {d.artifact_id for d in proof}

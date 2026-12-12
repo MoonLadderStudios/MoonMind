@@ -777,14 +777,14 @@ without changing the definition's optimistic version or resolving today's Skills
 Current Skill pointers retain their revisions; obsolete unowned content remains
 reclaimable through the existing lifecycle and ordered artifact/alias locks.
 
-Before expiry selection, bounded lifecycle pages backfill retained saved-work roots
-from their original manifests, and finished assessment roots from their own schemas,
-using producer-run links. Expiry waits until all backfill pages have been visited;
-committed seals preserve progress across restarts. Failed seals roll back and
-remain observable without preventing cleanup after that scan. Until a
-saved-work root seals, only already-linked artifacts from that exact
-namespace/workflow/original run receive temporary protection while the root is
-live. This guard creates no grants and ends when the root is sealed or retired.
+Lifecycle pages backfill unsealed saved-work manifests and finished assessments
+using original producer links. Committed seals survive restarts. After scanning,
+the drain checks for new roots under the expiry lock and before reporting
+completion. Failed seals roll back and remain visible. Temporary unavailability
+defers expiry until retry. A live unsealed saved-work root protects only
+artifacts linked to its original namespace, workflow and run, granting no access.
+PostgreSQL indexes candidate roots and pending deletion times to skip retained
+history.
 
 `ArtifactTransactionOwnership.CALLER` flushes without committing admission, retry
 or schedule transactions. `STANDALONE` commits independently. Start/reset follows

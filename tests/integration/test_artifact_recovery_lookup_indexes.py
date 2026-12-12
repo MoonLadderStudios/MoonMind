@@ -47,10 +47,10 @@ async def lookup_database(control_plane_postgres_url):
         await engine.dispose()
 
 
-async def migrate(connection, direction):
+async def migrate(connection, direction, migration=MIGRATION):
     def apply(sync_connection):
         with Operations.context(MigrationContext.configure(sync_connection)):
-            getattr(MIGRATION, direction)()
+            getattr(migration, direction)()
 
     await connection.run_sync(apply)
 
@@ -73,11 +73,12 @@ async def recovery_statement(session, engine):
 async def generic_plan(connection, statement, parameters):
     # Force the plan used after asyncpg/PostgreSQL start reusing a prepared
     # statement; a custom plan alone can conceal parameterized index constants.
-    assert all(isinstance(value, int) for value in parameters)
+    from psycopg2.extensions import adapt
+
     await connection.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
     await connection.exec_driver_sql("PREPARE recovery_lookup AS " + statement)
     try:
-        arguments = ", ".join(str(value) for value in parameters)
+        arguments = ", ".join(adapt(value).getquoted().decode() for value in parameters)
         result = await connection.exec_driver_sql(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE recovery_lookup("
             + arguments
@@ -86,6 +87,7 @@ async def generic_plan(connection, statement, parameters):
         return result.scalar_one()[0]
     finally:
         await connection.exec_driver_sql("DEALLOCATE recovery_lookup")
+        await connection.exec_driver_sql("SET LOCAL plan_cache_mode = DEFAULT")
 
 
 def plan_nodes(plan):
@@ -476,3 +478,203 @@ async def test_retained_history_startup_admission_and_retention(
         print(json.dumps(evidence))
     finally:
         event.remove(lookup_database.sync_engine, "before_cursor_execute", capture)
+
+
+async def _seed_lifecycle_history(connection, size, candidates):
+    from api_service.db import models
+
+    await connection.run_sync(models.Base.metadata.create_all)
+    await connection.exec_driver_sql(
+        """
+        INSERT INTO temporal_artifacts
+            (artifact_id, storage_key, status, deleted_at, hard_deleted_at,
+             tombstoned_at, content_type, metadata)
+        SELECT 'history-' || n, 'key-' || n,
+               (CASE WHEN n % 2 = 0 THEN 'deleted' ELSE 'complete' END)::temporalartifactstatus,
+               stamp, stamp, stamp, 'application/json',
+               jsonb_build_object('artifact_kind', 'output', 'padding', repeat('x', 128))
+        FROM generate_series(1, $1::integer) n,
+             LATERAL (SELECT CASE WHEN n % 2 = 0 THEN now() - interval '1 day' END AS stamp) s
+        """,
+        (size,),
+    )
+    await connection.exec_driver_sql(
+        """
+        INSERT INTO temporal_artifact_links
+            (id, artifact_id, namespace, workflow_id, run_id, link_type)
+        SELECT gen_random_uuid(), artifact_id, 'default', artifact_id, 'run', 'output.checkpoint'
+        FROM temporal_artifacts
+        """
+    )
+    for n in range(candidates):
+        await connection.exec_driver_sql(
+            """
+            INSERT INTO temporal_artifacts
+                (artifact_id, storage_key, status, deleted_at, metadata)
+            VALUES ($1, $1, 'complete', NULL, '{"artifact_kind":"checkpoint_manifest"}'),
+                   ($2, $2, 'deleted', now() - interval '1 day', '{}')
+            """,
+            (f"root-{n}", f"pending-{n}"),
+        )
+    for table in ("temporal_artifacts", "temporal_artifact_links"):
+        await connection.exec_driver_sql(f"ANALYZE {table}")
+
+
+async def _selection_plans(engine):
+    from datetime import timedelta
+
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactRepository
+
+    captured = []
+
+    def capture(_connection, _cursor, statement, parameters, *_args):
+        if statement.startswith("SELECT "):
+            captured.append((statement, parameters))
+
+    async with AsyncSession(engine) as session:
+        repo = TemporalArtifactRepository(session)
+        now = datetime.now(UTC)
+        event.listen(engine.sync_engine, "before_cursor_execute", capture)
+        try:
+            roots = await repo.list_unsealed_retained_roots(now=now, limit=1)
+            deletes = await repo.list_deleted_for_hard_delete(
+                cutoff=now - timedelta(hours=1), limit=500
+            )
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", capture)
+        return captured, (len(roots), len(deletes))
+
+
+async def _explain(connection, sql, parameters=()):
+    result = await connection.exec_driver_sql(
+        "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) " + sql, parameters
+    )
+    return result.scalar_one()[0]
+
+
+@pytest.mark.parametrize("size", [4000, 40000])
+@pytest.mark.parametrize("candidates", [0, 3])
+async def test_lifecycle_selection_bounds(
+    lookup_database, size, candidates, record_property
+):
+    migration = importlib.import_module(
+        "api_service.migrations.versions.422_artifact_lifecycle_indexes"
+    )
+    async with lookup_database.begin() as connection:
+        await _seed_lifecycle_history(connection, size, candidates)
+        if size == 40000:
+            await migrate(connection, "downgrade", migration)
+            await migrate(connection, "upgrade", migration)
+    statements, counts = await _selection_plans(lookup_database)
+    assert counts == (min(1, candidates), candidates)
+    async with lookup_database.begin() as connection:
+        for name, statement in zip(("roots", "deletes"), statements, strict=True):
+            for explain in (_explain, generic_plan):
+                plan = await explain(connection, *statement)
+                record_property(name + explain.__name__, json.dumps(plan))
+                node = plan["Plan"]
+                assert node["Shared Hit Blocks"] + node["Shared Read Blocks"] < 128
+                for scan in plan_nodes(node):
+                    assert scan["Actual Rows"] * scan["Actual Loops"] < 100
+                    assert scan.get("Rows Removed by Filter", 0) < 100
+
+
+async def test_pending_delete_pages_skip_active_references(
+    lookup_database, tmp_path, record_property
+):
+    """Earlier protected rows must not consume the pending-delete page limit."""
+    from datetime import timedelta
+
+    from api_service.db import models
+    from moonmind.omnigent.bridge_store import SEALED_JOURNAL_CHUNKS_KEY
+    from moonmind.workflows.temporal.artifacts import (
+        LocalTemporalArtifactStore,
+        TemporalArtifactRepository,
+        TemporalArtifactService,
+        generate_artifact_id,
+    )
+
+    async with lookup_database.begin() as connection:
+        await _seed_lifecycle_history(connection, 4000, 0)
+    now = datetime.now(UTC)
+    store = LocalTemporalArtifactStore(tmp_path / "objects")
+    ids = [generate_artifact_id(now) for _ in range(7)]
+    async with AsyncSession(lookup_database) as session:
+        for i, ref in enumerate(ids):
+            store.write_bytes(ref, b"retained bytes", content_type="text/plain")
+            session.add(
+                TemporalArtifact(
+                    artifact_id=ref,
+                    storage_backend=store.backend,
+                    storage_key=ref,
+                    status=models.TemporalArtifactStatus.DELETED,
+                    deleted_at=now - timedelta(days=1) + timedelta(seconds=i),
+                )
+            )
+        await session.flush()
+        session.add(
+            models.OmnigentBridgeSession(
+                bridge_session_id="live",
+                provider="codex",
+                compatibility_profile="default",
+                moonmind_workflow_id="workflow",
+                moonmind_agent_run_id="agent-run",
+                idempotency_key="journal",
+                omnigent_endpoint_ref="endpoint",
+                host_type="proxy",
+                status="active",
+                metadata_={
+                    SEALED_JOURNAL_CHUNKS_KEY: [{"raw": ids[0], "normalized": ids[1]}]
+                },
+            )
+        )
+        session.add(
+            models.TemporalExecutionCanonicalRecord(
+                namespace="default",
+                workflow_id="workflow",
+                run_id="run",
+                workflow_type=models.TemporalWorkflowType.USER_WORKFLOW,
+                state=models.MoonMindWorkflowState.EXECUTING,
+                entry="run",
+            )
+        )
+        session.add(
+            models.TemporalArtifactLink(
+                artifact_id=ids[2],
+                namespace="default",
+                workflow_id="workflow",
+                run_id="run",
+                link_type="input.context",
+            )
+        )
+        await session.commit()
+
+    queries = []
+    pages = []
+
+    def observe(_connection, _cursor, statement, parameters, *_args):
+        if "owner_order" in statement:
+            queries.append(len(pages) + 1)
+
+    event.listen(lookup_database.sync_engine, "before_cursor_execute", observe)
+    try:
+        async with AsyncSession(lookup_database, expire_on_commit=False) as session:
+            repo = TemporalArtifactRepository(session)
+            service = TemporalArtifactService(
+                repo, store=store, lifecycle_hard_delete_after_seconds=3600
+            )
+            summary = await service.drain_lifecycle(
+                principal="service:lifecycle",
+                limit=1,
+                now=now,
+                time_budget=timedelta(minutes=1),
+                on_page=lambda page: pages.append(page.hard_deleted_count),
+            )
+            assert not await repo.list_pending_deletion_intents(limit=1)
+    finally:
+        event.remove(lookup_database.sync_engine, "before_cursor_execute", observe)
+    record_property("root_query_pages", json.dumps(queries))
+    record_property("hard_deletes_by_page", json.dumps(pages))
+    assert summary.drained and pages == [1, 1, 1, 1, 0]
+    assert queries == [1]
+    assert [ref for ref in ids if store.object_exists(ref)] == ids[:3]

@@ -695,8 +695,9 @@ async def test_legacy_restore_backfill_freezes_nested_checkpoint_before_parent(
         }
 
 
+@pytest.mark.parametrize("fail_once", [False, True])
 async def test_sweep_backfills_pinned_original_run_before_expiring_its_archive(
-    tmp_path,
+    tmp_path, monkeypatch, fail_once,
 ):
     from datetime import UTC, datetime, timedelta
 
@@ -758,6 +759,36 @@ async def test_sweep_backfills_pinned_original_run_before_expiring_its_archive(
         )
         child.expires_at = datetime.now(UTC) - timedelta(days=1)
         await session.commit()
+        if fail_once:
+            from unittest.mock import AsyncMock
+
+            from moonmind.workflows.temporal import saved_work_dependencies
+
+            root_id, child_id = root.artifact_id, child.artifact_id
+            verify = AsyncMock(side_effect=OSError("temporary read failure"))
+            searches = AsyncMock(wraps=service._repository.list_unsealed_retained_roots)
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    saved_work_dependencies, "verify_saved_work_dependencies", verify
+                )
+                patch.setattr(
+                    service._repository, "list_unsealed_retained_roots", searches
+                )
+                for _ in range(3):
+                    item = await _complete_artifact(service, principal="system")
+                    item.expires_at = datetime.now(UTC) - timedelta(days=1)
+                await session.commit()
+                result = await service.drain_lifecycle(
+                    principal="lifecycle", limit=1, time_budget=timedelta(minutes=1)
+                )
+                assert not result.drained and result.soft_deleted_count == 3
+                verify.assert_awaited_once()
+                assert searches.await_count <= 2
+            assert await service._repository.get_verified_dependencies(root_id) is None
+            root = await service._repository.get_artifact(root_id)
+            child = await service._repository.get_artifact(child_id)
+            assert child.status.value == "complete"
+            service = _service(session, tmp_path)
         await service.sweep_lifecycle(
             principal="lifecycle", now=datetime.now(UTC), limit=1
         )

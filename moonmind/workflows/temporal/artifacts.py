@@ -46,6 +46,7 @@ from botocore.exceptions import ConnectionError as S3ConnectionError
 from botocore.exceptions import ReadTimeoutError
 from sqlalchemy import (
     Select,
+    all_,
     and_,
     case,
     cast,
@@ -53,11 +54,12 @@ from sqlalchemy import (
     exists,
     func,
     insert,
+    literal,
     or_,
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import (
     DBAPIError,
     DisconnectionError,
@@ -1642,7 +1644,7 @@ _LEGACY_SAVED_WORK_OUTPUT_LINKS = (
     "evidence.recovery",
 )
 # security.assess publishes these reusable roots; report text has no schema.
-_ASSESSMENT_PRODUCER = "security.assess"
+_ASSESSMENT_PRODUCER = db_models.ASSESSMENT_PRODUCER
 _ASSESSMENT_ROOT_LINKS = ("security.scan", "security.comparison")
 # The artifact identity form a dependency seal accepts.
 ARTIFACT_ID_PATTERN = re.compile(r"art_[A-Za-z0-9_-]+")
@@ -2436,7 +2438,9 @@ class TemporalArtifactRepository:
         return and_(
             root.c.hard_deleted_at.is_(None),
             root.c.deleted_at.is_(None),
-            root.c.status == db_models.TemporalArtifactStatus.COMPLETE,
+            root.c.status == literal(
+                db_models.TemporalArtifactStatus.COMPLETE.value, literal_execute=True
+            ),
             live,
         )
 
@@ -2462,25 +2466,11 @@ class TemporalArtifactRepository:
             root.c.dependency_request_sha256.is_(None),
         )
 
-    @staticmethod
-    def _saved_work_root(root):
-        from moonmind.workflows.temporal.saved_work_dependencies import (
-            SAVED_WORK_DEPENDENCY_CONTENT_KINDS,
-            SAVED_WORK_DEPENDENCY_KINDS,
-        )
-
-        return or_(
-            root.c.content_type.in_(tuple(SAVED_WORK_DEPENDENCY_CONTENT_KINDS)),
-            root.c.metadata["artifact_kind"]
-            .as_string()
-            .in_(tuple(SAVED_WORK_DEPENDENCY_KINDS)),
-        )
-
     def _retained_assessment_root(self, root):
         """Scan/comparison roots its finished producer published without a seal."""
         link = db_models.TemporalArtifactLink.__table__
         return and_(
-            root.c.metadata["producer"].as_string() == _ASSESSMENT_PRODUCER,
+            db_models.assessment_produced(root),
             exists(
                 select(1).where(
                     link.c.artifact_id == root.c.artifact_id,
@@ -2494,7 +2484,7 @@ class TemporalArtifactRepository:
     def _legacy_saved_root_condition(self, root, *, now: datetime):
         return and_(
             self._unsealed_root(root),
-            self._saved_work_root(root),
+            db_models.saved_work_root(root),
             self._intrinsic_root_liveness(root, now=now),
         )
 
@@ -2532,14 +2522,43 @@ class TemporalArtifactRepository:
             )
         ).correlate(db_models.TemporalArtifact)
 
+    def _unsealed_retained_root_ids(self, *, now, excluding=()):
+        root = db_models.TemporalArtifact.__table__.alias("legacy_dependency_root")
+        ids = select(root.c.artifact_id).where(
+            self._unsealed_root(root),
+            or_(db_models.saved_work_root(root), self._retained_assessment_root(root)),
+            self._intrinsic_root_liveness(root, now=now),
+        )
+        if excluding:
+            key = root.c.artifact_id
+            if self._session.get_bind().dialect.name == "postgresql":
+                # A pass with many failed seals must not exhaust bind parameters.
+                ids = ids.where(key != all_(cast(list(excluding), ARRAY(key.type))))
+            else:
+                ids = ids.where(key.not_in(excluding))
+        return ids
+
     @_artifact_authority_boundary
-    async def list_unsealed_retained_roots(self, *, now, limit, after=None):
+    async def has_unsealed_retained_roots(self, *, now, excluding=()) -> bool:
+        """Check for publication without resolving or ranking any producer links."""
+        ids = self._unsealed_retained_root_ids(now=now, excluding=excluding)
+        return bool(await self._session.scalar(select(ids.exists())))
+
+    @_artifact_authority_boundary
+    async def list_unsealed_retained_roots(
+        self, *, now, limit, after=None, excluding=()
+    ):
         """Live unsealed saved-work and assessment roots, with their producer run.
 
         Only saved-work roots receive the temporary run-link guard; assessment
         roots are decoded from their own schema and otherwise stay unsealed.
         """
-        root = db_models.TemporalArtifact.__table__.alias("legacy_dependency_root")
+        # Liveness determines membership. Rank producer links only for that page.
+        ids = self._unsealed_retained_root_ids(now=now, excluding=excluding)
+        key = ids.selected_columns.artifact_id
+        if after is not None:
+            ids = ids.where(key > after)
+        root = ids.order_by(key).limit(max(1, int(limit))).subquery()
         owner = db_models.TemporalArtifactLink.__table__.alias("legacy_root_link")
         execution = db_models.TemporalExecutionCanonicalRecord.__table__
         candidates = (
@@ -2577,14 +2596,6 @@ class TemporalArtifactRepository:
                     ),
                 )
             )
-            .where(
-                self._unsealed_root(root),
-                or_(
-                    self._saved_work_root(root),
-                    self._retained_assessment_root(root),
-                ),
-                self._intrinsic_root_liveness(root, now=now),
-            )
             .subquery()
         )
         query = select(
@@ -2593,15 +2604,8 @@ class TemporalArtifactRepository:
             candidates.c.workflow_id,
             candidates.c.run_id,
         ).where(candidates.c.owner_order == 1)
-        if after is not None:
-            query = query.where(candidates.c.artifact_id > after)
-        return list(
-            (
-                await self._session.execute(
-                    query.order_by(candidates.c.artifact_id).limit(max(1, int(limit)))
-                )
-            ).all()
-        )
+        result = await self._session.execute(query.order_by(candidates.c.artifact_id))
+        return list(result.all())
 
     def _saved_definition_reference_exists(
         self, artifact_id: Any, *, now: datetime | None = None
@@ -2748,11 +2752,8 @@ class TemporalArtifactRepository:
         stmt: Select[tuple[db_models.TemporalArtifact]] = (
             select(db_models.TemporalArtifact)
             .where(
-                db_models.TemporalArtifact.status
-                == db_models.TemporalArtifactStatus.DELETED,
-                db_models.TemporalArtifact.deleted_at.is_not(None),
-                db_models.TemporalArtifact.deleted_at <= cutoff,
-                db_models.TemporalArtifact.hard_deleted_at.is_(None),
+                db_models.pending_delete_at.is_not(None),
+                db_models.pending_delete_at <= cutoff,
                 ~self._active_journal_reference_exists(
                     db_models.TemporalArtifact.artifact_id
                 ).correlate(db_models.TemporalArtifact),
@@ -2760,7 +2761,7 @@ class TemporalArtifactRepository:
                     db_models.TemporalArtifact.artifact_id
                 ),
             )
-            .order_by(db_models.TemporalArtifact.deleted_at.asc())
+            .order_by(db_models.pending_delete_at.asc())
             .limit(max(1, int(limit)))
         )
         result = await self._session.execute(stmt)
@@ -3282,6 +3283,7 @@ class TemporalArtifactService:
         lifecycle_purge_after_seconds: int | None = None,
     ) -> None:
         self._repository = repository
+        self._reset_dependency_scan()
         self._transaction_ownership = ArtifactTransactionOwnership(
             transaction_ownership
         )
@@ -7108,6 +7110,13 @@ class TemporalArtifactService:
             access=ArtifactAccessContext.for_execution(producer),
         )
 
+    def _reset_dependency_scan(self) -> None:
+        self._saved_dependency_failures: set[str] = set()
+        self._saved_dependency_cursor: str | None = None
+        self._saved_dependency_scan_complete = False
+        self._saved_dependency_retry_needed = False
+        self._saved_dependency_page_advanced = False
+
     async def _backfill_retained_dependencies(
         self, *, now, limit, on_progress=None
     ) -> bool:
@@ -7121,73 +7130,94 @@ class TemporalArtifactService:
             verify_saved_work_dependencies,
         )
 
-        draining = getattr(self, "_pending_write_draining", False)
-        if not draining or not getattr(self, "_saved_dependency_scan_complete", False):
-            candidates = await self._repository.list_unsealed_retained_roots(
-                now=now,
-                limit=limit,
-                after=getattr(self, "_saved_dependency_cursor", None),
-            )
-            self._saved_dependency_page_advanced = bool(candidates)
-            if not candidates:
-                self._saved_dependency_scan_complete = True
-                self._saved_dependency_cursor = None
-            for root_id, _namespace, workflow_id, _original_run in candidates:
-                self._saved_dependency_cursor = root_id
-                if on_progress is not None:
-                    on_progress()
-                # Keep original read/link authority. Neither a retention pointer
-                # nor a current workflow run invents a grant to historical bytes.
-                if workflow_id is None:
-                    logger.warning(
-                        "Retained artifact dependency backfill has no recorded producer execution root=%s",
-                        root_id,
-                    )
-                    continue
-                access = ArtifactAccessContext.for_execution(workflow_id)
-                participant = copy(self)
-                participant._transaction_ownership = ArtifactTransactionOwnership.CALLER
-                try:
-                    artifact, payload = await participant.read(
-                        artifact_id=root_id, access=access
-                    )
-                    if (artifact.metadata_json or {}).get(
-                        "producer"
-                    ) == _ASSESSMENT_PRODUCER:
-                        await seal_retained_assessment_root(
-                            participant,
-                            artifact=artifact,
-                            payload=payload,
-                            access=access,
-                        )
-                    else:
-                        await verify_saved_work_dependencies(
-                            participant,
-                            artifact=artifact,
-                            payload=payload,
-                            access=access,
-                        )
-                    await self._finish_mutation()
-                except BaseException as primary:
-                    try:
-                        await self._repository._session.rollback()
-                    except BaseException as cleanup:  # noqa: BLE001
-                        primary.add_note(
-                            f"Dependency backfill rollback failed: {type(cleanup).__name__}"
-                        )
-                        raise primary
-                    if not isinstance(primary, Exception):
-                        raise
-                    logger.warning(
-                        "Retained artifact dependency backfill unavailable root=%s",
-                        root_id,
-                        exc_info=True,
-                    )
-        else:
-            self._saved_dependency_page_advanced = False
-        return bool(
-            await self._repository.list_unsealed_retained_roots(now=now, limit=1)
+        self._saved_dependency_page_advanced = False
+        if self._saved_dependency_scan_complete:
+            if getattr(self, "_pending_write_draining", False):
+                return bool(self._saved_dependency_failures)
+            self._reset_dependency_scan()
+
+        candidates = await self._repository.list_unsealed_retained_roots(
+            now=now,
+            limit=limit,
+            after=self._saved_dependency_cursor,
+            excluding=self._saved_dependency_failures,
         )
+        self._saved_dependency_page_advanced = bool(candidates)
+        for root_id, _namespace, workflow_id, _original_run in candidates:
+            self._saved_dependency_cursor = root_id
+            if on_progress is not None:
+                on_progress()
+            # Keep original read/link authority. Neither a retention pointer
+            # nor a current workflow run invents a grant to historical bytes.
+            if workflow_id is None:
+                self._saved_dependency_failures.add(root_id)
+                logger.warning(
+                    "Retained artifact dependency backfill has no recorded producer execution root=%s",
+                    root_id,
+                )
+                continue
+            access = ArtifactAccessContext.for_execution(workflow_id)
+            participant = copy(self)
+            participant._transaction_ownership = ArtifactTransactionOwnership.CALLER
+            try:
+                artifact, payload = await participant.read(
+                    artifact_id=root_id, access=access
+                )
+                if (artifact.metadata_json or {}).get(
+                    "producer"
+                ) == _ASSESSMENT_PRODUCER:
+                    await seal_retained_assessment_root(
+                        participant,
+                        artifact=artifact,
+                        payload=payload,
+                        access=access,
+                    )
+                else:
+                    await verify_saved_work_dependencies(
+                        participant,
+                        artifact=artifact,
+                        payload=payload,
+                        access=access,
+                    )
+                await self._finish_mutation()
+            except BaseException as primary:
+                try:
+                    await self._repository._session.rollback()
+                except BaseException as cleanup:  # noqa: BLE001
+                    primary.add_note(
+                        f"Dependency backfill rollback failed: {type(cleanup).__name__}"
+                    )
+                    raise primary
+                if not isinstance(primary, Exception):
+                    raise
+                self._saved_dependency_failures.add(root_id)
+                # Temporary contention can hide required evidence with no
+                # legacy run-link guard. Retry before expiring any such bytes.
+                if isinstance(primary, TemporalArtifactUnavailableError):
+                    self._saved_dependency_retry_needed = True
+                logger.warning(
+                    "Retained artifact dependency backfill unavailable root=%s",
+                    root_id,
+                    exc_info=True,
+                )
+        if candidates and await self._repository.has_unsealed_retained_roots(now=now):
+            self._saved_dependency_scan_complete = False
+            return True
+        self._saved_dependency_scan_complete = True
+        self._saved_dependency_cursor = None
+        return bool(self._saved_dependency_failures)
+
+    async def _resume_new_dependency_backfill(self, now: datetime) -> bool:
+        # A late commit can sort *before* the last cursor. Failed or ownerless
+        # roots already visited in this pass must not cause endless restarts.
+        if not await self._repository.has_unsealed_retained_roots(
+            now=now, excluding=self._saved_dependency_failures
+        ):
+            return False
+        self._saved_dependency_cursor = None
+        self._saved_dependency_scan_complete = False
+        self._saved_dependency_page_advanced = True
+        return True
 
     async def sweep_lifecycle(
         self,
@@ -7223,9 +7253,11 @@ class TemporalArtifactService:
                 drained=False,
             )
         pruned = await self._repository.prune_expired_use_claims(now=sweep_now)
-        expired = await self._repository.list_expired_artifacts(
-            now=sweep_now, limit=page_size
-        )
+        expired = []
+        if not self._saved_dependency_retry_needed:
+            expired = await self._repository.list_expired_artifacts(
+                now=sweep_now, limit=page_size
+            )
 
         soft_deleted = 0
         skipped_in_use = 0
@@ -7261,6 +7293,12 @@ class TemporalArtifactService:
                 artifact.last_lifecycle_run_id = lifecycle_run_id
                 await self._finish_mutation()
                 continue
+            # An assessment can be published between selection and this lock,
+            # before its evidence has any sealed dependency edge.
+            if await self._resume_new_dependency_backfill(sweep_now):
+                pending_saved_dependencies = True
+                await self._finish_mutation()
+                break
             artifact.status = db_models.TemporalArtifactStatus.DELETED
             artifact.deleted_at = sweep_now
             soft_deleted += 1
@@ -7358,6 +7396,25 @@ class TemporalArtifactService:
         # A short intent page can still contain failed or uncommitted deletes.
         # Only report drainage after reconciliation leaves no pending intent.
         pending_intents = await self._repository.list_pending_deletion_intents(limit=1)
+        short_page = all(
+            count < page_size
+            for count in (
+                len(expired),
+                len(hard_candidates),
+                intent_count,
+                purge["candidates"],
+            )
+        )
+        # Full pages already report backlog. Probe at the end of the scan,
+        # even when fresh uploads prevent a drained result.
+        if short_page and not (pending_uploads and self._pending_write_page_advanced):
+            pending_saved_dependencies = await self._resume_new_dependency_backfill(
+                sweep_now
+            )
+            if not pending_saved_dependencies and self._saved_dependency_failures:
+                pending_saved_dependencies = (
+                    await self._repository.has_unsealed_retained_roots(now=sweep_now)
+                )
         await self._finish_mutation()
         logger.info(
             "Temporal artifact sweep_lifecycle principal=%s run_id=%s "
@@ -7388,15 +7445,8 @@ class TemporalArtifactService:
             drained=not pending_intents
             and not pending_uploads
             and not pending_saved_dependencies
-            and all(
-                count < page_size
-                for count in (
-                    len(expired),
-                    len(hard_candidates),
-                    intent_count,
-                    purge["candidates"],
-                )
-            ),
+            and not self._saved_dependency_retry_needed
+            and short_page,
             purge_candidate_count=purge["candidates"],
             purged_count=purge["purged"],
             purged_link_count=purge["links"],
@@ -7429,8 +7479,7 @@ class TemporalArtifactService:
         pages: list[LifecycleSweepSummary] = []
         self._pending_write_draining = True
         self._pending_write_scan_complete = False
-        self._saved_dependency_scan_complete = False
-        self._saved_dependency_cursor = None
+        self._reset_dependency_scan()
         try:
             while True:
                 page = await self.sweep_lifecycle(
@@ -7456,9 +7505,7 @@ class TemporalArtifactService:
                 progressed = progressed or getattr(
                     self, "_pending_write_page_advanced", False
                 )
-                progressed = progressed or getattr(
-                    self, "_saved_dependency_page_advanced", False
-                )
+                progressed = progressed or self._saved_dependency_page_advanced
                 if page.drained or not progressed or time.monotonic() >= deadline:
                     break
             return LifecycleSweepSummary(

@@ -23,10 +23,14 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
+    case,
     event,
     false,
     func,
+    literal,
     literal_column,
+    or_,
     select,
     text,
 )
@@ -2070,6 +2074,8 @@ class WorkflowArtifactType(str, enum.Enum):
 
 
 from moonmind.core.artifacts import (
+    SAVED_WORK_DEPENDENCY_CONTENT_KINDS,
+    SAVED_WORK_DEPENDENCY_KINDS,
     TemporalArtifactEncryption,
     TemporalArtifactRedactionLevel,
     TemporalArtifactRetentionClass,
@@ -2952,7 +2958,6 @@ class TemporalArtifact(Base):
         Index("ix_temporal_artifacts_created_at", "created_at"),
         Index("ix_temporal_artifacts_status", "status"),
         Index("ix_temporal_artifacts_expires_at", "expires_at"),
-        Index("ix_temporal_artifacts_deleted_at", "deleted_at"),
         Index("ix_temporal_artifacts_hard_deleted_at", "hard_deleted_at"),
         Index("ix_temporal_artifacts_storage_key", "storage_key"),
     )
@@ -3109,6 +3114,68 @@ Index(
     postgresql_where=TemporalArtifact.operator_recovery_granted.is_not(True),
     sqlite_where=TemporalArtifact.operator_recovery_granted.is_not(True),
 )
+
+
+# The timestamp is NULL for both live rows and confirmed tombstones. Statistics
+# on this expression capture that correlation for the planner before the costly
+# per-artifact protection checks. Keep fixed labels literal for generic plans.
+pending_delete_at = case(
+    (
+        and_(
+            TemporalArtifact.status
+            == literal(TemporalArtifactStatus.DELETED.value, literal_execute=True),
+            TemporalArtifact.hard_deleted_at.is_(None),
+        ),
+        TemporalArtifact.deleted_at,
+    )
+)
+Index("ix_temporal_artifacts_pending_delete", Grouping(pending_delete_at))
+
+
+def saved_work_root(root):
+    kind = literal("artifact_kind", type_=JSON.JSONStrIndexType, literal_execute=True)
+    return or_(
+        root.c.content_type.in_(
+            [
+                literal(key, literal_execute=True)
+                for key in SAVED_WORK_DEPENDENCY_CONTENT_KINDS
+            ]
+        ),
+        root.c.metadata[kind].as_string().in_(
+            [
+                literal(key, literal_execute=True)
+                for key in sorted(SAVED_WORK_DEPENDENCY_KINDS)
+            ]
+        ),
+    )
+
+
+ASSESSMENT_PRODUCER = "security.assess"
+
+
+def assessment_produced(root):
+    key = literal("producer", type_=JSON.JSONStrIndexType, literal_execute=True)
+    return root.c.metadata[key].as_string() == literal(
+        ASSESSMENT_PRODUCER, literal_execute=True
+    )
+
+
+Index(
+    "ix_temporal_artifacts_unsealed_roots",
+    TemporalArtifact.artifact_id,
+    postgresql_where=and_(
+        TemporalArtifact.status == TemporalArtifactStatus.COMPLETE,
+        TemporalArtifact.deleted_at.is_(None),
+        TemporalArtifact.hard_deleted_at.is_(None),
+        TemporalArtifact.dependency_closure_version.is_(None),
+        TemporalArtifact.dependency_closure_sha256.is_(None),
+        TemporalArtifact.dependency_request_sha256.is_(None),
+        or_(
+            saved_work_root(TemporalArtifact.__table__),
+            assessment_produced(TemporalArtifact.__table__),
+        ),
+    ),
+).ddl_if(dialect="postgresql")
 
 
 class TemporalArtifactDependency(Base):

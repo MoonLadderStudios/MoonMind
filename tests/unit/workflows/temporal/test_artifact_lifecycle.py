@@ -633,3 +633,37 @@ async def test_lifecycle_sweep_skips_pinned_artifacts(tmp_path: Path) -> None:
 
             refreshed = await service._repository.get_artifact(artifact.artifact_id)
             assert refreshed.status is TemporalArtifactStatus.COMPLETE
+
+
+@pytest.mark.parametrize("markers", [0, 1, 4])
+async def test_empty_root_scan_is_not_repeated_for_upload_pages(
+    tmp_path, monkeypatch, markers, record_property
+):
+    async with temporal_db(tmp_path) as sessions, sessions() as session:
+        store = LocalTemporalArtifactStore(tmp_path / "artifacts")
+        repo = TemporalArtifactRepository(session)
+        service = TemporalArtifactService(repo, store=store)
+        for _ in range(markers):
+            row, _upload = await service.create(
+                principal="user-1", content_type="text/plain"
+            )
+            key = store.record_pending_write(
+                artifact_id=row.artifact_id, storage_key=row.storage_key
+            )
+            assert store.read_pending_write(key)["artifactId"] == row.artifact_id
+        searches = AsyncMock(wraps=repo.list_unsealed_retained_roots)
+        monkeypatch.setattr(repo, "list_unsealed_retained_roots", searches)
+        probes = AsyncMock(wraps=repo.has_unsealed_retained_roots)
+        monkeypatch.setattr(repo, "has_unsealed_retained_roots", probes)
+        pages = []
+        result = await service.drain_lifecycle(
+            principal="service:lifecycle",
+            limit=1,
+            time_budget=timedelta(minutes=1),
+            on_page=lambda _: pages.append(searches.await_count),
+        )
+        record_property("cumulative_root_queries", str(pages))
+        assert result.pages == markers + 1
+        assert result.drained is (markers == 0)
+        assert pages == [1] * result.pages
+        assert probes.await_count <= 1
