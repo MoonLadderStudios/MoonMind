@@ -432,12 +432,16 @@ realizer, which then owns fresh binding, lease, host, session, first-message,
 harvest, cleanup, and release-last evidence. Public APIs and remediation actions
 do not reconstruct or bypass this lifecycle.
 
-Cold restore checks out the pinned baseline in a clean authorized workspace,
-applies the validated checkpoint/diff/head artifact, restores immutable
-instruction/context refs, and passes `externalStateRef` to a fresh Omnigent
-session. It reacquires the same Provider Profile under current capacity and
-credential-generation policy and may compile a new effective launch while
-retaining the source launch-policy evidence. Workflow Detail and APIs project
+Cold restore rebuilds HEAD and the index in a clean authorized workspace.
+For a worktree archive, Git checks out only excluded paths and submodule
+directories. The archive supplies the saved bytes and modes, so checkout
+filters cannot alter selected files and deleted paths stay absent. MoonMind
+verifies the tree and Git state before installation and keeps the previous
+workspace until it records readiness. A fresh Omnigent session receives the
+immutable instruction/context refs and `externalStateRef`. It reacquires the
+same Provider Profile under current capacity and credential-generation policy
+and may compile a new effective launch while retaining the source launch-policy
+evidence. Workflow Detail and APIs project
 live reattach, cold restore, and branch availability separately with reason
 codes, readiness/capacity blocks, artifact refs/digests, and validation status.
 

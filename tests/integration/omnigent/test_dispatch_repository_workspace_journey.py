@@ -438,12 +438,16 @@ async def test_repository_context_survives_source_host_and_worker_cleanup(
                 (workspace / "tracked.txt").write_text("Staged work.\n")
                 _git(workspace, "add", "tracked.txt", "obsolete.txt")
                 (workspace / "tracked.txt").write_text("Unstaged work.\n")
+                (workspace / "untracked.bin").write_bytes(b"\x00\xff")
+                (workspace / "unpublished.txt").chmod(0o755)
             else:
                 assert _git(workspace, "rev-parse", "HEAD") == saved["head"]
                 saved["restored_branch"] = _git(workspace, "branch", "--show-current")
                 assert _git(workspace, "show", ":tracked.txt") == "Staged work."
                 assert (workspace / "tracked.txt").read_text() == "Unstaged work.\n"
                 assert not (workspace / "obsolete.txt").exists()
+                assert (workspace / "untracked.bin").read_bytes() == b"\x00\xff"
+                assert stat.S_IMODE((workspace / "unpublished.txt").stat().st_mode) == 0o755
                 assert (
                     workspace / "unpublished.txt"
                 ).read_text() == "Unpublished commit.\n"

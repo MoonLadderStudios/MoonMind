@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tarfile
 import threading
+from collections import Counter
 from functools import partial
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -951,6 +954,7 @@ def test_secure_extractor_rejects_traversal_special_files_and_unsafe_symlink(
     )
     cases = [
         ("../escape", tarfile.REGTYPE, ""),
+        (".", tarfile.REGTYPE, ""),
         ("fifo", tarfile.FIFOTYPE, ""),
         ("link", tarfile.SYMTYPE, "../../escape"),
     ]
@@ -1133,6 +1137,226 @@ async def _capture_ref(
     return checkpoint_ref, capture
 
 
+async def _hostless_restore(tmp_path, source, base):
+    store = InMemoryArtifactStore()
+    ref, capture = await _capture_ref(tmp_path, store, source, base)
+    request = _request(checkpoint_ref=ref, capture=capture, base=base)
+    shutil.rmtree(source)
+    service = ManagedCheckpointRestoreService(
+        authority_root=tmp_path, artifact_store=store
+    )
+    return service, request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unchanged", "one-edit", "mixed"])
+async def test_cold_restore_worktree_io(tmp_path, monkeypatch, change, record_property):
+    files = {f"file-{i}": "a" * 4096 for i in range(256)}
+    if change == "mixed":
+        files.update({".gitattributes": "filtered text eol=crlf\n", "filtered": "lf\n"})
+    source, base = _repo_with(tmp_path / "temporal_sandbox/source", files)
+    if change != "unchanged":
+        (source / "file-0").write_bytes(b"b" * 4096)
+    if change == "mixed":
+        (source / "file-1").chmod(0o775)
+        (source / "file-2").unlink()
+        (source / "new.bin").write_bytes(b"\x00\xff")
+        subprocess.run(["git", "add", "new.bin"], cwd=source, check=True)
+
+    def files_and_modes(repo):
+        return {
+            p.name: (p.read_bytes(), p.stat().st_mode & 0o777)
+            for p in repo.iterdir()
+            if p.is_file()
+        }
+
+    expected = files_and_modes(source)
+    service, request = await _hostless_restore(tmp_path, source, base)
+
+    # Count Git's materialized leaves at the handoff, then the actual Python
+    # stream operations. Exclude Git metadata and restoration receipts.
+    counts = Counter(checkoutWrites=0, checkoutBytes=0)
+    extract = service._extract
+    verify = service._verify_materialized
+    original_open = io.open
+    member_read = tarfile.ExFileObject.read
+
+    def read_member(stream, *args):
+        data = member_read(stream, *args)
+        counts["archiveRead"] += len(data)
+        return data
+
+    def count_open(*args, **kwargs):
+        stream = original_open(*args, **kwargs)
+        read, write = stream.read, stream.write
+
+        def counted_read(*args):
+            data = read(*args)
+            counts["worktreeRead"] += len(data)
+            return data
+
+        def counted_write(data):
+            size = write(data)
+            counts["writes"] += 1
+            counts["written"] += size
+            return size
+
+        stream.read = counted_read
+        stream.write = counted_write
+        return stream
+
+    def measured_extract(archive, staging, *args, **kwargs):
+        for path in staging.iterdir():
+            if path.is_file():
+                counts["checkoutWrites"] += 1
+                counts["checkoutBytes"] += path.stat().st_size
+        with monkeypatch.context() as patch:
+            patch.setattr(tarfile.ExFileObject, "read", read_member)
+            patch.setattr(io, "open", count_open)
+            for name in ("unlink", "chmod", "fchmod"):
+                patch.setattr(os, name, Mock(wraps=getattr(os, name)))
+            result = extract(archive, staging, *args, **kwargs)
+            counts["unlinks"] = os.unlink.call_count
+            counts["modeChanges"] = os.chmod.call_count + os.fchmod.call_count
+        return result
+
+    def measured_verify(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(io, "open", count_open)
+            return verify(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_extract", measured_extract)
+    monkeypatch.setattr(service, "_verify_materialized", measured_verify)
+    result = await service.restore(request, access=access_for_test("workflow:source"))
+    assert files_and_modes(tmp_path / "new-run/repo") == expected
+    size = sum(len(data) for data, _ in expected.values())
+    record_property("restore_io", json.dumps(counts))
+    assert counts["archiveRead"] == counts["worktreeRead"] == size
+    assert counts["checkoutWrites"] == counts["checkoutBytes"] == 0
+    assert counts["writes"] == len(expected)
+    assert counts["written"] == size == result["restoredBytes"]
+    assert counts["unlinks"] == 0
+    assert counts["modeChanges"] <= len(expected)
+
+
+@pytest.mark.asyncio
+async def test_cold_restore_type_changes(tmp_path):
+    source, _ = _repo(tmp_path / "temporal_sandbox/source")
+    (source / "folder").mkdir()
+    (source / "folder/old").write_text("old")
+    (source / "link").symlink_to("tracked.txt")
+    subprocess.run(["git", "add", "."], cwd=source, check=True)
+    subprocess.run(["git", "commit", "-qm", "types"], cwd=source, check=True)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=source, text=True
+    ).strip()
+    (source / "tracked.txt").unlink()
+    (source / "tracked.txt").mkdir()
+    (source / "tracked.txt/child").write_text("new")
+    shutil.rmtree(source / "folder")
+    (source / "folder").symlink_to("tracked.txt")
+    (source / "link").unlink()
+    (source / "link").write_bytes(b"\x00\x01")
+    subprocess.run(["git", "add", "-A"], cwd=source, check=True)
+    status = ["git", "status", "--porcelain=v1", "-z"]
+    expected = subprocess.check_output(status, cwd=source)
+    service, request = await _hostless_restore(tmp_path, source, base)
+    await service.restore(request, access=access_for_test("workflow:source"))
+    restored = tmp_path / "new-run/repo"
+    assert (restored / "tracked.txt/child").read_text() == "new"
+    assert (restored / "folder").readlink() == Path("tracked.txt")
+    assert not (restored / "link").is_symlink()
+    assert (restored / "link").read_bytes() == b"\x00\x01"
+    assert subprocess.check_output(status, cwd=restored) == expected
+
+
+@pytest.mark.asyncio
+async def test_restore_leaves_only_exclusions_and_empty_gitlinks_to_git(tmp_path):
+    source, head = _repo(tmp_path / "temporal_sandbox/source")
+    excluded = source / ".agents/skills/owned/SKILL.md"
+    excluded.parent.mkdir(parents=True)
+    excluded.write_bytes(b"base\n")
+    (source / ".gitattributes").write_text("*.md text eol=crlf\n")
+    (source / "empty").mkdir()
+    for args in (
+        ["add", "."],
+        ["update-index", "--add", "--cacheinfo", f"160000,{head},empty"],
+        ["commit", "-qm", "excluded filter and empty gitlink"],
+        ["checkout", "--detach"],
+    ):
+        subprocess.run(["git", *args], cwd=source, check=True)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=source, text=True
+    ).strip()
+    excluded.write_text("unsaved local projection")
+    service, request = await _hostless_restore(tmp_path, source, base)
+    await service.restore(request, access=access_for_test("workflow:source"))
+    restored = tmp_path / "new-run/repo"
+    assert not subprocess.check_output(["git", "branch", "--show-current"], cwd=restored)
+    assert not list((restored / "empty").iterdir())
+    assert (restored / excluded.relative_to(source)).read_bytes() == b"base\r\n"
+
+
+@pytest.mark.asyncio
+async def test_restore_rejects_symlink_to_another_run(tmp_path):
+    source, base = _repo(tmp_path / "temporal_sandbox/source")
+    service, request = await _hostless_restore(tmp_path, source, base)
+    other, _ = _repo(tmp_path / "other-run/repo")
+    (other / "tracked.txt").write_text("other work")
+    (tmp_path / "new-run").symlink_to(other.parent)
+    with pytest.raises(
+        CheckpointRestoreError, match="CHECKPOINT_DESTINATION_IDENTITY_MISMATCH"
+    ):
+        await service.restore(request, access=access_for_test("workflow:source"))
+    assert (other / "tracked.txt").read_text() == "other work"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["install", "interrupted", "receipt", "both"])
+async def test_cold_restore_keeps_previous_workspace_until_ready(
+    tmp_path, monkeypatch, failure
+):
+    source, base = _repo(tmp_path / "temporal_sandbox/source")
+    service, request = await _hostless_restore(tmp_path, source, base)
+    workspace, prior = _repo(tmp_path / "new-run/repo")
+    (workspace / "tracked.txt").write_text("unsaved prior work")
+    backup = workspace.parent / ".restore-previous"
+    if failure == "interrupted":
+        workspace.rename(backup)  # Process exited between the two renames.
+    elif failure == "both":
+        backup.mkdir()
+        (backup / "saved").write_text("earlier copy")
+
+    replace = os.replace
+
+    def fail_install(src, dst):
+        if dst == workspace and src != backup:
+            raise OSError("install failed")
+        return replace(src, dst)
+
+    async def fail_receipt(payload):
+        raise OSError("receipt failed")
+
+    with monkeypatch.context() as patch:
+        if failure in {"receipt", "both"}:
+            patch.setattr(service, "_write", fail_receipt)
+        else:
+            patch.setattr(os, "replace", fail_install)
+        with pytest.raises(OSError, match="failed"):
+            await service.restore(request, access=access_for_test("workflow:source"))
+    if failure == "both":
+        assert (backup / "saved").read_text() == "earlier copy"
+    assert (workspace / "tracked.txt").read_text() == "unsaved prior work"
+    restored_head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
+    ).strip()
+    assert restored_head == prior
+    result = await service.restore(request, access=access_for_test("workflow:source"))
+    assert result["baseCommit"] == base
+    assert (workspace / "tracked.txt").read_text() == "base\n"
+    assert not backup.exists()
+
+
 @pytest.mark.asyncio
 async def test_restore_replays_base_file_deletions(tmp_path: Path) -> None:
     """A file present at baseCommit but deleted in the worktree must not remain."""
@@ -1243,6 +1467,101 @@ async def test_restore_rejects_non_object_checkpoint(tmp_path: Path) -> None:
             _request(checkpoint_ref=checkpoint_ref, capture=capture, base="a"),
             access=access_for_test("workflow:source"),
         )
+
+
+@pytest.mark.parametrize(
+    "fault", ["digest", "mode", "entries", "bytes", "parent", "hardlink"]
+)
+def test_extract_checks_members_even_with_matching_files(tmp_path, fault):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "sentinel"
+    sentinel.write_bytes(b"data")
+    sentinel.chmod(0o600)
+    if fault == "parent":
+        (staging / "dir").symlink_to(outside)
+    else:
+        (staging / "dir").mkdir()
+    leaf = staging / "dir/sentinel"
+    if fault == "hardlink":
+        leaf.hardlink_to(sentinel)
+    elif fault != "parent":
+        leaf.write_bytes(b"data")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in ("first", "dir/sentinel"):
+            member = tarfile.TarInfo(name)
+            member.size = 4
+            if name != "first" and fault == "mode":
+                member.mode = 0o755
+            data = b"bad!" if name != "first" and fault == "digest" else b"data"
+            tar.addfile(member, io.BytesIO(data))
+    (staging / "first").write_bytes(b"data")
+    manifest = {
+        "entries": [
+            {"path": path, "type": "file", "digest": _sha(b"data"), "mode": "0644"}
+            for path in ("first", "dir/sentinel")
+        ]
+    }
+    service = ManagedCheckpointRestoreService(authority_root=tmp_path)
+    if fault == "hardlink":
+        service._extract(buf.getvalue(), staging, manifest)
+        service._verify_materialized(staging, manifest)
+        assert not leaf.samefile(sentinel)
+    else:
+        code = {
+            "parent": "CHECKPOINT_SYMLINK_ESCAPE",
+            "bytes": "CHECKPOINT_RESTORE_LIMIT_EXCEEDED",
+            "entries": "CHECKPOINT_RESTORE_LIMIT_EXCEEDED",
+        }.get(fault, "CHECKPOINT_ENTRY_DIGEST_MISMATCH")
+        with pytest.raises(CheckpointRestoreError, match=code):
+            service._extract(
+                buf.getvalue(), staging, manifest,
+                max_entries=1 if fault == "entries" else 2,
+                max_bytes=7 if fault == "bytes" else 8,
+            )
+    assert sentinel.read_bytes() == b"data"
+    assert sentinel.stat().st_mode & 0o777 == 0o600
+
+
+def test_extract_checks_link_containment_with_later_symlink_parents(tmp_path):
+    # The second member changes the meaning of ".." in the first target.
+    links = {"first": "dir/up/../../outside", "dir/up": ".."}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, target in links.items():
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tar.addfile(info)
+    manifest = {
+        "entries": [
+            {"path": path, "type": "symlink", "target": target}
+            for path, target in links.items()
+        ]
+    }
+    service = ManagedCheckpointRestoreService(authority_root=tmp_path)
+    with pytest.raises(CheckpointRestoreError, match="CHECKPOINT_SYMLINK_ESCAPE"):
+        service._extract(buf.getvalue(), tmp_path / "stage", manifest)
+
+
+def test_extract_rejects_replaced_staging_root(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_bytes(b"prior work")
+    staging = tmp_path / "staging"
+    staging.symlink_to(outside)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.addfile(tarfile.TarInfo("file"), io.BytesIO())
+    manifest = {"entries": [{"path": "file", "type": "file", "digest": _sha(b"")}]}
+    service = ManagedCheckpointRestoreService(authority_root=tmp_path)
+    with pytest.raises(CheckpointRestoreError, match="CHECKPOINT_SYMLINK_ESCAPE"):
+        service._extract(buf.getvalue(), staging, manifest)
+    assert (outside / "file").read_bytes() == b"prior work"
 
 
 def test_extract_rejects_invalid_manifest_mode(tmp_path: Path) -> None:
