@@ -322,7 +322,9 @@ class PresetStepBlueprintSchema(_InstancePresetInput):
             return self.model_dump(
                 by_alias=True, include=_SECURITY_PLAN_RUN_FIELDS, exclude_none=True
             )
-        return self.model_dump(by_alias=True)
+        # Include validation rejects ordinary step keys. Preserve exactly the
+        # submitted fields so a bad include still gets its own diagnostic.
+        return self.model_dump(by_alias=True, exclude_unset=self.kind == "include")
 
 class PresetSummarySchema(BaseModel):
     """List response model for presets."""

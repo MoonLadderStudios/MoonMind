@@ -1,0 +1,169 @@
+{
+  "context": {
+    "repository": {"provider": "git", "repository": {"name": "MoonLadderStudios/MoonMind"}, "branch": {"name": "feature/docs"}},
+    "requiredCapabilities": ["git"],
+    "targetRuntime": "codex_cli",
+    "publishMode": "none"
+  },
+  "schedule": {"mode": "recurring", "cron": "0 8 * * *", "timezone": "UTC", "name": "Inline schedule"},
+  "tasks": {
+    "custom": {
+      "instructions": "Run the security plan for MM-747.",
+      "tool": {"type": "skill", "name": "auto"},
+      "skill": {"id": "auto", "inputs": {}},
+      "title": "Run the security plan for MM-747.",
+      "runtime": {"mode": "codex_cli"},
+      "publish": {"mode": "none"}
+    },
+    "skill": {
+      "instructions": "Review docs/UI.",
+      "tool": {
+        "type": "skill",
+        "name": "document-health-review",
+        "inputs": {"target_scope": "docs/UI"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skill": {
+        "id": "document-health-review",
+        "inputs": {"target_scope": "docs/UI"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skills": {"include": [{"name": "document-health-review"}]},
+      "inputs": {"target_scope": "docs/UI"},
+      "title": "Review docs/UI.",
+      "runtime": {"mode": "codex_cli"},
+      "publish": {"mode": "none"},
+      "steps": [
+        {
+          "title": "Document health",
+          "type": "skill",
+          "instructions": "Review docs/UI.",
+          "tool": {
+            "type": "skill",
+            "name": "document-health-review",
+            "inputs": {"target_scope": "docs/UI"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          },
+          "skill": {
+            "id": "document-health-review",
+            "inputs": {"target_scope": "docs/UI"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          }
+        }
+      ]
+    },
+    "preset": {
+      "instructions": "Review docs/UI.",
+      "tool": {
+        "type": "skill",
+        "name": "document-health-review",
+        "inputs": {"target_scope": "docs/UI"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skill": {
+        "id": "document-health-review",
+        "inputs": {"target_scope": "docs/UI"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skills": {"include": [{"name": "document-health-review"}]},
+      "inputs": {"target_scope": "docs/UI"},
+      "title": "Review docs/UI.",
+      "runtime": {"mode": "codex_cli"},
+      "publish": {"mode": "none"},
+      "steps": [
+        {
+          "id": "tpl:review-docs:01:ba6cf1b9",
+          "title": "Review scope",
+          "type": "skill",
+          "source": {"kind": "preset-derived", "presetSlug": "review-docs", "presetDigest": "digest-review", "includePath": ["review-docs"]},
+          "instructions": "Review docs/UI.",
+          "tool": {
+            "type": "skill",
+            "name": "document-health-review",
+            "inputs": {"target_scope": "docs/UI"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          },
+          "skill": {
+            "id": "document-health-review",
+            "inputs": {"target_scope": "docs/UI"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          }
+        },
+        {
+          "id": "tpl:review-docs:02:ba6cf1b9",
+          "title": "List documents",
+          "type": "tool",
+          "source": {"kind": "preset-derived", "presetSlug": "review-docs", "presetDigest": "digest-review", "includePath": ["review-docs"]},
+          "instructions": "List documents.",
+          "tool": {"id": "document.discover", "inputs": {"directory": "docs/UI"}}
+        }
+      ],
+      "appliedStepTemplates": [
+        {
+          "slug": "review-docs",
+          "presetDigest": "digest-review",
+          "inputs": {"directory": "docs/UI"},
+          "stepIds": ["tpl:review-docs:01:ba6cf1b9", "tpl:review-docs:02:ba6cf1b9"],
+          "appliedAt": "2026-12-09T00:00:00+00:00",
+          "capabilities": []
+        }
+      ]
+    },
+    "edited": {
+      "instructions": "Review docs/UI for stale examples.",
+      "tool": {
+        "type": "skill",
+        "name": "document-health-review",
+        "inputs": {"target_scope": "docs/Steps"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skill": {
+        "id": "document-health-review",
+        "inputs": {"target_scope": "docs/Steps"},
+        "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+      },
+      "skills": {"include": [{"name": "document-health-review"}]},
+      "inputs": {"target_scope": "docs/Steps"},
+      "title": "Review docs/UI for stale examples.",
+      "runtime": {"mode": "codex_cli"},
+      "publish": {"mode": "none"},
+      "steps": [
+        {
+          "title": "Review scope",
+          "type": "skill",
+          "source": {"kind": "detached", "presetSlug": "review-docs", "presetDigest": "digest-review", "includePath": ["review-docs"]},
+          "instructions": "Review docs/UI for stale examples.",
+          "tool": {
+            "type": "skill",
+            "name": "document-health-review",
+            "inputs": {"target_scope": "docs/Steps"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          },
+          "skill": {
+            "id": "document-health-review",
+            "inputs": {"target_scope": "docs/Steps"},
+            "inputSchema": {"type": "object", "required": ["target_scope"], "properties": {"target_scope": {"type": "string", "title": "Target scope"}}}
+          }
+        },
+        {
+          "id": "tpl:review-docs:02:ba6cf1b9",
+          "title": "List documents",
+          "type": "tool",
+          "source": {"kind": "preset-derived", "presetSlug": "review-docs", "presetDigest": "digest-review", "includePath": ["review-docs"]},
+          "instructions": "List documents.",
+          "tool": {"id": "document.discover", "inputs": {"directory": "docs/UI"}}
+        }
+      ],
+      "appliedStepTemplates": [
+        {
+          "slug": "review-docs",
+          "presetDigest": "digest-review",
+          "inputs": {"directory": "docs/UI"},
+          "stepIds": ["tpl:review-docs:01:ba6cf1b9", "tpl:review-docs:02:ba6cf1b9"],
+          "appliedAt": "2026-12-09T00:00:00+00:00",
+          "capabilities": []
+        }
+      ]
+    }
+  }
+}

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -335,7 +337,8 @@ def test_authoring_validation_errors_keep_structured_diagnostics(
     }
 
 
-def test_create_preset_returns_reference_errors_from_the_catalog(tmp_path) -> None:
+@pytest.fixture
+def catalog_client(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(router)
 
@@ -351,9 +354,14 @@ def test_create_preset_returns_reference_errors_from_the_catalog(tmp_path) -> No
 
     app.dependency_overrides[_get_catalog_service] = real_catalog
     app.dependency_overrides[get_instance_access] = lambda: None
-    settings.feature_flags.preset_catalog = True
-    client = TestClient(app, client=("127.0.0.1", 50000))
+    app.dependency_overrides[get_artifact_access] = lambda: access_for_test("operator")
+    monkeypatch.setattr(settings.feature_flags, "preset_catalog", True)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        yield client
 
+
+def test_create_preset_returns_reference_errors_from_the_catalog(catalog_client) -> None:
+    client = catalog_client
     response = client.post(
         "/api/presets",
         json={
@@ -377,6 +385,89 @@ def test_create_preset_returns_reference_errors_from_the_catalog(tmp_path) -> No
         ("steps[1].tool.id", "tool_not_found"),
     ]
     assert client.get("/api/presets").json()["items"] == []
+
+
+def test_published_action_is_selectable_and_invalid_includes_are_not(catalog_client):
+    client = catalog_client
+    definition = {
+        "slug": "review-docs",
+        "title": "Review docs",
+        "description": "Review and list documents.",
+        "releaseStatus": "active",
+        "inputs": [
+            {"name": "directory", "label": "Directory", "type": "text", "required": True}
+        ],
+        "steps": [
+            {
+                "title": "Review scope",
+                "instructions": "Review {{ inputs.directory }}.",
+                "skill": {
+                    "id": "document-health-review",
+                    "args": {"target_scope": "{{ inputs.directory }}"},
+                },
+            },
+            {
+                "title": "List documents",
+                "type": "tool",
+                "instructions": "List documents.",
+                "tool": {
+                    "id": "document.discover",
+                    "inputs": {"directory": "{{ inputs.directory }}"},
+                },
+            },
+        ],
+    }
+    created = client.post("/api/presets", json=definition)
+    assert created.status_code == 201, created.text
+    for slug, child, code in [
+        ("broken", "missing-child", "preset_include_missing"),
+        ("cycle", "cycle", "preset_include_cycle"),
+    ]:
+        rejected = client.post(
+            "/api/presets",
+            json={
+                **definition,
+                "slug": slug,
+                "title": slug,
+                "steps": [{"kind": "include", "alias": "nested", "slug": child}],
+            },
+        )
+        assert rejected.status_code == 422, rejected.text
+        [error] = rejected.json()["detail"]["errors"]
+        assert error["path"] == "steps[0].slug"
+        assert error["code"] == code
+        assert error["includePath"] == [slug, f"nested:{child}"]
+    [selected] = client.get("/api/presets").json()["items"]
+    assert selected["slug"] == "review-docs"
+    detail = client.get(f"/api/presets/{selected['slug']}").json()
+    assert detail["presetDigest"] == selected["presetDigest"]
+    expanded = client.post(
+        f"/api/presets/{selected['slug']}:expand",
+        json={"inputs": {"directory": "docs/UI"}, "context": {"branch": "feature/docs"}},
+    )
+    assert expanded.status_code == 200, expanded.text
+    # Compare the catalog's real output with the concrete Action submitted
+    # by Create. Each expansion owns its timestamp and definition digest.
+    submitted = json.loads(
+        Path("frontend/src/runtime/fixtures/action-submission.json").read_text()
+    )["tasks"]["preset"]
+    result = expanded.json()
+    application = result["appliedTemplate"]
+    assert application["presetDigest"] == selected["presetDigest"]
+    assert application["inputs"] == submitted["appliedStepTemplates"][0]["inputs"]
+    assert application["stepIds"] == [step["id"] for step in submitted["steps"]]
+    skill, tool = result["steps"]
+    for step, authored in zip(result["steps"], submitted["steps"], strict=True):
+        assert step["type"] == authored["type"]
+        assert step["instructions"] == authored["instructions"]
+        assert step["source"] == {
+            **authored["source"],
+            "presetDigest": selected["presetDigest"],
+        }
+    assert skill["skill"]["id"] == submitted["steps"][0]["skill"]["id"]
+    assert skill["skill"]["args"] == submitted["steps"][0]["skill"]["inputs"]
+    assert tool["tool"]["id"] == submitted["steps"][1]["tool"]["id"]
+    assert tool["tool"]["inputs"] == submitted["steps"][1]["tool"]["inputs"]
 
 
 def test_list_templates_returns_404_when_catalog_disabled() -> None:

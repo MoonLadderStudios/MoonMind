@@ -66,11 +66,23 @@ beforeEach(() => {
       const body = JSON.parse(String(init?.body));
       expandedInputs.push(body.inputs);
       expandedOptions.push(body.options);
+      if (body.inputs.issue_search === 'label:docs') {
+        return json({
+          steps: [
+            { title: 'Review scope', skill: { id: 'document-health-review' } },
+            { title: 'List documents', type: 'tool', tool: { id: 'document.discover' } },
+          ],
+          appliedTemplate: { slug, presetDigest: 'digest-review', inputs: body.inputs },
+        });
+      }
       return json({ detail: 'Retain draft for preview' }, 422);
     }
     if (url.startsWith('/api/v1/provider-profiles')) return json([{ profile_id: 'codex', account_label: 'Codex', runtime_id: 'codex_cli', is_default: true, enabled: true, launch_ready: true }]);
     if (url.startsWith('/api/github/branches')) return json({ items: [{ value: 'main', label: 'main' }], defaultBranch: 'main', error: null });
-    if (url.startsWith('/api/workflows/skills')) return json({ items: {} });
+    if (url.startsWith('/api/workflows/skills')) return json({
+      items: { worker: ['document-health-review'] },
+      legacyItems: [{ id: 'document-health-review', label: 'Document health' }],
+    });
     if (url.startsWith('/api/executions')) return json({ items: [] });
     return json({});
   });
@@ -91,6 +103,49 @@ function expectInsideViewport(element: Element) {
 }
 
 describe('Search preset progressive disclosure', () => {
+  it('selects both Action kinds and opens a read-only preview by keyboard at 390px', async () => {
+    originalRunnerViewport = await commands.prepareCaptureViewport(MOBILE.width, MOBILE.height);
+    await page.viewport(MOBILE.width, MOBILE.height);
+    cleanupRender = renderWithClient(<DashboardApp payload={payload} />).unmount;
+    const action = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Step 1 action' });
+    action.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    const list = await screen.findByRole('listbox', { name: 'Step 1 action' });
+    await within(list).findByRole('option', { name: 'Document health, Skill' });
+    await within(list).findByRole('option', { name: new RegExp(`^${detail.title}, Preset`) });
+    expectInsideViewport(list);
+    await userEvent.keyboard('health{Enter}');
+    await waitFor(() => expect(action.dataset.actionKey).toBe('skill:document-health-review'));
+    expect(document.activeElement).toBe(action);
+    action.select();
+    await userEvent.keyboard('github-issue-search{Enter}');
+    await waitFor(() => expect(action.dataset.actionKey).toBe(`preset:${slug}`));
+    expect(document.activeElement).toBe(action);
+
+    const search = await screen.findByLabelText('GitHub issue search');
+    search.focus();
+    await userEvent.keyboard('label:docs');
+    const view = screen.getByRole('button', { name: 'View steps' });
+    for (let i = 0; i < 12 && document.activeElement !== view; i++) await userEvent.tab();
+    expect(document.activeElement).toBe(view);
+    await userEvent.keyboard('{Enter}');
+    const generated = await screen.findByRole('list', { name: 'Generated steps' });
+    expect(within(generated).getAllByRole('listitem')).toHaveLength(2);
+    expect(generated.textContent).toContain('Review scope');
+    expect(generated.textContent).toContain('List documents');
+    const preview = screen.getByRole('region', { name: 'Preset steps preview' });
+    expect(preview.querySelector('input, select, textarea, [contenteditable]')).toBeNull();
+    expect(expandedInputs).toMatchObject([{ issue_search: 'label:docs' }]);
+    expect(expandedOptions).toMatchObject([{ preview: true }]);
+    expect(document.querySelectorAll('.queue-step-section')).toHaveLength(1);
+    for (const element of [action, view, preview, generated]) expectInsideViewport(element);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 2);
+    expect(document.activeElement).toBe(view);
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(view.getAttribute('aria-expanded')).toBe('false'));
+    expect((search as HTMLInputElement).value).toBe('label:docs');
+  });
+
   for (const viewport of [DESKTOP, MOBILE]) {
     it(`keeps search primary and help accessible at ${viewport.width}px`, async () => {
       originalRunnerViewport = await commands.prepareCaptureViewport(viewport.width, viewport.height);
