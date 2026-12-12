@@ -61,7 +61,6 @@ def _previous_tables():
         OmnigentHarnessTrustRecord,
         OmnigentAgentProfile,
         OmnigentAgentProfileVersion,
-    OmnigentCatalogPruneCursor,
         OmnigentUpstreamAgentProjection,
         Plan,
     ):
