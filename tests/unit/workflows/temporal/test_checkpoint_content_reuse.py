@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -27,13 +27,13 @@ from moonmind.schemas.agent_runtime_models import ManagedRunRecord
 from moonmind.workflows.executions.runtime_capabilities import (
     resolve_runtime_execution_capabilities,
 )
-from moonmind.workflows.temporal import activity_runtime as activity_runtime_module
 from moonmind.workflows.temporal.activity_runtime import TemporalAgentRuntimeActivities
 from moonmind.workflows.temporal.artifacts import (
     LocalTemporalArtifactStore,
     TemporalArtifactRepository,
     TemporalArtifactService,
 )
+from moonmind.workflows.temporal.runtime import workspace_archive
 from moonmind.workflows.temporal.runtime.store import ManagedRunStore
 from moonmind.workflows.temporal.storage_io import storage_io_scope
 from tests.artifact_access import access_for_test
@@ -201,19 +201,13 @@ def _request(key: str, **policy: object) -> dict[str, object]:
     }
 
 
-class _ArchiveBuilds:
+@pytest.fixture
+def archive_writer(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Count archive constructions while still building them."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.count = 0
-        original = activity_runtime_module.tarfile.open
-
-        def counting_open(*args, **kwargs):
-            if kwargs.get("mode") == "w":
-                self.count += 1
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(activity_runtime_module.tarfile, "open", counting_open)
+    writer = Mock(wraps=workspace_archive.write_workspace_tar)
+    monkeypatch.setattr(workspace_archive, "write_workspace_tar", writer)
+    return writer
 
 
 async def _capture(activities, key: str, **policy: object) -> tuple[dict, dict]:
@@ -225,10 +219,9 @@ async def _capture(activities, key: str, **policy: object) -> tuple[dict, dict]:
 
 
 async def test_unchanged_workspace_reuses_the_verified_archive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, archive_writer: Mock
 ) -> None:
     repo, run_store = _workspace(tmp_path)
-    builds = _ArchiveBuilds(monkeypatch)
     async with _service(tmp_path) as (service, _store):
         service.link_artifact = AsyncMock()
         activities = TemporalAgentRuntimeActivities(
@@ -238,7 +231,7 @@ async def test_unchanged_workspace_reuses_the_verified_archive(
         first, first_ops = await _capture(activities, "capture-1")
         second, second_ops = await _capture(activities, "capture-2")
 
-        assert builds.count == 1
+        assert archive_writer.call_count == 1
         first_ws, second_ws = first["workspace"], second["workspace"]
         assert second_ws["archiveRef"] != first_ws["archiveRef"]
         assert second_ws["archiveDigest"] == first_ws["archiveDigest"]
@@ -266,10 +259,9 @@ async def test_unchanged_workspace_reuses_the_verified_archive(
 
 
 async def test_changed_content_or_policy_or_missing_blob_builds_the_archive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, archive_writer: Mock
 ) -> None:
     repo, run_store = _workspace(tmp_path)
-    builds = _ArchiveBuilds(monkeypatch)
     async with _service(tmp_path) as (service, store):
         service.link_artifact = AsyncMock()
         activities = TemporalAgentRuntimeActivities(
@@ -279,20 +271,20 @@ async def test_changed_content_or_policy_or_missing_blob_builds_the_archive(
         first, _ = await _capture(activities, "capture-1")
         (repo / "tracked.txt").write_text("small change\n")
         changed, _ = await _capture(activities, "capture-2")
-        assert builds.count == 2
+        assert archive_writer.call_count == 2
         assert changed["workspace"]["archiveDigest"] != first["workspace"]["archiveDigest"]
 
         policy_changed, _ = await _capture(
             activities, "capture-3", maxFileCount=5000
         )
-        assert builds.count == 3
+        assert archive_writer.call_count == 3
 
         # A removed blob is never assumed present: the capture rebuilds it.
         for path in (tmp_path / "artifacts").rglob("*"):
             if path.is_file() and "checkpoint_archive" in path.parts:
                 path.unlink()
         rebuilt, _ = await _capture(activities, "capture-4", maxFileCount=5000)
-        assert builds.count == 4
+        assert archive_writer.call_count == 4
         assert (
             rebuilt["workspace"]["archiveDigest"]
             == policy_changed["workspace"]["archiveDigest"]
@@ -309,7 +301,7 @@ async def test_changed_content_or_policy_or_missing_blob_builds_the_archive(
 
 
 async def test_reused_capture_restores_exact_work_after_the_workspace_is_gone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, archive_writer: Mock
 ) -> None:
     """A capture that adopted an earlier archive is as restorable as a built one."""
 
@@ -351,7 +343,6 @@ async def test_reused_capture_restores_exact_work_after_the_workspace_is_gone(
             finishedAt=now, workspacePath=str(repo),
         )
     )
-    builds = _ArchiveBuilds(monkeypatch)
     async with _service(tmp_path) as (service, _store):
         service.link_artifact = AsyncMock()
         activities = TemporalAgentRuntimeActivities(
@@ -359,7 +350,7 @@ async def test_reused_capture_restores_exact_work_after_the_workspace_is_gone(
         )
         await _capture(activities, "capture-1")
         reused, _ = await _capture(activities, "capture-2")
-        assert builds.count == 1
+        assert archive_writer.call_count == 1
         workspace = reused["workspace"]
         checkpoint, _upload = await service.create(
             principal="system",
