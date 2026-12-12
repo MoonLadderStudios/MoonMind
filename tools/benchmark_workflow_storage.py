@@ -462,14 +462,20 @@ async def run_benchmark(
         "before": before,
         "after": after,
         "limitations": [
-            "Local filesystem artifact store: S3/MinIO requests and backend idle "
-            "or maintenance I/O are not measured.",
-            "Cleanup-window disk usage is simulated with reserved blocks; "
-            "eviction and protections are the production janitor's.",
-            "Block I/O is container-wide (cgroup io.stat), includes activity "
-            "outside the workload, and misses reads served from page cache; "
-            "process counters cover this process's read/write calls only, not "
-            "git child processes.",
+            (
+                "Local filesystem artifact store: S3/MinIO requests and backend "
+                "idle or maintenance I/O are not measured."
+            ),
+            (
+                "Cleanup-window disk usage is simulated with reserved blocks; "
+                "eviction and protections are the production janitor's."
+            ),
+            (
+                "Block I/O is container-wide (cgroup io.stat), includes activity "
+                "outside the workload, and misses reads served from page cache; "
+                "process counters cover this process's read/write calls only, "
+                "not git child processes."
+            ),
         ],
     }
 

@@ -205,6 +205,8 @@ def read_block_io(
                     if key == "total" and value.isdigit():
                         sample["ioWaitMicros"] = int(value)
     except OSError:
+        # Pressure stall information is optional (kernels without PSI or
+        # hosts that hide it); the counters above still form a sample.
         pass
     return sample
 
