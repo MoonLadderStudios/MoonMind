@@ -29,7 +29,6 @@ from moonmind.statuses.workflow import (
     coerce_workflow_state,
     workflow_state_to_close_status,
 )
-from moonmind.workflows.automation import models as automation_models
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -77,19 +76,6 @@ def test_workflow_state_compat_boundary_observes_alias_fields(
     assert record.domain == "workflow_state"
     assert record.alias == "no_changes"
     assert record.canonical == "no_commit"
-
-
-def test_automation_status_type_decodes_legacy_persisted_value() -> None:
-    status_type = automation_models.AutomationRunStatusType()
-
-    assert (
-        status_type.process_result_value("no_changes", None)
-        is automation_models.AutomationRunStatus.NO_COMMIT
-    )
-    assert (
-        status_type.process_bind_param("no_changes", None)
-        == automation_models.AutomationRunStatus.NO_COMMIT.value
-    )
 
 
 def test_terminal_state_activity_input_accepts_legacy_no_changes_state() -> None:

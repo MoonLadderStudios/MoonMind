@@ -10,9 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from api_service.db.models import WorkflowTaskName
+from api_service.db import models
 from moonmind.schemas.agent_skill_models import SkillSelector
-from moonmind.workflows.automation import models
 
 _REPOSITORY_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -107,7 +106,7 @@ class WorkflowRunModel(BaseModel):
     legacy_chain_id: Optional[str] = Field(None, alias="legacyChainId")
     requested_by: Optional[UUID] = Field(None, alias="requestedBy")
     created_by: Optional[UUID] = Field(None, alias="createdBy")
-    current_task_name: Optional[WorkflowTaskName] = Field(
+    current_task_name: Optional[models.WorkflowTaskName] = Field(
         None, alias="currentTaskName"
     )
     started_at: datetime | None = Field(None, alias="startedAt")
@@ -193,69 +192,6 @@ class RetryWorkflowRunRequest(BaseModel):
     mode: RetryWorkflowMode = Field(RetryWorkflowMode.RESUME_FAILED_TASK, alias="mode")
     notes: Optional[str] = Field(None, alias="notes", max_length=1024)
 
-class AutomationPhaseState(BaseModel):
-    """Schema describing a single workflow automation phase execution."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    phase: models.AutomationPhase
-    status: models.AutomationTaskStatus
-    execution_ordinal: int = Field(alias="executionOrdinal", ge=1)
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    stdout_path: str | None = None
-    stderr_path: str | None = None
-    metadata: dict[str, Any] | None = None
-    selected_skill: str | None = None
-    adapter_id: str | None = None
-    execution_path: Literal["skill", "direct_fallback", "direct_only"] | None = None
-    used_skills: bool | None = None
-    used_fallback: bool | None = None
-    shadow_mode_requested: bool | None = None
-
-class AutomationArtifactSummary(BaseModel):
-    """Summary information for an automation artifact."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    artifact_id: UUID
-    name: str
-    artifact_type: models.AutomationArtifactType
-    storage_path: str | None = None
-    content_type: str | None = None
-    size_bytes: int | None = None
-    expires_at: datetime | None = None
-    source_phase: models.AutomationPhase | None = None
-
-class AutomationArtifactDetail(AutomationArtifactSummary):
-    """Extended artifact detail including download metadata."""
-
-    download_url: str | None = None
-
-class AutomationRunResponse(BaseModel):
-    """Acknowledgement returned when a run is accepted."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    run_id: UUID
-    status: models.AutomationRunStatus
-    accepted_at: datetime | None = None
-
-class AutomationRunDetail(BaseModel):
-    """Detailed representation of a workflow automation run."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    run_id: UUID
-    status: models.AutomationRunStatus
-    branch_name: str | None = None
-    pull_request_url: str | None = None
-    result_summary: str | None = None
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    phases: list[AutomationPhaseState] = Field(default_factory=list)
-    artifacts: list[AutomationArtifactSummary] = Field(default_factory=list)
-
 __all__ = [
     "WorkflowRunModel",
     "WorkflowTaskStateModel",
@@ -268,9 +204,4 @@ __all__ = [
     "WorkflowArtifactListResponse",
     "RetryWorkflowMode",
     "RetryWorkflowRunRequest",
-    "AutomationPhaseState",
-    "AutomationArtifactSummary",
-    "AutomationArtifactDetail",
-    "AutomationRunResponse",
-    "AutomationRunDetail",
 ]

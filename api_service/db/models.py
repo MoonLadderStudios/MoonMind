@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
-from importlib import import_module
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -49,9 +48,6 @@ from api_service.core.encryption import (  # Added import for get_encryption_key
     get_encryption_key,
 )
 from api_service.db.artifact_recovery import artifact_recovery_owner_class
-
-if TYPE_CHECKING:
-    from moonmind.workflows.automation.models import CodexAuthVolume, CodexWorkerShard
 
 
 class Base(DeclarativeBase):
@@ -3344,16 +3340,8 @@ class WorkflowRun(Base):
     requested_by_user_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
     created_by: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
     codex_task_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    codex_queue: Mapped[Optional[str]] = mapped_column(
-        String(64),
-        ForeignKey("codex_worker_shards.queue_name", ondelete="SET NULL"),
-        nullable=True,
-    )
-    codex_volume: Mapped[Optional[str]] = mapped_column(
-        String(64),
-        ForeignKey("codex_auth_volumes.name", ondelete="SET NULL"),
-        nullable=True,
-    )
+    codex_queue: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    codex_volume: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     codex_preflight_status: Mapped[Optional[CodexPreflightStatus]] = mapped_column(
         Enum(
             CodexPreflightStatus,
@@ -3410,16 +3398,6 @@ class WorkflowRun(Base):
         primaryjoin=lambda: WorkflowRun.id == WorkflowCredentialAudit.workflow_run_id,
         foreign_keys=lambda: [WorkflowCredentialAudit.workflow_run_id],
         uselist=False,
-    )
-    codex_auth_volume: Mapped[Optional["CodexAuthVolume"]] = relationship(
-        "CodexAuthVolume",
-        primaryjoin="WorkflowRun.codex_volume == CodexAuthVolume.name",
-        foreign_keys=lambda: [WorkflowRun.codex_volume],
-    )
-    codex_shard: Mapped[Optional["CodexWorkerShard"]] = relationship(
-        "CodexWorkerShard",
-        primaryjoin="WorkflowRun.codex_queue == CodexWorkerShard.queue_name",
-        foreign_keys=lambda: [WorkflowRun.codex_queue],
     )
 
 
@@ -4794,18 +4772,6 @@ class ContainerJobRecord(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
-
-
-def _register_workflow_model_dependencies() -> None:
-    """Import workflow ORM models so string relationships can resolve."""
-
-    if TYPE_CHECKING:
-        return
-
-    import_module("moonmind.workflows.automation.models")
-
-
-_register_workflow_model_dependencies()
 
 
 # ---------------------------------------------------------------------------

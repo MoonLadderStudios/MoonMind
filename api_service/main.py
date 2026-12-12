@@ -33,7 +33,6 @@ from api_service.api.routers.agent_runs import router as agent_runs_router
 from api_service.api.routers.agent_runs import (
     sessions_router as session_resources_router,
 )
-from api_service.api.routers.automation import router as automation_router
 from api_service.api.routers.container_jobs import router as container_jobs_router
 from api_service.api.routers.deployment_operations import (
     router as deployment_operations_router,
@@ -1136,7 +1135,6 @@ app.include_router(system_operations_router)
 app.include_router(deployment_operations_router)
 app.include_router(executions_router)
 app.include_router(issue_lifecycle_router)
-app.include_router(automation_router)
 
 app.include_router(recurring_workflows_router)
 app.include_router(agent_runs_router, prefix="/api")
