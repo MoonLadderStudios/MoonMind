@@ -2301,7 +2301,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "terminal incomplete finalization requires gate and workspace head refs"
             )
         issues = [dict(issue) for issue in gate.issues]
-        if not issues and self._patched_or_false_outside_workflow(
+        if not issues and self._workflow_patch_enabled(
             RUN_MOONSPEC_VERIFY_REMAINING_WORK_EVIDENCE_PATCH
         ):
             # Compact workflow history intentionally omits the verifier's
@@ -3090,9 +3090,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         single-repair and report-recovery markers denote the same
         single-correction lineage introduced on parallel branches.
         """
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_MOONSPEC_GATE_CONTRACT_SINGLE_REPAIR_PATCH
-        ) or self._patched_or_false_outside_workflow(
+        ) or self._workflow_patch_enabled(
             RUN_MOONSPEC_VERIFY_REPORT_RECOVERY_PATCH
         ):
             return _MOONSPEC_GATE_CONTRACT_SINGLE_REPAIR_MAX_ATTEMPTS
@@ -3107,7 +3107,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         interpretation so replay preserves recorded continuation state,
         publish context, and terminal manifest status.
         """
-        return self._patched_or_false_outside_workflow(
+        return self._workflow_patch_enabled(
             RUN_MOONSPEC_GATE_BLOCKED_CONTINUATION_PATCH
         )
 
@@ -3180,7 +3180,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._bounded_story_loop_artifact_ref(
                     evidence.get("checkpointRef")
                     if evidence.get("baseCommit")
-                    and self._patched_or_false_outside_workflow(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH)
+                    and self._workflow_patch_enabled(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH)
                     else evidence.get("workspaceArchiveRef")
                 )
                 or ""
@@ -4566,7 +4566,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             published_head = self._publish_context.get("acceptedPublishedHead")
             if isinstance(published_head, Mapping):
                 continuation["acceptedPublishedHead"] = dict(published_head)
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ISSUE_SEARCH_TITLE_ENRICHMENT_PATCH
         ):
             # MoonLadderStudios/MoonMind#4099: carry the shared title-transition
@@ -4600,7 +4600,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             }
             if self._assessment_context.get(
                 "stepEvidenceRefs"
-            ) and self._patched_or_false_outside_workflow("run-step-evidence-handoff-v1"):
+            ) and self._workflow_patch_enabled("run-step-evidence-handoff-v1"):
                 continuation["assessmentContext"]["stepEvidenceRefs"] = list(
                     self._assessment_context.get("stepEvidenceRefs") or []
                 )
@@ -5080,7 +5080,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         its projection is retained only for replay of older histories.
         """
 
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ACCEPTED_PUBLISHED_BRANCH_HANDOFF_PATCH
         ):
             return self._accepted_published_head()
@@ -5846,8 +5846,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             or self._assessment_context.get("assessment_verdict")
             or ""
         ).strip().upper()
-        if self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH):
-            if verdict == "BLOCKED" and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
+        if self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH):
+            if verdict == "BLOCKED" and self._workflow_patch_enabled(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
                 from moonmind.workflows.skills.acceptance_contract import acceptance_evidence
                 gate = self._publish_context.get("moonSpecGate")
                 evidence = acceptance_evidence(gate) if isinstance(gate, Mapping) else None
@@ -5896,7 +5896,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             task_payload = self._mapping_value(parameters, "task")
         inputs = self._mapping_value(task_payload, "inputs")
         issue = self._mapping_value(inputs, "github_issue")
-        if not issue and self._patched_or_false_outside_workflow(
+        if not issue and self._workflow_patch_enabled(
             RUN_TRUSTED_GITHUB_ISSUE_IDENTITY_PATCH
         ):
             resolved = self._canonical_github_issue_from_parameters(parameters)
@@ -5928,7 +5928,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         # Activate at the external handoff, after retained verifier/publisher
         # commands. A reset before publication can adopt the repair without
         # changing earlier decisions; continuation retains this projection.
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ACCEPTANCE_REPOSITORY_IDENTITY_PATCH
         ):
             self._publish_context["acceptanceRepositoryAliases"] = True
@@ -7847,7 +7847,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "checkpointManifestRef": checkpoint_manifest_ref,
                 "workspaceArchiveRef": workspace_archive_ref,
                 **({"baseCommit": workspace["baseCommit"]} if workspace.get("baseCommit")
-                   and self._patched_or_false_outside_workflow(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH) else {}),
+                   and self._workflow_patch_enabled(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH) else {}),
             }
         return checkpoint_ref or None
 
@@ -8252,7 +8252,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         exc: Exception,
         updated_at: datetime,
     ) -> None:
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
         ):
             deferred_reason = self._stored_terminal_publication_deferred_reason()
@@ -8448,7 +8448,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             role, expected_skill = "moonspec-remediation", "moonspec-implement"
         elif title.startswith("verify remediation"):
             role, expected_skill = "moonspec-verification-gate", "moonspec-verify"
-        if role and self._patched_or_false_outside_workflow(
+        if role and self._workflow_patch_enabled(
             RUN_MOONSPEC_TITLE_ROLE_SKILL_BOUNDARY_PATCH
         ):
             skill_node = node.get("skill")
@@ -8498,7 +8498,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             annotations.get("moonSpecRemediationAttempt")
         )
         if (
-            self._patched_or_false_outside_workflow("run-materialize-evidence-retry-v1")
+            self._workflow_patch_enabled("run-materialize-evidence-retry-v1")
             and type(annotations.get("moonSpecRemediationAttempt")) is int
             and annotations["moonSpecRemediationAttempt"] == 0
             and self._coerce_positive_int(annotations.get("verificationEvidenceRetry"))
@@ -8631,7 +8631,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 and self._remediation_loop_uses_omnigent()
                 and not (
                     checkpoint_ref and evidence.get("baseCommit")
-                    and self._patched_or_false_outside_workflow(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH)
+                    and self._workflow_patch_enabled(RUN_OMNIGENT_CANONICAL_GIT_WORKSPACE_HANDOFF_PATCH)
                 )
             ):
                 checkpoint_ref = self._bounded_story_loop_artifact_ref(
@@ -9499,7 +9499,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             )
         next_action = getattr(verdict, "recommended_next_action", None)
         if (
-            self._patched_or_false_outside_workflow(
+            self._workflow_patch_enabled(
                 RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH
             )
             and normalized in {"ADDITIONAL_WORK_NEEDED", "NO_DETERMINATION"}
@@ -9524,7 +9524,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "retry", "retry_current_verifier", "recoverable_no_determination"
                 )
             if next_action == "reattempt_current_step" and (
-                self._patched_or_false_outside_workflow(
+                self._workflow_patch_enabled(
                     RUN_VERIFIER_EXPLICIT_EVIDENCE_RERUN_PATCH
                 )
             ):
@@ -9656,14 +9656,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         payload = step_gate_payload(outputs)
         if not payload:
             return parse_step_gate_result({})
-        require_acceptance = bool(self._assessment_context) and self._patched_or_false_outside_workflow(
+        require_acceptance = bool(self._assessment_context) and self._workflow_patch_enabled(
             RUN_ACCEPTANCE_EVIDENCE_PATCH
         )
         return parse_step_gate_result(
             payload,
             require_acceptance=require_acceptance,
             validation_time=workflow.now() if require_acceptance else None,
-            validate_action_compatibility=self._patched_or_false_outside_workflow(
+            validate_action_compatibility=self._workflow_patch_enabled(
                 RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH
             ),
         )
@@ -9732,10 +9732,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             outputs,
             logical_step_id=node_id,
             result=gate_result,
-            remaining_work_evidence_enabled=self._patched_or_false_outside_workflow(
+            remaining_work_evidence_enabled=self._workflow_patch_enabled(
                 RUN_MOONSPEC_VERIFY_REMAINING_WORK_EVIDENCE_PATCH
             ),
-            evidence_continuation_enabled=self._patched_or_false_outside_workflow(
+            evidence_continuation_enabled=self._workflow_patch_enabled(
                 RUN_ISSUE_EVIDENCE_CONTINUATION_PATCH
             ),
         )
@@ -9883,7 +9883,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 )
             else:
                 has_remaining_remediation_step = successor is not None
-        progress_budget_enabled = self._patched_or_false_outside_workflow(
+        progress_budget_enabled = self._workflow_patch_enabled(
             RUN_BOUNDED_STORY_LOOP_PROGRESS_BUDGET_PATCH
         )
         gate = self._bounded_story_loop_gate_from_step_gate(
@@ -9986,7 +9986,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             ]
         progress_issues: Sequence[Mapping[str, Any]] = gate_result.issues
         if (
-            self._patched_or_false_outside_workflow(
+            self._workflow_patch_enabled(
                 RUN_BOUNDED_STORY_LOOP_FEEDBACK_PROGRESS_PATCH
             )
             and not progress_issues
@@ -10189,13 +10189,13 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         budget = provisional_state.policy
         native_action = (
             gate_result.recommended_next_action
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH
             )
             else None
         )
         if (
-            self._patched_or_false_outside_workflow(
+            self._workflow_patch_enabled(
                 RUN_MOONSPEC_VERIFY_REPORT_RECOVERY_PATCH
             )
             and gate_result.verdict == "NO_DETERMINATION"
@@ -10418,7 +10418,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         }:
             return False
         if (
-            self._patched_or_false_outside_workflow(RUN_ISSUE_EVIDENCE_CONTINUATION_PATCH)
+            self._workflow_patch_enabled(RUN_ISSUE_EVIDENCE_CONTINUATION_PATCH)
             and gate_context.get("evidenceContinuationEligible")
             and gate_context.get("recommendedNextAction") != "needs_human"
         ):
@@ -10442,7 +10442,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # unconditionally; replayed histories without the new marker keep
             # their snapshotted operator policy so a retained "fail" snapshot
             # cannot gain draft-publication commands on replay.
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_MOONSPEC_ENVIRONMENT_ALWAYS_DRAFT_PUBLISH_PATCH
             ):
                 return "draft_pr_on_environment_blocked"
@@ -10501,7 +10501,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             ineligible = (
                 isinstance(gate, Mapping)
                 and gate.get("evidenceContinuationEligible") is False
-                and self._patched_or_false_outside_workflow(
+                and self._workflow_patch_enabled(
                     RUN_ISSUE_EVIDENCE_ELIGIBILITY_PATCH
                 )
             )
@@ -10547,7 +10547,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "implementation work"
             )
             if (
-                self._patched_or_false_outside_workflow(
+                self._workflow_patch_enabled(
                     RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH
                 )
                 and isinstance(gate_context, Mapping)
@@ -10918,7 +10918,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         *,
         agent_kind: str | None = None,
     ) -> dict[str, Any]:
-        include_assessment = self._patched_or_false_outside_workflow(
+        include_assessment = self._workflow_patch_enabled(
             RUN_ASSESSMENT_ATTACHMENT_HANDOFF_PATCH
         )
         previous_outputs = node_inputs.get("previousOutputs")
@@ -10939,7 +10939,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 and search == source.get("searchEvidence")
                 and isinstance(search.get("rejectedCandidates"), list)
                 and search["rejectedCandidates"]
-                and self._patched_or_false_outside_workflow(
+                and self._workflow_patch_enabled(
                     RUN_SELECTED_ISSUE_SEARCH_PROMPT_PATCH
                 )
             ):
@@ -10960,7 +10960,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             include_assessment
             and agent_kind is not None
             and isinstance(previous_outputs, Mapping)
-            and self._patched_or_false_outside_workflow(
+            and self._workflow_patch_enabled(
                 RUN_ARTIFACT_BACKED_VERIFIER_INSTRUCTION_PATCH
             )
         ):
@@ -11039,7 +11039,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         """Declare durable prior-step artifacts as fresh-workspace attachments."""
 
         merged = [str(ref).strip() for ref in input_refs if str(ref).strip()]
-        if agent_kind == "managed" and not self._patched_or_false_outside_workflow(
+        if agent_kind == "managed" and not self._workflow_patch_enabled(
             "run-managed-handoff-attachments-v1"
         ):
             return list(dict.fromkeys(merged))
@@ -11047,16 +11047,16 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._assessment_context.get("assessmentArtifactRef")
             or self._assessment_context.get("assessment_artifact_ref")
         ]
-        if include_step_evidence and self._patched_or_false_outside_workflow("run-step-evidence-handoff-v1"):
+        if include_step_evidence and self._workflow_patch_enabled("run-step-evidence-handoff-v1"):
             artifact_refs.extend(self._assessment_context.get("stepEvidenceRefs") or [])
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ISSUE_BRIEF_ATTACHMENT_HANDOFF_PATCH
         ):
             artifact_refs.append(
                 self._assessment_context.get("briefArtifactRef")
                 or self._assessment_context.get("brief_artifact_ref")
             )
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_MOONSPEC_VERIFY_ATTACHMENT_HANDOFF_PATCH
         ):
             gate_context = self._publish_context.get("moonSpecGate")
@@ -11111,7 +11111,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         workspace_spec["repository"] = repository.strip()
         workspace_spec["repositoryTarget"] = repository_target
         base_branch = _normalize_git_branch_ref(self._publish_context.get("baseRef"))
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ACCEPTED_PUBLISHED_BRANCH_HANDOFF_PATCH
         ):
             base_branch = self._accepted_published_base_branch()
@@ -11286,15 +11286,6 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         except Exception:
             return False
 
-    @staticmethod
-    def _patched_or_false_outside_workflow(patch_id: str) -> bool:
-        try:
-            return workflow.patched(patch_id)
-        except Exception as exc:
-            if exc.__class__.__name__ == "_NotInWorkflowEventLoopError":
-                return False
-            raise
-
     def _record_assessment_context(
         self,
         outputs: Mapping[str, Any],
@@ -11303,7 +11294,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         source_tool_name: str | None = None,
     ) -> None:
         initial_recorded = bool(self._assessment_context.get("assessmentArtifactRef"))
-        record_aliases = self._patched_or_false_outside_workflow(
+        record_aliases = self._workflow_patch_enabled(
             RUN_JIRA_BLOCKER_RECHECK_ASSESSMENT_CONTEXT_ALIAS_PATCH
         )
         for aliases in (
@@ -11313,7 +11304,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         ):
             if (
                 aliases[0] == "briefArtifactRef"
-                and self._patched_or_false_outside_workflow(
+                and self._workflow_patch_enabled(
                     RUN_TRUSTED_ISSUE_BRIEF_AUTHORITY_PATCH
                 )
                 and self._assessment_context.get("briefArtifactRef")
@@ -11323,7 +11314,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 continue
             if (
                 aliases[0] in {"assessmentArtifactRef", "assessmentVerdict"}
-                and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH)
+                and self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH)
                 and any(self._assessment_context.get(alias) for alias in aliases)
             ):
                 continue
@@ -11347,7 +11338,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             )
         )
         if assessment_present and request is not None and not (
-            initial_recorded and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH)
+            initial_recorded and self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH)
         ):
             repository = authored_repository_source(request)
             branch = authored_starting_branch(request)
@@ -11376,7 +11367,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         ):
             if (
                 aliases[0] == "briefArtifactRef"
-                and self._patched_or_false_outside_workflow(
+                and self._workflow_patch_enabled(
                     RUN_TRUSTED_ISSUE_BRIEF_AUTHORITY_PATCH
                 )
                 and self._assessment_context.get("briefArtifactRef")
@@ -11392,7 +11383,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 continue
             if (
                 aliases[0] in {"assessmentArtifactRef", "assessmentVerdict"}
-                and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH)
+                and self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH)
                 and self._assessment_context.get(aliases[0])
             ):
                 value = self._assessment_context[aliases[0]]
@@ -11444,16 +11435,16 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             value = self._assessment_context.get(key)
             if value not in (None, "", {}, []):
                 if key in {"briefArtifactRef", "brief_artifact_ref"} and (
-                    self._patched_or_false_outside_workflow(
+                    self._workflow_patch_enabled(
                         RUN_TRUSTED_ISSUE_BRIEF_AUTHORITY_PATCH
                     )
                 ):
                     merged[key] = value
-                elif key in {"assessmentArtifactRef", "assessment_artifact_ref", "assessmentVerdict", "assessment_verdict"} and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH):
+                elif key in {"assessmentArtifactRef", "assessment_artifact_ref", "assessmentVerdict", "assessment_verdict"} and self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH):
                     merged[key] = value
                 else:
                     merged.setdefault(key, value)
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_MOONSPEC_GATE_PREVIOUS_OUTPUTS_HANDOFF_PATCH
         ):
             gate_context = self._publish_context.get("moonSpecGate")
@@ -11471,7 +11462,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     merged["moonSpecVerifyArtifactRef"] = gate_result_ref
         if not self._trusted_issue_context:
             return merged if merged != previous_outputs else previous_outputs
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_TRUSTED_ISSUE_BRIEF_AUTHORITY_PATCH
         ):
             # The context recorded from the dispatched loader owns source
@@ -12544,7 +12535,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 and workflow.patched(RUN_SCHEDULED_OCCURRENCE_PLAN_ADMISSION_PATCH)
             ):
                 await self._admit_scheduled_occurrence_plan(parameters)
-            if self._patched_or_false_outside_workflow("run-recurring-implementation-admission-v1"):
+            if self._workflow_patch_enabled("run-recurring-implementation-admission-v1"):
                 await self._await_recurring_implementation_admission(parameters)
             resolved_plan_ref = await self._run_planning_stage(
                 parameters=parameters,
@@ -12698,7 +12689,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # Draft publication completes the run but requires operator
             # attention: the verification evidence is incomplete.
             self._attention_required = True
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_ISSUE_SOURCE_PUBLICATION_TEXT_PATCH
             ):
                 output_message = self._moonspec_draft_terminal_message()
@@ -15630,7 +15621,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             artifact_ref=None,
                         )
                         previous_review_feedback = contract_repair_feedback
-                        if self._patched_or_false_outside_workflow(
+                        if self._workflow_patch_enabled(
                             RUN_MOONSPEC_VERIFY_REPORT_RECOVERY_PATCH
                         ):
                             # Carry the original bounded findings as untrusted
@@ -16279,7 +16270,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 break
             publish_status_before = self._publish_status
             terminal_deferred_reason: str | None = None
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
             ):
                 terminal_deferred_reason = self._terminal_publication_deferred_reason(
@@ -16366,7 +16357,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         exc=RuntimeError(self._publish_reason or "Publish failed"),
                         updated_at=workflow.now(),
                     )
-                if self._patched_or_false_outside_workflow(
+                if self._workflow_patch_enabled(
                     RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
                 ):
                     deferred_reason = self._terminal_publication_deferred_reason(
@@ -19579,7 +19570,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if (
             not isinstance(context, Mapping)
             or context.get("trustedSource") != "moonmind.github.get_issue"
-            or not self._patched_or_false_outside_workflow(
+            or not self._workflow_patch_enabled(
                 RUN_ISSUE_SOURCE_PUBLICATION_TEXT_PATCH
             )
         ):
@@ -19689,7 +19680,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             or summary
             or "Automated changes by MoonMind."
         )
-        if self._patched_or_false_outside_workflow(RUN_PUBLICATION_TASK_SCOPE_PATCH):
+        if self._workflow_patch_enabled(RUN_PUBLICATION_TASK_SCOPE_PATCH):
             if source_issue:
                 context = self._trusted_issue_context or {}
                 issue = context.get("issue")
@@ -19706,7 +19697,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     body, instructions=instructions, source=source
                 )
         unverified = self._moonspec_unverified_body_section()
-        if unverified and self._patched_or_false_outside_workflow(RUN_UNVERIFIED_PR_COMMENT_PATCH):
+        if unverified and self._workflow_patch_enabled(RUN_UNVERIFIED_PR_COMMENT_PATCH):
             gate = self._publish_context["moonSpecGate"]
             revision = gate["validatedRefs"]["acceptance"]["subject"]["revision"]
             unverified = (
@@ -19723,7 +19714,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         )
 
     async def _sync_pr_unverified_criteria(self, pull_request_url: str) -> None:
-        if not self._patched_or_false_outside_workflow(
+        if not self._workflow_patch_enabled(
             RUN_UNVERIFIED_PR_DISCLOSURE_PATCH
         ):
             return
@@ -19735,7 +19726,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "prUrl": pull_request_url,
             "section": self._moonspec_unverified_body_section(),
         }
-        if self._patched_or_false_outside_workflow(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH):
+        if self._workflow_patch_enabled(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH):
             # Disclosure describes this verified candidate, never a later push.
             payload["expectedHeadSha"] = gate["validatedRefs"]["acceptance"][
                 "subject"
@@ -19768,7 +19759,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         accepted = acceptance_evidence(gate)
         if accepted is not None:
             return accepted.evidence
-        if not self._patched_or_false_outside_workflow(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH):
+        if not self._workflow_patch_enabled(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH):
             return None
         if gate.get("verdict") not in {
             "ADDITIONAL_WORK_NEEDED",
@@ -19877,7 +19868,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         publish_payload: Mapping[str, Any],
     ) -> tuple[str, str]:
         accepted_head = None
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_TERMINAL_GATE_PUBLISHED_HEAD_FEASIBILITY_PATCH
         ):
             accepted = self._accepted_published_head()
@@ -19973,7 +19964,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if push_status == "no_commits":
             canonical_no_commit = self._is_canonical_no_commit_task(parameters)
             if (
-                self._patched_or_false_outside_workflow(
+                self._workflow_patch_enabled(
                     RUN_ISSUE_IMPLEMENT_PR_HANDOFF_AUTHORITY_PATCH
                 )
                 and canonical_no_commit
@@ -20065,7 +20056,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         parameters: Mapping[str, Any],
         execution_result: Any,
     ) -> None:
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
         ):
             deferred_reason = self._terminal_publication_deferred_reason(
@@ -20305,7 +20296,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 }
 
     def _record_auto_publish_result(self, execution_result: Any) -> None:
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
         ):
             deferred_reason = self._terminal_publication_deferred_reason(
@@ -20594,7 +20585,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         outputs = self._effective_result_outputs(execution_result)
         if not isinstance(outputs, Mapping):
             return
-        if self._patched_or_false_outside_workflow("run-step-evidence-handoff-v1"):
+        if self._workflow_patch_enabled("run-step-evidence-handoff-v1"):
             evidence_refs = outputs.get("stepEvidenceRefs")
             manifest_ref = outputs.get("stepEvidenceRef")
             if isinstance(manifest_ref, str) and manifest_ref.startswith("art_"):
@@ -20722,7 +20713,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         # Guard the verdict-state mutation behind the propagation patch so
         # histories recorded before run-pr-resolver-verdict-propagation-v1
         # replay without emitting different memo/finalization arguments.
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_PR_RESOLVER_VERDICT_PROPAGATION_PATCH
         ):
             self._record_pr_resolver_verdict_context(outputs)
@@ -20733,7 +20724,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         )
         if publish_branch:
             self._publish_context["branch"] = publish_branch
-        if self._patched_or_false_outside_workflow(RUN_PUBLISHED_BRANCH_HANDOFF_PATCH):
+        if self._workflow_patch_enabled(RUN_PUBLISHED_BRANCH_HANDOFF_PATCH):
             push_status = self._coerce_text(
                 outputs.get("push_status") or outputs.get("pushStatus"),
                 max_chars=80,
@@ -20748,7 +20739,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             or outputs.get("pushBaseRef")
             or (
                 outputs.get("base_branch") or outputs.get("baseBranch")
-                if self._patched_or_false_outside_workflow(
+                if self._workflow_patch_enabled(
                     RUN_EXTERNAL_PUBLISHED_BRANCH_REMEDIATION_PATCH
                 )
                 else None
@@ -21092,7 +21083,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         ) in {"jira", "github"}:
             return False
         if (
-            self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH)
+            self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH)
             and self._assessment_context
             and self._issue_implement_pr_required()
         ):
@@ -21334,7 +21325,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         )
         accepted_head_available = (
             decision.reason == "publication_state_ambiguous"
-            and self._patched_or_false_outside_workflow(
+            and self._workflow_patch_enabled(
                 RUN_TERMINAL_GATE_PUBLISHED_HEAD_FEASIBILITY_PATCH
             )
             and self._accepted_published_head() is not None
@@ -21470,7 +21461,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
     def _incomplete_draft_objective_outcome(self) -> str | None:
         """Keep preserved output separate from the owning gate's acceptance."""
         if self._moonspec_draft_publication_reason is None or not (
-            self._patched_or_false_outside_workflow(
+            self._workflow_patch_enabled(
                 RUN_INCOMPLETE_DRAFT_OBJECTIVE_OUTCOME_PATCH
             )
         ):
@@ -21907,7 +21898,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # replay-gated. Retained histories without the new marker keep the
             # recorded failed outcome so replay cannot flip FailWorkflow to
             # CompleteWorkflow.
-            if not self._patched_or_false_outside_workflow(
+            if not self._workflow_patch_enabled(
                 RUN_MOONSPEC_DRAFT_COMPLETION_OUTCOME_PATCH
             ):
                 if pull_request_url:
@@ -21989,7 +21980,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_reason = missing_outcome
             return ("failed", missing_outcome, True)
 
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_DEFER_PUBLICATION_ON_TERMINAL_CONTINUATION_PATCH
         ):
             deferred_reason = self._stored_terminal_publication_deferred_reason()
@@ -22103,7 +22094,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._moonspec_draft_publication_reason is not None
             and self._publish_status == "published"
             and self._pull_request_created()
-            and self._patched_or_false_outside_workflow(
+            and self._workflow_patch_enabled(
                 "run-preserved-draft-defers-merge-v1"
             )
         )
@@ -22275,7 +22266,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 post_merge_github.setdefault("required", True)
                 post_merge_github.setdefault("repository", github_issue["repository"])
                 post_merge_github.setdefault("issueNumber", github_issue["issueNumber"])
-                if self._patched_or_false_outside_workflow(
+                if self._workflow_patch_enabled(
                     RUN_ACCEPTANCE_EVIDENCE_PATCH
                 ):
                     task = (
@@ -22357,7 +22348,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if (
             isinstance(trusted, Mapping)
             and trusted.get("trustedSource") == "moonmind.github.get_issue"
-            and self._patched_or_false_outside_workflow(
+            and self._workflow_patch_enabled(
                 RUN_TRUSTED_GITHUB_ISSUE_IDENTITY_PATCH
             )
         ):
@@ -22848,7 +22839,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if not self._has_no_commit_publish_evidence():
             return
         target_acceptance = None
-        if self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH):
+        if self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH):
             target_acceptance = self._target_acceptance_evidence()
             if target_acceptance is None:
                 raise ValueError("Issue completion requires objective evidence on the completion target")
@@ -23053,13 +23044,13 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
     async def _resume_published_issue_evidence(
         self, *, parameters: Mapping[str, Any], ordered_nodes: list[dict[str, Any]],
     ) -> None:
-        if not self._patched_or_false_outside_workflow(RUN_ISSUE_EVIDENCE_CONTINUATION_PATCH):
+        if not self._workflow_patch_enabled(RUN_ISSUE_EVIDENCE_CONTINUATION_PATCH):
             return
         gate = self._publish_context.get("moonSpecGate")
         if (
             isinstance(gate, Mapping)
             and gate.get("evidenceContinuationEligible") is False
-            and self._patched_or_false_outside_workflow(RUN_ISSUE_EVIDENCE_ELIGIBILITY_PATCH)
+            and self._workflow_patch_enabled(RUN_ISSUE_EVIDENCE_ELIGIBILITY_PATCH)
         ):
             # Missing implementation or an invalid report cannot be repaired
             # by waiting for CI. Retained histories keep their recorded route.
@@ -23120,7 +23111,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         lease = (self._trusted_issue_context or {}).get("issueClaimLease")
         guard_claim = lease and workflow.patched("run-merge-gate-issue-lease-v1")
 
-        availability_enabled = self._patched_or_false_outside_workflow(
+        availability_enabled = self._workflow_patch_enabled(
             "run-review-ready-successor-v1"
         )
 
@@ -23861,7 +23852,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         node_inputs: Mapping[str, Any],
         node_id: str,
     ) -> None:
-        if self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
+        if self._workflow_patch_enabled(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
             # Authored plan/runtime parameters cannot mint source or evidence
             # authority. The publication owner injects observed proof only after
             # this request has been constructed.
@@ -23887,9 +23878,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         parameters["verify_artifact_path"] = (
             verify_artifact_path or self._default_moonspec_verify_artifact_path(node_id)
         )
-        if self._assessment_context and self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_EVIDENCE_PATCH):
+        if self._assessment_context and self._workflow_patch_enabled(RUN_ACCEPTANCE_EVIDENCE_PATCH):
             parameters["acceptanceContract"] = "acceptance/v1"
-            if self._patched_or_false_outside_workflow(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
+            if self._workflow_patch_enabled(RUN_ACCEPTANCE_SOURCE_HANDOFF_PATCH):
                 parameters["acceptanceScopeContract"] = "source-bound/v1"
                 for canonical, alias in (
                     ("assessmentArtifactRef", "assessment_artifact_ref"),
@@ -23929,7 +23920,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         carried refs; their local ``brief_artifact_path`` arguments do not
         declare a new output or grant authority to replace the loader's brief.
         """
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ASSESSMENT_CONSUMER_HANDOFF_PATCH
         ) and self._coerce_text(
             self._assessment_context.get("assessmentArtifactRef")
@@ -23950,10 +23941,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     break
         if not parameters.get(
             "brief_artifact_path"
-        ) and self._patched_or_false_outside_workflow(
+        ) and self._workflow_patch_enabled(
             RUN_ISSUE_BRIEF_ATTACHMENT_HANDOFF_PATCH
         ):
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_TRUSTED_ISSUE_BRIEF_AUTHORITY_PATCH
             ) and self._coerce_text(
                 self._assessment_context.get("briefArtifactRef")
@@ -24155,7 +24146,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         repository_operation = (
             str(node_inputs.get("repositoryOperation") or "").strip().lower()
         )
-        if not repository_operation and self._patched_or_false_outside_workflow(
+        if not repository_operation and self._workflow_patch_enabled(
             RUN_PUBLISH_MODE_REPOSITORY_OPERATION_PATCH
         ):
             effective_publish_mode = runtime_block.get("publishMode")
@@ -24170,7 +24161,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "pr",
             }:
                 repository_operation = "write"
-        if self._patched_or_false_outside_workflow(RUN_PUBLISHED_BRANCH_HANDOFF_PATCH):
+        if self._workflow_patch_enabled(RUN_PUBLISHED_BRANCH_HANDOFF_PATCH):
             self._apply_published_branch_handoff(
                 workspace_spec,
                 repository_operation=repository_operation or None,
@@ -24793,14 +24784,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     node_id=node_id,
                 )
         assessment_parameter_injection_needed = False
-        if repository_operation == "write" and self._patched_or_false_outside_workflow(
+        if repository_operation == "write" and self._workflow_patch_enabled(
             "run-step-evidence-handoff-v1"
         ):
             parameters["stepEvidenceMode"] = "produce"
         elif (
             selected_skill.lower() == "moonspec-verify"
             and self._assessment_context.get("stepEvidenceRefs")
-            and self._patched_or_false_outside_workflow("run-step-evidence-handoff-v1")
+            and self._workflow_patch_enabled("run-step-evidence-handoff-v1")
         ):
             parameters["stepEvidenceMode"] = "inspect"
         nested_inputs = node_inputs.get("inputs")
@@ -24903,7 +24894,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         prepared_context = None
         if isinstance(workflow_parameters, Mapping):
             task_payload = workflow_parameters.get("task")
-            if self._patched_or_false_outside_workflow(
+            if self._workflow_patch_enabled(
                 RUN_WORKFLOW_PREPARED_INPUTS_PATCH
             ):
                 task_payload = workflow_parameters.get("workflow") or task_payload
@@ -24937,12 +24928,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         metadata_payload["moonmind"] = moonmind_payload
                         parameters["metadata"] = metadata_payload
 
-        if self._patched_or_false_outside_workflow(
+        if self._workflow_patch_enabled(
             RUN_ASSESSMENT_ATTACHMENT_HANDOFF_PATCH
         ):
             if self._assessment_context.get(
                 "stepEvidenceBundles"
-            ) and self._patched_or_false_outside_workflow("run-step-evidence-handoff-v1"):
+            ) and self._workflow_patch_enabled("run-step-evidence-handoff-v1"):
                 parameters["stepEvidenceMandatoryRefs"] = (
                     self._append_durable_handoff_attachment_refs(
                         input_refs,
@@ -28331,7 +28322,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "titleConfidence": self._title_confidence
             or ("high" if self._title_provenance == "user_explicit" else "medium"),
         }
-        if self._patched_or_false_outside_workflow("run-review-ready-successor-v1"):
+        if self._workflow_patch_enabled("run-review-ready-successor-v1"):
             memo_dict["implementationAvailability"] = self._publish_context.get(
                 "implementationAvailability"
             )

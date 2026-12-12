@@ -1619,7 +1619,7 @@ async def test_verification_gate_draft_publishes_run_owned_published_head(
         unverified._publish_context.update(case["unverifiedPublishContext"])
         monkeypatch.setattr(
             unverified,
-            "_patched_or_false_outside_workflow",
+            "_workflow_patch_enabled",
             lambda patch_id: patch_id
             == RUN_TERMINAL_GATE_PUBLISHED_HEAD_FEASIBILITY_PATCH,
         )
@@ -1633,7 +1633,7 @@ async def test_verification_gate_draft_publishes_run_owned_published_head(
         # previous artifact-backed handoff.
         unpatched = _replay_published_head(case)
         monkeypatch.setattr(
-            unpatched, "_patched_or_false_outside_workflow", lambda _: False
+            unpatched, "_workflow_patch_enabled", lambda _: False
         )
         unpatched_feasibility = unpatched._publication_feasibility(execution_result)
         assert unpatched_feasibility["feasible"] is False
@@ -1651,7 +1651,7 @@ async def test_verification_gate_draft_publishes_run_owned_published_head(
         workflow_run = _replay_published_head(case)
         monkeypatch.setattr(
             workflow_run,
-            "_patched_or_false_outside_workflow",
+            "_workflow_patch_enabled",
             lambda patch_id: patch_id
             == RUN_TERMINAL_GATE_PUBLISHED_HEAD_FEASIBILITY_PATCH,
         )
@@ -1743,7 +1743,7 @@ async def test_verification_gate_draft_publishes_run_owned_published_head(
         refused = _replay_published_head(manifest["verificationGateCases"][0])
         monkeypatch.setattr(
             refused,
-            "_patched_or_false_outside_workflow",
+            "_workflow_patch_enabled",
             lambda patch_id: patch_id
             == RUN_TERMINAL_GATE_PUBLISHED_HEAD_FEASIBILITY_PATCH,
         )

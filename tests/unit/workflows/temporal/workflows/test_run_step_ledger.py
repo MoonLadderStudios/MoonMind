@@ -1398,7 +1398,7 @@ def test_verifier_stop_routes_to_control_gate_before_retry(
     workflow = MoonMindRunWorkflow()
     monkeypatch.setattr(
         workflow,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: (
             stop_patch_enabled
             if patch == (run_module.RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH)
@@ -1649,7 +1649,7 @@ def test_explicit_verifier_rerun_retries_unrecoverable_no_determination(
     workflow = MoonMindRunWorkflow()
     monkeypatch.setattr(
         workflow,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: (
             rerun_patch_enabled
             if patch == run_module.RUN_VERIFIER_EXPLICIT_EVIDENCE_RERUN_PATCH
@@ -1715,7 +1715,7 @@ def test_explicit_evidence_rerun_is_limited_to_verifier_steps(
 
     _configure_workflow_runtime(monkeypatch)
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _p: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _p: True)
     gate = SimpleNamespace(
         verdict="NO_DETERMINATION",
         recommended_next_action="reattempt_current_step",
