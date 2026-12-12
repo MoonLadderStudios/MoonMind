@@ -81,13 +81,15 @@ Aliases are accepted only at discovery and input edges, and only the trusted pla
 
 ## 4. Harness catalog
 
-MoonMind projects the authenticated Omnigent catalog into a bounded immutable snapshot from three views: `/v1/harnesses` (what the endpoint understands), `/v1/agents` (selectable agents), and `/v1/hosts` (connected hosts and readiness). Only the first two are pre-host planning evidence; `/v1/hosts` cannot stand in for an on-demand host that does not exist yet.
+Each authenticated observation captures a bounded immutable snapshot. Only `/v1/harnesses` and `/v1/agents` inform pre-host planning. `/v1/hosts` describes connected hosts and cannot attest a future on-demand host.
+
+Synchronization commits fresh observations even for identical inventory. Each endpoint keeps its newest 50 observations plus snapshots pinned by trust decisions, profile versions or plans. Cleanup commits one page with its cursor, revisits released pins on the next sweep and retries interrupted pages on later refreshes.
 
 A snapshot (`moonmind.omnigent-harness-catalog.v1`) records the endpoint, build digest, plugin-load errors, and per harness its aliases, implementation (package, version, digest, entry point), runtime binary constraints, declared capabilities, and setup steps. Unknown capability values stay unknown rather than being coerced. The HTTP boundary preserves only the declared public `capabilities.auth` enum (`omnigent-credential`, `own-auth`, `session-scoped-config`) for catalog normalization; credential fields remain redacted. Other auth values remain opaque without blocking discovery of known-safe sibling rows; existing trust and admission checks still own launch authority.
 
 Trust is bound to implementation identity, not a name: `core_trusted` (shipped with the approved build), `plugin_approved` (approved package, version, entry point, digest), `quarantined` (discovered; no credentials or workflows), or `blocked`.
 
-New plans keep the profile's pinned catalog as authority and require a current observation attesting the same endpoint, build, and implementation; that observation supplies freshness only. Schedule creation and refresh use the same authority, reading within the admission transaction when one is supplied, and missing catalog authority fails admission before an unresolvable reference is published. An endpoint outage may keep the last catalog for diagnostics but does not make stale harnesses launchable.
+Plans retain the profile's pinned catalog. A current observation must confirm the same endpoint, build and implementation. Schedule creation and refresh use that authority within the admission transaction when supplied. PostgreSQL locks the exact snapshot during publication and rejects a missing reference. Stale catalogs remain diagnostic only.
 
 ## 5. Exact-host attestation
 

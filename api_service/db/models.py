@@ -4102,6 +4102,19 @@ class OmnigentAgentProfileVersion(Base):
     """Immutable normalized profile document and its audit evidence."""
 
     __tablename__ = "omnigent_agent_profile_versions"
+    # Keep JSON keys literal in both the indexes and prepared pin probes.
+    # TEXT affinity also lets SQLite use these indexes against catalog_ref.
+    catalog_pins = {
+        "ix_omnigent_profile_harness_catalog": literal_column(
+            "(CAST(document -> 'harness' ->> 'catalogRef' AS TEXT))"
+        ),
+        "ix_omnigent_profile_catalog": literal_column(
+            "(CAST(document ->> 'catalogRef' AS TEXT))"
+        ),
+        "ix_omnigent_profile_legacy_catalog": literal_column(
+            "(CAST(document ->> 'harnessCatalogRef' AS TEXT))"
+        ),
+    }
     __table_args__ = (
         UniqueConstraint(
             "profile_id", "version", name="uq_omnigent_agent_profile_version"
@@ -4109,6 +4122,7 @@ class OmnigentAgentProfileVersion(Base):
         UniqueConstraint(
             "profile_id", "digest", name="uq_omnigent_agent_profile_digest"
         ),
+        *(Index(name, expr) for name, expr in catalog_pins.items()),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     profile_id: Mapped[str] = mapped_column(
@@ -4859,9 +4873,15 @@ class OmnigentExecutionPlanRecord(Base):
     """
 
     __tablename__ = "omnigent_execution_plans"
+    catalog_pins = {
+        "ix_omnigent_plan_catalog": literal_column(
+            "(CAST(payload_json ->> 'harnessCatalogRef' AS TEXT))"
+        )
+    }
     __table_args__ = (
         Index("ix_omnigent_execution_plans_created", "created_at"),
         Index("ix_omnigent_execution_plans_harness", "harness_id"),
+        *(Index(name, expr) for name, expr in catalog_pins.items()),
     )
 
     plan_ref: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -5109,12 +5129,28 @@ class OmnigentCredentialBindingSetRecord(Base):
     )
 
 
+class OmnigentCatalogPruneCursor(Base):
+    """Last observation examined in an unfinished endpoint sweep."""
+
+    __tablename__ = "omnigent_catalog_prune_cursors"
+
+    endpoint_ref: Mapped[str] = mapped_column(String(128), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The last examined observation may have been deleted in the same commit.
+    catalog_ref: Mapped[str] = mapped_column(String(255))
+
+
 class OmnigentHarnessCatalogSnapshotRecord(Base):
     """Immutable projection of one authenticated Omnigent inventory sync."""
 
     __tablename__ = "omnigent_harness_catalog_snapshots"
     __table_args__ = (
-        Index("ix_omnigent_catalog_endpoint_observed", "endpoint_ref", "observed_at"),
+        Index(
+            "ix_omnigent_catalog_endpoint_observed",
+            "endpoint_ref",
+            "observed_at",
+            "catalog_ref",
+        ),
     )
 
     catalog_ref: Mapped[str] = mapped_column(String(255), primary_key=True)
@@ -5138,7 +5174,10 @@ class OmnigentHarnessTrustRecord(Base):
     """Trust classification bound to an exact implementation reference."""
 
     __tablename__ = "omnigent_harness_trust_records"
-    __table_args__ = (Index("ix_omnigent_trust_harness", "harness_id"),)
+    __table_args__ = (
+        Index("ix_omnigent_trust_harness", "harness_id"),
+        Index("ix_omnigent_trust_catalog", "catalog_ref"),
+    )
 
     implementation_ref: Mapped[str] = mapped_column(String(255), primary_key=True)
     harness_id: Mapped[str] = mapped_column(String(128), nullable=False)

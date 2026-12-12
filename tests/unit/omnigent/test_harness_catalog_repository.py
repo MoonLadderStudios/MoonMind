@@ -12,19 +12,21 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api_service.db.models import (
     Base,
     OmnigentAgentProfile,
     OmnigentAgentProfileVersion,
+    OmnigentCatalogPruneCursor,
     OmnigentExecutionPlanRecord,
     OmnigentHarnessCatalogSnapshotRecord,
     OmnigentHarnessTrustRecord,
 )
 from moonmind.omnigent.harness_platform.catalog_service import (
     DbHarnessCatalogRepository,
+    InMemoryHarnessCatalogRepository,
     OmnigentHarnessCatalogService,
 )
 
@@ -67,6 +69,7 @@ async def _create_db(tmp_path):
             Base.metadata.create_all,
             tables=[
                 OmnigentHarnessCatalogSnapshotRecord.__table__,
+                OmnigentCatalogPruneCursor.__table__,
                 OmnigentHarnessTrustRecord.__table__,
                 OmnigentAgentProfile.__table__,
                 OmnigentAgentProfileVersion.__table__,
@@ -134,7 +137,8 @@ async def test_observation_history_is_bounded_but_authority_survives(
         clock=clock.tick,
     )
 
-    first = await repository.persist(await service.synchronize())
+    first = await service.synchronize()
+    profiles = [(await service.synchronize()).snapshot.catalogRef for _ in range(3)]
     async with factory() as session:
         session.add(
             OmnigentAgentProfile(
@@ -142,14 +146,22 @@ async def test_observation_history_is_bounded_but_authority_survives(
                 display_name="Pin",
             )
         )
-        session.add(
-            OmnigentAgentProfileVersion(
-                profile_id="profile-pin",
-                version=1,
-                digest="sha256:" + "b" * 64,
-                document={"harness": {"catalogRef": first.snapshot.catalogRef}},
+        for version, document in enumerate(
+            [
+                {"harness": {"catalogRef": profiles[0]}},
+                {"catalogRef": profiles[1]},
+                {"harnessCatalogRef": profiles[2]},
+            ],
+            start=1,
+        ):
+            session.add(
+                OmnigentAgentProfileVersion(
+                    profile_id="profile-pin",
+                    version=version,
+                    digest="sha256:" + str(version) * 64,
+                    document=document,
+                )
             )
-        )
         await session.commit()
 
     for _ in range(60):
@@ -177,42 +189,35 @@ async def test_observation_history_is_bounded_but_authority_survives(
     # newest window is pruned.
     assert first.snapshot.catalogRef in surviving_refs
     assert trust_refs == {first.snapshot.catalogRef}
-    assert total <= 51
+    assert set(profiles) <= surviving_refs
+    assert total == 50 + len(profiles) + 1
     await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_prune_pass_reads_execution_plan_pins_once(tmp_path) -> None:
-    """One prune pass loads the execution-plan pins once, not per candidate.
-
-    Pinned observations outside the newest window are re-evaluated on every
-    synchronization. Reloading every persisted execution plan for each of those
-    candidates turned one catalog sync into minutes of full-table reads on the
-    API event loop, which stalled Mission Control workflow detail requests.
-    """
+async def test_prune_pass_bounds_reads_and_revisits_released_pins(tmp_path) -> None:
+    """A long run of pins must neither monopolize cleanup nor hide a released pin."""
 
     engine, factory = await _create_db(tmp_path)
-    clock = _Clock()
-    repository = DbHarnessCatalogRepository(factory)
     service = OmnigentHarnessCatalogService(
         client=_FakeInventoryClient(),
-        repository=repository,
+        repository=InMemoryHarnessCatalogRepository(),
         endpoint_ref="default",
         omnigent_build_digest=_BUILD_DIGEST,
-        clock=clock.tick,
+        clock=_Clock().tick,
     )
-
-    plan_pinned_refs: set[str] = set()
-    for index in range(60):
-        # synchronize() persists the observation and runs one prune pass.
-        result = await service.synchronize()
-        plan_pinned_refs.add(result.snapshot.catalogRef)
-        async with factory() as session:
+    observations = [await service.synchronize() for _ in range(250)]
+    refs = [o.snapshot.catalogRef for o in observations]
+    async with factory.begin() as session:
+        for index, result in enumerate(observations):
+            await DbHarnessCatalogRepository.persist_in_session(session, result)
+            if index == 1:
+                continue
             session.add(
                 OmnigentExecutionPlanRecord(
                     plan_ref=f"plan-{index}",
                     schema_version="omnigent.execution-plan.v1",
-                    payload_json={"harnessCatalogRef": result.snapshot.catalogRef},
+                    payload_json={"harnessCatalogRef": refs[index]},
                     harness_id="opencode-native",
                     harness_implementation_ref="implementation",
                     host_class_ref="host-class",
@@ -220,32 +225,80 @@ async def test_prune_pass_reads_execution_plan_pins_once(tmp_path) -> None:
                     execution_realizer_ref="realizer",
                 )
             )
-            await session.commit()
 
-    plan_reads: list[str] = []
+    reads = []
 
-    def _record_plan_reads(conn, cursor, statement, parameters, context, many):
+    def record_reads(conn, cursor, statement, parameters, context, many):
         if "omnigent_execution_plans" in statement:
-            plan_reads.append(statement)
+            reads.append(("pins", statement, parameters))
+        elif statement.startswith("SELECT") and "catalog_snapshots" in statement:
+            reads.append(("candidates", statement, parameters))
 
-    event.listen(engine.sync_engine, "before_cursor_execute", _record_plan_reads)
+    event.listen(engine.sync_engine, "before_cursor_execute", record_reads)
     try:
-        latest = await service.synchronize()
-    finally:
-        event.remove(
-            engine.sync_engine, "before_cursor_execute", _record_plan_reads
-        )
-
-    async with factory() as session:
-        surviving_refs = set(
-            (
-                await session.execute(
-                    select(OmnigentHarnessCatalogSnapshotRecord.catalog_ref)
+        # Instantiate a fresh repository on every pass to exercise restart.
+        for attempt in range(9):
+            async with factory() as session:
+                await DbHarnessCatalogRepository(factory)._prune_observations(
+                    session, endpoint_ref="default"
                 )
-            ).scalars()
+            if attempt == 0:
+                assert sum(kind == "pins" for kind, *_ in reads) == 1
+                async with factory.begin() as session:
+                    await session.execute(
+                        delete(OmnigentExecutionPlanRecord).where(
+                            OmnigentExecutionPlanRecord.plan_ref == "plan-199"
+                        )
+                    )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record_reads)
+
+    async with engine.connect() as conn:
+        for kind, statement, parameters in reads:
+            if kind == "candidates":
+                rows = (await conn.exec_driver_sql(statement, parameters)).all()
+                assert len(rows) <= 64
+            else:
+                plan = await conn.exec_driver_sql(
+                    "EXPLAIN QUERY PLAN " + statement, parameters
+                )
+                assert not any(
+                    "SCAN omnigent_execution_plans" in row[-1] for row in plan
+                )
+        surviving = set(
+            await conn.scalars(select(OmnigentHarnessCatalogSnapshotRecord.catalog_ref))
+        )
+    assert surviving == set(refs) - {refs[1], refs[199]}
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_failed_prune_does_not_invalidate_committed_freshness(tmp_path, caplog):
+    engine, factory = await _create_db(tmp_path)
+    repository = DbHarnessCatalogRepository(factory)
+    service = OmnigentHarnessCatalogService(
+        client=_FakeInventoryClient(),
+        repository=repository,
+        endpoint_ref="default",
+        omnigent_build_digest=_BUILD_DIGEST,
+        clock=_Clock().tick,
+    )
+    for _ in range(51):
+        await service.synchronize()
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql(
+            "CREATE TRIGGER interrupt BEFORE DELETE ON omnigent_harness_catalog_snapshots "
+            "BEGIN SELECT RAISE(ABORT, 'prune interrupted'); END"
         )
 
-    assert plan_pinned_refs <= surviving_refs
-    assert latest.snapshot.catalogRef in surviving_refs
-    assert len(plan_reads) == 1
+    result = await service.synchronize()
+    assert "prune interrupted" in caplog.text
+    assert (await repository.latest("default")).snapshot == result.snapshot
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TRIGGER interrupt")
+    await service.synchronize()
+    async with factory() as session:
+        assert await session.scalar(
+            select(func.count()).select_from(OmnigentHarnessCatalogSnapshotRecord)
+        ) == 51
     await engine.dispose()
