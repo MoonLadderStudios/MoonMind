@@ -1,0 +1,510 @@
+# Omnigent-Based Multi-User Access Design
+
+> This is a proposed design. Nothing in it is implemented. It conflicts with
+> the single-user rule in the root `AGENTS.md`, with the access model in
+> [MoonMind Architecture](../MoonMindArchitecture.md#single-user-application-model),
+> and with the [Single-User Application Design](../SingleUserApplicationDesign.md).
+> Those stay in force until the operator changes them. This document does not
+> change runtime behavior, authorize a migration, or permit weakening an
+> existing access boundary. Delivery order and evidence belong in issues.
+
+## Summary
+
+MoonMind signs people in with Omnigent's built-in accounts, and every
+credential and every workflow has exactly one owner. A person's GitHub
+connections, provider profiles and secrets can be used only by workflows that
+person launched. MoonMind stores no passwords and manages no accounts;
+Omnigent does.
+
+Login is off by default. An installation that has never turned login on keeps
+its current behavior: one operator, no login, everything usable.
+
+| Area | Design |
+| --- | --- |
+| Who people are | Omnigent accounts. MoonMind keeps a one-row-per-person identity map with no password or role of its own. |
+| Sign-in | MoonMind's own login page, backed by Omnigent's `/auth/login` and `/auth/me`. |
+| Ownership | One owner per credential, schedule and workflow. No sharing and no teams. |
+| Run-as | A workflow uses only its owner's credentials, from launch through retries, children and recovery. |
+| Administrators | Omnigent's existing admin flag. Admins run the deployment and can diagnose any run, but cannot launch with someone else's credentials. |
+| MoonMind to Omnigent | Backend calls use one non-admin machine identity. Each host container holds a credential that works for that host only. |
+| Isolation | The container is the boundary. A step cannot reach another owner's credentials, files or sessions through anything MoonMind gives it. Administrators, and anyone with access to the host machine, are outside that boundary. |
+
+```mermaid
+flowchart LR
+    browser["Browser<br/>sends the login, then the cookie"]
+    subgraph moonmind["MoonMind"]
+        admission["Sign-in and admission<br/>checks the cookie with Omnigent<br/>yields owner id and admin flag"]
+        resources["Owned resources<br/>PATs, profiles, secrets, schedules<br/>exactly one owner each"]
+        workflow["Workflow, run as its owner<br/>owner fixed at launch<br/>uses only that owner's credentials"]
+        admission -- "owner id" --> resources
+        resources -- "owner's credentials" --> workflow
+    end
+    subgraph omnigent["Omnigent"]
+        accounts["Accounts<br/>usernames, passwords, invites, admins"]
+        sessions["Sessions and hosts<br/>owned by MoonMind's machine identity"]
+    end
+    host["Host container<br/>one per step, on shared Docker<br/>gets only the owner's credentials"]
+    browser --> admission
+    admission -- "/auth/me" --> accounts
+    workflow -- "machine token" --> sessions
+    workflow -- "launches each step" --> host
+    host -- "token for this host only" --> sessions
+```
+
+Omnigent only answers who a person is. MoonMind resolves credentials for the
+workflow's recorded owner and is the only place that tells one owner's
+sessions from another's.
+
+Adopting this design means rewriting the single-user rule in the root
+`AGENTS.md`, the access model in MoonMind Architecture, the Single-User
+Application Design, and the operator-access contract in
+[Authentication Contracts](AuthenticationContracts.md), each in place.
+
+## Goals and non-goals
+
+The goal is per-person credentials on one shared deployment, with the smallest
+ownership model that makes them safe to use.
+
+Goals:
+
+- Require a username and password to reach MoonMind, using Omnigent's account
+  system.
+- Let each person add their own GitHub PATs, GitHub App connections, provider
+  profiles and secrets.
+- Guarantee that only the owner's workflows use those credentials, including
+  unattended and recovered work.
+- Keep one owner's agent steps away from another owner's credentials, files
+  and sessions, even when a step is misled by content it read.
+- Keep a no-login, single-operator install working exactly as it does today.
+- Keep an existing install running through the switch, including schedules
+  already in flight.
+
+Non-goals:
+
+- Teams, shared workspaces, credential sharing or delegation.
+- Roles beyond Omnigent's admin flag.
+- Password, invitation, reset or single sign-on features inside MoonMind.
+- Per-person quotas or billing.
+- Personal API tokens for scripts. Operator admission stays cookie-only.
+- Restoring the retired account tables.
+- Using Omnigent's credential store or its own GitHub integration.
+- Protection from administrators, or from a container escape.
+
+## Current state
+
+Most of the mechanism already exists. What is missing is a person's identity
+inside MoonMind, and a host credential narrower than the deployment's.
+
+Omnigent, at the commit MoonMind pins:
+
+| Capability | State |
+| --- | --- |
+| Username and password accounts | Built in. `OMNIGENT_AUTH_ENABLED=1` selects it, and Compose already passes its settings. |
+| First administrator | Pre-seeded with `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD`, or claimed by the first visitor of a setup form. Either works only while no account exists. |
+| Invitations, password change, reset, delete | Built in and admin-issued. A deleted account is kept as a tombstone, and registering the name again reuses it. |
+| Session check | `GET /auth/me` returns the user id, admin flag and creation time, in whole seconds. |
+| Machine identity | A client-credentials grant, configured by `OMNIGENT_MACHINE_CLIENT_ID`, `OMNIGENT_MACHINE_CLIENT_SECRET_HASH` and `OMNIGENT_MACHINE_SUB`. It issues 1-hour tokens confined to session-related paths such as agents, hosts, sessions and runners, and refuses an admin principal. |
+| Host identity | A launch token bound to one host id, with an expiry. Omnigent issues it only for hosts it starts itself through a sandbox provider. |
+| Sessions | Listed by owner. An administrator is authorized as owner of every session, listed or not. |
+| Admin recovery | A host-side roster file promotes a listed account at its next sign-in. There is no host-side password reset. |
+| Credential store | Not used here. It needs AWS KMS or Vault Transit and has no local-key option. |
+
+MoonMind:
+
+| Area | State |
+| --- | --- |
+| Admission | Network-only: loopback, an approved publication, or a trusted proxy header. Every admitted request becomes one constant principal. |
+| GitHub connections | Owner, scope and allowed-principal checks exist and run again at launch. Every connection is created in system scope with the constant principal. |
+| Provider profiles | An owner column exists. Its checks were removed in the single-user conversion. One default per runtime is enforced instance-wide. |
+| Managed secrets | Instance-wide, with no owner and an instance-wide unique name. |
+| Workflows and schedules | Owner type and owner id are recorded, and launches since the conversion record owner `system` by default. Nothing reads them for access. |
+| Calls to Omnigent | Every call site sends a static bearer from `OMNIGENT_API_TOKEN`. With Omnigent auth off, none is needed. |
+| Hosts | Each host container receives an Omnigent bearer in its environment and mounts one workspace path. |
+| Account tables | Retired by a one-way conversion. Downgrade is refused. |
+
+## Identity and sign-in
+
+MoonMind asks Omnigent who a request belongs to and stores only a stable owner
+id for that person.
+
+### Sign-in
+
+1. A request with no valid session gets `401 auth_required`, and the dashboard
+   shows a login form.
+2. The form posts to MoonMind, which forwards the username and password to
+   Omnigent's `/auth/login`.
+3. MoonMind relays Omnigent's session cookie to the browser unchanged. The
+   cookie is HttpOnly and scoped to the host name.
+4. On each request MoonMind forwards that cookie to Omnigent's `/auth/me`. A
+   200 admits the request. Anything else is a 401.
+5. Sign-out forwards to Omnigent's `/auth/logout`.
+
+### Rules
+
+- **Validation cache:** a result is cached for at most 60 seconds per cookie.
+  Streams keep their existing 5-minute revalidation.
+- **Transport checks stay:** the current Host, Origin and publication checks
+  run before the session check. None is loosened.
+- **Cookie only:** a request carrying an `Authorization` header is still
+  refused as an operator. Machine credentials keep their own endpoints, and a
+  container's network position admits nothing.
+- **One cookie, both ports:** because the cookie is scoped to the host name,
+  signing in on MoonMind also signs the person in to Omnigent's own UI on the
+  same host name.
+- **Account management:** invitations, password changes and resets stay in
+  Omnigent's UI. MoonMind links to it.
+- **Single sign-on:** Omnigent's OIDC mode is out of scope. Its login returns
+  the browser to Omnigent's own origin, not to MoonMind.
+
+### Stable identity
+
+Omnigent keys an account by its username and reuses a deleted account's row
+when the name is registered again, so a different person can later take the
+same name. MoonMind therefore keeps an identity map with one row per Omnigent
+user id and account creation time. Each row holds a generated owner id and a
+display name, and no password, role or lifecycle state.
+
+A re-created account has a new creation time, so it gets a new owner id and
+inherits nothing. Removing a person also retires their map row, which covers a
+name reused within the same second. Omnigent's own generation id cannot be the
+key, because a password reset that revokes sessions changes it.
+
+### Admission result
+
+`OperatorAdmission` carries the owner id and the admin flag from `/auth/me`.
+The admin flag is read on every validation and is never stored in MoonMind.
+
+### Mode switch
+
+Compose passes the existing `OMNIGENT_AUTH_ENABLED` to the API as well as to
+Omnigent, so one setting controls both. If the API is in login mode and
+Omnigent reports no login provider, admission returns 503 and admits nobody.
+
+Login mode turns on sign-in, ownership, run-as, private run output and per-host
+credentials together. No supported state has login on with one of them off,
+because a second account could then use the first person's credentials.
+
+## MoonMind's identity to Omnigent
+
+Three identities reach Omnigent, each with the least authority its job needs.
+MoonMind stores no administrator credential.
+
+| Identity | Holds | Authority |
+| --- | --- | --- |
+| Backend: the API and workers | The machine-client secret, in their secrets volume. | Creates and manages MoonMind's sessions and hosts as one non-admin principal. |
+| Host container | A launch token for that host. | Registers that one host and runs its sessions. |
+| Signed-in administrator | Their own session cookie. | Account administration, in Omnigent's UI or forwarded by MoonMind. |
+
+### Backend
+
+| Piece | Design |
+| --- | --- |
+| Principal | A dedicated non-admin name, for example `moonmind-service`. Omnigent refuses the grant for an admin, because an admin is owner of every session. |
+| Secret | Generated once into the API and worker secrets volume. Omnigent receives only its digest. Nobody types either value. |
+| Cookie secret | The digest is keyed by Omnigent's cookie secret, so the stack fixes that secret instead of letting Omnigent generate one. |
+| Token | One component requests a 1-hour token and requests another before expiry and on a 401. `resolved_api_token()` reads from it instead of the environment. |
+| Host owner | `MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER` is derived from the principal's name. |
+| Static token | An explicit `OMNIGENT_API_TOKEN` still wins, for external Omnigent servers and CI. |
+
+The machine token's path list covers the sessions and hosts calls. MoonMind
+also reads `/v1/harnesses` and `/v1/me`, which are outside it, so those two
+reads need a change on one side.
+
+### Host containers
+
+A host never holds a credential that works for anything but itself. Agents run
+with full permissions inside the host and read content nobody has vetted. A
+deployment-wide token there would let any step read or steer every owner's
+sessions.
+
+Omnigent's launch token is the mechanism: it is bound to one host id, it
+expires, and the backend's own credential never enters the host. Omnigent
+issues one only when it starts the host itself, and MoonMind starts its own.
+There are two ways to close that gap:
+
+1. **Preferred:** an Omnigent endpoint that lets the machine principal register
+   a host and receive its launch token.
+2. **Alternative:** MoonMind's launcher becomes an Omnigent sandbox provider,
+   so Omnigent starts the host. This changes which system owns host launch.
+
+Login mode is not available until hosts hold per-host credentials. There is no
+fallback to a shared token. A step whose host loses authentication fails within
+its stall window with an error naming the cause.
+
+### Sessions in Omnigent's own UI
+
+People open their sessions through MoonMind's chat view, because the machine
+principal owns them in Omnigent. Omnigent cannot tell one owner's sessions from
+another's, so MoonMind's check is the only one.
+
+## Ownership model
+
+Every owned resource has exactly one owner, and only that owner can see, change
+or use it.
+
+| Resource | Mechanism |
+| --- | --- |
+| GitHub PATs and App connections | The existing `workspace` scope, one scope per owner, with the owner as the only allowed principal. |
+| Per-repository default connection | Already unique per scope, so each owner has their own default. |
+| Managed secrets | A new owner column. Names are unique per owner, and a reference resolves only inside its owner's scope. |
+| Provider profiles | The existing `owner_user_id`, enforced again on list, view, edit, delete and selection. |
+| Default profile per runtime | One per owner. |
+| OAuth credential volumes and sign-in sessions | Owned through their provider profile. |
+| Slot leases, cooldowns and usage | Unchanged. They are per profile, so they follow the profile's owner. |
+| Schedules | The existing owner column, written again and enforced. |
+| Workflows | The existing owner type and owner id, made authoritative. |
+| Personal defaults | Settings that name a credential become per-owner. The settings table already has a user column. |
+
+### Changes beyond re-enabling checks
+
+- **Uniqueness:** three instance-wide unique indexes gain the owner: GitHub
+  connections by endpoint and GitHub owner, managed secrets by name, and the
+  default profile by runtime. Otherwise two people could not each connect the
+  same organization or name a secret the same way.
+- **Background paths:** several GitHub paths authorize as the connection's own
+  owner or as a fixed system principal. Each carries the workflow's owner
+  instead.
+- **Selection by id:** naming another person's profile, connection or secret
+  returns "not found", the same answer as an id that does not exist.
+- **Automatic selection:** profile fallback and auto-routing choose only among
+  the owner's enabled profiles. With none available the launch fails with a
+  clear error.
+- **Retained settings rows:** the conversion treats settings rows with a user
+  as predecessor data. That rule changes so new per-owner rows are read.
+
+### Shared by everyone
+
+Installed harnesses, system skills, system presets and templates, and worker
+infrastructure stay shared.
+
+## Execution boundary
+
+A workflow's owner is fixed at launch and is the only identity its credentials
+are resolved for.
+
+Hiding a profile achieves nothing on its own. Without this boundary another
+person could resume the workflow, message its agent, edit its schedule, or
+start a child that inherits its runtime.
+
+| Moment | Rule |
+| --- | --- |
+| Launch | The owner is the admitted person. Every profile, connection and secret is resolved in that owner's scope. |
+| Launch with no person | Refused. Today such a launch is recorded as `system`, which would become a way to borrow credentials. |
+| Activities | Credential resolution receives the recorded owner, never the caller of the moment. |
+| Retries, Continue-As-New, interrupted-step restarts, recovery | Keep the recorded owner. |
+| Child workflows and runtime inheritance | A child inherits its parent's owner. A person may name only a parent they own. |
+| Schedules | Each run is owned by the schedule's owner. Only the owner edits or triggers it. |
+| Issue automation | It is a schedule or workflow like any other, so it uses its owner's GitHub connection. |
+| Chat, terminal attach, steering, approvals, resume | Owner only. These can make an agent reveal its credentials. |
+| Cancel and terminate | Owner or administrator. |
+| Run output: logs, artifacts, diffs, chat history | Owner or administrator. |
+| Removed owner | Their schedules pause and their work stops, each with a visible reason. |
+
+Nothing ever falls back to another person's credentials.
+
+The owner travels in the existing `mm_owner_type` and `mm_owner_id` fields, so
+no new workflow input is introduced. Replay is checked against retained
+histories.
+
+## Isolation between steps
+
+Agents read repositories, issues and web pages that nobody has vetted, so a
+step can be turned against its neighbors without any person intending it. Each
+channel below is a requirement, not an assumption.
+
+| Channel | Requirement |
+| --- | --- |
+| Omnigent credential | A host's token works for that host only. |
+| Credential volumes | A host mounts only its owner's profile volumes. |
+| Workspace | A host mounts only its own workspace path, never the volume root or a path another owner's step uses. |
+| Repository and dependency caches | A cache that can hold repository content or private packages is per owner. A shared cache is read-only and holds public content only. |
+| Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. |
+| Other hosts | Hosts cannot reach each other over the network. |
+
+## Administrators
+
+An administrator is whoever Omnigent marks as admin. MoonMind adds no role of
+its own.
+
+| Action | Person | Administrator |
+| --- | --- | --- |
+| Use their own credentials and workflows | Yes | Yes |
+| Launch with another person's credentials | No | No |
+| Chat with or attach to another person's run | No | Not through MoonMind |
+| Read another person's run output | No | Yes, recorded |
+| Cancel another person's run | No | Yes |
+| Disable or delete another person's credential or schedule | No | Yes |
+| Remove a person, and reassign their schedules and run records | No | Yes |
+| Update or restart the deployment | No | Yes |
+| Change instance settings, system skills and presets | No | Yes |
+
+Administrators are trusted. They control the host, the database and the
+secret-encryption key, and Omnigent authorizes them as owner of every session
+in its own UI. The limits above are guard rails and not protection from an
+administrator.
+
+### Removing a person
+
+An administrator removes a person from MoonMind. MoonMind pauses that person's
+schedules, stops their work, deletes their credentials, retires their identity
+row, and then deletes the Omnigent account with the administrator's own
+session. Credentials are deleted, never reassigned, and every reassignment of
+schedules or run records is recorded.
+
+MoonMind holds no administrator credential, so it cannot list accounts on its
+own. A removal made directly in Omnigent is picked up the next time an
+administrator is signed in to MoonMind, when MoonMind lists accounts with that
+session. Until then the removed person's schedules keep running.
+
+## Existing installations and switching modes
+
+Turning login on converts the current operator into the first owner, with no
+manual data step.
+
+### Turning login on
+
+1. Set `OMNIGENT_AUTH_ENABLED=1` and update the stack.
+2. The stack generates the first administrator's password into a file readable
+   only on the host, unless the operator supplied one, and pre-seeds it in
+   Omnigent.
+3. Sign in with it. MoonMind records the adoption and assigns every existing
+   credential, secret, profile and schedule to that administrator in one
+   transaction.
+4. Existing schedules keep running, now as that administrator.
+
+Pre-seeding matters because Omnigent otherwise gives the administrator account
+to the first visitor of its setup form, and its port is reachable from the
+network. On an installation that already holds credentials, that visitor would
+adopt all of them. With a pre-seeded administrator the setup form is closed
+from the first boot.
+
+### Workflows recorded as `system`
+
+Adoption does not rewrite history. It applies these rules instead:
+
+- A workflow started before adoption with owner `system` resolves credentials
+  as the adopting administrator, and its children follow it.
+- From adoption on, `system` owns no credential. Maintenance work that uses
+  none keeps running as `system`.
+- Existing schedules get the administrator as owner, so their later runs start
+  with a person as owner.
+- Closed workflows, and older histories that name a retired account, keep
+  their recorded owner as provenance. Administrators can read them.
+
+### Steps and sessions in flight
+
+Steps in flight at the switch lose their host, because the Omnigent identity
+that owns hosts changes. They restart under the existing interrupted-step rule.
+
+Omnigent sessions created before the switch belong to its reserved `local`
+user and must become reachable by the machine principal. Omnigent ships an
+identity remap command that rewrites session grants and host ownership, and it
+is the first candidate.
+
+### Turning login off
+
+Adoption is recorded in MoonMind's database. From then on MoonMind refuses
+operator requests while login is off, with a 503 that names the cause. The
+switch defaults to off, so without this rule a lost setting or a restored
+configuration would hand every person's credentials to anyone who can reach the
+port.
+
+Returning to a single operator is a separate host-side setting that must be set
+explicitly. It makes every owner's resources usable by the one operator and is
+recorded. Owner values are kept, so turning login back on restores each
+person's resources.
+
+### Lost administrator password
+
+Another administrator can reset it. If there is none, adding an existing
+account to Omnigent's host-side admin roster promotes that account at its next
+sign-in. If no other account exists, the remaining route is returning to a
+single operator.
+
+### When Omnigent is down
+
+Nobody can sign in, and cached validations last at most 60 seconds. The
+host-side deployment controller and container logs stay available.
+
+### Deployment controller
+
+The controller's post-update check reads a protected MoonMind route with no
+credential. In login mode, a `401 auth_required` from that route is the
+expected healthy answer. The controller itself is described in the
+[update documentation](../Steps/DockerComposeUpdateSystem.md).
+
+## Security limits
+
+The design stops one owner's work from reaching another's through MoonMind. It
+does not hold against the following.
+
+- **Administrators:** they control the host, the database and the
+  secret-encryption key, and can open any session in Omnigent's own UI.
+- **Container escape:** steps share one Docker daemon and one kernel.
+- **One machine principal:** Omnigent sees a single owner for all of
+  MoonMind's sessions, so a backend credential that leaked out of the API or a
+  worker would reach every owner's sessions.
+- **Machine tokens:** a stolen token cannot be revoked. It expires within an
+  hour, and changing the secret stops new ones.
+- **Removal lag:** a person removed directly in Omnigent keeps running
+  schedules until an administrator next signs in to MoonMind.
+- **Plain HTTP:** on a network without TLS, passwords and the session cookie
+  travel unencrypted.
+
+## Acceptance checks
+
+Every check runs as an automated test, most of them with two accounts. None
+needs a human sign-off.
+
+| Area | Check |
+| --- | --- |
+| Credentials | B cannot list, read, select by id, or launch with A's profile, connection or secret. |
+| Live sessions | B cannot chat with, attach to, resume, approve, or start a child from A's run. |
+| Schedules | B cannot edit or trigger A's schedule. |
+| Run output | B cannot read A's logs, artifacts, diffs or chat history. An administrator's read is recorded. |
+| No-owner launch | A launch with no person is refused in login mode. |
+| Run-as durability | The owner survives a retry, Continue-As-New, an interrupted-step restart, a worker restart and recovery. |
+| Replay | Retained production histories replay against the change. |
+| Host credential | A token taken from one host cannot list sessions, reach another host's session, or call an account endpoint. A host stays authenticated past its token's first expiry. |
+| Workspace and caches | A step cannot read another step's workspace, or content another owner's step wrote to a cache. |
+| Backend reach | From inside a host, the database, object store and Temporal refuse or are unreachable, and the operator API returns 401. |
+| Enrollment | With login on and no account claimed, Omnigent's setup form refuses. |
+| Upgrade journey | Existing install, login on, first administrator adopts, and a scheduled run completes with the same credentials. |
+| Login off | An install that never adopted passes existing suites unchanged. One that adopted returns 503 until the explicit return setting is set. |
+| Removed owner | A schedule pauses with a visible reason. |
+| Name reuse | A re-created account inherits nothing. |
+| Mode mismatch | Login mode against a no-login Omnigent returns 503. |
+
+## Dependencies and open checks
+
+Needed from Omnigent:
+
+| Change | Why | Needed |
+| --- | --- | --- |
+| A launch token for a host the machine principal registers | Per-host credentials for hosts MoonMind starts. | Required |
+| `/v1/harnesses` and `/v1/me` reachable with a machine token | MoonMind's catalog and identity reads. MoonMind dropping those reads is the alternative. | Required |
+| An immutable account id | Replaces user id plus creation time as the identity key. | Optional |
+| A host-side password reset | Recovery when the only account's password is lost. | Optional |
+
+Not yet verified:
+
+- Whether a machine principal with no account can own hosts and sessions in
+  accounts mode, end to end.
+- Whether Omnigent's identity remap accepts the reserved `local` user.
+- Which caches are shared across steps, and what a host can reach on the
+  Docker network.
+- Which background GitHub paths authorize as a fixed principal. Only a sample
+  was read.
+
+## Decisions and alternatives
+
+| Decision | Chosen | Reason | Alternative |
+| --- | --- | --- | --- |
+| Run output | Private to its owner and administrators. | Otherwise private-repository code leaks through artifacts and diffs. | Gate only credentials and live sessions. |
+| Existing credentials and schedules | Assigned to a pre-seeded first administrator. | Keeps a single ownership class, keeps schedules running, and closes the open setup form. | An admin-only instance pool, which adds a second ownership class. |
+| Backend identity | A non-admin machine client. | Omnigent builds it in, needs no stored password, and refuses admin principals. | An admin account with a stored password, which would own every session in Omnigent. |
+| Host credential | A token for one host. | An agent can read whatever its host holds. | A shared backend token in each host, which lets any step reach every owner's sessions. |
+| Removed owners | Removal starts in MoonMind; removals in Omnigent are reconciled with an administrator's session. | No stored administrator credential. | A stored backend administrator credential, checked before every unattended run. |
+| Login off after adoption | Refused until explicitly returned to a single operator. | The switch defaults to off. | Falling back to a single operator whenever the switch is off. |
+| Administrators reading other people's runs | Allowed and recorded. | Any failure must stay diagnosable. | Denied, with diagnosis from host logs only. |
+| Identity provider | Omnigent accounts, with no MoonMind user table of record. | The single-user conversion retired MoonMind's account system and refuses downgrade. | Restoring MoonMind accounts, or a separate auth proxy in front of both services. |
