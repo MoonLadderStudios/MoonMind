@@ -15,7 +15,7 @@ import pytest
 
 from tools.benchmark_workflow_storage import run_benchmark
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.slow]
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
 
 REPORT = Path(__file__).resolve().parents[3] / "artifacts" / "storage-benchmark"
 
