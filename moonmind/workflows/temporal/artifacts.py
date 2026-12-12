@@ -5626,12 +5626,16 @@ class TemporalArtifactService:
         verified.add(identity)
 
     async def _lock_dependencies(
-        self, entries: tuple[ArtifactDependency, ...]
+        self, root_artifact_id: str, entries: tuple[ArtifactDependency, ...]
     ) -> dict[str, db_models.TemporalArtifact]:
-        """Lock unique children while the caller holds the root lock."""
+        """Keep the same nonblocking lock order for admission and later use."""
         locked = {}
-        required_ids = {entry.artifact_id for entry in entries if entry.required}
-        for artifact_id in sorted({entry.artifact_id for entry in entries}):
+        required_ids = {entry.artifact_id for entry in entries if entry.required} | {
+            root_artifact_id
+        }
+        for artifact_id in sorted(
+            {entry.artifact_id for entry in entries} | {root_artifact_id}
+        ):
             try:
                 locked[artifact_id] = await self._repository.get_artifact_for_update(
                     artifact_id, wait=False
@@ -5710,10 +5714,9 @@ class TemporalArtifactService:
                 raise TemporalArtifactStateError(
                     "Immutable artifact dependency request already differs"
                 )
-            await self._verify_dependency_bytes(
-                root, access=access, expected_sha256=root.sha256, verified=verified
+            return await self._verify_sealed_entries(
+                root_artifact_id, previous, access, verified
             )
-            return await self._verify_sealed_entries(root, previous, access, verified)
         expanded = list(entries)
         observed_closures = {}
         for entry in entries:
@@ -5742,7 +5745,7 @@ class TemporalArtifactService:
             raise TemporalArtifactValidationError(
                 "Artifact dependency closure cannot contain its root"
             )
-        locked = await self._lock_dependencies(entries)
+        locked = await self._lock_dependencies(root_artifact_id, entries)
         for artifact_id, observed in observed_closures.items():
             if artifact_id not in locked:
                 continue
@@ -5753,6 +5756,7 @@ class TemporalArtifactService:
                 raise TemporalArtifactStateError(
                     "Dependency closure changed during admission; retry"
                 )
+        root = locked[root_artifact_id]
         await self._verify_dependency_bytes(
             root, access=access, expected_sha256=root.sha256, verified=verified
         )
@@ -5837,26 +5841,30 @@ class TemporalArtifactService:
     ) -> ArtifactDependencyClosure | None:
         """Verify retained closure availability without adding permission links."""
         access = ArtifactAccessContext.require(access)
-        root = await self._repository.get_artifact_for_update(
-            root_artifact_id, wait=False
-        )
-        verified: set[_StorageIdentity] = set()
-        await self._verify_dependency_bytes(
-            root, access=access, expected_sha256=root.sha256, verified=verified
-        )
+        root = await self._repository.get_artifact(root_artifact_id)
+        # Authorize before inspecting references, but defer storage I/O until
+        # the complete set is locked. Unsealed roots have no set to lock.
+        await self.validate_dependency_availability(root, access=access)
         entries = await self._repository.get_verified_dependencies(root_artifact_id)
         if entries is None:
+            await self._verify_dependency_bytes(
+                root, access=access, expected_sha256=root.sha256, verified=set()
+            )
             return None
-        return await self._verify_sealed_entries(root, entries, access, verified)
+        return await self._verify_sealed_entries(root_artifact_id, entries, access, set())
 
     async def _verify_sealed_entries(
         self,
-        root: db_models.TemporalArtifact,
+        root_artifact_id: str,
         entries: tuple[ArtifactDependency, ...],
         access: ArtifactAccessContext,
         verified: set[_StorageIdentity],
     ) -> ArtifactDependencyClosure:
-        locked = await self._lock_dependencies(entries)
+        locked = await self._lock_dependencies(root_artifact_id, entries)
+        root = locked[root_artifact_id]
+        await self._verify_dependency_bytes(
+            root, access=access, expected_sha256=root.sha256, verified=verified
+        )
         # No expansion here: a child's newly sealed closure cannot redefine
         # the exact immutable revision already admitted by this root.
         available, missing = [], []
