@@ -5851,7 +5851,9 @@ class TemporalArtifactService:
                 root, access=access, expected_sha256=root.sha256, verified=set()
             )
             return None
-        return await self._verify_sealed_entries(root_artifact_id, entries, access, set())
+        return await self._verify_sealed_entries(
+            root_artifact_id, entries, access, set()
+        )
 
     async def _verify_sealed_entries(
         self,
