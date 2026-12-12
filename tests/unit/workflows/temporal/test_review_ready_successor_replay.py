@@ -13,13 +13,10 @@ from moonmind.workflows.temporal.workflows.run import MoonMindRunWorkflow
 class _Owner(MoonMindRunWorkflow):
     legacy = False
 
-    def _patched_or_false_outside_workflow(self, marker):
-        if self.legacy and marker == "run-review-ready-successor-v1":
+    def _workflow_patch_enabled(self, marker):
+        if self.legacy or marker != "run-review-ready-successor-v1":
             return False
-        return super()._patched_or_false_outside_workflow(marker)
-
-    def _workflow_patch_enabled(self, _marker):
-        return False
+        return super()._workflow_patch_enabled(marker)
 
     def _workflow_child_task_queue(self):
         return workflow.info().task_queue

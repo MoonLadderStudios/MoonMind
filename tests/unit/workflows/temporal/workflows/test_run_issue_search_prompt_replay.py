@@ -18,11 +18,11 @@ from tests.unit.workflows.temporal.workflows.test_run_issue_search_prompt import
 
 
 class LegacySearchPrompt(MoonMindRunWorkflow):
-    def _patched_or_false_outside_workflow(self, patch_id):
+    def _workflow_patch_enabled(self, patch_id):
         # Reproduce the old producer without recording the new marker.
         if patch_id == PROMPT_PATCH:
             return False
-        return super()._patched_or_false_outside_workflow(patch_id)
+        return super()._workflow_patch_enabled(patch_id)
 
 
 @activity.defn

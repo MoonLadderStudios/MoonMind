@@ -27,6 +27,22 @@ from moonmind.workflows.temporal.workflows.run import (
 )
 
 
+def test_report_repair_falls_back_outside_workflow_but_propagates_patch_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = MoonMindRunWorkflow()
+    assert parent._moonspec_contract_repair_max_attempts() == 2
+
+    def failed_patch(marker: str) -> bool:
+        raise RuntimeError(f"cannot read {marker}")
+
+    monkeypatch.setattr(run_module.workflow, "patched", failed_patch)
+    with pytest.raises(
+        RuntimeError, match=run_module.RUN_MOONSPEC_GATE_CONTRACT_SINGLE_REPAIR_PATCH
+    ):
+        parent._moonspec_contract_repair_max_attempts()
+
+
 @pytest.mark.asyncio
 async def test_terminal_remaining_work_is_persisted_redacted_and_linked(
     monkeypatch: pytest.MonkeyPatch,
@@ -114,7 +130,7 @@ async def test_terminal_remaining_work_reuses_authoritative_verifier_artifact(
     monkeypatch.setattr(workflow, "_write_json_artifact", unexpected_write)
     monkeypatch.setattr(
         workflow,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda _patch_id: True,
     )
 
@@ -490,7 +506,7 @@ def test_parent_loop_continues_from_structured_gate_when_remediation_remains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._step_ledger_rows = [
         {"logicalStepId": "verify-1", "attempt": 1, "artifacts": {}}
     ]
@@ -547,7 +563,7 @@ def test_parent_loop_honors_explicit_stop_with_legacy_replay_default(
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
         parent,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: (
             stop_patch_enabled
             if patch == (run_module.RUN_VERIFIER_REMEDIATION_STOP_AUTHORITY_PATCH)
@@ -587,7 +603,7 @@ def test_parent_loop_stops_when_verification_makes_no_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._step_ledger_rows = [
         {"logicalStepId": "verify-1", "attempt": 1, "artifacts": {}},
         {"logicalStepId": "verify-2", "attempt": 1, "artifacts": {}},
@@ -647,7 +663,7 @@ def test_semantic_no_progress_budget_stops_before_hard_attempt_maximum(
 ) -> None:
     """Regression for mm:bd3dedc3-6cf3-4801-95b4-be177b70ef6b."""
     run = MoonMindRunWorkflow()
-    monkeypatch.setattr(run, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(run, "_workflow_patch_enabled", lambda _: True)
     ordered_nodes = _explicit_remediation_chain(max_attempts=6)
     gate = StepGateResult(
         verdict="ADDITIONAL_WORK_NEEDED",
@@ -691,7 +707,7 @@ def test_explicit_no_progress_policy_overrides_remediation_attempt_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = MoonMindRunWorkflow()
-    monkeypatch.setattr(run, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(run, "_workflow_patch_enabled", lambda _: True)
     run._publish_context["boundedStoryLoop"] = {
         "budgets": {"maxConsecutiveNoProgressAttempts": 1}
     }
@@ -726,7 +742,7 @@ def test_continuation_decision_preserves_consumption_and_applies_explicit_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = MoonMindRunWorkflow()
-    monkeypatch.setattr(run, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(run, "_workflow_patch_enabled", lambda _: True)
     run._publish_context["boundedStoryLoop"] = {
         "budgets": {
             "maxAttempts": 6,
@@ -778,7 +794,7 @@ def test_continuation_seeds_no_progress_count_from_durable_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = MoonMindRunWorkflow()
-    monkeypatch.setattr(run, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(run, "_workflow_patch_enabled", lambda _: True)
     ordered_nodes = _explicit_remediation_chain(max_attempts=6)
     gate = StepGateResult(
         verdict="ADDITIONAL_WORK_NEEDED",
@@ -834,7 +850,7 @@ def test_default_no_progress_policy_is_independent_of_remediation_budget_patch(
     run = MoonMindRunWorkflow()
     monkeypatch.setattr(
         run,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch_id: patch_id
         in {
             RUN_BOUNDED_STORY_LOOP_PROGRESS_BUDGET_PATCH,
@@ -872,7 +888,7 @@ def test_parent_loop_continues_when_verification_progress_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._step_ledger_rows = [
         {"logicalStepId": "verify-1", "attempt": 1, "artifacts": {}},
         {"logicalStepId": "verify-2", "attempt": 1, "artifacts": {}},
@@ -932,7 +948,7 @@ def test_parent_loop_does_not_treat_changed_verifier_feedback_as_progress(
 ) -> None:
     """Sparse structured gates still carry progress in verifier feedback."""
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._step_terminal_dispositions.update(
         {"verify-1": "accepted", "verify-2": "accepted"}
     )
@@ -988,7 +1004,7 @@ def test_feedback_progress_patch_preserves_prior_history_signature(
     workflow = MoonMindRunWorkflow()
     monkeypatch.setattr(
         workflow,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch_id: patch_id
         == RUN_BOUNDED_STORY_LOOP_PROGRESS_BUDGET_PATCH,
     )
@@ -1019,7 +1035,7 @@ def test_parent_loop_does_not_treat_changed_remaining_work_refs_as_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._step_terminal_dispositions.update(
         {"verify-1": "accepted", "verify-2": "accepted"}
     )
@@ -1069,7 +1085,7 @@ def test_parent_loop_honors_configured_no_progress_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workflow = MoonMindRunWorkflow()
-    monkeypatch.setattr(workflow, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(workflow, "_workflow_patch_enabled", lambda _: True)
     workflow._publish_context["boundedStoryLoop"] = {
         "budgets": {"maxConsecutiveNoProgressAttempts": 2}
     }
@@ -1505,7 +1521,7 @@ def test_moonspec_gate_context_uses_gate_artifact_for_legacy_remaining_work(
     workflow = MoonMindRunWorkflow()
     monkeypatch.setattr(
         workflow,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda _patch_id: True,
     )
 
@@ -1769,7 +1785,7 @@ def test_native_missing_action_stops_blocked_not_human(monkeypatch) -> None:
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
         parent,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: True,
     )
     gate = StepGateResult(
@@ -1811,7 +1827,7 @@ def test_native_missing_action_legacy_replay_stays_human(monkeypatch) -> None:
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
         parent,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: (
             False
             if patch
@@ -1846,7 +1862,7 @@ def test_native_low_confidence_missing_action_stops_blocked_not_human(
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
         parent,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: True,
     )
     gate = StepGateResult(
@@ -1876,7 +1892,7 @@ def test_native_missing_tools_missing_action_stops_blocked_not_human(
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
         parent,
-        "_patched_or_false_outside_workflow",
+        "_workflow_patch_enabled",
         lambda patch: True,
     )
     gate = StepGateResult(
@@ -1919,7 +1935,7 @@ def test_title_only_side_effect_step_cannot_keep_failed_verification_loop_open(
     monkeypatch, selected_skill
 ):
     parent = MoonMindRunWorkflow()
-    monkeypatch.setattr(parent, "_patched_or_false_outside_workflow", lambda _: True)
+    monkeypatch.setattr(parent, "_workflow_patch_enabled", lambda _: True)
     node = {
         "id": "side-effect",
         "skill": {"id": selected_skill},
@@ -1951,7 +1967,7 @@ def test_title_fallback_preserves_actual_remediation_and_recorded_history(
 ):
     parent = MoonMindRunWorkflow()
     monkeypatch.setattr(
-        parent, "_patched_or_false_outside_workflow", lambda _: boundary_enabled
+        parent, "_workflow_patch_enabled", lambda _: boundary_enabled
     )
     node = {
         "inputs": {

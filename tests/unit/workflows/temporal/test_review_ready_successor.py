@@ -21,8 +21,9 @@ def merge_parent(monkeypatch, *, enabled=True):
         }
     )
     parent._workflow_child_task_queue = lambda: "mm.workflow.user.v2"
-    parent._workflow_patch_enabled = lambda _name: False
-    parent._patched_or_false_outside_workflow = lambda _name: enabled
+    parent._workflow_patch_enabled = lambda marker: (
+        enabled and marker == "run-review-ready-successor-v1"
+    )
     parent._set_state = MagicMock()
     parent._update_memo = MagicMock()
     parent._update_search_attributes = MagicMock()

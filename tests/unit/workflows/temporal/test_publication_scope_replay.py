@@ -21,10 +21,10 @@ async def record_publication_body(body: str) -> str:
 
 
 class _LegacyBodyParent(MoonMindRunWorkflow):
-    def _patched_or_false_outside_workflow(self, marker: str) -> bool:
+    def _workflow_patch_enabled(self, marker: str) -> bool:
         if marker == RUN_PUBLICATION_TASK_SCOPE_PATCH:
             return False
-        return super()._patched_or_false_outside_workflow(marker)
+        return super()._workflow_patch_enabled(marker)
 
 
 async def _handoff(parent: MoonMindRunWorkflow) -> str:
