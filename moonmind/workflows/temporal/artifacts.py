@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextvars
 import functools
 import hashlib
 import json
@@ -12,6 +14,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -73,6 +76,10 @@ from moonmind.core.artifacts import assert_model_agnostic_metadata
 from moonmind.schemas import saved_work_retention as _saved_work_retention
 from moonmind.schemas.saved_work_models import (
     assert_complete_payload_matches as _assert_saved_work_complete_matches,
+)
+from moonmind.workflows.temporal.storage_io import (
+    record_storage_operation,
+    storage_io_scope,
 )
 from moonmind.utils.logging import (
     EVIDENCE_TRANSFORMATION_LIMITATIONS,
@@ -779,9 +786,18 @@ _PENDING_WRITE_SETTLE = timedelta(hours=24)
 _TRUSTED_PUT_MAX_BYTES = 5 * 1024**3
 
 
+def _run_in_storage_executor(executor, function, *args):
+    """Run blocking storage work under the awaiting task's I/O attribution."""
+
+    context = contextvars.copy_context()
+    return asyncio.get_running_loop().run_in_executor(
+        executor, functools.partial(context.run, function, *args)
+    )
+
+
 async def _settled_storage_call(operation):
     """Do not let cancellation release DB fencing before a thread finishes."""
-    future = asyncio.get_running_loop().run_in_executor(None, operation)
+    future = _run_in_storage_executor(None, operation)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError as primary:
@@ -1022,11 +1038,62 @@ class TemporalArtifactStore:
     ) -> str:
         raise NotImplementedError
 
+# Digests of files a local store wrote or fully read, keyed by absolute path
+# and bound to the file's identity. Any write changes ctime, which userspace
+# cannot set, so a remembered digest never outlives the bytes it describes.
+# Process-wide (stores are created per call) and bounded.
+_LOCAL_VERIFIED_LIMIT = 4096
+_LOCAL_VERIFIED: OrderedDict[str, tuple[tuple[int, ...], str, int]] = OrderedDict()
+_LOCAL_VERIFIED_LOCK = threading.Lock()
+
+
 class LocalTemporalArtifactStore(TemporalArtifactStore):
     """Filesystem-backed blob store for local development fallback mode."""
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
+
+    @staticmethod
+    def _file_identity(path: Path) -> tuple[int, ...] | None:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _remember_digest(self, path: Path, sha256: str, size: int) -> None:
+        identity = self._file_identity(path)
+        if identity is None:
+            return
+        with _LOCAL_VERIFIED_LOCK:
+            _LOCAL_VERIFIED[str(path)] = (identity, sha256, size)
+            _LOCAL_VERIFIED.move_to_end(str(path))
+            while len(_LOCAL_VERIFIED) > _LOCAL_VERIFIED_LIMIT:
+                _LOCAL_VERIFIED.popitem(last=False)
+
+    def object_matches(
+        self,
+        storage_key: str,
+        *,
+        sha256: str,
+        size_bytes: int,
+    ) -> bool:
+        expected = _validate_sha256(sha256)
+        path = self.resolve_storage_key(storage_key)
+        with _LOCAL_VERIFIED_LOCK:
+            remembered = _LOCAL_VERIFIED.get(str(path))
+        if (
+            expected is not None
+            and remembered is not None
+            and remembered[0] == self._file_identity(path)
+        ):
+            return remembered[1:] == (expected, size_bytes)
+        matches = super().object_matches(
+            storage_key, sha256=sha256, size_bytes=size_bytes
+        )
+        if matches and expected is not None:
+            self._remember_digest(path, expected, size_bytes)
+        return matches
 
     @property
     def backend(self) -> db_models.TemporalArtifactStorageBackend:
@@ -1065,12 +1132,18 @@ class LocalTemporalArtifactStore(TemporalArtifactStore):
         destination = self.resolve_storage_key(storage_key)
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
+        record_storage_operation("PUT", len(payload))
         try:
             with temporary.open("xb") as handle:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, destination)
+            self._remember_digest(
+                destination,
+                hashlib.sha256(payload, usedforsecurity=False).hexdigest(),
+                len(payload),
+            )
             directory = destination.parent
             while directory.is_relative_to(self.root.resolve()):
                 directory_fd = os.open(directory, os.O_RDONLY)
@@ -1087,6 +1160,7 @@ class LocalTemporalArtifactStore(TemporalArtifactStore):
     supports_pending_writes = True
 
     def pending_write_keys(self, *, limit: int, after: str | None = None) -> list[str]:
+        record_storage_operation("LIST")
         directory = self.resolve_storage_key(_PENDING_WRITE_PREFIX)
         if not directory.exists():
             return []
@@ -1118,26 +1192,41 @@ class LocalTemporalArtifactStore(TemporalArtifactStore):
             return next(entries, None) is not None
 
     def read_bytes(self, storage_key: str) -> bytes:
-        return self.resolve_storage_key(storage_key).read_bytes()
+        payload = self.resolve_storage_key(storage_key).read_bytes()
+        record_storage_operation("GET", len(payload))
+        return payload
 
     def read_chunks(
         self, storage_key: str, *, chunk_size: int = _STREAM_CHUNK_BYTES
     ) -> Iterable[bytes]:
         path = self.resolve_storage_key(storage_key)
-        with path.open("rb") as handle:
-            while True:
-                chunk = handle.read(chunk_size)
-                if not chunk:
-                    break
-                yield chunk
+        read = 0
+        try:
+            with path.open("rb") as handle:
+                while True:
+                    chunk = handle.read(chunk_size)
+                    if not chunk:
+                        break
+                    read += len(chunk)
+                    yield chunk
+        finally:
+            record_storage_operation("GET", read)
 
     def read_path(self, storage_key: str) -> Path:
-        return self.resolve_storage_key(storage_key)
+        path = self.resolve_storage_key(storage_key)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        record_storage_operation("GET", size)
+        return path
 
     def delete(self, storage_key: str) -> None:
+        record_storage_operation("DELETE")
         self.resolve_storage_key(storage_key).unlink(missing_ok=True)
 
     def object_exists(self, storage_key: str) -> bool:
+        record_storage_operation("HEAD")
         return self.resolve_storage_key(storage_key).exists()
 
     def presign_download(
@@ -1214,6 +1303,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
     supports_pending_writes = True
 
     def pending_write_keys(self, *, limit: int, after: str | None = None) -> list[str]:
+        record_storage_operation("LIST")
         response = self._client.list_objects_v2(
             Bucket=self._bucket,
             Prefix=_PENDING_WRITE_PREFIX,
@@ -1232,6 +1322,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
 
     def _ensure_bucket_exists(self) -> None:
         try:
+            record_storage_operation("HEAD")
             self._client.head_bucket(Bucket=self._bucket)
             return
         except ClientError as exc:
@@ -1310,15 +1401,21 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
             "Bucket": self._bucket,
             "Key": storage_key,
             "Body": payload,
+            # The server verifies and keeps this SHA-256, so a later HEAD can
+            # prove the stored bytes without reading them back.
+            "ChecksumAlgorithm": "SHA256",
         }
         if content_type:
             kwargs["ContentType"] = content_type
+        record_storage_operation("PUT", len(payload))
         self._write_client.put_object(**kwargs)
 
     def read_bytes(self, storage_key: str) -> bytes:
         response = self._client.get_object(Bucket=self._bucket, Key=storage_key)
         with _closing_artifact_stream(response["Body"]) as stream:
-            return stream.read()
+            payload = stream.read()
+        record_storage_operation("GET", len(payload))
+        return payload
 
     def object_matches(
         self,
@@ -1327,8 +1424,16 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         sha256: str,
         size_bytes: int,
     ) -> bool:
+        expected_sha256 = _validate_sha256(sha256)
+        if expected_sha256 is None or size_bytes < 0:
+            raise TemporalArtifactValidationError(
+                "stored-object validation requires sha256 and non-negative size_bytes"
+            )
+        record_storage_operation("HEAD")
         try:
-            response = self._client.head_object(Bucket=self._bucket, Key=storage_key)
+            response = self._client.head_object(
+                Bucket=self._bucket, Key=storage_key, ChecksumMode="ENABLED"
+            )
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in _SINGLE_PUT_READ_RETRYABLE_S3_ERROR_CODES:
@@ -1336,6 +1441,12 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
             raise
         if int(response.get("ContentLength", -1)) != size_bytes:
             return False
+        # A whole-object SHA-256 the server verified at write time identifies
+        # the stored bytes. Multipart (composite "-N") or absent checksums
+        # leave only a full read as proof.
+        stored = str(response.get("ChecksumSHA256") or "")
+        if stored and "-" not in stored:
+            return stored == base64.b64encode(bytes.fromhex(expected_sha256)).decode()
         return super().object_matches(
             storage_key,
             sha256=sha256,
@@ -1346,10 +1457,15 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         self, storage_key: str, *, chunk_size: int = _STREAM_CHUNK_BYTES
     ) -> Iterable[bytes]:
         response = self._client.get_object(Bucket=self._bucket, Key=storage_key)
-        with _closing_artifact_stream(response["Body"]) as stream:
-            for chunk in stream.iter_chunks(chunk_size):
-                if chunk:
-                    yield chunk
+        read = 0
+        try:
+            with _closing_artifact_stream(response["Body"]) as stream:
+                for chunk in stream.iter_chunks(chunk_size):
+                    if chunk:
+                        read += len(chunk)
+                        yield chunk
+        finally:
+            record_storage_operation("GET", read)
 
     def read_path(self, storage_key: str) -> Path:
         raise TemporalArtifactValidationError(
@@ -1357,9 +1473,11 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         )
 
     def delete(self, storage_key: str) -> None:
+        record_storage_operation("DELETE")
         self._client.delete_object(Bucket=self._bucket, Key=storage_key)
 
     def object_exists(self, storage_key: str) -> bool:
+        record_storage_operation("HEAD")
         try:
             self._client.head_object(Bucket=self._bucket, Key=storage_key)
         except ClientError as exc:
@@ -1381,6 +1499,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         }
         if content_type:
             params["ContentType"] = content_type
+        record_storage_operation("PUT")
         response = self._client.create_multipart_upload(**params)
         upload_id = response.get("UploadId")
         if not upload_id:
@@ -1395,6 +1514,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         part_number: int,
         payload: bytes,
     ) -> str:
+        record_storage_operation("PUT", len(payload))
         response = self._client.upload_part(
             Bucket=self._bucket,
             Key=storage_key,
@@ -1429,6 +1549,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
             normalized_parts.append({"ETag": etag, "PartNumber": part_number})
         normalized_parts.sort(key=lambda row: row["PartNumber"])
 
+        record_storage_operation("PUT")
         self._client.complete_multipart_upload(
             Bucket=self._bucket,
             Key=storage_key,
@@ -1442,6 +1563,7 @@ class S3TemporalArtifactStore(TemporalArtifactStore):
         storage_key: str,
         upload_id: str,
     ) -> None:
+        record_storage_operation("DELETE")
         self._client.abort_multipart_upload(
             Bucket=self._bucket,
             Key=storage_key,
@@ -4773,7 +4895,7 @@ class TemporalArtifactService:
                     f"({self._direct_upload_max_bytes}) for direct uploads"
                 )
             mode = db_models.TemporalArtifactUploadMode.MULTIPART
-            upload_id = await asyncio.get_running_loop().run_in_executor(
+            upload_id = await _run_in_storage_executor(
                 None,
                 lambda: self._store.create_multipart_upload(
                     storage_key=storage_key,
@@ -4871,7 +4993,7 @@ class TemporalArtifactService:
             storage_backend=artifact.storage_backend,
             storage_key=artifact.storage_key,
         )
-        object_matches = await asyncio.get_running_loop().run_in_executor(
+        object_matches = await _run_in_storage_executor(
             None,
             lambda: self._store.object_matches(
                 artifact.storage_key,
@@ -4888,29 +5010,9 @@ class TemporalArtifactService:
             )
             return completed, False
 
-        if artifact.upload_id:
-            try:
-                await asyncio.get_running_loop().run_in_executor(
-                    None,
-                    lambda: self._store.abort_multipart_upload(
-                        storage_key=artifact.storage_key,
-                        upload_id=artifact.upload_id or "",
-                    ),
-                )
-            except Exception as exc:  # pragma: no cover - cleanup is best effort
-                logger.warning(
-                    "Failed to abort redundant content-addressed upload "
-                    "artifact_id=%s: %s",
-                    artifact.artifact_id,
-                    exc,
-                )
-        artifact.sha256 = digest
-        artifact.size_bytes = size_bytes
-        artifact.content_type = content_type
-        artifact.status = db_models.TemporalArtifactStatus.COMPLETE
-        artifact.upload_id = None
-        artifact.upload_expires_at = None
-        await self._finish_mutation()
+        await self._complete_from_stored_blob(
+            artifact, sha256=digest, size_bytes=size_bytes, content_type=content_type
+        )
         await self._create_preview_if_required(
             artifact=artifact,
             principal=principal,
@@ -4925,6 +5027,108 @@ class TemporalArtifactService:
             scope,
         )
         return artifact, True
+
+    async def adopt_content_addressed_blob(
+        self,
+        *,
+        principal: str,
+        sha256: str,
+        size_bytes: int,
+        content_type: str,
+        scope: str,
+        retention_class: db_models.TemporalArtifactRetentionClass | None = None,
+        metadata_json: dict[str, Any] | None = None,
+    ) -> db_models.TemporalArtifact | None:
+        """Reference an already stored blob without holding its bytes.
+
+        A caller that knows an earlier capture produced exactly these bytes
+        skips rebuilding and uploading them. The new logical row goes through
+        the same creation fencing as an upload, and the stored object must
+        still prove its digest and size (a server-kept SHA-256 or a full read).
+        Returns ``None`` when it cannot, so the caller builds the payload.
+        """
+
+        digest = _validate_sha256(sha256)
+        if digest is None or size_bytes < 0:
+            raise TemporalArtifactValidationError(
+                "blob adoption requires sha256 and non-negative size_bytes"
+            )
+        try:
+            artifact, _upload = await self.create(
+                principal=principal,
+                content_type=content_type,
+                size_bytes=size_bytes,
+                sha256=digest,
+                retention_class=retention_class,
+                metadata_json=metadata_json,
+                content_addressed_scope=scope,
+            )
+        except TemporalArtifactStateError:
+            # A pending deletion owns the blob; the caller uploads afresh.
+            return None
+        await self._repository.lock_storage_references(
+            storage_backend=artifact.storage_backend,
+            storage_key=artifact.storage_key,
+        )
+        matches = await _run_in_storage_executor(
+            None,
+            lambda: self._store.object_matches(
+                artifact.storage_key, sha256=digest, size_bytes=size_bytes
+            ),
+        )
+        if not matches:
+            await self._abort_redundant_upload(artifact)
+            artifact.status = db_models.TemporalArtifactStatus.FAILED
+            artifact.upload_id = None
+            await self._finish_mutation()
+            return None
+        await self._complete_from_stored_blob(
+            artifact, sha256=digest, size_bytes=size_bytes, content_type=content_type
+        )
+        logger.info(
+            "Temporal artifact adopted content-addressed blob principal=%s "
+            "artifact_id=%s scope=%s",
+            principal,
+            artifact.artifact_id,
+            scope,
+        )
+        return artifact
+
+    async def _abort_redundant_upload(self, artifact: db_models.TemporalArtifact) -> None:
+        if not artifact.upload_id:
+            return
+        try:
+            await _run_in_storage_executor(
+                None,
+                lambda: self._store.abort_multipart_upload(
+                    storage_key=artifact.storage_key,
+                    upload_id=artifact.upload_id or "",
+                ),
+            )
+        except Exception as exc:  # pragma: no cover - cleanup is best effort
+            logger.warning(
+                "Failed to abort redundant content-addressed upload "
+                "artifact_id=%s: %s",
+                artifact.artifact_id,
+                exc,
+            )
+
+    async def _complete_from_stored_blob(
+        self,
+        artifact: db_models.TemporalArtifact,
+        *,
+        sha256: str,
+        size_bytes: int,
+        content_type: str,
+    ) -> None:
+        await self._abort_redundant_upload(artifact)
+        artifact.sha256 = sha256
+        artifact.size_bytes = size_bytes
+        artifact.content_type = content_type
+        artifact.status = db_models.TemporalArtifactStatus.COMPLETE
+        artifact.upload_id = None
+        artifact.upload_expires_at = None
+        await self._finish_mutation()
 
     async def write_complete(
         self,
@@ -5109,7 +5313,7 @@ class TemporalArtifactService:
             for offset in range(0, len(payload), _MULTIPART_WRITE_CHUNK_BYTES):
                 part_number = len(parts) + 1
                 chunk = payload[offset : offset + _MULTIPART_WRITE_CHUNK_BYTES]
-                etag = await asyncio.get_running_loop().run_in_executor(
+                etag = await _run_in_storage_executor(
                     None,
                     lambda part_number=part_number, chunk=chunk: (
                         self._store.upload_multipart_part(
@@ -5123,7 +5327,7 @@ class TemporalArtifactService:
                 parts.append({"part_number": part_number, "etag": etag})
         except Exception:
             try:
-                await asyncio.get_running_loop().run_in_executor(
+                await _run_in_storage_executor(
                     None,
                     lambda: self._store.abort_multipart_upload(
                         storage_key=artifact.storage_key,
@@ -5192,7 +5396,7 @@ class TemporalArtifactService:
                     "parts are required for multipart completion"
                 )
             try:
-                await asyncio.get_running_loop().run_in_executor(
+                await _run_in_storage_executor(
                     None,
                     lambda: self._store.complete_multipart_upload(
                         storage_key=artifact.storage_key,
@@ -5204,7 +5408,7 @@ class TemporalArtifactService:
                 artifact.status = db_models.TemporalArtifactStatus.FAILED
                 await self._finish_mutation()
                 raise
-            payload = await asyncio.get_running_loop().run_in_executor(
+            payload = await _run_in_storage_executor(
                 None, self._store.read_bytes, artifact.storage_key
             )
         else:
@@ -5275,7 +5479,7 @@ class TemporalArtifactService:
             if delay_seconds > 0:
                 await asyncio.sleep(delay_seconds)
             try:
-                return await asyncio.get_running_loop().run_in_executor(
+                return await _run_in_storage_executor(
                     None, self._store.read_bytes, artifact.storage_key
                 )
             except Exception as exc:
@@ -5295,7 +5499,7 @@ class TemporalArtifactService:
 
     async def _read_storage_bytes(self, artifact, *, operation: str) -> bytes:
         try:
-            return await asyncio.get_running_loop().run_in_executor(
+            return await _run_in_storage_executor(
                 None, self._store.read_bytes, artifact.storage_key
             )
         except Exception as exc:
@@ -5721,7 +5925,7 @@ class TemporalArtifactService:
         iterator = chunks()
         # Open lazy transports before HTTP response headers commit to success.
         sentinel = object()
-        first = await asyncio.get_running_loop().run_in_executor(None, next, iterator, sentinel)
+        first = await _run_in_storage_executor(None, next, iterator, sentinel)
 
         def remaining():
             try:
@@ -5759,7 +5963,7 @@ class TemporalArtifactService:
             ttl_seconds=300,
         ):
             try:
-                path = await asyncio.get_running_loop().run_in_executor(
+                path = await _run_in_storage_executor(
                     None, self._store.read_path, artifact.storage_key
                 )
                 path.stat()
@@ -6554,7 +6758,7 @@ class TemporalArtifactService:
         )
         await self._repository.flush()
         try:
-            await asyncio.get_running_loop().run_in_executor(
+            await _run_in_storage_executor(
                 None, self._store.delete, artifact.storage_key
             )
         except FileNotFoundError as exc:
@@ -6845,7 +7049,7 @@ class TemporalArtifactService:
                 purge_ids.append(artifact_id)
                 continue
             try:
-                present = await asyncio.get_running_loop().run_in_executor(
+                present = await _run_in_storage_executor(
                     None, self._store.object_exists, storage_key
                 )
                 outcome, error = "unconfirmed", "purge-unconfirmed: object present"
@@ -8611,16 +8815,30 @@ class TemporalArtifactActivities:
 
         # Keep per-candidate/page progress and also heartbeat while any single
         # database query, row lock, or object-store operation is still pending.
-        return await _await_with_activity_heartbeats(
-            self._service.drain_lifecycle(
-                principal=principal,
-                run_id=run_id,
-                time_budget=time_budget,
-                on_page=page_done,
-                on_progress=heartbeat,
-            ),
-            heartbeat_payload=heartbeat_payload,
+        with storage_io_scope("scheduled_cleanup") as io_scope:
+            summary = await _await_with_activity_heartbeats(
+                self._service.drain_lifecycle(
+                    principal=principal,
+                    run_id=run_id,
+                    time_budget=time_budget,
+                    on_page=page_done,
+                    on_progress=heartbeat,
+                ),
+                heartbeat_payload=heartbeat_payload,
+            )
+        # Backlog: work left for the next pass, and the object-store and
+        # block I/O this pass spent on it.
+        logger.info(
+            "artifact_lifecycle_sweep_storage_io drained=%s pages=%s "
+            "expired=%s hard_delete_candidates=%s purge_candidates=%s io=%s",
+            summary.drained,
+            summary.pages,
+            summary.expired_candidate_count,
+            summary.hard_delete_candidate_count,
+            summary.purge_candidate_count,
+            json.dumps(io_scope.summary(), sort_keys=True),
         )
+        return summary
 
     async def artifact_sweep_lifecycle(
         self,

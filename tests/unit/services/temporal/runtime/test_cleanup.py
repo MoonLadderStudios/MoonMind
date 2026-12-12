@@ -960,6 +960,43 @@ def test_pressure_watermark_follows_the_docker_storage_critical_watermark() -> N
         assert config.pressure_watermark_percent == 90
 
 
+def test_pressure_free_floor_and_target_are_configurable_in_available_bytes() -> None:
+    floor_key = "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES"
+    target_key = "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_TARGET_BYTES"
+    gib = 1 << 30
+
+    # Omitting the settings and using their documented defaults agree.
+    for default in (
+        ManagedRuntimeCleanupConfig(),
+        ManagedRuntimeCleanupConfig.from_env({}),
+    ):
+        assert default.pressure_free_floor_bytes == 10 * gib
+        assert default.pressure_free_target_bytes == 20 * gib
+
+    config = ManagedRuntimeCleanupConfig.from_env(
+        {floor_key: str(5 * gib), target_key: str(8 * gib)}
+    )
+    assert (config.pressure_free_floor_bytes, config.pressure_free_target_bytes) == (
+        5 * gib,
+        8 * gib,
+    )
+    # A target below the floor would stop eviction while still under it.
+    config = ManagedRuntimeCleanupConfig.from_env(
+        {floor_key: str(5 * gib), target_key: str(gib)}
+    )
+    assert config.pressure_free_target_bytes == 5 * gib
+    # Zero turns the floor off; the percent watermark still applies.
+    config = ManagedRuntimeCleanupConfig.from_env({floor_key: "0"})
+    assert config.pressure_free_floor_bytes == 0
+    # Unparseable or negative values keep the defaults instead of evicting.
+    for invalid in ("lots", "-1"):
+        config = ManagedRuntimeCleanupConfig.from_env(
+            {floor_key: invalid, target_key: invalid}
+        )
+        assert config.pressure_free_floor_bytes == 10 * gib
+        assert config.pressure_free_target_bytes == 20 * gib
+
+
 @pytest.mark.parametrize("value", ["", "0", "false", "FALSE", "no", "off"])
 def test_managed_runtime_cleanup_false_boolean_overrides(value: str) -> None:
     enabled = ManagedRuntimeCleanupConfig.from_env(
