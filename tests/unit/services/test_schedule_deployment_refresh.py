@@ -3,11 +3,12 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tests.artifact_access import access_for_test
+from tests.helpers.repository_schedule import repository_schedule_fixture  # noqa: F401
 from api_service.services.omnigent_execution_plan_service import (
     PersistedOmnigentExecutionPlan,
 )
@@ -176,8 +177,8 @@ class DeploymentSession(_GenericV2Session):
         }
 
 
-@pytest.fixture
-def deployment_session(monkeypatch, request):
+@pytest.fixture(name="deployment_session")
+def deployment_session_fixture(monkeypatch, request):
     session = DeploymentSession(**getattr(request, "param", {}))
 
     async def policy_version(_self, policy_id, version):
@@ -742,6 +743,10 @@ async def test_plan_schedule_refresh_converges_until_authority_moves(
                     admissionAuthority=SimpleNamespace(
                         admissionMode="strict" if moved == "strict" else "ordinary"
                     ),
+                    policySnapshotDigest=omnigent_execution_plan_service.json_artifact_digest(
+                        authority["policy"]
+                    ),
+                    # No verified repository snapshots in this synthetic plan.
                     resolvedTools=(
                         {"repositoryAccess": {"repo": {}}} if moved == "repository" else {}
                     ),
@@ -803,3 +808,81 @@ async def test_plan_schedule_refresh_converges_until_authority_moves(
     assert len(recurring_workflows_service._SCHEDULE_PLAN_INPUTS) == (
         0 if moved in {"strict", "repository"} else 1
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_repository_schedule_refresh_converges(
+    repository_schedule, enabled, monkeypatch
+):
+    schedule = repository_schedule
+    await schedule.check_convergence(enabled=enabled, routed=False)
+
+    # Tightening deployment policy must bypass even a matching ordinary plan.
+    from api_service.services import omnigent_execution_plan_service as plans
+
+    monkeypatch.setenv("MOONMIND_OMNIGENT_EVIDENCE_POLICY", "protected")
+    monkeypatch.setattr(
+        plans,
+        "resolve_execution_evidence",
+        Mock(side_effect=ValueError("strict evidence expired")),
+    )
+    failure = await schedule.refresh()
+    assert failure.refreshed == 0
+    assert "strict evidence expired" in failure.failures[0]
+    assert schedule.adapter.update_schedule.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_repository_target_edit_refreshes_once(repository_schedule):
+    schedule = repository_schedule
+    await schedule.create(enabled=False, routed=False)
+    async with schedule.sessions() as session:
+        row = await schedule.definition(session)
+        target = deepcopy(row.target)
+        target["initialParameters"]["workflow"]["instructions"] = "Edited task"
+        await schedule.service(session).update_definition(row, target=target)
+    await schedule.check_replacement("edited")
+    await schedule.check_unchanged("after edit")
+    async with schedule.sessions() as session:
+        row = await schedule.definition(session)
+        assert (
+            row.target["initialParameters"]["workflow"]["instructions"] == "Edited task"
+        )
+
+
+@pytest.mark.asyncio
+async def test_repository_refresh_compares_the_policy_actually_admitted(
+    repository_schedule, monkeypatch
+):
+    policy = _policy_snapshot(harness="opencode-native", policy="opencode-on-demand@1")
+    changed = {**policy, "rollout": {"cohort": "next"}}
+
+    # The first lookup belongs to creation. A later read must not attribute a
+    # concurrent policy change to the plan that has just been compiled.
+    first = True
+
+    async def lookup(_self, _ref):
+        nonlocal first
+        if first:
+            first = False
+            return policy
+        return changed
+
+    monkeypatch.setattr(OmnigentPolicyService, "resolve_runtime_snapshot", lookup)
+    await repository_schedule.create(enabled=True, routed=False)
+    await repository_schedule.check_replacement("policy changed")
+    await repository_schedule.check_unchanged("policy converged")
+
+
+@pytest.mark.asyncio
+async def test_unchanged_repository_refresh_releases_its_artifact_locks(
+    repository_schedule,
+):
+    await repository_schedule.create(enabled=False, routed=False)
+    async with repository_schedule.sessions() as session:
+        service = repository_schedule.service(session)
+        result = await service.refresh_managed_bootstrap_schedules()
+        assert result.refreshed == 0 and not result.failures
+        # Verifying the closure takes row locks, even for an unchanged plan.
+        assert not session.in_transaction()

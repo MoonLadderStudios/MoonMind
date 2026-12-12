@@ -14,6 +14,7 @@ from api_service.services.omnigent_execution_plan_service import (
 from api_service.db.models import (
     OmnigentExecutionPlanRecord,
     OmnigentPolicyVersion,
+    TemporalArtifact,
     TemporalArtifactDependency,
 )
 from api_service.services import omnigent_execution_plan_service
@@ -31,13 +32,14 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactService,
 )
 from tests.artifact_access import access_for_test
+from tests.helpers.repository_schedule import repository_schedule_fixture  # noqa: F401
 from tests.integration.reliability.helpers import load_replay
 from tests.unit.services.test_omnigent_execution_plan_service import (
     _compile_opencode_plan,
     _configure_ready_host_image_pair,
 )
 from tests.unit.services.test_schedule_deployment_refresh import (
-    deployment_session,  # noqa: F401 - pytest fixture
+    deployment_session_fixture,  # noqa: F401 - pytest fixture
 )
 from tests.unit.workflows.temporal.test_artifacts import temporal_db
 
@@ -339,3 +341,57 @@ async def test_scheduled_image_update_reaches_dispatch_with_matching_authority(
     assert len(observed_launches) == 1
     service._retain_target_artifacts.assert_awaited_once()
     assert definition.input_artifact_root_id == "art_new_plan"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_routed_repository_refresh_converges(repository_schedule, enabled):
+    schedule = repository_schedule
+    current = await schedule.check_convergence(enabled=enabled, routed=True)
+
+    # Lost access leaves the last good target readable but unusable for launch.
+    await schedule.set_connection_enabled(False)
+    before = await schedule.counters()
+    failed = await schedule.refresh()
+    assert failed.refreshed == 0
+    assert "repository route is missing or ambiguous" in failed.failures[0]
+    assert await schedule.counters() == before
+    async with schedule.sessions() as session:
+        retained = await schedule.definition(session)
+        parameters = retained.target["initialParameters"]
+        assert parameters["omnigentExecutionPlan"]["planRef"] == current.planRef
+        occurrence = await schedule.service(session).admit_occurrence_execution_plan(
+            workflow_id="mm:scheduled-occurrence",
+            initial_parameters=parameters,
+        )
+        assert occurrence["disposition"] == "recorded"
+        assert "repository route is missing or ambiguous" in occurrence["reason"]
+    with pytest.raises(ValueError, match="connection is not active"):
+        await schedule.broker.acquire_repository_use(plan=current, **schedule.use)
+
+    await schedule.set_connection_enabled(True)
+    await schedule.check_replacement("recovered")
+    await schedule.check_unchanged("after recovery")
+
+    # Re-enable uses the retained binding. A missing blob cannot be treated
+    # as a healthy refresh, even after a successful authority check.
+    async with schedule.sessions() as session:
+        row = await schedule.definition(session)
+        if not enabled:
+            await schedule.service(session).update_definition(row, enabled=True)
+            schedule.adapter.unpause_schedule.assert_awaited_once()
+        binding = row.target["initialParameters"]["omnigentExecutionPlan"]
+        root = schedule.store.resolve_storage_key(
+            (
+                await session.get(TemporalArtifact, binding["planArtifactRef"])
+            ).storage_key
+        )
+    await schedule.check_unchanged("enabled")
+    original = root.read_bytes()
+    root.unlink()
+    before = await schedule.counters()
+    failed = await schedule.refresh()
+    assert failed.refreshed == 0
+    assert "artifact" in failed.failures[0].lower()
+    assert await schedule.counters() == before
+    root.write_bytes(original)
+    await schedule.check_unchanged("restored")

@@ -734,6 +734,7 @@ async def test_create_definition_leaves_a_default_managed_runtime_plan_free(
 
 class _CompiledPlan(SimpleNamespace):
     """Compiler transport double exposing the production handoff property."""
+    envelope = SimpleNamespace(payload=SimpleNamespace(resolvedTools={}))
     step_parameters = None
     execution_parameters = PersistedOmnigentExecutionPlan.execution_parameters
 

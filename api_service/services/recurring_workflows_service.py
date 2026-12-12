@@ -42,7 +42,9 @@ from api_service.services.omnigent_agent_profile_selection import (
     resolve_default_agent_profile_snapshot,
 )
 from api_service.services.omnigent_execution_plan_service import (
+    PersistedOmnigentExecutionPlan,
     frozen_execution_artifact_access,
+    scheduled_repository_plan_current,
 )
 from api_service.services.provider_profile_projection import (
     provider_profile_label_snapshot,
@@ -104,7 +106,10 @@ _DEFAULT_SCHEDULER_MAX_BACKFILL = 3
 # recreating the schedule. A stored, retired ``runtimeProviderTargetUpdatePolicy``
 # is ignored and dropped when the schedule's authority next advances.
 _RETIRED_SCHEDULE_TARGET_POLICY_KEY = "runtimeProviderTargetUpdatePolicy"
-# Per schedule: the reusable plan this process last compiled for it and the
+# Repository plans carry their input comparison on the saved target. It never
+# authorizes a launch or substitutes for checking current grants.
+_REPOSITORY_PLAN_INPUTS = "omnigentRepositoryPlanInputs"
+# For other schedules: the reusable plan this process last compiled and the
 # digest of the inputs it was compiled from. What a compile reads from the
 # image or process environment (built-in Skills, rollout policy, evidence
 # settings) is fixed for the process lifetime, so the plan stays current until
@@ -310,6 +315,7 @@ def _first_mapping_value(
 
 def _normalize_target(target_payload: Mapping[str, Any]) -> dict[str, Any]:
     target = dict(target_payload)
+    target.pop(_REPOSITORY_PLAN_INPUTS, None)
     if "scheduled_input_artifact_ref" in target or "scheduledInputArtifactRef" in target:
         raise RecurringWorkflowValidationError("schedule input authority is server-owned")
     workflow_type = str(
@@ -1275,6 +1281,7 @@ class RecurringWorkflowsService:
         initial_parameters: Mapping[str, Any],
         provider_profile: Any,
         binding: Any,
+        admitted_policy_digest: str | None = None,
     ) -> str | None:
         """Digest what a schedule's plan is compiled from, or None if unknown.
 
@@ -1302,15 +1309,18 @@ class RecurringWorkflowsService:
             profile_execution_selection,
         )
 
-        snapshot = initial_parameters.get("agentProfileSnapshot") or {}
         policy_service = OmnigentPolicyService(self._session)
-        try:
-            policy_snapshot = await policy_service.resolve_runtime_snapshot(
-                str(snapshot.get("launchPolicyRef") or "")
-            )
-        except (PolicyConflict, PolicyNotFound):
-            # Compilation reports why this authority is not ready.
-            return None
+        policy_digest = admitted_policy_digest
+        if policy_digest is None:
+            snapshot = initial_parameters.get("agentProfileSnapshot") or {}
+            try:
+                policy_snapshot = await policy_service.resolve_runtime_snapshot(
+                    str(snapshot.get("launchPolicyRef") or "")
+                )
+            except (PolicyConflict, PolicyNotFound):
+                # Compilation reports why this authority is not ready.
+                return None
+            policy_digest = json_artifact_digest(policy_snapshot)
         from api_service.db.models import ManagedAgentProviderProfile
         from moonmind.runtime_intent import provider_profile_ref_from_mapping
 
@@ -1355,9 +1365,39 @@ class RecurringWorkflowsService:
                 "runtimeProviderTarget": target.get("runtimeProviderTarget"),
                 "taskInputSnapshotDigest": binding.task_input_snapshot_digest,
                 "providerProfiles": profiles,
-                "policySnapshotDigest": json_artifact_digest(policy_snapshot),
+                "policySnapshotDigest": policy_digest,
             }
         )
+
+    async def _record_repository_plan_inputs(
+        self,
+        target: dict[str, Any],
+        plan: PersistedOmnigentExecutionPlan,
+        provider_profile: ManagedAgentProviderProfile,
+    ) -> None:
+        """Bind the comparison to the exact published plan, including on creation."""
+        target.pop(_REPOSITORY_PLAN_INPUTS, None)
+        payload = plan.envelope.payload
+        if not (getattr(payload, "resolvedTools", None) or {}).get("repositoryAccess"):
+            return
+        if (
+            payload.admissionAuthority is None
+            or payload.admissionAuthority.admissionMode != "ordinary"
+            or not payload.policySnapshotDigest
+        ):
+            return
+        digest = await self._schedule_plan_inputs_digest(
+            target=target,
+            initial_parameters=target["initialParameters"],
+            provider_profile=provider_profile,
+            binding=plan.binding,
+            admitted_policy_digest=payload.policySnapshotDigest,
+        )
+        if digest is not None:
+            target[_REPOSITORY_PLAN_INPUTS] = {
+                "planRef": plan.binding.plan_ref,
+                "inputsDigest": digest,
+            }
 
     async def _scheduled_task_provenance(self, binding: Any) -> str:
         """Return the saved creator for accounting, without granting read access."""
@@ -1512,10 +1552,11 @@ class RecurringWorkflowsService:
         target: dict[str, Any],
         initial_parameters: dict[str, Any],
     ) -> bool:
-        """Atomically advance time-limited admission evidence for a schedule."""
+        """Check current authority before publishing a replacement schedule plan."""
 
         previous_target = definition.target
 
+        from moonmind.omnigent.settings import omnigent_requires_certification
         from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
 
         try:
@@ -1561,13 +1602,29 @@ class RecurringWorkflowsService:
             provider_profile=provider_profile,
             binding=current_binding,
         )
-        if inputs_digest is not None and _SCHEDULE_PLAN_INPUTS.get(
-            str(definition.id)
-        ) == (current_binding.plan_ref, inputs_digest):
-            return False
+        workflow_id = f"mm-schedule:{definition.id}"
         try:
+            if inputs_digest is not None and not omnigent_requires_certification():
+                if target.get(_REPOSITORY_PLAN_INPUTS) == {
+                    "planRef": current_binding.plan_ref,
+                    "inputsDigest": inputs_digest,
+                }:
+                    if await scheduled_repository_plan_current(
+                        db_session=self._session,
+                        artifact_service=self._artifact_service,
+                        workflow_id=workflow_id,
+                        principal=principal,
+                        initial_parameters=initial_parameters,
+                        binding=current_binding,
+                    ):
+                        return False
+                elif _SCHEDULE_PLAN_INPUTS.get(str(definition.id)) == (
+                    current_binding.plan_ref,
+                    inputs_digest,
+                ):
+                    return False
             persisted_plan = await self._compile_scheduled_plan(
-                workflow_id=f"mm-schedule:{definition.id}",
+                workflow_id=workflow_id,
                 principal=principal,
                 snapshot=snapshot,
                 provider_profile=provider_profile,
@@ -1578,9 +1635,8 @@ class RecurringWorkflowsService:
             raise RecurringWorkflowValidationError(
                 f"could not refresh scheduled Omnigent authority: {exc}"
             ) from exc
-        # Strict support evidence is time-limited and admitted repository
-        # authority comes from mutable connections, so those plans are
-        # recompiled every pass instead of being reused.
+        # Strict evidence can expire. Repository grants must be checked even
+        # when the process and all authored inputs are unchanged.
         compiled_payload = persisted_plan.envelope.payload
         admission = getattr(compiled_payload, "admissionAuthority", None)
         if (
@@ -1673,6 +1729,9 @@ class RecurringWorkflowsService:
             current_binding.task_input_snapshot_ref,
             *persisted_plan.artifact_refs,
         ]
+        await self._record_repository_plan_inputs(
+            target, persisted_plan, provider_profile
+        )
         definition.input_artifact_root_id = await self._retain_target_artifacts(
             target,
             definition_id=definition.id,
@@ -1755,11 +1814,13 @@ class RecurringWorkflowsService:
                     # of present-day launch authority, including disabled work.
                     await self._session.commit()
                     definition = await self._lock_definition_for_update(definition_id)
-                if not await self._refresh_managed_bootstrap_target(definition):
-                    continue
-                # Desired authority must be visible before Temporal consumers.
-                # Existing schedule reconciliation repairs uncertain dispatch.
+                changed = await self._refresh_managed_bootstrap_target(definition)
+                # Release the definition and verified artifact locks before the
+                # next schedule, even when there is no new revision to dispatch.
                 await self._session.commit()
+                if not changed:
+                    continue
+                # Existing reconciliation repairs uncertain post-commit dispatch.
                 async with self._dispatch_committed_definition(
                     definition.id, definition.version
                 ) as current:
@@ -2263,6 +2324,7 @@ class RecurringWorkflowsService:
         admitted.pop(_RETIRED_SCHEDULE_TARGET_POLICY_KEY, None)
         if created_target is not None:
             admitted["runtimeProviderTarget"] = created_target
+        await self._record_repository_plan_inputs(admitted, persisted_plan, provider_profile)
         return admitted
 
     async def create_definition(
@@ -2485,6 +2547,10 @@ class RecurringWorkflowsService:
                         "editing an admitted Omnigent schedule requires an "
                         "explicit replacement plan"
                     )
+                if _REPOSITORY_PLAN_INPUTS in definition.target:
+                    normalized_target[_REPOSITORY_PLAN_INPUTS] = definition.target[
+                        _REPOSITORY_PLAN_INPUTS
+                    ]
             else:
                 # MoonLadderStudios/MoonMind#3935: an edit that names Omnigent,
                 # or omits the runtime under an Omnigent default, is admitted
