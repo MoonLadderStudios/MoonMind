@@ -146,7 +146,7 @@ LEGACY_FINISH_OUTCOME_ALIASES:
   NO_CHANGES -> NO_COMMIT
 ```
 
-Only named inbound/durable-history readers may repair these aliases: Visibility mm_state reads, terminal-state historical inputs, finish summaries/memo/API serialization, and automation-run repository coercion. Direct canonical-domain callers reject them.
+Alias repair is limited to Visibility `mm_state` reads, historical terminal-state inputs and serialization of finish summaries, memos and API responses. Direct canonical-domain callers reject them.
 
 These maps do not translate provider, billing, model, effort, runtime, credentials, or publication policy. Historical literal Auto, old None-to-Auto behavior, and coordinator-versus-scope intent use the separate versioned authoring/history contract in Workflow Publishing.
 
@@ -158,7 +158,6 @@ Alias observation logs only bounded domain/alias/canonical fields, never entire 
 | --- | --- | --- |
 | Visibility mm_state | no_changes | Read compatibility; canonical writes on next supported lifecycle update; closed histories remain historical |
 | temporal_execution_sources.state and temporal_executions.state | no_changes | Repository/API sync before storage/serialization; repair persisted rows before enum retirement |
-| automation_runs.status | no_changes | Migration 332_mm1024_no_commit_status and repository coercion |
 | finish_summary_json.finishOutcome.code | NO_CHANGES | Finish-summary compatibility before indexing/serialization/persistence |
 | finish_summary_json.publish.reasonCode and related JSON | no_changes | Only repository-publication absence maps to no_commit |
 | Memo finishSummary/finish_summary | Nested legacy aliases | Projection sync through the named compatibility reader |

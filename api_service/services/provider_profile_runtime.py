@@ -26,10 +26,10 @@ from __future__ import annotations
 from typing import Any, Mapping, NamedTuple
 
 from api_service.db.models import ManagedAgentProviderProfile
+from moonmind.runtime_identity import normalize_runtime_id
 from moonmind.runtime_intent import (
     provider_profile_ref_from_mapping,
 )
-from moonmind.workflows.executions.runtime_defaults import normalize_runtime_id
 
 PROVIDER_PROFILE_RUNTIME_MISMATCH_CODE = "provider_profile_runtime_mismatch"
 

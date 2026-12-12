@@ -17,7 +17,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from moonmind.schemas.temporal_models import WorkspacePolicy
-from moonmind.workflows.automation.workspace import sanitize_branch_component
 
 CHECKPOINT_BRANCH_WORKSPACE_RESTORE_CONTENT_TYPE = (
     "application/vnd.moonmind.checkpoint-branch.workspace-restore+json;version=1"
@@ -63,6 +62,7 @@ _PROTECTED_REFS = frozenset(
         "production",
     }
 )
+_BRANCH_COMPONENT_PATTERN = re.compile(r"[^a-zA-Z0-9._-]+")
 _HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
 _FORBIDDEN_CONTEXT_KEYS = frozenset(
     {
@@ -342,6 +342,14 @@ def _required_ref_list(value: Mapping[str, Any], key: str) -> list[str]:
             f"branch context requires at least one ref in {key}"
         )
     return refs
+
+
+def sanitize_branch_component(component: str) -> str:
+    """Return a repository-branch-safe component string."""
+
+    cleaned = _BRANCH_COMPONENT_PATTERN.sub("-", component.strip())
+    cleaned = cleaned.strip("-")
+    return cleaned.lower() or "run"
 
 
 def generate_checkpoint_branch_name(
