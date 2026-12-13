@@ -378,7 +378,7 @@ async def _closed_session(
     }
     if record_claim and completer == "generic":
         phases["cleanupClaim"] = asdict(claim)
-    binding = await harness.runtime_store.update(
+    await harness.runtime_store.update(
         binding_id,
         expected_revision=binding.revision,
         expected_fencing_generation=binding.fencingGeneration,
@@ -613,7 +613,7 @@ async def test_completed_cleanup_without_exact_evidence_is_an_actionable_block(
             harness_implementation_ref=harness.plan.payload.harnessImplementationRef,
             provider_profile_refs=(harness.acquired.provider_profile_ref,),
         )
-        binding = await harness.runtime_store.update(
+        await harness.runtime_store.update(
             binding.bindingId,
             expected_revision=binding.revision,
             expected_fencing_generation=binding.fencingGeneration,
