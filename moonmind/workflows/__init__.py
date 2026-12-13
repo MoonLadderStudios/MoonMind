@@ -1,6 +1,6 @@
 """Workflow package wiring for MoonMind services.
 
-The factories import the Temporal services when called, so importing any
+The helpers below import the Temporal services when called, so importing any
 ``moonmind.workflows.*`` module (for example a deployment tool) does not load
 the whole Temporal package into every worker process.
 """
