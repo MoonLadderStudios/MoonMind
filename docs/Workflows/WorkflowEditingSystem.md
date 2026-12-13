@@ -93,7 +93,7 @@ New authoring never uses `/tasks/queue/new`, editJobId, editExecutionId, queue-j
 
 ### 5.3 Mode resolution order
 
-Resolve rerunExecutionId and its mode, then a retired editExecutionId as Edit for rerun, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes without remounting the editor; switching between modes of the same execution keeps the current draft instead of reloading it.
+Resolve rerunExecutionId and its mode, then a retired editExecutionId as Edit for rerun, then Create. A malformed or unauthorized requested mode is reported, not silently downgraded to unrelated new work. The modes share one route, so the page re-resolves its mode whenever the URL changes; switching between modes of the same execution keeps the current draft instead of reloading it. Create, or another execution, opens a fresh editor, so a recorded selection never carries into new work.
 
 ## 6. Entry points
 

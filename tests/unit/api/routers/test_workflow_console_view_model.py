@@ -1100,10 +1100,11 @@ async def test_resolve_dashboard_runtime_config_propagates_overrides() -> None:
 @pytest.mark.parametrize(
     "diagnostic_code", ["provider_profile_not_found", "provider_profile_disabled"]
 )
-async def test_resolve_dashboard_runtime_config_drops_invalid_profile_ref(
+async def test_resolve_dashboard_runtime_config_keeps_unavailable_profile_ref(
     diagnostic_code,
 ) -> None:
-    """Provider profile diagnostics flag missing/disabled refs; we omit them."""
+    """Create shows a missing or disabled default account instead of silently
+    choosing another one (MoonLadderStudios/MoonMind#5665)."""
 
     fake_session = object()
 
@@ -1133,7 +1134,7 @@ async def test_resolve_dashboard_runtime_config_drops_invalid_profile_ref(
             "/workflows/new", session=fake_session
         )
 
-    assert "defaultProfileRef" not in config["system"]["providerProfiles"]
+    assert config["system"]["providerProfiles"]["defaultProfileRef"] == "stale-profile"
 
 
 @pytest.mark.asyncio

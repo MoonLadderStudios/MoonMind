@@ -7,7 +7,7 @@ import { AssessmentAuthorizationPicker, AssessmentEngagementReview } from "../co
 import { reviewAssessmentProposal, type AssessmentEngagementReview as AssessmentReview } from "../lib/assessmentEngagement";
 import { AssessmentProjectPicker } from "../components/workflows/AssessmentProjectPicker";
 import { applyAssessmentInputDefaults, assessmentInputAliases, supportsAssessmentDefaults, type AssessmentProjectSnapshot } from "../lib/assessmentProjects";
-import { newWorkDefaultProblem, type NewWorkDefaultProfile } from '../lib/newWorkDefault';
+import { newWorkDefaultProblem, newWorkDefaultProfileId, type NewWorkDefaultProfile } from '../lib/newWorkDefault';
 import { Button } from '../components/Button';
 import { FALLBACK_TIER_EFFORT_OPTIONS, type ProviderProfileTierCapabilities } from "../utils/providerProfileTiers";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -791,12 +791,19 @@ interface BranchMetadataResponse {
 export function resolveDefaultProviderProfileId(
   profiles: ProviderProfile[],
   configuredDefaultRef?: string | null,
+  harness?: string | null,
 ): string {
   const enabledProfiles = profiles.filter((profile) => profile.enabled !== false);
   const trimmedRef = configuredDefaultRef?.trim?.() || "";
-  if (trimmedRef) {
-    // An unavailable configured account requires an explicit replacement.
-    return trimmedRef;
+  // An unavailable configured account requires an explicit replacement, and a
+  // native Harness takes its own account as the launch path picks it, never
+  // another Harness's default.
+  const launchDefault = newWorkDefaultProfileId(
+    { runtime: harness || null, profileRef: trimmedRef || null },
+    profiles,
+  );
+  if (launchDefault !== null) {
+    return launchDefault;
   }
   const explicitDefault = enabledProfiles.find((profile) =>
     profile.is_default && profile.execution_selection?.defaultForRuntime,
@@ -843,11 +850,13 @@ export function resolveLoadedProviderProfileId({
   profiles,
   providerProfile,
   configuredDefaultRef,
+  harness,
   preserveUnavailableProfile,
 }: {
   profiles: ProviderProfile[];
   providerProfile: string;
   configuredDefaultRef?: string | null;
+  harness?: string | null;
   preserveUnavailableProfile: boolean;
 }): string {
   if (profiles.some((profile) => profile.profile_id === providerProfile)) {
@@ -856,7 +865,7 @@ export function resolveLoadedProviderProfileId({
   if (preserveUnavailableProfile && providerProfile) {
     return providerProfile;
   }
-  return resolveDefaultProviderProfileId(profiles, configuredDefaultRef);
+  return resolveDefaultProviderProfileId(profiles, configuredDefaultRef, harness);
 }
 
 interface SkillsResponse {
@@ -5270,8 +5279,8 @@ function WorkflowStartPageContent({
   navigationKey?: string;
 }) {
   const dashboardConfig = readDashboardConfig(payload);
-  // Create, Edit and Compare share one route, so the mode follows the URL
-  // while the editor (and its draft) stays mounted.
+  // Create, Edit and Compare share one route. Switching between Edit, Rerun
+  // and Compare of one execution keeps this editor and its draft mounted.
   const pageMode = useMemo(
     () => resolveTaskSubmitPageMode(searchString),
     [searchString],
@@ -5733,6 +5742,7 @@ function WorkflowStartPageContent({
   const prevRuntimeRef = useRef(runtime);
   const prevProviderProfileRef = useRef(providerProfile);
   const temporalDraftAppliedRef = useRef<string | null>(null);
+  const appliedNewWorkDefaultRef = useRef<string | null>(null);
   const remediationDraftAppliedRef = useRef<string | null>(null);
   const routeGuardDirtyRef = useRef(false);
   const approvedNavigationHrefRef = useRef<string | null>(null);
@@ -6152,8 +6162,12 @@ function WorkflowStartPageContent({
   const submittedOmnigentAgentProfileDigest = selectedOmnigentAgentProfileVersion?.digest;
   // Profile inventory is independent of transient host/catalog readiness.
   const activeProviderProfiles: ProviderProfile[] = providerProfilesQuery.data || [];
-  const blockedNewWorkDefault = pageMode.mode === "create" && !providerProfileAuthored &&
-    !harnessChoice && !runtimeAuthored && providerProfilesQuery.isSuccess
+  const newWorkSelectionUntouched = pageMode.mode === "create" && !providerProfileAuthored &&
+    !harnessChoice && !runtimeAuthored;
+  // Untouched new work shows the saved default for new work, including one
+  // saved after this form opened. Chosen or restored selections are kept.
+  const followsNewWorkDefault = newWorkSelectionUntouched && !remediationDraft;
+  const blockedNewWorkDefault = newWorkSelectionUntouched && providerProfilesQuery.isSuccess
     ? newWorkDefaultProblem({
       runtime: defaultRuntime, profileRef: configuredDefaultProviderProfileRef,
     }, activeProviderProfiles) : null;
@@ -6298,16 +6312,31 @@ function WorkflowStartPageContent({
       !profiles.some((profile) => profile.profile_id === configuredDefaultProviderProfileRef)
       ? null
       : configuredDefaultProviderProfileRef;
+    // A changed saved default replaces an untouched selection. An inventory
+    // change alone never does, so a vanished account is shown, not switched.
+    const newWorkDefault = `${defaultRuntime}\n${configuredDefaultProviderProfileRef || ""}`;
+    if (followsNewWorkDefault && appliedNewWorkDefaultRef.current !== newWorkDefault) {
+      appliedNewWorkDefaultRef.current = newWorkDefault;
+      const defaultProfileId = resolveDefaultProviderProfileId(profiles, configuredDefaultRef, defaultRuntime);
+      if (providerProfile !== defaultProfileId) setProviderProfile(defaultProfileId);
+      // Without a listed Profile to route it, the saved Harness is the selection.
+      if (!profiles.some((profile) => profile.profile_id === defaultProfileId)) setRuntime(defaultRuntime);
+      return;
+    }
     const resolvedProfileId = resolveLoadedProviderProfileId({
       profiles,
       providerProfile,
       configuredDefaultRef,
+      // A direct Backend takes its own Harness's account, as the launch path does.
+      harness: harnessChoice || (runtime !== "omnigent" ? runtime : defaultRuntime),
       preserveUnavailableProfile: Boolean(providerProfile),
     });
     if (providerProfile !== resolvedProfileId) {
       setProviderProfile(resolvedProfileId);
     }
   }, [
+    defaultRuntime,
+    followsNewWorkDefault,
     pageMode.mode,
     providerProfile,
     providerProfilesQuery.data,
@@ -13264,7 +13293,8 @@ function WorkflowStartPageContent({
 
           {!visibleUnselectedTools && blockedNewWorkDefault ? (
             <p className="small text-amber-700 dark:text-amber-300" id="queue-new-work-default-warning">
-              {blockedNewWorkDefault.message} Pick a profile, or{' '}
+              {blockedNewWorkDefault.message} Create won&apos;t switch to another account on its own.
+              Pick a profile, or{' '}
               <a href="/settings/providers-secrets#new-work-defaults">Fix the default</a>.
             </p>
           ) : null}
@@ -13293,9 +13323,10 @@ function WorkflowStartPageContent({
                     <option value="">Loading profiles…</option>
                   ) : (
                     <>
-                      {harnessProfileMismatch ? (
+                      {harnessProfileMismatch || (!providerProfile && !providerProfilesQuery.isPending) ? (
+                        // An empty selection must not display another account.
                         <option value="" disabled>
-                          Choose a {formatHarnessLabel(harness)} Provider Profile
+                          {harness ? `Choose a ${formatHarnessLabel(harness)} Provider Profile` : "Choose a Provider Profile"}
                         </option>
                       ) : providerProfile && !providerOptions.some((option) => option.id === providerProfile) ? (
                         <option value={providerProfile} disabled>
@@ -14068,8 +14099,12 @@ function WorkflowStartPageWithSearch({
     () => new URLSearchParams(searchString),
     [searchString],
   );
+  // Edit, Rerun and Compare of one execution share its draft. A fresh Create
+  // or another execution gets its own form, so a recorded selection never
+  // carries into new work.
+  const editorKey = resolveTaskSubmitPageMode(searchString).executionId || "";
   if (displayMode === "table") {
-    return <WorkflowStartPageContent payload={payload} searchString={searchString} navigationKey={navigationKey} />;
+    return <WorkflowStartPageContent key={editorKey} payload={payload} searchString={searchString} navigationKey={navigationKey} />;
   }
   const sidebarVisible = displayMode === "sidebar";
 
@@ -14085,7 +14120,7 @@ function WorkflowStartPageWithSearch({
         <div className="workflow-workspace-sidebar-slot" hidden aria-hidden="true" />
       )}
       <main className="workflow-start-primary" aria-label="Create workflow">
-        <WorkflowStartPageContent payload={payload} searchString={searchString} navigationKey={navigationKey} />
+        <WorkflowStartPageContent key={editorKey} payload={payload} searchString={searchString} navigationKey={navigationKey} />
       </main>
     </div>
   );
