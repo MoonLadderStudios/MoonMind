@@ -1798,6 +1798,7 @@ async def test_host_volume_initializers_use_setup_authority(
             "MOONMIND_STEP_ID": "step-1",
             "MOONMIND_RUNTIME_ID": "opencode-native",
             "MOONMIND_REPOSITORY_CONNECTION_REF": ("repository-connection:git-default"),
+            "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048",
             capability_name: "scoped-fanout-token",
         },
     )
@@ -1827,9 +1828,110 @@ async def test_host_volume_initializers_use_setup_authority(
         "MOONMIND_STEP_ID": "step-1",
         "MOONMIND_RUNTIME_ID": "opencode-native",
         "MOONMIND_REPOSITORY_CONNECTION_REF": ("repository-connection:git-default"),
+        "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048",
         capability_name + "_FILE": (f"/run/moonmind-host-auth/{capability_file}"),
     }
     assert script_inputs["control_credential_available"] is bool(host_api_token)
+
+
+@pytest.mark.asyncio
+async def test_smaller_agent_policy_memory_reaches_the_host_container() -> None:
+    """A policy version's memoryMiB is the host's Docker limit, unchanged."""
+
+    from moonmind.omnigent.harness_platform.host_classes import (
+        launch_policy_from_effective_launch,
+    )
+
+    stock = get_launch_policy("omnigent-on-demand@1")
+    assert stock.limits["memoryMiB"] == 4096
+    # The persisted effective launch is the recorded launch authority.
+    small = launch_policy_from_effective_launch(
+        {
+            "launchPolicyRef": "omnigent-on-demand@2",
+            "hostMode": "on_demand_docker",
+            "limits": {**stock.limits, "memoryMiB": 2048},
+            "capture": dict(stock.capture),
+            "cleanup": dict(stock.cleanup),
+        }
+    )
+    assert small.limits["memoryMiB"] == 2048
+    calls: list[list[str]] = []
+
+    class Backend:
+        async def run(self, argv, **kwargs):
+            calls.append(list(argv))
+            return (0, "container-id" if argv[1] == "create" else "", "")
+
+    class Scripts:
+        def build_entrypoint(self, **kwargs):
+            return "exec true", {}
+
+    launcher = DockerOmnigentHostLauncher(
+        backend=Backend(),
+        runtime_scripts=Scripts(),
+        server_url="http://omnigent:8000",
+    )
+    host_class = HostClass.model_validate(
+        {
+            "hostClassId": "omnigent-opencode",
+            "version": 1,
+            "imageRef": "ghcr.io/example/opencode@sha256:" + "f" * 64,
+            "omnigentVersion": "0.11.0",
+            "omnigentBuildDigest": "sha256:" + "1" * 64,
+            "architectures": ["linux/amd64"],
+            "declaredHarnessImplementations": [],
+            "integrationModes": ["native-server"],
+            "materializerRefs": ["opencode-auth-json@1"],
+            "features": {"readOnlyRoot": True},
+            "runtime": {"uid": 1000, "gid": 1000, "home": "/home/app"},
+        }
+    )
+    await launcher.launch(
+        spec=HostLaunchSpec.model_validate(
+            {
+                "executionPlanRef": "plan:one",
+                "stepExecutionId": "step-1",
+                "runtimeBindingId": "binding-1",
+                "hostLeaseRef": "host-lease:one",
+                "hostLeaseGeneration": 1,
+                "hostClassRef": host_class.ref,
+                "imageRef": host_class.imageRef,
+                "serverEndpointRef": "default",
+                "serverUrl": "http://omnigent:8000",
+                "networkRef": "moonmind_default",
+                "limits": {"cpuMillis": 2000},
+                "runtime": {},
+                "correlationName": "mm-host-test",
+                "workspaceAttachment": {
+                    "kind": "bind",
+                    "sourceRef": "/tmp/workspace",
+                    "targetPath": "/workspaces/run",
+                    "accessMode": "read-write",
+                },
+                "skillAttachment": {
+                    "kind": "bind",
+                    "sourceRef": "/tmp/skills",
+                    "targetPath": "/opt/moonmind-skills",
+                    "accessMode": "read-only",
+                },
+                "stateAttachment": {
+                    "kind": "volume",
+                    "sourceRef": "mm-host-state-test",
+                    "targetPath": "/home/app/.omnigent",
+                    "accessMode": "read-write",
+                },
+                "labels": {},
+            }
+        ),
+        host_class=host_class,
+        launch_policy=small,
+        credential_handles=[],
+        runtime_environment={"MOONMIND_URL": "http://api:8000"},
+    )
+
+    create = next(argv for argv in calls if argv[:2] == ["docker", "create"])
+    assert create[create.index("--memory") + 1] == "2048m"
+    assert create[create.index("--cpus") + 1] == str(stock.limits["cpuMillis"] / 1000)
 
 
 @pytest.mark.asyncio
@@ -2099,6 +2201,72 @@ def test_generic_container_capability_reaches_python_test_submission(
             capability,
         )
     assert denied.value.status_code == 403
+
+
+def _container_capable_host_environment() -> dict[str, str]:
+    request = AgentExecutionRequest.model_validate(
+        {
+            "agentKind": "external",
+            "agentId": "omnigent",
+            "correlationId": "workflow-1",
+            "idempotencyKey": "step-1",
+            "parameters": {"requiredCapabilities": ["docker"]},
+            "workspaceSpec": {
+                "workspaceLocator": {"kind": "sandbox", "workspaceId": "sandbox-1"}
+            },
+            "stepExecution": {
+                "workflowId": "workflow-1",
+                "runId": "run-1",
+                "logicalStepId": "node-1",
+                "executionOrdinal": 1,
+                "stepExecutionId": "workflow-1:run-1:node-1:execution:1",
+                "runtimeContextPolicy": "fresh_agent_run",
+            },
+        }
+    )
+    return dict(
+        OmnigentRuntimeEnvironmentService(
+            moonmind_url="http://api:8000",
+            signing_secret="test-secret",
+        ).build(
+            request=request,
+            plan=_plan("test/model"),
+            host_lease_ref="lease-1",
+            launch_policy=get_launch_policy("omnigent-on-demand@1"),
+            workspace_attachment={"accessMode": "read-only"},
+        )
+    )
+
+
+def test_selected_python_test_size_reaches_the_host_submitter(monkeypatch):
+    from moonmind.container_job_cli import python_test_submission
+
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", "2048")
+
+    environment = _container_capable_host_environment()
+
+    assert environment["MOONMIND_PYTHON_TEST_MEMORY_MIB"] == "2048"
+    submission = python_test_submission(["tests/unit"], env=environment)
+    assert submission["spec"]["resources"]["memoryMiB"] == 2048
+
+
+def test_unselected_python_test_size_leaves_the_host_default(monkeypatch):
+    from moonmind.container_job_cli import python_test_submission
+
+    monkeypatch.delenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", raising=False)
+
+    environment = _container_capable_host_environment()
+
+    assert "MOONMIND_PYTHON_TEST_MEMORY_MIB" not in environment
+    submission = python_test_submission(["tests/unit"], env=environment)
+    assert submission["spec"]["resources"]["memoryMiB"] == 4096
+
+
+def test_malformed_python_test_size_fails_the_host_launch_clearly(monkeypatch):
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", "2g")
+
+    with pytest.raises(HarnessPlatformError, match="MOONMIND_PYTHON_TEST_MEMORY_MIB"):
+        _container_capable_host_environment()
 
 
 @pytest.mark.parametrize(
@@ -6258,3 +6426,70 @@ async def test_explicit_cancellation_lets_the_turn_finish_its_owned_cleanup(
     assert cleanup == ["captured"]
     with pytest.raises(asyncio.CancelledError):
         execution.result()
+
+
+async def _cancel_running_generic_step(harness, monkeypatch):
+    plan = _plan("opencode-go/model")
+    started = asyncio.Event()
+
+    async def waiting_driver(request, **_kwargs):
+        started.set()
+        await asyncio.sleep(10)
+
+    harness.realizer._session_driver = waiting_driver
+    monkeypatch.setattr(
+        "moonmind.omnigent.activity_ownership.delivery_was_revoked", lambda: False
+    )
+    execution = asyncio.create_task(
+        harness.realizer._execute_lifecycle(harness.publish_request, plan)
+    )
+    await asyncio.wait_for(started.wait(), 10)
+    execution.cancel()
+    done, _pending = await asyncio.wait({execution}, timeout=10)
+    assert execution in done
+    with pytest.raises(asyncio.CancelledError):
+        execution.result()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_step_stops_the_jobs_its_host_launched(monkeypatch):
+    """Cancelling the parent cleans up its child test job as well as its host."""
+
+    harness = await _generic_publication_harness(_PUSHED_PUBLICATION)
+    stopped: list[str] = []
+
+    async def stop_host_jobs(host_lease_ref):
+        stopped.append(host_lease_ref)
+        harness.events.append("host-jobs-stopped")
+        return {"status": "completed", "canceledJobIds": ["container-job:1"]}
+
+    harness.realizer._host_container_job_cleanup = stop_host_jobs
+
+    await _cancel_running_generic_step(harness, monkeypatch)
+
+    (lease,) = harness.host_leases._leases.values()
+    assert stopped == [lease.leaseRef]
+    # The jobs stop before their host is removed and its capacity released.
+    assert (
+        harness.events.index("host-jobs-stopped")
+        < harness.events.index("host-cleaned")
+        < harness.events.index("provider-released")
+    )
+
+
+@pytest.mark.asyncio
+async def test_job_cleanup_failure_is_recorded_without_stranding_the_host(
+    monkeypatch,
+):
+    harness = await _generic_publication_harness(_PUSHED_PUBLICATION)
+
+    async def unavailable_store(_host_lease_ref):
+        raise ConnectionError("database unavailable")
+
+    harness.realizer._host_container_job_cleanup = unavailable_store
+
+    await _cancel_running_generic_step(harness, monkeypatch)
+
+    # The host and provider capacity are still released.
+    assert "host-cleaned" in harness.events
+    assert "provider-released" in harness.events

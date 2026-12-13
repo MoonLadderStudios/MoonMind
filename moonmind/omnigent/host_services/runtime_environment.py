@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from moonmind.config.container_backend_settings import (
+    PYTHON_TEST_MEMORY_ENV_KEY,
+    ContainerBackendConfigError,
+    configured_python_test_memory_mib,
+)
 from moonmind.omnigent.harness_platform.execution_plan import (
     OmnigentExecutionPlanEnvelope,
 )
@@ -207,6 +212,17 @@ class OmnigentRuntimeEnvironmentService:
                     "MOONMIND_CONTAINER_JOBS_WORKSPACE_RELATIVE_PATH": locator.relative_path,
                 }
             )
+            try:
+                python_test_memory_mib = configured_python_test_memory_mib()
+            except ContainerBackendConfigError as exc:
+                raise HarnessPlatformError(
+                    str(exc),
+                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                ) from exc
+            if python_test_memory_mib is not None:
+                # The built-in test submitters inside the host read this to
+                # size their request; unset leaves their 4096 MiB default.
+                environment[PYTHON_TEST_MEMORY_ENV_KEY] = str(python_test_memory_mib)
         if needs_fanout:
             environment["MOONMIND_EXECUTION_FANOUT_BEARER_TOKEN"] = (
                 mint_execution_fanout_capability(

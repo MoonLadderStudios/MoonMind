@@ -266,7 +266,30 @@ def _run(
     return 0 if state == "succeeded" and exit_code in {None, 0} else 1
 
 
+def _python_test_memory_mib() -> int:
+    """Return the deployment-selected built-in test memory (default 4096 MiB).
+
+    Mirrors ``configured_python_test_memory_mib`` in
+    ``moonmind/config/container_backend_settings.py``; this script cannot
+    import MoonMind. A malformed value stops before submission.
+    """
+
+    raw = str(os.environ.get("MOONMIND_PYTHON_TEST_MEMORY_MIB") or "").strip()
+    if not raw:
+        return 4096
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 16:
+        raise CliError(
+            "MOONMIND_PYTHON_TEST_MEMORY_MIB must be an integer >= 16 (MiB)"
+        )
+    return value
+
+
 def _python_tests(targets: list[str], timeout_seconds: int) -> int:
+    memory_mib = _python_test_memory_mib()
     spec = {
         "imageSourceRef": "moonmind-python-tests",
         "command": [
@@ -287,9 +310,9 @@ def _python_tests(targets: list[str], timeout_seconds: int) -> int:
             {"name": "PYTHONPATH", "value": "/workspace"},
         ],
         "resources": {
-            # Static product default matching moonmind/container_job_cli.py.
+            # Fixed limits matching moonmind/container_job_cli.py.
             "cpuMillis": 2000,
-            "memoryMiB": 4096,
+            "memoryMiB": memory_mib,
             "pids": 512,
         },
         "timeoutSeconds": timeout_seconds,

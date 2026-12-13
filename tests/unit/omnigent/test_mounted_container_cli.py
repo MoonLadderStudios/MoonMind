@@ -116,3 +116,60 @@ def test_log_reader_rejects_repeated_cursor(
 
     with pytest.raises(cli.CliError, match="repeated cursor"):
         cli._read_log_tail("job-1")
+
+
+def _captured_python_test_spec(
+    cli: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> dict:
+    submitted: list[dict] = []
+
+    def run(spec, **kwargs):
+        submitted.append(spec)
+        return 0
+
+    monkeypatch.setattr(cli, "_run", run)
+    assert cli._python_tests(["tests/unit/test_one.py"], 600) == 0
+    return submitted[0]
+
+
+def test_python_tests_keep_the_fixed_default_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli = _load_cli()
+    monkeypatch.delenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", raising=False)
+
+    spec = _captured_python_test_spec(cli, monkeypatch)
+
+    assert spec["resources"] == {"cpuMillis": 2000, "memoryMiB": 4096, "pids": 512}
+
+
+def test_python_tests_request_the_deployment_selected_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli = _load_cli()
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", "2048")
+
+    spec = _captured_python_test_spec(cli, monkeypatch)
+
+    assert spec["resources"] == {"cpuMillis": 2000, "memoryMiB": 2048, "pids": 512}
+
+
+@pytest.mark.parametrize("value", ["2g", "-1", "8"])
+def test_python_tests_reject_an_unsupported_size_before_submitting(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    cli = _load_cli()
+    submitted: list[dict] = []
+    monkeypatch.setattr(cli, "_run", lambda spec, **kwargs: submitted.append(spec))
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", value)
+    monkeypatch.setattr(
+        "sys.argv", ["moonmind", "container", "python-tests", "tests/unit"]
+    )
+
+    assert cli.main() == 1
+    assert "MOONMIND_PYTHON_TEST_MEMORY_MIB must be an integer" in (
+        capsys.readouterr().err
+    )
+    assert submitted == []

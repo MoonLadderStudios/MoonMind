@@ -458,6 +458,88 @@ async def test_owner_scoped_idempotent_and_terminal_cancel(session_factory, temp
             await service.cancel(owner=OwnerIdentity(principalId="other", principalType="user"), job_id=accepted.job_id, request=request)
 
 
+def _host_job(key: str, *, lease: str, source: str = "omnigent") -> ContainerJobSubmitRequest:
+    correlation = {
+        "source": source,
+        "workflowId": "workflow-1",
+        "agentRunId": "step-1",
+    }
+    if source == "omnigent":
+        correlation["omnigentConversationId"] = lease
+    elif source == "managed_session":
+        correlation["managedSessionId"] = lease
+    return ContainerJobSubmitRequest(
+        idempotencyKey=key,
+        source=correlation,
+        spec={
+            "imageSourceRef": "moonmind-python-tests",
+            "workspaceRef": {"kind": "sandbox", "workspaceId": "run"},
+            "resources": {"cpuMillis": 2000, "memoryMiB": 2048, "pids": 512},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_host_cleanup_stops_only_unfinished_jobs_from_that_host(
+    session_factory, temporal
+) -> None:
+    owner = OwnerIdentity(principalId="step-1", principalType="service")
+    async with session_factory() as session:
+        service = ContainerJobService(session, temporal=temporal)
+        jobs = {}
+        for key, lease, source in (
+            ("queued", "lease-1", "omnigent"),
+            ("running", "lease-1", "omnigent"),
+            ("finished", "lease-1", "omnigent"),
+            ("stopping", "lease-1", "omnigent"),
+            ("next-attempt", "lease-2", "omnigent"),
+            ("other-runtime", "lease-1", "managed_session"),
+        ):
+            record, _ = await service.repository.create_or_replay(
+                owner=owner, request=_host_job(key, lease=lease, source=source)
+            )
+            jobs[key] = record.job_id
+        await service.repository.record_observation(
+            owner=owner, job_id=jobs["running"], state=ContainerJobState.RUNNING
+        )
+        await service.repository.record_observation(
+            owner=owner, job_id=jobs["finished"], state=ContainerJobState.SUCCEEDED
+        )
+        await service.cancel(
+            owner=owner,
+            job_id=jobs["stopping"],
+            request=ContainerJobCancelRequest(idempotencyKey="operator-stop"),
+        )
+        await session.commit()
+        temporal.signal_container_job_cancel.reset_mock()
+
+        results = await service.cancel_host_jobs(
+            source_kind="omnigent", session_id="lease-1"
+        )
+
+        assert {item.job_id for item in results} == {jobs["queued"], jobs["running"]}
+        assert all(item.accepted and item.state == "canceling" for item in results)
+        assert sorted(
+            call.args[0] for call in temporal.signal_container_job_cancel.await_args_list
+        ) == sorted([jobs["queued"], jobs["running"]])
+        states = {
+            key: (await service.repository.get_for_owner(owner=owner, job_id=job_id))
+            for key, job_id in jobs.items()
+        }
+        assert states["finished"].state == "succeeded"
+        assert states["next-attempt"].state == "queued"
+        assert states["other-runtime"].state == "queued"
+        # A stop already requested keeps its own idempotency key.
+        assert states["stopping"].cancel_idempotency_key == "operator-stop"
+
+        # Repeated cleanup finds nothing left to stop.
+        temporal.signal_container_job_cancel.reset_mock()
+        assert await service.cancel_host_jobs(
+            source_kind="omnigent", session_id="lease-1"
+        ) == ()
+        temporal.signal_container_job_cancel.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_logs_return_bounded_owner_scoped_pages(session_factory, temporal) -> None:
     owner = OwnerIdentity(principalId="log-owner", principalType="user")

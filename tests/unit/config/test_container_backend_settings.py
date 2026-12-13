@@ -20,6 +20,7 @@ from moonmind.config.container_backend_settings import (
     SUPPORTED_CONTAINER_BACKEND_KINDS,
     ContainerBackendConfigError,
     ContainerBackendReadinessError,
+    configured_python_test_memory_mib,
     resolve_container_backend_settings,
 )
 
@@ -336,6 +337,51 @@ def test_shared_memory_default_must_fit_under_its_ceiling() -> None:
                 "MOONMIND_CONTAINER_BACKEND_MAX_SHM_SIZE_MIB": "256",
             }
         )
+
+
+def test_python_test_memory_is_unset_unless_the_deployment_chooses_one() -> None:
+    assert configured_python_test_memory_mib({}) is None
+    assert configured_python_test_memory_mib(
+        {"MOONMIND_PYTHON_TEST_MEMORY_MIB": " "}
+    ) is None
+    assert configured_python_test_memory_mib(
+        {"MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048"}
+    ) == 2048
+    for value in ("2g", "8"):
+        with pytest.raises(
+            ContainerBackendConfigError, match="MOONMIND_PYTHON_TEST_MEMORY_MIB"
+        ):
+            configured_python_test_memory_mib(
+                {"MOONMIND_PYTHON_TEST_MEMORY_MIB": value}
+            )
+
+
+def test_selected_python_test_memory_must_fit_under_the_memory_ceiling() -> None:
+    small_host = {
+        "MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB": "2048",
+        "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048",
+    }
+    assert resolve_container_backend_settings(small_host).max_memory_mib == 2048
+
+    with pytest.raises(
+        ContainerBackendConfigError, match="MOONMIND_PYTHON_TEST_MEMORY_MIB"
+    ):
+        resolve_container_backend_settings(
+            {**small_host, "MOONMIND_PYTHON_TEST_MEMORY_MIB": "4096"}
+        )
+    with pytest.raises(
+        ContainerBackendConfigError, match="MOONMIND_PYTHON_TEST_MEMORY_MIB"
+    ):
+        resolve_container_backend_settings(
+            {"MOONMIND_PYTHON_TEST_MEMORY_MIB": "lots"}
+        )
+
+    # A deployment that only lowered the ceiling keeps today's configuration;
+    # built-in jobs are rejected one at a time at admission, as before.
+    lowered = resolve_container_backend_settings(
+        {"MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB": "2048"}
+    )
+    assert lowered.max_memory_mib == 2048
 
 
 def test_shared_memory_ceiling_defaults_to_the_memory_ceiling() -> None:

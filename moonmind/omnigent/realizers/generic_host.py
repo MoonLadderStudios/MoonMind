@@ -14,7 +14,7 @@ import logging
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane.cleanup_authority import CanonicalCleanupClaim
@@ -297,6 +297,9 @@ class GenericOmnigentHostRealizer:
         deployment_validator: Callable[[Any], Awaitable[None]] | None = None,
         execution_owner: Callable[[], dict[str, str] | None] | None = None,
         account_usage_capture: Callable[..., Awaitable[Any]] | None = None,
+        host_container_job_cleanup: (
+            Callable[[str], Awaitable[Mapping[str, Any]]] | None
+        ) = None,
         heartbeat_interval_seconds: float = 60.0,
         heartbeat_ttl_seconds: int = 900,
     ) -> None:
@@ -330,6 +333,11 @@ class GenericOmnigentHostRealizer:
         self._artifacts = artifact_gateway
         self._execution_owner = execution_owner
         self._account_usage_capture = account_usage_capture
+        # Stops container jobs the agent launched from this host (for example
+        # its Python tests), so cancelling the step cleans up the job too
+        # instead of leaving it to its own timeout. ``None`` keeps harnesses
+        # without a container-job store runnable.
+        self._host_container_job_cleanup = host_container_job_cleanup
         self._turn_commands = turn_command_service
         # The generic host is one cleanup owner of a canonical session. It shares
         # the control-plane cleanup aggregate with the legacy session supervisor
@@ -2103,6 +2111,24 @@ class GenericOmnigentHostRealizer:
         host_lease, cleanup_evidence = await self._drain_bound_session(
             binding, host_lease, host_context
         )
+        if host_lease is not None and self._host_container_job_cleanup is not None:
+            # The agent has stopped, so it can submit nothing more.
+            try:
+                cleanup_evidence["containerJobs"] = dict(
+                    await self._host_container_job_cleanup(host_lease.leaseRef)
+                )
+            except Exception as exc:  # noqa: BLE001 - recorded, never blocks teardown
+                # A job left running still ends at its own timeout; failing
+                # here would also strand the host and provider capacity.
+                logger.warning(
+                    "Could not stop container jobs launched from host lease %s: %s",
+                    host_lease.leaseRef,
+                    type(exc).__name__,
+                )
+                cleanup_evidence["containerJobs"] = {
+                    "status": "failed",
+                    "errorType": type(exc).__name__,
+                }
         if "host" in cleanup_evidence:
             cleanup_evidence["host"] = await self._publish_host_logs(
                 request, cleanup_evidence["host"]

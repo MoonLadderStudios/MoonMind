@@ -23,6 +23,10 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from moonmind.auth.github_credentials import GitHubCredentialSource
+from moonmind.config.container_backend_settings import (
+    PYTHON_TEST_MEMORY_ENV_KEY,
+    configured_python_test_memory_mib,
+)
 from moonmind.config.settings import settings
 from moonmind.omnigent.git_identity import (
     ensure_workspace_git_identity,
@@ -2477,6 +2481,7 @@ class DockerCodexManagedSessionController:
             "MOONMIND_CONTAINER_JOBS_RUNTIME_ID",
             "MOONMIND_CONTAINER_JOBS_SESSION_ID",
             "MOONMIND_CONTAINER_JOBS_WORKSPACE_KIND",
+            PYTHON_TEST_MEMORY_ENV_KEY,
         ):
             session_environment.pop(key, None)
         if request.workload_mode == "kubernetes-job":
@@ -2553,6 +2558,13 @@ class DockerCodexManagedSessionController:
             session_environment["MOONMIND_CONTAINER_JOBS_SESSION_ID"] = (
                 request.session_id
             )
+            # Deployment-owned built-in test size; unset keeps the submitter's
+            # 4096 MiB default. A malformed value fails this launch clearly.
+            python_test_memory_mib = configured_python_test_memory_mib()
+            if python_test_memory_mib is not None:
+                session_environment[PYTHON_TEST_MEMORY_ENV_KEY] = str(
+                    python_test_memory_mib
+                )
         if execution_fanout_required:
             container_secret_environment[
                 "MOONMIND_EXECUTION_FANOUT_BEARER_TOKEN"

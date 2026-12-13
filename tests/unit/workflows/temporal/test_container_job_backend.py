@@ -2273,6 +2273,79 @@ async def test_create_applies_explicit_cpu_memory_and_pid_limits(tmp_path):
     assert "--cgroup-parent" not in create
 
 
+def _python_test_resources(memory_env: dict[str, str]) -> dict:
+    from moonmind.container_job_cli import python_test_submission
+
+    agent_env = {
+        "MOONMIND_AGENT_RUN_ID": "mm:run-1",
+        "MOONMIND_RUNTIME_ID": "codex_cli",
+        "MOONMIND_CONTAINER_JOBS_SESSION_ID": "sess-1",
+    }
+    return python_test_submission([], env={**agent_env, **memory_env})["spec"][
+        "resources"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_selected_python_test_size_agrees_across_admission_record_and_docker(
+    tmp_path,
+):
+    """A small-host deployment resizes the built-in request instead of rejecting it."""
+
+    (tmp_path / "art_workspace").mkdir()
+    commands: list = []
+    small_host = resolve_container_backend_settings(
+        {
+            "MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB": "2048",
+            "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048",
+        }
+    )
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path,
+        settings=small_host,
+        command_runner=_recording_runner(commands),
+    )
+    resources = _python_test_resources({"MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048"})
+
+    result = await backend.create_container(_request(tmp_path, resources=resources))
+
+    create = next(c for c in commands if c[0] == "create")
+    assert create[create.index("--memory") + 1] == "2048m"
+    assert create[create.index("--cpus") + 1] == "2.0"
+    assert create[create.index("--pids-limit") + 1] == "512"
+    assert result.resolved_resources is not None
+    assert result.resolved_resources.memory_mib == 2048
+    assert result.resolved_resources.cpu_millis == 2000
+    assert result.resolved_resources.pids == 512
+
+
+@pytest.mark.asyncio
+async def test_default_python_test_size_is_rejected_not_clamped_under_a_lower_ceiling(
+    tmp_path,
+):
+    """Lowering only the ceiling refuses the 4096 MiB request with a named reason."""
+
+    (tmp_path / "art_workspace").mkdir()
+    commands: list = []
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path,
+        settings=resolve_container_backend_settings(
+            {"MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB": "2048"}
+        ),
+        command_runner=_recording_runner(commands),
+    )
+    resources = _python_test_resources({})
+    assert resources["memoryMiB"] == 4096
+
+    with pytest.raises(ContainerJobBackendError) as raised:
+        await backend.create_container(_request(tmp_path, resources=resources))
+
+    assert raised.value.failure_class is ContainerJobFailureClass.RESOURCE_LIMIT_EXCEEDED
+    assert "memoryMiB=4096 exceeds the deployment ceiling 2048" in str(raised.value)
+    # No container was created, so nothing ran with a changed or missing limit.
+    assert not any(c[0] in {"create", "run", "start"} for c in commands)
+
+
 @pytest.mark.asyncio
 async def test_create_executes_a_zero_cpu_legacy_request_through_its_successor(
     tmp_path,

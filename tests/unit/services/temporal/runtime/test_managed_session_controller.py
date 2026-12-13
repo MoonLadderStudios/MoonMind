@@ -263,6 +263,8 @@ async def test_controller_launches_container_and_returns_typed_handle(
 ) -> None:
     monkeypatch.delenv("MOONMIND_PYTHON_TEST_IMAGE", raising=False)
     monkeypatch.setenv("MOONMIND_URL", "http://api:8000")
+    # The deployment's built-in test size reaches the session's submitter.
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", "2048")
     workspace_root = tmp_path / "agent_jobs"
     session_store = ManagedSessionStore(tmp_path / "session-store")
     session_supervisor = AsyncMock()
@@ -371,6 +373,7 @@ async def test_controller_launches_container_and_returns_typed_handle(
     assert "MOONMIND_CONTAINER_JOBS_WORKSPACE_KIND=managed_runtime" in run_command
     assert "MOONMIND_CONTAINER_JOBS_RUNTIME_ID=codex_cli" in run_command
     assert "MOONMIND_CONTAINER_JOBS_SESSION_ID=sess-1" in run_command
+    assert "MOONMIND_PYTHON_TEST_MEMORY_MIB=2048" in run_command
     assert "MOONMIND_CONTAINER_JOBS_BEARER_TOKEN" in run_command
     assert not any(
         item.startswith("MOONMIND_CONTAINER_JOBS_BEARER_TOKEN=")
