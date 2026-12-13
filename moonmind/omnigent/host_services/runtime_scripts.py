@@ -111,6 +111,7 @@ _MOONMIND_RUNTIME_ENV_FILES = {
     "MOONMIND_CONTAINER_JOBS_WORKSPACE_KIND": "container-jobs-workspace-kind",
     "MOONMIND_CONTAINER_JOBS_WORKSPACE_ID": "container-jobs-workspace-id",
     "MOONMIND_CONTAINER_JOBS_WORKSPACE_RELATIVE_PATH": "container-jobs-workspace-relative-path",
+    "MOONMIND_PYTHON_TEST_MEMORY_MIB": "python-test-memory-mib",
 }
 
 

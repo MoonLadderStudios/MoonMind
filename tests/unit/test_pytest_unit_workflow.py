@@ -144,6 +144,37 @@ def test_required_check_always_reports_and_aggregates_every_required_owner() -> 
         assert dependency in job["needs"]
 
 
+def test_conformance_reads_host_recovery_evidence_under_its_own_attempt() -> None:
+    # A failed-job rerun keeps a successful recovery job and its attempt-1
+    # artifact. download-artifact extracts a lone pattern match straight into
+    # `path`, which hid that attempt from the conformance runner, so it assumed
+    # the rerun's attempt and rejected the retained receipt. Download the exact
+    # artifact into a directory named for it, whatever attempt produced it.
+    jobs = _load_workflow()["jobs"]
+    recovery = jobs["omnigent-host-recovery"]
+    uploaded = next(
+        step["with"]["name"]
+        for step in recovery["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+        and step["with"]["path"].endswith("/credential-free-recovery")
+    )
+    download = next(
+        step
+        for step in jobs["omnigent-deterministic-conformance"]["steps"]
+        if step["name"] == "Download exact host owner receipts"
+    )
+
+    assert recovery["outputs"]["attempt"] == "${{ github.run_attempt }}"
+    assert download["with"]["name"] == uploaded.replace(
+        "github.run_attempt", "needs.omnigent-host-recovery.outputs.attempt"
+    )
+    assert "pattern" not in download["with"]
+    assert download["with"]["path"] == (
+        f"artifacts/owner-receipts/host-recovery/{download['with']['name']}"
+    )
+    assert download["if"] == "needs.omnigent-host-recovery.result == 'success'"
+
+
 def test_shared_changed_file_helper_covers_supported_events() -> None:
     helper = REPO_ROOT / "tools" / "ci" / "compute_changed_files.sh"
     assert helper.exists()

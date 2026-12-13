@@ -22,9 +22,7 @@ deployment-selected Docker backend.
 
 It is the route for containerized repository work requested by Omnigent-hosted
 sessions, MoonMind managed sessions, workflow tools and skills, the dashboard and
-HTTP API, and authenticated MCP clients. Examples include .NET tests, MoonMind
-Python tests, Unreal automation tests, JavaScript toolchains, linters, and
-integration tests.
+HTTP API, and authenticated MCP clients.
 
 The requesting runtime never receives the Docker socket, a Docker API endpoint,
 `DOCKER_HOST`, or raw daemon authority; it asks MoonMind to execute a typed job.
@@ -127,8 +125,6 @@ and migrating cached images between daemons.
 - **Fresh image**: A built image that records the desired build key, matches the
   worker platform, passes the recipe's validation when due, and is within its
   optional maximum age. A missing image is **cold**, not a startup failure.
-- **Image cache**: The selected daemon's image store, scoped to the daemon rather
-  than to a job, session, or workflow.
 
 ---
 
@@ -462,9 +458,7 @@ continue or receive the same bounded failure evidence.
 
 `MOONMIND_PYTHON_TEST_IMAGE` may name a versioned prebuilt image that follows
 registry pull policy and bypasses the local recipe; this suits deployments
-without a trusted local build root. A Compose deployment may offer an explicit
-preparation command or opt-in profile for prewarming, which calls the same
-provisioner and is never a dependency of API or worker startup.
+without a trusted local build root.
 
 ### 10.5 Private images
 
@@ -560,7 +554,10 @@ from a calculated pool; there is no aggregate resource accounting, and aggregate
 settings such as `MOONMIND_MACHINE_*` are not read. New requests carry explicit
 positive limits (`require_explicit_resources`) with one fixed `memoryMiB`; a
 zero `cpuMillis` never means unlimited. Both Python-test entrypoints submit 2
-CPUs and 4 GiB.
+CPUs, 512 processes, and 4 GiB or the deployment's
+`MOONMIND_PYTHON_TEST_MEMORY_MIB`, which agent hosts receive so the request
+itself carries the size; a selection above
+`MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB` is a configuration error.
 
 Zero-valued and memory-range requests stay decodable so persisted jobs and
 histories replay. An admitted but unstarted job with such values continues under
@@ -570,8 +567,13 @@ deterministic successor (`legacy_fixed_successor_resources`: 2 CPUs for a zero
 preserved) without rewriting the serialized request, and a successor the ceiling
 cannot admit fails closed for replanning.
 
-Because fixed limits do not guarantee a configuration fits its host, deployments
-size host count, job count, and per-container limits together.
+Fixed limits do not guarantee a configuration fits its host; size host count,
+job count, and per-container limits together. On a measured 8 GiB host MoonMind
+and the OS held 4.1 GiB, so `MOONMIND_PYTHON_TEST_MEMORY_MIB=2048` and an agent
+policy version with `memoryMiB: 2048` keep both ceilings near the remaining 3.6
+GiB. That job runs one pytest worker: `tests/unit/omnigent` (6,400 tests) took
+7 minutes, peaking at 1.5 GiB beside a 1.5 GiB agent, with 1.7 GiB free. Agents
+that build or run large suites in their host need the defaults.
 
 ### 11.2 Concurrency
 
@@ -590,10 +592,6 @@ original timeout ("Waiting for a container-job slot. The configured limit is
 exhausted wait reports that testing did not start. Memory is not reclaimed from
 agents with low CPU usage, since an idle process can hold live RAM.
 
-Local image builds use the recipe's fixed Dockerfile, context, target, arguments,
-network, timeout, output limit, and validation, so a caller cannot turn a
-container job into a build job.
-
 ---
 
 ## 12. Lifecycle and cleanup
@@ -611,8 +609,10 @@ container job into a build job.
 10. remove job-scoped runtime objects.
 
 Cancellation and timeout stop only the owned build or container and keep
-available evidence. A recurring reconciler removes only labeled job-scoped
-objects whose jobs are terminal or expired.
+available evidence. Generic Omnigent host cleanup, including a cancelled step,
+cancels unfinished jobs submitted from that host, since nobody remains to wait
+for them; if that fails, the job keeps its timeout. A recurring reconciler
+removes only labeled job-scoped objects whose jobs are terminal or expired.
 
 ---
 
@@ -646,12 +646,11 @@ session-local `DOCKER_HOST`. The Omnigent side (startup path, Host Classes,
 credential materializers, session control) is described in the
 [Omnigent module entrypoint](../Omnigent/README.md).
 
-The on-demand Omnigent host receives a host-lease-scoped bearer capability
-and a dependency-free `moonmind` CLI projection. The capability pins the exact
-sandbox WorkspaceLocator, Step Execution owner, runtime, and host lease, and the
-scoped endpoint rejects any other sandbox or correlation identity. The
-dual-homed egress proxy exposes one control-plane route to the host,
-`POST /mcp/container/tools/call`, and rejects every other API path. The host
+The on-demand Omnigent host receives the section 1.1 capability and a
+dependency-free `moonmind` CLI projection; the scoped endpoint rejects any other
+sandbox or correlation identity. The dual-homed egress proxy exposes one
+control-plane route to the host, `POST /mcp/container/tools/call`, and rejects
+every other API path. The host
 never gets a Docker endpoint; the trusted container worker remains the only
 Docker owner.
 
@@ -663,15 +662,10 @@ capabilities:
     available: true
     transport: moonmind-mcp
     backendKind: docker-engine
-  pythonContainerTests:
-    available: true
-    imageState: cold-or-ready
-    provisioning: on-demand
 ```
 
 `available: true` means the backend and provisioner are configured, not that an
-optional image is built. Capability admission does not force an image from
-`cold` to `ready` before the workflow needs it.
+optional image is built.
 
 ---
 

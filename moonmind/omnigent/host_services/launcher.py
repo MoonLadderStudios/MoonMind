@@ -385,6 +385,7 @@ class DockerOmnigentHostLauncher:
             "MOONMIND_CONTAINER_JOBS_WORKSPACE_KIND",
             "MOONMIND_CONTAINER_JOBS_WORKSPACE_ID",
             "MOONMIND_CONTAINER_JOBS_WORKSPACE_RELATIVE_PATH",
+            "MOONMIND_PYTHON_TEST_MEMORY_MIB",
         }
         try:
             approved_project_environment(

@@ -299,6 +299,19 @@ def build_generic_omnigent_execution_services(
             args=[state, reason],
         )
 
+    async def cancel_host_container_jobs(host_lease_ref: str) -> dict[str, Any]:
+        from api_service.services.container_jobs import ContainerJobService
+
+        async with session_factory() as session:
+            results = await ContainerJobService(
+                session, temporal=temporal_adapter
+            ).cancel_host_jobs(source_kind="omnigent", session_id=host_lease_ref)
+            await session.commit()
+        return {
+            "status": "completed",
+            "canceledJobIds": [item.job_id for item in results if item.accepted],
+        }
+
     runtime_bindings = DbRuntimeBindingStore(session_factory)
     host_leases = DbOmnigentHostLeaseRepository(
         session_factory,
@@ -344,6 +357,7 @@ def build_generic_omnigent_execution_services(
         execution_state_notifier=notify_execution_state,
         # Each run leaves its OAuth profiles' account usage for Settings.
         account_usage_capture=capture_owned_usage,
+        host_container_job_cleanup=cancel_host_container_jobs,
     )
     registry = OmnigentExecutionRealizerRegistry()
     registry.register(realizer)

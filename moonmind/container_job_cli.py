@@ -311,8 +311,22 @@ def python_test_submission(
 ) -> dict[str, Any]:
     """Build the canonical submission for Python tests in the active workspace."""
 
+    from moonmind.config.container_backend_settings import (  # noqa: PLC0415
+        PYTHON_TEST_DEFAULT_MEMORY_MIB,
+        ContainerBackendConfigError,
+        configured_python_test_memory_mib,
+    )
+
     source = os.environ if env is None else env
     agent_run_id = _required_env(source, "MOONMIND_AGENT_RUN_ID")
+    try:
+        memory_mib = (
+            configured_python_test_memory_mib(source) or PYTHON_TEST_DEFAULT_MEMORY_MIB
+        )
+    except ContainerBackendConfigError as exc:
+        # Never submit a guessed size: the job would run with limits the
+        # operator did not choose.
+        raise ContainerJobCliError(str(exc)) from exc
     test_targets = [str(target).strip() for target in targets if str(target).strip()]
     command = [
         "bash",
@@ -340,11 +354,11 @@ def python_test_submission(
                 {"name": "PYTHONPATH", "value": "/workspace"},
             ],
             "resources": {
-                # Static product default: 2 CPUs and 4 GiB, qualified through
-                # the real test-container path. An explicit fixed limit, not a
-                # pool selection or adaptive range.
+                # Explicit fixed limits, not a pool selection or adaptive range:
+                # 2 CPUs, and 4 GiB unless the deployment selected another size
+                # through MOONMIND_PYTHON_TEST_MEMORY_MIB.
                 "cpuMillis": 2000,
-                "memoryMiB": 4096,
+                "memoryMiB": memory_mib,
                 "pids": 512,
             },
             "timeoutSeconds": timeout_seconds,

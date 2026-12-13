@@ -61,6 +61,13 @@ PYTHON_TEST_IMAGE_SOURCE_REF: Final[str] = "moonmind-python-tests"
 PYTHON_TEST_LOCAL_IMAGE: Final[str] = "moonmind-python-tests:local"
 PYTHON_TEST_RECIPE_VERSION: Final[str] = "v1"
 
+#: Fixed memory limit of the built-in Python test job, in MiB. The deployment
+#: value is projected into agent hosts under the same name, and both built-in
+#: submitters put it in the request itself, so admission, the job record, and
+#: the Docker container all carry the selected size. Omitted keeps 4096.
+PYTHON_TEST_MEMORY_ENV_KEY: Final[str] = "MOONMIND_PYTHON_TEST_MEMORY_MIB"
+PYTHON_TEST_DEFAULT_MEMORY_MIB: Final[int] = 4096
+
 #: Deployment-declared registry image sources, as a JSON array of
 #: ``{"sourceRef", "image", "pullPolicy", "registryCredentialRef"}`` objects.
 IMAGE_SOURCES_ENV_KEY: Final[str] = "MOONMIND_CONTAINER_BACKEND_IMAGE_SOURCES"
@@ -127,6 +134,24 @@ def _coerce_optional_int(value: object, *, minimum: int, field_name: str) -> int
     if value is None or str(value).strip() == "":
         return None
     return _coerce_int(value, default=minimum, minimum=minimum, field_name=field_name)
+
+
+def configured_python_test_memory_mib(
+    env: Mapping[str, str] | None = None,
+) -> int | None:
+    """Return the deployment's explicit built-in Python test memory, if set.
+
+    ``None`` means the operator chose nothing, so hosts receive nothing and the
+    submitters keep their 4096 MiB default. A malformed value is a
+    configuration error rather than a silent fallback.
+    """
+
+    source = os.environ if env is None else env
+    return _coerce_optional_int(
+        source.get(PYTHON_TEST_MEMORY_ENV_KEY),
+        minimum=16,
+        field_name=PYTHON_TEST_MEMORY_ENV_KEY,
+    )
 
 
 @dataclass(frozen=True)
@@ -756,6 +781,18 @@ def resolve_container_backend_settings(
             f"deployment ceiling {max_shm_size_mib}MiB; lower "
             "MOONMIND_CONTAINER_BACKEND_SHM_SIZE_MIB or raise "
             "MOONMIND_CONTAINER_BACKEND_MAX_SHM_SIZE_MIB"
+        )
+    # Only an explicit selection is checked: a deployment that lowered the
+    # ceiling without choosing a test size keeps today's per-job rejection.
+    python_test_memory_mib = configured_python_test_memory_mib(source)
+    if python_test_memory_mib is not None and python_test_memory_mib > max_memory_mib:
+        # Every built-in test job would be rejected at admission; name the
+        # disagreeing pair once instead of failing each job.
+        raise ContainerBackendConfigError(
+            f"built-in Python test memory {python_test_memory_mib}MiB exceeds "
+            f"the deployment ceiling {max_memory_mib}MiB; lower "
+            f"{PYTHON_TEST_MEMORY_ENV_KEY} or raise "
+            "MOONMIND_CONTAINER_BACKEND_MAX_MEMORY_MIB"
         )
 
     return ContainerBackendSettings(

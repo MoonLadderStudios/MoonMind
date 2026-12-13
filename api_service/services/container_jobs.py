@@ -85,6 +85,9 @@ from moonmind.workflows.temporal.artifacts import (
 from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 _STDERR_MARKER = "[stderr]"
+_TERMINAL_JOB_STATES = frozenset(
+    {"succeeded", "failed", "canceled", "timed_out", "rejected"}
+)
 _TEMPORAL_START_FAILURE_MESSAGE = (
     "Temporal workflow start failed before the durable handoff completed."
 )
@@ -681,7 +684,7 @@ class ContainerJobService:
         if record is None:
             raise ContainerJobNotFoundError(job_id)
         replayed = record.cancel_idempotency_key == request.idempotency_key
-        terminal = record.state in {"succeeded", "failed", "canceled", "timed_out", "rejected"}
+        terminal = record.state in _TERMINAL_JOB_STATES
         if not terminal:
             record.cancel_idempotency_key = request.idempotency_key
             record.state = ContainerJobState.CANCELING.value
@@ -690,6 +693,55 @@ class ContainerJobService:
             await self._session.commit()
             await self._temporal.signal_container_job_cancel(job_id)
         return ContainerJobCancelResult(jobId=job_id, state=record.state, accepted=not terminal, replayed=replayed)
+
+    async def cancel_host_jobs(
+        self, *, source_kind: str, session_id: str
+    ) -> tuple[ContainerJobCancelResult, ...]:
+        """Stop unfinished jobs an agent submitted from one host or session.
+
+        Trusted cleanup only: the agent that submitted these jobs is gone, so
+        nobody remains to wait for them. Matching uses the persisted source
+        correlation the submission capability already enforced, so a later
+        attempt's host (a different session id) is never touched. A job that
+        is already stopping keeps its original stop request.
+        """
+
+        session_field = (
+            "managedSessionId" if source_kind == "managed_session"
+            else "omnigentConversationId"
+        )
+        records = (
+            await self._session.scalars(
+                select(ContainerJobRecord).where(
+                    ContainerJobRecord.state.not_in(
+                        (*_TERMINAL_JOB_STATES, ContainerJobState.CANCELING.value)
+                    )
+                )
+            )
+        ).all()
+        results = []
+        for record in records:
+            source = record.source_json or {}
+            if source.get("source") != source_kind or source.get(session_field) != session_id:
+                continue
+            # Stopping an earlier job awaits Temporal, and loaded rows survive
+            # commits here, so reread the state: a job that finished meanwhile
+            # keeps its terminal outcome instead of becoming ``canceling``.
+            await self._session.refresh(record)
+            results.append(
+                await self.cancel(
+                    owner=OwnerIdentity(
+                        principalId=record.owner_id,
+                        principalType=record.owner_type,
+                    ),
+                    job_id=record.job_id,
+                    request=ContainerJobCancelRequest(
+                        idempotencyKey=f"host-cleanup:{session_id}"[:255],
+                        reason="the agent that launched this job stopped",
+                    ),
+                )
+            )
+        return tuple(results)
 
     async def logs(
         self, *, owner: OwnerIdentity, job_id: str, query: ContainerJobLogQuery | None = None

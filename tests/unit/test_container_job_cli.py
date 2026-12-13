@@ -233,6 +233,67 @@ def test_python_test_submission_uses_canonical_managed_workspace_and_safe_argv(
     assert '"$@"' in payload["spec"]["command"][2]
 
 
+def test_python_test_submission_keeps_the_fixed_default_size() -> None:
+    payload = python_test_submission([], env=_ENV)
+
+    assert payload["spec"]["resources"] == {
+        "cpuMillis": 2000,
+        "memoryMiB": 4096,
+        "pids": 512,
+    }
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_python_test_submission_treats_blank_size_as_the_default(blank) -> None:
+    payload = python_test_submission(
+        [], env={**_ENV, "MOONMIND_PYTHON_TEST_MEMORY_MIB": blank}
+    )
+
+    assert payload["spec"]["resources"]["memoryMiB"] == 4096
+
+
+def test_python_test_submission_requests_the_deployment_selected_size() -> None:
+    payload = python_test_submission(
+        [], env={**_ENV, "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048"}
+    )
+
+    # The request itself is resized; CPU and process limits stay fixed.
+    assert payload["spec"]["resources"] == {
+        "cpuMillis": 2000,
+        "memoryMiB": 2048,
+        "pids": 512,
+    }
+
+
+@pytest.mark.parametrize("value", ["2g", "-1", "8"])
+def test_python_test_submission_rejects_an_unsupported_size(value) -> None:
+    with pytest.raises(ContainerJobCliError, match="MOONMIND_PYTHON_TEST_MEMORY_MIB"):
+        python_test_submission(
+            [], env={**_ENV, "MOONMIND_PYTHON_TEST_MEMORY_MIB": value}
+        )
+
+
+def test_python_test_cli_reports_an_unsupported_size_without_submitting(
+    monkeypatch,
+) -> None:
+    submitted = []
+    monkeypatch.setattr(
+        "moonmind.container_job_cli.run_container_job",
+        lambda *args, **kwargs: submitted.append(args),
+    )
+    for key, value in _ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("MOONMIND_PYTHON_TEST_MEMORY_MIB", "lots")
+
+    result = CliRunner().invoke(app, ["container", "python-tests"])
+
+    assert result.exit_code == 1
+    assert "MOONMIND_PYTHON_TEST_MEMORY_MIB must be an integer" in unstyle(
+        result.output
+    )
+    assert submitted == []
+
+
 def test_python_test_submission_requires_managed_runtime_identity() -> None:
     with pytest.raises(ContainerJobCliError, match="MOONMIND_AGENT_RUN_ID"):
         python_test_submission([], env={"MOONMIND_RUNTIME_ID": "codex_cli"})

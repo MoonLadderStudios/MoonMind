@@ -542,6 +542,7 @@ def test_generic_projection_restores_scoped_capability_file_selector(
                 "MOONMIND_CONTAINER_JOBS_WORKSPACE_KIND": "sandbox",
                 "MOONMIND_CONTAINER_JOBS_WORKSPACE_ID": "sandbox-1",
                 "MOONMIND_CONTAINER_JOBS_WORKSPACE_RELATIVE_PATH": "repo",
+                "MOONMIND_PYTHON_TEST_MEMORY_MIB": "2048",
             }
         )
     script, environment = _build(
