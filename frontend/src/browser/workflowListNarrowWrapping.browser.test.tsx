@@ -57,7 +57,37 @@ const rows = [
       profileCount: 1,
     },
   },
+  {
+    taskId: 'wf-blocked',
+    workflowId: 'wf-blocked',
+    source: 'temporal',
+    title: 'Publish the release notes',
+    status: 'waiting_on_dependencies',
+    state: 'waiting_on_dependencies',
+    rawState: 'waiting_on_dependencies',
+    repository: 'MoonLadderStudios/MoonMind',
+    createdAt: '2026-03-28T00:00:00Z',
+    providerProfile: {
+      selectionState: 'recorded',
+      profiles: [{ id: 'acct-claude', label: 'Claude Code', harness: 'claude-code' }],
+      profileCount: 1,
+    },
+  },
 ];
+
+/** Labels short enough to stay on one line in the Status column. */
+const ONE_LINE_STATUS_LABELS = new Set(['Completed', 'Failed']);
+
+/** Distinct line tops of an element's rendered text. */
+function textLineCount(root: Element): number {
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  return new Set(
+    Array.from(range.getClientRects())
+      .filter((rect) => rect.width > 0)
+      .map((rect) => Math.round(rect.top)),
+  ).size;
+}
 
 /** Words (whitespace-separated runs inside one text node) rendered across more than one line. */
 function wordsSplitAcrossLines(root: Element): string[] {
@@ -129,11 +159,21 @@ describe('workflow list wrapping at narrow widths', () => {
       expect(new Set(Array.from(header.getClientRects()).map((rect) => Math.round(rect.top))).size).toBe(1);
     }
 
+    // Short labels stay on one line; a longer label wraps inside its pill
+    // rather than overflowing the pill or the Status column.
     const pills = Array.from(table.querySelectorAll<HTMLElement>('.status'));
-    expect(pills.length).toBe(rows.length);
+    expect(pills.map((pill) => pill.textContent).sort()).toEqual(['Awaiting dependencies', 'Completed', 'Failed']);
     for (const pill of pills) {
-      expect(getComputedStyle(pill).whiteSpace).toBe('nowrap');
       expect(pill.scrollWidth).toBeLessThanOrEqual(pill.clientWidth + 1);
+      const cell = pill.closest('td') as HTMLElement;
+      const cellStyle = getComputedStyle(cell);
+      const cellRect = cell.getBoundingClientRect();
+      const pillRect = pill.getBoundingClientRect();
+      expect(pillRect.left).toBeGreaterThanOrEqual(cellRect.left + parseFloat(cellStyle.paddingLeft) - 1);
+      expect(pillRect.right).toBeLessThanOrEqual(cellRect.right - parseFloat(cellStyle.paddingRight) + 1);
+      if (ONE_LINE_STATUS_LABELS.has(pill.textContent || '')) {
+        expect(textLineCount(pill)).toBe(1);
+      }
     }
 
     for (const cell of Array.from(table.querySelectorAll('tbody td'))) {
