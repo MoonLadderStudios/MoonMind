@@ -1435,6 +1435,7 @@ def test_detect_host_project_dir_delegates_with_the_bootstrap_retry_budget(
     not permanently disable deployment updates.
     """
 
+    from moonmind.workflows.skills import deployment_execution
     from moonmind.workflows.temporal import worker_runtime
 
     recorded: dict[str, object] = {}
@@ -1444,8 +1445,10 @@ def test_detect_host_project_dir_delegates_with_the_bootstrap_retry_budget(
         recorded.update(kwargs)
         return "/host/repo"
 
+    # Only the deployment fleet loads the deployment tools, so the worker
+    # resolves this owner when it builds that fleet.
     monkeypatch.setattr(
-        worker_runtime, "daemon_bind_source", _fake_daemon_bind_source
+        deployment_execution, "daemon_bind_source", _fake_daemon_bind_source
     )
 
     assert worker_runtime._detect_host_project_dir("/workspace/host_project") == (
@@ -4611,17 +4614,18 @@ async def test_build_runtime_activities_injects_concrete_handlers(
         resolve_external_adapter,
         external_adapter_execution_style,
     ]
-    mock_artifact_activities_cls.assert_called_once_with(ANY)
-    mock_plan_activities_cls.assert_called_once_with(
-        artifact_service=ANY,
-        planner=ANY,
-    )
-    mock_sandbox_activities_cls.assert_called_once_with(
-        artifact_service=ANY
-    )
-    mock_integration_activities_cls.assert_called_once_with(
-        artifact_service=ANY
-    )
+    # Each fleet constructs only the handler families its activities bind.
+    if fleet == "artifacts":
+        mock_artifact_activities_cls.assert_called_once_with(ANY)
+        mock_plan_activities_cls.assert_not_called()
+    else:
+        mock_artifact_activities_cls.assert_not_called()
+        mock_plan_activities_cls.assert_called_once_with(
+            artifact_service=ANY,
+            planner=ANY,
+        )
+    mock_sandbox_activities_cls.assert_not_called()
+    mock_integration_activities_cls.assert_not_called()
     mock_agent_runtime_activities_cls.assert_not_called()
     mock_build_deps.assert_not_called()
     run_supervisor.reconcile.assert_not_awaited()
@@ -4640,18 +4644,25 @@ async def test_build_runtime_activities_injects_concrete_handlers(
     )
     mock_build_bindings.assert_called_once_with(
         fleet=fleet,
-        artifact_activities=mock_artifact_activities_cls.return_value,
-        plan_activities=mock_plan_activities_cls.return_value,
+        artifact_activities=(
+            mock_artifact_activities_cls.return_value if fleet == "artifacts" else None
+        ),
+        plan_activities=(
+            mock_plan_activities_cls.return_value if fleet == "llm" else None
+        ),
         skill_activities=mock_skill_activities_cls.return_value,
-        sandbox_activities=mock_sandbox_activities_cls.return_value,
-        integration_activities=mock_integration_activities_cls.return_value,
+        sandbox_activities=None,
+        integration_activities=None,
         agent_runtime_activities=None,
         review_activities=ANY,
-        agent_skills_activities=ANY,
+        agent_skills_activities=None,
     )
     from moonmind.workflows.temporal.activities.reviewer import ConfiguredStepReviewer
     review = mock_build_bindings.call_args.kwargs["review_activities"]
-    assert isinstance(review._reviewer, ConfiguredStepReviewer) == (fleet == "llm")
+    if fleet == "llm":
+        assert isinstance(review._reviewer, ConfiguredStepReviewer)
+    else:
+        assert review is None
     await resources.aclose()
 
 @pytest.mark.asyncio
@@ -4723,7 +4734,7 @@ async def test_build_runtime_activities_reconciles_managed_sessions_only_on_agen
             side_effect=_fake_session_context,
         ),
         patch(
-            "moonmind.workflows.temporal.worker_runtime.DockerContainerJobBackend"
+            "moonmind.workflows.temporal.container_job_backend.DockerContainerJobBackend"
         ) as mock_backend_cls,
         patch(
             "moonmind.security.egress.attest_docker_egress",
@@ -4774,13 +4785,13 @@ async def test_build_runtime_activities_reconciles_managed_sessions_only_on_agen
     )
     mock_build_bindings.assert_called_once_with(
         fleet=AGENT_RUNTIME_FLEET,
-        artifact_activities=mock_artifact_activities_cls.return_value,
-        plan_activities=mock_plan_activities_cls.return_value,
+        artifact_activities=None,
+        plan_activities=None,
         skill_activities=mock_skill_activities_cls.return_value,
-        sandbox_activities=mock_sandbox_activities_cls.return_value,
-        integration_activities=mock_integration_activities_cls.return_value,
+        sandbox_activities=None,
+        integration_activities=None,
         agent_runtime_activities=mock_agent_runtime_activities_cls.return_value,
-        review_activities=ANY,
+        review_activities=None,
         agent_skills_activities=ANY,
     )
     await resources.aclose()
@@ -4836,15 +4847,17 @@ async def test_build_runtime_activities_registers_deployment_tool_only_on_deploy
     assert len(deployment_handler_calls) == 1
     mock_build_bindings.assert_called_once_with(
         fleet=DEPLOYMENT_FLEET,
-        artifact_activities=mock_artifact_activities_cls.return_value,
-        plan_activities=mock_plan_activities_cls.return_value,
+        artifact_activities=None,
+        plan_activities=None,
         skill_activities=mock_skill_activities_cls.return_value,
-        sandbox_activities=mock_sandbox_activities_cls.return_value,
-        integration_activities=mock_integration_activities_cls.return_value,
+        sandbox_activities=None,
+        integration_activities=None,
         agent_runtime_activities=None,
-        review_activities=ANY,
-        agent_skills_activities=ANY,
+        review_activities=None,
+        agent_skills_activities=None,
     )
+    mock_plan_activities_cls.assert_not_called()
+    mock_sandbox_activities_cls.assert_not_called()
     await resources.aclose()
 
 @pytest.mark.asyncio
@@ -4904,7 +4917,7 @@ async def test_build_runtime_activities_shares_agent_runtime_session_factory(
             side_effect=_fake_session_context,
         ),
         patch(
-            "moonmind.workflows.temporal.worker_runtime.DockerContainerJobBackend"
+            "moonmind.workflows.temporal.container_job_backend.DockerContainerJobBackend"
         ) as mock_backend_cls,
         patch(
             "moonmind.security.egress.attest_docker_egress",
@@ -4919,7 +4932,13 @@ async def test_build_runtime_activities_shares_agent_runtime_session_factory(
         "workflow_docker_mode" not in mock_agent_runtime_activities_cls.call_args.kwargs
     )
     assert mock_agent_runtime_activities_cls.call_args.kwargs["session_factory"] is not None
-    assert mock_review_activities_cls.call_args.kwargs["session_factory"] is mock_agent_runtime_activities_cls.call_args.kwargs["session_factory"]
+    # agent_runtime binds no step.review, so it builds no review handler; its
+    # agent-skill handler shares the runtime's session factory.
+    mock_review_activities_cls.assert_not_called()
+    assert (
+        mock_agent_skills_activities_cls.call_args.kwargs["async_session_maker"]
+        is mock_agent_runtime_activities_cls.call_args.kwargs["session_factory"]
+    )
     await resources.aclose()
 
 

@@ -275,7 +275,8 @@ async def test_published_story_preserves_parent_authority_and_auth_read_scope(
     monkeypatch.setattr(worker_runtime, "get_async_session_context", database)
     monkeypatch.setattr(worker_runtime, "register_story_output_tool_handlers", capture)
     resources, _handlers = await worker_runtime._build_runtime_activities(
-        SimpleNamespace(fleet="artifacts", activity_types=[])
+        # Story-output tools route to integrations; that fleet registers them.
+        SimpleNamespace(fleet="integrations", activity_types=[])
     )
     try:
         # The executing native tool's real Temporal context supplies scope.

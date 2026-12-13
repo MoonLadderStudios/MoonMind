@@ -15,7 +15,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 import temporalio.activity
 import temporalio.workflow
@@ -80,28 +80,6 @@ from moonmind.workflows.executions.runtime_target_selection import (
     AuthoringSurface,
     resolve_runtime_target_selection,
 )
-from moonmind.workflows.skills.deployment_execution import (
-    InMemoryEvidenceWriter,
-    daemon_bind_source,
-    register_deployment_update_tool_handler,
-)
-from moonmind.workflows.skills.deployment_overview import (
-    register_deployment_overview_tool_handler,
-)
-from moonmind.workflows.skills.gitlab_merge_request import (
-    register_gitlab_merge_request_tool_handler,
-)
-from moonmind.workflows.skills.ops_diagnostics_execution import (
-    HostDockerComposeOpsDiagnosisRunner,
-    OpsStackDiagnosisExecutor,
-    register_ops_diagnose_stack_tool_handler,
-)
-from moonmind.workflows.skills.security_assessment import (
-    register_security_assessment_tool_handler,
-)
-from moonmind.workflows.skills.security_plan_tool import (
-    register_security_plan_tool_handler,
-)
 from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher
 from moonmind.workflows.skills.tool_definitions import (
     STORY_OUTPUT_TASK_TOOLS as _STORY_OUTPUT_TASK_TOOLS,
@@ -122,24 +100,8 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactRepository,
     TemporalArtifactService,
 )
-from moonmind.workflows.temporal.container_job_backend import DockerContainerJobBackend
 from moonmind.workflows.temporal.jira_agent_skills import JIRA_AGENT_SKILLS
-from moonmind.workflows.temporal.runtime.launcher import ManagedRuntimeLauncher
-from moonmind.workflows.temporal.runtime.log_streamer import RuntimeLogStreamer
-from moonmind.workflows.temporal.runtime.managed_session_controller import (
-    DockerCodexManagedSessionController,
-    _managed_session_docker_network,
-)
-from moonmind.workflows.temporal.runtime.managed_session_store import (
-    ManagedSessionStore,
-)
-from moonmind.workflows.temporal.runtime.managed_session_supervisor import (
-    ManagedSessionSupervisor,
-)
 from moonmind.workflows.temporal.runtime.paths import managed_runtime_artifact_root
-from moonmind.workflows.temporal.runtime.store import ManagedRunStore
-from moonmind.workflows.temporal.runtime.supervisor import ManagedRunSupervisor
-from moonmind.workflows.temporal.service import TemporalExecutionService
 from moonmind.workflows.temporal.story_output_tools import (
     register_story_output_tool_handlers,
 )
@@ -150,11 +112,14 @@ from moonmind.workflows.temporal.worker_healthcheck import (
 from moonmind.workflows.temporal.workers import (
     AGENT_RUNTIME_FLEET,
     DEPLOYMENT_FLEET,
+    INTEGRATIONS_FLEET,
     LLM_FLEET,
+    SANDBOX_FLEET,
     WORKFLOW_FLEET,
     build_worker_activity_bindings,
     build_worker_spec,
     describe_configured_workers,
+    required_activity_implementations,
 )
 from moonmind.workflows.temporal.workflow_registry import (
     workflow_fleet_activity_handlers,
@@ -170,6 +135,30 @@ from moonmind.workflows.temporal.workflows.agent_run import (  # noqa: F401
 from moonmind.workflows.temporal.workflows.merge_gate import (
     DEFAULT_RESOLVER_TIMEOUT_SECONDS,
 )
+
+if TYPE_CHECKING:
+    # Fleet-specific handlers load inside the builders of the fleets that use
+    # them, so a worker never imports another fleet's code at startup.
+    from moonmind.workflows.skills.ops_diagnostics_execution import (
+        OpsStackDiagnosisExecutor,
+    )
+    from moonmind.workflows.temporal.runtime.launcher import ManagedRuntimeLauncher
+    from moonmind.workflows.temporal.runtime.managed_session_controller import (
+        DockerCodexManagedSessionController,
+    )
+    from moonmind.workflows.temporal.runtime.managed_session_store import (
+        ManagedSessionStore,
+    )
+    from moonmind.workflows.temporal.runtime.store import ManagedRunStore
+    from moonmind.workflows.temporal.runtime.supervisor import ManagedRunSupervisor
+
+    _AgentRuntimeDeps = tuple[
+        ManagedRunStore,
+        ManagedRunSupervisor,
+        ManagedRuntimeLauncher,
+        DockerCodexManagedSessionController,
+        ManagedSessionStore,
+    ]
 
 logger = logging.getLogger(__name__)
 
@@ -412,6 +401,8 @@ async def _persist_child_run_task_input_snapshot(
 
 def _build_story_output_execution_creator():
     async def _create_execution(**kwargs):
+        from moonmind.workflows.temporal.service import TemporalExecutionService
+
         async with get_async_session_context() as session:
             kwargs["initial_parameters"] = await _expand_preset_for_child_run(
                 session=session,
@@ -451,6 +442,8 @@ def _detect_host_project_dir(local_mount: str) -> str | None:
     explicit configuration.
     """
 
+    from moonmind.workflows.skills.deployment_execution import daemon_bind_source
+
     detected = daemon_bind_source(
         local_mount,
         attempts=_DETECT_HOST_PROJECT_DIR_RETRIES,
@@ -465,7 +458,13 @@ def _detect_host_project_dir(local_mount: str) -> str | None:
     return detected
 
 
-def _build_ops_diagnosis_executor() -> OpsStackDiagnosisExecutor | None:
+def _build_ops_diagnosis_executor() -> "OpsStackDiagnosisExecutor | None":
+    from moonmind.workflows.skills.deployment_execution import InMemoryEvidenceWriter
+    from moonmind.workflows.skills.ops_diagnostics_execution import (
+        HostDockerComposeOpsDiagnosisRunner,
+        OpsStackDiagnosisExecutor,
+    )
+
     explicit_project_dir = str(
         os.environ.get("MOONMIND_DEPLOYMENT_PROJECT_DIR") or ""
     ).strip()
@@ -2892,20 +2891,25 @@ def _container_job_secret_resolver():
 def _build_agent_runtime_deps(
     *,
     artifact_service: Any | None = None,
-) -> tuple[
-    ManagedRunStore,
-    ManagedRunSupervisor,
-    ManagedRuntimeLauncher,
-    DockerCodexManagedSessionController,
-    ManagedSessionStore,
-]:
+) -> "_AgentRuntimeDeps":
     """Build shared runtime dependencies for the ``agent_runtime`` fleet."""
-    import os
-    from pathlib import Path
-
     from moonmind.repositories.lore_runtime import (
         build_lore_repository_adapter_from_environment,
     )
+    from moonmind.workflows.temporal.runtime.launcher import ManagedRuntimeLauncher
+    from moonmind.workflows.temporal.runtime.log_streamer import RuntimeLogStreamer
+    from moonmind.workflows.temporal.runtime.managed_session_controller import (
+        DockerCodexManagedSessionController,
+        _managed_session_docker_network,
+    )
+    from moonmind.workflows.temporal.runtime.managed_session_store import (
+        ManagedSessionStore,
+    )
+    from moonmind.workflows.temporal.runtime.managed_session_supervisor import (
+        ManagedSessionSupervisor,
+    )
+    from moonmind.workflows.temporal.runtime.store import ManagedRunStore
+    from moonmind.workflows.temporal.runtime.supervisor import ManagedRunSupervisor
 
     class LocalRuntimeArtifactStorage:
         def __init__(self, root: str) -> None:
@@ -3089,29 +3093,38 @@ async def _initialize_process_transports(topologies, resources: AsyncExitStack) 
                 )
 
 
-async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[object]]:
-    """Build activity handlers for the configured non-workflow fleet.
+# Native tool handlers, keyed by the fleet each tool's trusted definition routes
+# ``mm.tool.execute`` to. ``validate_tool_dispatch_authority`` rejects any other
+# route, so a fleet outside this table never runs these tools; tests compare
+# the table with every registered tool's canonical route.
+_SECURITY_TOOL_FLEETS = frozenset({SANDBOX_FLEET})
+_GITLAB_TOOL_FLEETS = frozenset({INTEGRATIONS_FLEET})
+_STORY_OUTPUT_TOOL_FLEETS = frozenset({INTEGRATIONS_FLEET, SANDBOX_FLEET})
+_DEPLOYMENT_TOOL_FLEETS = frozenset({DEPLOYMENT_FLEET})
 
-    Agent execution is handled by MoonMind.AgentRun (a child workflow on the
-    workflow fleet).  Plan generation and skill dispatch are handled by
-    activity fleets (llm, sandbox, etc.).
-    """
-    resources = AsyncExitStack()
-    container_job_backend = None
-    enforced_network_refs: list[str] = []
-    enforced_egress_profile_refs: list[str] = []
 
-    try:
-        artifact_service = _ArtifactServiceProxy()  # type: ignore
-        sandbox_activities = TemporalSandboxActivities(
-            artifact_service=artifact_service
+def _register_fleet_tool_handlers(
+    dispatcher: ToolActivityDispatcher, fleet: str, artifact_service: Any
+) -> None:
+    """Import and register only the native tools routed to ``fleet``."""
+
+    if fleet in _SECURITY_TOOL_FLEETS:
+        from moonmind.workflows.skills.security_assessment import (
+            register_security_assessment_tool_handler,
         )
-        planner = _build_runtime_planner()
+        from moonmind.workflows.skills.security_plan_tool import (
+            register_security_plan_tool_handler,
+        )
 
-        dispatcher = ToolActivityDispatcher()
         register_security_assessment_tool_handler(dispatcher)
         register_security_plan_tool_handler(dispatcher)
+    if fleet in _GITLAB_TOOL_FLEETS:
+        from moonmind.workflows.skills.gitlab_merge_request import (
+            register_gitlab_merge_request_tool_handler,
+        )
+
         register_gitlab_merge_request_tool_handler(dispatcher)
+    if fleet in _STORY_OUTPUT_TOOL_FLEETS:
 
         async def _read_story_output_artifact(artifact_ref: str) -> bytes:
             _artifact, payload = await artifact_service.read(
@@ -3128,6 +3141,45 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
             execution_creator=_build_story_output_execution_creator(),
             artifact_reader=_read_story_output_artifact,
         )
+    if fleet in _DEPLOYMENT_TOOL_FLEETS:
+        from moonmind.workflows.skills.deployment_execution import (
+            register_deployment_update_tool_handler,
+        )
+        from moonmind.workflows.skills.deployment_overview import (
+            register_deployment_overview_tool_handler,
+        )
+        from moonmind.workflows.skills.ops_diagnostics_execution import (
+            register_ops_diagnose_stack_tool_handler,
+        )
+
+        register_deployment_update_tool_handler(dispatcher)
+        register_ops_diagnose_stack_tool_handler(
+            dispatcher,
+            executor=_build_ops_diagnosis_executor(),
+        )
+        register_deployment_overview_tool_handler(dispatcher)
+
+
+async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[object]]:
+    """Build activity handlers for the configured non-workflow fleet.
+
+    Agent execution is handled by MoonMind.AgentRun (a child workflow on the
+    workflow fleet).  Plan generation and skill dispatch are handled by
+    activity fleets (llm, sandbox, etc.). Each fleet constructs only the
+    handler families its catalog activities bind and the native tools routed to
+    it; ``build_worker_activity_bindings`` fails startup if one is missing.
+    """
+    resources = AsyncExitStack()
+    container_job_backend = None
+    enforced_network_refs: list[str] = []
+    enforced_egress_profile_refs: list[str] = []
+
+    try:
+        artifact_service = _ArtifactServiceProxy()  # type: ignore
+        families = required_activity_implementations(topology.fleet)
+
+        dispatcher = ToolActivityDispatcher()
+        _register_fleet_tool_handlers(dispatcher, topology.fleet, artifact_service)
 
         run_store = None
         run_supervisor = None
@@ -3176,6 +3228,10 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
                         reaped_containers,
                         reaped_volumes,
                     )
+            from moonmind.workflows.temporal.container_job_backend import (
+                DockerContainerJobBackend,
+            )
+
             container_backend_settings = resolve_container_backend_settings()
             _container_job_store = os.environ.get(
                 "MOONMIND_AGENT_RUNTIME_STORE", "/work/agent_jobs"
@@ -3259,37 +3315,55 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
                 raw_docker_cli_enabled=container_backend_settings.raw_cli_enabled,
                 container_job_backend=container_job_backend,
             )
-        if topology.fleet == DEPLOYMENT_FLEET:
-            register_deployment_update_tool_handler(dispatcher)
-            register_ops_diagnose_stack_tool_handler(
-                dispatcher,
-                executor=_build_ops_diagnosis_executor(),
-            )
-            register_deployment_overview_tool_handler(dispatcher)
-
         bindings = build_worker_activity_bindings(
             fleet=topology.fleet,
-            artifact_activities=TemporalArtifactActivities(artifact_service),
-            plan_activities=TemporalPlanActivities(
-                artifact_service=artifact_service,
-                planner=planner,
+            artifact_activities=(
+                TemporalArtifactActivities(artifact_service)
+                if "artifacts" in families
+                else None
+            ),
+            plan_activities=(
+                TemporalPlanActivities(
+                    artifact_service=artifact_service,
+                    planner=_build_runtime_planner(),
+                )
+                if "plans" in families
+                else None
             ),
             skill_activities=TemporalSkillActivities(
                 dispatcher=dispatcher,
                 artifact_service=artifact_service,
             ),
-            sandbox_activities=sandbox_activities,
-            integration_activities=TemporalIntegrationActivities(
-                artifact_service=artifact_service
+            sandbox_activities=(
+                TemporalSandboxActivities(artifact_service=artifact_service)
+                if "sandbox" in families
+                else None
+            ),
+            integration_activities=(
+                TemporalIntegrationActivities(artifact_service=artifact_service)
+                if "integrations" in families
+                else None
             ),
             agent_runtime_activities=agent_runtime_activities,
-            review_activities=TemporalReviewActivities(
-                reviewer=ConfiguredStepReviewer(settings) if topology.fleet == LLM_FLEET else None,
-                session_factory=get_async_session_context,
+            review_activities=(
+                TemporalReviewActivities(
+                    reviewer=(
+                        ConfiguredStepReviewer(settings)
+                        if topology.fleet == LLM_FLEET
+                        else None
+                    ),
+                    session_factory=get_async_session_context,
+                )
+                if "reviews" in families
+                else None
             ),
-            agent_skills_activities=AgentSkillsActivities(
-                artifact_service=artifact_service,
-                async_session_maker=get_async_session_context,
+            agent_skills_activities=(
+                AgentSkillsActivities(
+                    artifact_service=artifact_service,
+                    async_session_maker=get_async_session_context,
+                )
+                if "agent_skills" in families
+                else None
             ),
         )
         binding_descriptors = sorted(

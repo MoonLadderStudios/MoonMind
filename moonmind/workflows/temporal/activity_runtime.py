@@ -17336,6 +17336,31 @@ class TemporalCheckpointActivities:
             diagnosticRefs=[],
         ).model_dump(by_alias=True, mode="json")
 
+def activity_implementation_keys(
+    catalog: TemporalActivityCatalog, *, fleets: Sequence[str]
+) -> frozenset[str]:
+    """Name the implementations ``build_activity_bindings`` needs for ``fleets``.
+
+    Keys match its keyword arguments without the ``_activities`` suffix (for
+    example ``"sandbox"``). Every activity fleet binds the ``mm.tool.execute``
+    and ``mm.skill.execute`` aliases, so it always needs ``"skills"``.
+    """
+
+    requested = set(fleets)
+    keys = {
+        _ACTIVITY_HANDLER_ATTRS[definition.activity_type][0]
+        for definition in catalog.activities
+        if definition.fleet in requested
+        and definition.activity_type in _ACTIVITY_HANDLER_ATTRS
+    }
+    if any(
+        fleet.fleet in requested and fleet.fleet != "workflow"
+        for fleet in catalog.fleets
+    ):
+        keys.add("skills")
+    return frozenset(keys)
+
+
 def build_activity_bindings(
     catalog: TemporalActivityCatalog,
     *,
@@ -17480,6 +17505,7 @@ __all__ = [
     "TemporalPlanActivities",
     "TemporalSkillActivities",
     "TemporalSandboxActivities",
+    "activity_implementation_keys",
     "build_activity_bindings",
     "validate_activity_catalog_runtime_bindings",
 ]

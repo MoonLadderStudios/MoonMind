@@ -36,6 +36,7 @@ from moonmind.workflows.temporal.activity_catalog import (
 )
 from moonmind.workflows.temporal.activity_runtime import (
     TemporalActivityBinding,
+    activity_implementation_keys,
     build_activity_bindings,
     validate_activity_catalog_runtime_bindings,
 )
@@ -487,6 +488,19 @@ def build_all_worker_topologies(
     )
 
 
+def required_activity_implementations(
+    fleet: str, *, catalog: TemporalActivityCatalog | None = None
+) -> frozenset[str]:
+    """Name the handler families ``build_worker_activity_bindings`` needs."""
+
+    normalized = normalize_worker_fleet(fleet)
+    if normalized == WORKFLOW_FLEET:
+        return frozenset()
+    return activity_implementation_keys(
+        catalog or build_default_activity_catalog(), fleets=(normalized,)
+    )
+
+
 def build_worker_activity_bindings(
     *,
     fleet: str,
@@ -622,4 +636,5 @@ __all__ = [
     "main",
     "normalize_worker_fleet",
     "require_fleet_capability_allowed",
+    "required_activity_implementations",
 ]
