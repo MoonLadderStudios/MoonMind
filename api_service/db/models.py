@@ -186,6 +186,11 @@ class RecurringWorkflowDefinition(Base):
             "owner_user_id",
             "enabled",
         ),
+        Index(
+            "uq_recurring_workflow_definitions_create_idempotency_key",
+            "create_idempotency_key",
+            unique=True,
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -194,6 +199,14 @@ class RecurringWorkflowDefinition(Base):
         ForeignKey("temporal_artifacts.artifact_id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
+    )
+    # A Create retry with the same request key resumes this definition instead
+    # of saving another; the digest rejects that key on a changed request.
+    create_idempotency_key: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True
+    )
+    create_request_digest: Mapped[Optional[str]] = mapped_column(
+        String(71), nullable=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

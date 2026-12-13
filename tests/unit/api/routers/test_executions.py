@@ -87,6 +87,8 @@ from api_service.services.omnigent_execution_plan_service import (
     PersistedOmnigentExecutionPlan,
 )
 from api_service.services.recurring_workflows_service import (
+    RecurringScheduleSyncPendingError,
+    RecurringWorkflowCreateConflictError,
     RecurringWorkflowValidationError,
 )
 from api_service.services.settings_catalog import (
@@ -12917,6 +12919,213 @@ def test_create_task_shaped_recurring_schedule_passes_metadata_and_response(
     assert called_kwargs["enabled"] is False
     assert called_kwargs["scope_type"] == "personal"
     assert called_kwargs["policy"] == policy
+
+
+def _keyed_recurring_request(entrypoint: str, *, instructions: str = "Do this daily."):
+    schedule = {"mode": "recurring", "cron": "0 8 * * *", "name": "Daily"}
+    if entrypoint == "task":
+        return {
+            "type": "task",
+            "payload": {
+                "repository": "MoonLadderStudios/MoonMind",
+                "task": {
+                    "instructions": instructions,
+                    "idempotencyKey": "create:keyed",
+                },
+                "schedule": schedule,
+            },
+        }
+    return {
+        "workflowType": "MoonMind.UserWorkflow",
+        "initialParameters": {"task": {"instructions": instructions}},
+        "idempotencyKey": "create:keyed",
+        "schedule": schedule,
+    }
+
+
+def _saved_schedule(definition_id=None) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=definition_id or uuid4(),
+        name="Daily",
+        cron="0 8 * * *",
+        timezone="UTC",
+        next_run_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+
+
+@pytest.fixture
+def _resolved_recurring_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Profile resolution has its own coverage; these tests own request identity."""
+
+    monkeypatch.setattr(
+        "api_service.api.routers.executions._resolve_recurring_runtime_metadata",
+        AsyncMock(return_value={"targetRuntime": "codex_cli"}),
+    )
+
+
+@pytest.mark.parametrize("entrypoint", ["task", "execution"])
+def test_recurring_create_replay_returns_saved_schedule_before_defaults(
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+    entrypoint: str,
+) -> None:
+    """MoonLadderStudios/MoonMind#5664: replay precedes default resolution."""
+
+    test_client, service, _user = client
+    test_client.app.dependency_overrides[get_async_session] = _empty_session_override
+    saved = _saved_schedule()
+    with (
+        patch(
+            "api_service.services.recurring_workflows_service.RecurringWorkflowsService"
+        ) as service_cls,
+        patch(
+            "api_service.api.routers.executions._resolve_recurring_runtime_metadata",
+            AsyncMock(side_effect=AssertionError("current defaults were resolved")),
+        ),
+        patch(
+            "api_service.api.routers.executions.admit_assessment_parameters",
+            AsyncMock(side_effect=AssertionError("admission repeated")),
+        ),
+    ):
+        recurring = service_cls.return_value
+        recurring.resume_created_definition = AsyncMock(return_value=saved)
+        recurring.create_definition = AsyncMock()
+        response = test_client.post(
+            "/api/executions", json=_keyed_recurring_request(entrypoint)
+        )
+
+    assert response.status_code == 201, response.json()
+    body = response.json()
+    assert body["definitionId"] == str(saved.id)
+    assert body["redirectPath"] == f"/schedules/{saved.id}"
+    kwargs = recurring.resume_created_definition.await_args.kwargs
+    assert kwargs["idempotency_key"] == "create:keyed"
+    assert kwargs["request_digest"].startswith("sha256:")
+    recurring.create_definition.assert_not_awaited()
+    service.find_create_execution.assert_not_awaited()
+    service.create_execution.assert_not_awaited()
+
+
+@pytest.mark.parametrize("entrypoint", ["task", "execution"])
+def test_recurring_create_saves_its_request_identity(
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+    _resolved_recurring_runtime: None,
+    entrypoint: str,
+) -> None:
+    test_client, _service, _user = client
+    test_client.app.dependency_overrides[get_async_session] = _empty_session_override
+    with patch(
+        "api_service.services.recurring_workflows_service.RecurringWorkflowsService"
+    ) as service_cls:
+        recurring = service_cls.return_value
+        recurring.resume_created_definition = AsyncMock(return_value=None)
+        recurring.create_definition = AsyncMock(return_value=_saved_schedule())
+        first = test_client.post(
+            "/api/executions", json=_keyed_recurring_request(entrypoint)
+        )
+        retry = test_client.post(
+            "/api/executions", json=_keyed_recurring_request(entrypoint)
+        )
+        changed = test_client.post(
+            "/api/executions",
+            json=_keyed_recurring_request(entrypoint, instructions="Do this hourly."),
+        )
+
+    assert [first.status_code, retry.status_code, changed.status_code] == [201] * 3
+    saved = [call.kwargs for call in recurring.create_definition.await_args_list]
+    looked_up = [
+        call.kwargs for call in recurring.resume_created_definition.await_args_list
+    ]
+    assert [kwargs["create_idempotency_key"] for kwargs in saved] == [
+        "create:keyed"
+    ] * 3
+    digests = [kwargs["create_request_digest"] for kwargs in saved]
+    assert [kwargs["request_digest"] for kwargs in looked_up] == digests
+    assert digests[0] == digests[1] != digests[2]
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_recurring_create_key_reuse_with_changed_request_conflicts(
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+    _resolved_recurring_runtime: None,
+    replay: bool,
+) -> None:
+    test_client, _service, _user = client
+    test_client.app.dependency_overrides[get_async_session] = _empty_session_override
+    conflict = RecurringWorkflowCreateConflictError("different request")
+    with patch(
+        "api_service.services.recurring_workflows_service.RecurringWorkflowsService"
+    ) as service_cls:
+        recurring = service_cls.return_value
+        recurring.resume_created_definition = AsyncMock(
+            side_effect=conflict if replay else None, return_value=None
+        )
+        recurring.create_definition = AsyncMock(
+            side_effect=None if replay else conflict
+        )
+        response = test_client.post(
+            "/api/executions", json=_keyed_recurring_request("task")
+        )
+
+    assert response.status_code == 409, response.json()
+    assert response.json()["detail"] == {
+        "code": "idempotency_key_conflict",
+        "message": "different request",
+    }
+    if replay:
+        recurring.create_definition.assert_not_awaited()
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_recurring_create_sync_pending_names_the_saved_schedule(
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+    _resolved_recurring_runtime: None,
+    replay: bool,
+) -> None:
+    test_client, _service, _user = client
+    test_client.app.dependency_overrides[get_async_session] = _empty_session_override
+    definition_id = uuid4()
+    pending = RecurringScheduleSyncPendingError(
+        definition_id, RuntimeError("deadline exceeded"), replayable=True
+    )
+    with patch(
+        "api_service.services.recurring_workflows_service.RecurringWorkflowsService"
+    ) as service_cls:
+        recurring = service_cls.return_value
+        recurring.resume_created_definition = AsyncMock(
+            side_effect=pending if replay else None, return_value=None
+        )
+        recurring.create_definition = AsyncMock(side_effect=pending)
+        response = test_client.post(
+            "/api/executions", json=_keyed_recurring_request("task")
+        )
+
+    assert response.status_code == 422, response.json()
+    detail = response.json()["detail"]
+    assert detail["code"] == "schedule_synchronization_pending"
+    assert detail["definitionId"] == str(definition_id)
+    assert detail["redirectPath"] == f"/schedules/{definition_id}"
+    assert "Submit the same request again" in detail["message"]
+
+
+def test_recurring_create_rejects_an_unstorable_request_key(
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+    _resolved_recurring_runtime: None,
+) -> None:
+    test_client, _service, _user = client
+    test_client.app.dependency_overrides[get_async_session] = _empty_session_override
+    body = _keyed_recurring_request("task")
+    body["payload"]["task"]["idempotencyKey"] = "k" * 513
+    with patch(
+        "api_service.services.recurring_workflows_service.RecurringWorkflowsService"
+    ) as service_cls:
+        recurring = service_cls.return_value
+        recurring.resume_created_definition = AsyncMock(return_value=None)
+        recurring.create_definition = AsyncMock()
+        response = test_client.post("/api/executions", json=body)
+
+    assert response.status_code == 422, response.json()
+    assert "512" in response.json()["detail"]["message"]
+    recurring.create_definition.assert_not_awaited()
 
 
 def test_create_recurring_schedule_accepts_snake_case_target_aliases() -> None:
