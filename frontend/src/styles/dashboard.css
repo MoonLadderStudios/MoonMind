@@ -2732,10 +2732,12 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
     display: none;
   }
 
-  /* Repo's freed width, and a narrower Workflow column, keep Provider
-   * Profile wider than its longest word. */
+  /* Repo's freed width and a narrower Workflow column keep Provider Profile
+   * wider than its longest word. This table is cramped and takes fixed widths
+   * first, so Workflow, not Progress, gives up the wider Status column's
+   * 2rem here. */
   .queue-table-wrapper .queue-table-column-workflow {
-    width: 15rem;
+    width: 13rem;
   }
 
   .queue-table-wrapper .queue-table-column-provider-profile {
