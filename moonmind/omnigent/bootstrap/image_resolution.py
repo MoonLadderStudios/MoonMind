@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +20,52 @@ from moonmind.omnigent.compatibility import versions_compatible
 _DIGEST_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _OMNIGENT_VERSION_RE = re.compile(r"\bomnigent\s+([0-9]+\.[0-9]+\.[0-9]+)\b")
+_PLATFORM_FORMAT = "{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}"
+_PLATFORM_RE = re.compile(r"^[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_]+)?$")
+_VERSION_PROBE = ("/opt/venv/bin/omnigent", "--version")
+_BOOTSTRAP_PROBE = (
+    Path(__file__).resolve().parents[3]
+    / "services/omnigent/moonmind-host/verify-warm-plugin-cache.sh"
+)
 logger = logging.getLogger(__name__)
+
+# The API reconciler resolves images on every pass, even when nothing changed. A
+# successful probe-container check is reused only for the same immutable image,
+# the platform Docker reports for it and the same probe, and only within this
+# window; a failure is never recorded. Live server observation, tag refresh,
+# build labels and the admission ladder still run on every pass.
+_CHECK_REUSE_SECONDS = 60 * 60
+_successful_checks: dict[tuple[str, ...], tuple[float, str]] = {}
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _reused_check(key: tuple[str, ...] | None) -> str | None:
+    entry = _successful_checks.get(key) if key else None
+    if entry is None or _monotonic() - entry[0] >= _CHECK_REUSE_SECONDS:
+        return None
+    return entry[1]
+
+
+def _record_check(key: tuple[str, ...] | None, result: str) -> None:
+    if not key:
+        return
+    now = _monotonic()
+    for expired in [
+        stored
+        for stored, (recorded_at, _) in _successful_checks.items()
+        if now - recorded_at >= _CHECK_REUSE_SECONDS
+    ]:
+        _successful_checks.pop(expired, None)
+    _successful_checks[key] = (now, result)
+
+
+def reset_image_check_reuse() -> None:
+    """Forget reused probe results (tests only)."""
+
+    _successful_checks.clear()
 
 
 async def _run(cmd: list[str], timeout: int = 30) -> tuple[int, str, str]:
@@ -156,6 +203,20 @@ async def _resolve_via_docker_pull(image: str, tag: str) -> str | None:
     return await _resolve_via_docker_inspect(ref)
 
 
+def _image_coordinate(
+    image_env: str, tag_env: str, ref_env: str, source: Mapping[str, str]
+) -> str | None:
+    """Return the configured choice: an operator pin, else ``image:tag``."""
+
+    pinned = str(source.get(ref_env) or "").strip()
+    if _is_operator_pin(pinned):
+        return pinned
+    image = str(source.get(image_env) or "").strip()
+    if not image:
+        return None
+    return f"{image}:{str(source.get(tag_env) or '').strip() or 'latest'}"
+
+
 async def _resolve_image(
     image_env: str,
     tag_env: str,
@@ -164,22 +225,17 @@ async def _resolve_image(
 ) -> tuple[str | None, str | None]:
     """Resolve one image to a digest-pinned ref and its image digest."""
     source = os.environ if env is None else env
-    pinned = str(source.get(ref_env) or "").strip()
-    if _is_operator_pin(pinned):
-        # Valid pinned ref
-        build_digest = _extract_digest(pinned)
-        return pinned, build_digest
-    # Need to resolve from image+tag
-    image = str(source.get(image_env) or "").strip()
-    tag = str(source.get(tag_env) or "").strip() or "latest"
-    if not image:
+    candidate = _image_coordinate(image_env, tag_env, ref_env, source)
+    if candidate is None:
         return None, None
+    if _is_operator_pin(candidate):
+        return candidate, _extract_digest(candidate)
     # Mutable coordinates are refreshable deployment input, not launch
     # authority. Ask the registry first on every reconciliation pass so a
     # newly published default host replaces a cached stale tag. If the registry
     # is temporarily unavailable, the last locally resolved image remains a
     # bounded degraded fallback.
-    candidate = f"{image}:{tag}"
+    image, _, tag = candidate.rpartition(":")
     pulled = await _resolve_via_docker_pull(image, tag)
     if pulled and _is_digest_pinned(pulled):
         return pulled, _extract_digest(pulled)
@@ -254,16 +310,9 @@ async def _image_omnigent_version(image_ref: str) -> str | None:
     and defers the more expensive exact-host check to defense in depth.
     """
 
+    entrypoint, *arguments = _VERSION_PROBE
     code, stdout, _ = await _run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--entrypoint",
-            "/opt/venv/bin/omnigent",
-            image_ref,
-            "--version",
-        ],
+        ["docker", "run", "--rm", "--entrypoint", entrypoint, image_ref, *arguments],
         timeout=90,
     )
     if code != 0:
@@ -274,6 +323,41 @@ async def _image_omnigent_version(image_ref: str) -> str | None:
         if match is not None and versions_compatible(match.group(1), stdout.strip())
         else None
     )
+
+
+async def _image_platform(image_ref: str) -> str | None:
+    """Return the platform Docker runs for one local image, without a container."""
+
+    code, out, _ = await _run(
+        ["docker", "image", "inspect", image_ref, "--format", _PLATFORM_FORMAT]
+    )
+    platform = out.strip().lower()
+    return platform if code == 0 and _PLATFORM_RE.fullmatch(platform) else None
+
+
+def _bootstrap_probe_identity() -> str | None:
+    """Identify the bootstrap probe script so an edited probe is rerun."""
+
+    try:
+        return "sha256:" + hashlib.sha256(_BOOTSTRAP_PROBE.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+async def _checked_omnigent_version(image_ref: str) -> str | None:
+    """Probe one image's Omnigent version, reusing a fresh success for it."""
+
+    key = None
+    if _is_digest_pinned(image_ref):
+        platform = await _image_platform(image_ref)
+        if platform:
+            key = ("omnigent-version", image_ref, platform, " ".join(_VERSION_PROBE))
+    version = _reused_check(key)
+    if version is None:
+        version = await _image_omnigent_version(image_ref)
+        if version:
+            _record_check(key, version)
+    return version
 
 
 @dataclass(frozen=True)
@@ -308,9 +392,37 @@ async def _evaluate_opencode_host(
     differing release numbers alone do not reject a candidate. The selected
     immutable host must pass the functional bootstrap probe, and an explicit
     operator build pin remains authoritative. Digests retain provenance.
+
+    The probes are reused only for a pair this pass's evidence still admits:
+    live server, host build label and operator pin are checked first, and the
+    reuse key covers both digests, the pin, the host platform and the probes.
     """
 
     build_digest = await _image_build_identity(image_ref)
+    reuse_key = None
+    if (
+        server_ref
+        and server_image_digest
+        and server_version is not None
+        and build_digest
+        and configured_build_digest in ("", build_digest)
+        and _is_digest_pinned(image_ref)
+    ):
+        platform = await _image_platform(image_ref)
+        probe = _bootstrap_probe_identity()
+        if platform and probe:
+            reuse_key = (
+                "opencode-host",
+                image_ref,
+                platform,
+                " ".join(_VERSION_PROBE),
+                probe,
+                server_ref,
+                configured_build_digest,
+            )
+    reused_version = _reused_check(reuse_key)
+    if reused_version is not None:
+        return _OpenCodeHostVerdict(image_ref, None, build_digest, reused_version)
     version = await _image_omnigent_version(image_ref)
     failure: str | None
     if not server_ref or not server_image_digest:
@@ -325,6 +437,8 @@ async def _evaluate_opencode_host(
         failure = "omnigent_host_bootstrap_contract_missing"
     else:
         failure = None
+    if failure is None and version:
+        _record_check(reuse_key, version)
     return _OpenCodeHostVerdict(image_ref, failure, build_digest, version)
 
 
@@ -397,6 +511,22 @@ async def resolve_omnigent_images(
     source = os.environ if env is None else env
     previous = load_resolved_state()
 
+    # Compose defaults the OpenCode and shared host to one coordinate. Refresh
+    # each distinct coordinate against the registry once per pass.
+    resolved_coordinates: dict[str, tuple[str | None, str | None]] = {}
+
+    async def resolve_once(
+        image_env: str, tag_env: str, ref_env: str, values: Mapping[str, str]
+    ) -> tuple[str | None, str | None]:
+        coordinate = _image_coordinate(image_env, tag_env, ref_env, values)
+        if coordinate is None:
+            return await _resolve_image(image_env, tag_env, ref_env, values)
+        if coordinate not in resolved_coordinates:
+            resolved_coordinates[coordinate] = await _resolve_image(
+                image_env, tag_env, ref_env, values
+            )
+        return resolved_coordinates[coordinate]
+
     # A configured digest is direct authority. For the default mutable-tag
     # path, compatibility must describe the image the Compose service is
     # actually running, not a newer image that a reconciliation pull merely
@@ -421,7 +551,7 @@ async def resolve_omnigent_images(
         server_ref = None
         server_image_digest = None
     else:
-        server_ref, server_image_digest = await _resolve_image(
+        server_ref, server_image_digest = await resolve_once(
             "OMNIGENT_IMAGE", "OMNIGENT_IMAGE_TAG", "OMNIGENT_IMAGE_REF", source
         )
 
@@ -430,7 +560,7 @@ async def resolve_omnigent_images(
     # candidate is judged against that key, so a newer registry image cannot
     # displace a compatible admitted host until the server itself moves.
     host_pinned = _is_operator_pin(source.get("OMNIGENT_OPENCODE_HOST_IMAGE_REF"))
-    fresh_host_ref, _ = await _resolve_image(
+    fresh_host_ref, _ = await resolve_once(
         "OMNIGENT_OPENCODE_HOST_IMAGE",
         "OMNIGENT_OPENCODE_HOST_IMAGE_TAG",
         "OMNIGENT_OPENCODE_HOST_IMAGE_REF",
@@ -459,7 +589,7 @@ async def resolve_omnigent_images(
         host_candidates.append(previous_host_ref)
 
     # Pi host (optional)
-    pi_ref, _ = await _resolve_image(
+    pi_ref, _ = await resolve_once(
         "OMNIGENT_PI_HOST_IMAGE",
         "OMNIGENT_PI_HOST_IMAGE_TAG",
         "OMNIGENT_PI_HOST_IMAGE_REF",
@@ -505,7 +635,7 @@ async def resolve_omnigent_images(
                 if ":" in selected_image.rsplit("/", 1)[-1]
                 else "latest"
             )
-    shared_ref, _ = await _resolve_image(
+    shared_ref, _ = await resolve_once(
         "OMNIGENT_SHARED_HOST_IMAGE",
         "OMNIGENT_SHARED_HOST_IMAGE_TAG",
         "OMNIGENT_SHARED_HOST_IMAGE_REF",
@@ -566,11 +696,7 @@ async def resolve_omnigent_images(
     configured_build_digest = str(source.get("OMNIGENT_BUILD_DIGEST") or "").strip()
     if configured_build_digest and not _SHA256_RE.fullmatch(configured_build_digest):
         raise ValueError("OMNIGENT_BUILD_DIGEST must be an exact sha256 identity")
-    server_version = (
-        await _image_omnigent_version(server_ref)
-        if server_ref
-        else None
-    )
+    server_version = await _checked_omnigent_version(server_ref) if server_ref else None
     if host_candidates and (not server_ref or not server_image_digest):
         # Without server authority nothing can be judged. Retain the admitted
         # host as the persisted ref so this recoverable evidence gap (for
@@ -674,7 +800,9 @@ async def resolve_omnigent_images(
                 else await _image_build_identity(image_ref)
             ),
             "version": (
-                verdict.version if verdict else await _image_omnigent_version(image_ref)
+                verdict.version
+                if verdict
+                else await _checked_omnigent_version(image_ref)
             ),
         }
         prior = previous_provenance.get(image_ref)
@@ -756,12 +884,8 @@ async def _image_opencode_bootstrap_ready(image_ref: str) -> bool:
     contents. Reuse the portable release probe so operator-supplied images also
     prove the full plugin closure and server startup with networking disabled.
     """
-    probe = (
-        Path(__file__).resolve().parents[3]
-        / "services/omnigent/moonmind-host/verify-warm-plugin-cache.sh"
-    )
     code, stdout, stderr = await _run(
-        ["sh", str(probe), image_ref, "60", "auto"],
+        ["sh", str(_BOOTSTRAP_PROBE), image_ref, "60", "auto"],
         timeout=90,
     )
     if code != 0:
