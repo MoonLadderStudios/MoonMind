@@ -2771,8 +2771,11 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   width: var(--workflow-list-column-workflow-width);
 }
 
+/* Gives the Status column's extra 2rem: 2.5% is 2rem of a 1280px-wide table.
+ * calc(18% - 2rem) would be exact, but table layout may treat a column width
+ * that mixes percentages and lengths as auto. */
 .queue-table-column-progress {
-  width: 18%;
+  width: 15.5%;
 }
 
 .queue-table-column-provider-profile {
@@ -2788,10 +2791,10 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   width: 14%;
 }
 
-/* A fixed width fits single-word status pills, which never wrap; a
- * percentage leaves too little room at tablet widths. */
+/* A fixed width fits most status pills on one line; a percentage leaves too
+ * little room at tablet widths. */
 .queue-table-column-status {
-  width: 8.5rem;
+  width: 10.5rem;
 }
 
 .queue-table-column-date {
@@ -2804,8 +2807,12 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   font-size: 0.82rem;
 }
 
+/* A label too long for the column wraps between words inside its pill
+ * instead of overflowing it. */
 .queue-table-cell-status .status {
   max-width: 100%;
+  white-space: normal;
+  text-align: center;
 }
 
 .queue-table-cell-workflow {
