@@ -34,11 +34,13 @@ tags (see [Combined Stack Validation and Rollback](Omnigent/CombinedStackValidat
 ## Steady-state defaults
 
 These services start with a plain `docker compose up -d` and restart with the
-stack (`restart: unless-stopped`). The default footprint is 11 persistent
-application services; the separately installed deployment controller is excluded.
+stack (`restart: unless-stopped`). The default footprint is 12 persistent
+services: 11 application services and the deployment controller, which updates
+replace through an external handoff rather than the ordinary recreation pass.
 
 | Service | Published ports (host:container) | Role |
 | --- | --- | --- |
+| `controller` | `127.0.0.1:<MOONMIND_CONTROLLER_HOST_PORT>:8472` (Docker picks the host port when unset) | Deployment controller: applies updates and repairs the stack with its own Docker socket, independent of the application |
 | `api` | `127.0.0.1:7000:8000` (via `MOONMIND_API_PUBLISH_HOST` / `MOONMIND_API_HOST_PORT`) | FastAPI control plane and dashboard backend |
 | `postgres` | none | Relational persistence |
 | `temporal` | `7233:7233` | Durable execution engine |
@@ -50,6 +52,13 @@ application services; the separately installed deployment controller is excluded
 | `omnigent` | `8000:8000` (via `OMNIGENT_PORT`) | Omnigent server and UI |
 | `docker-proxy` | none | Restricted system-Docker access for trusted MoonMind backend execution; the MoonMind image bundles Wollomatic socket-proxy and maps capability switches into its ACLs. Upgraded exec/attach and BuildKit sessions have no proxy deadline; operation owners enforce their budgets. Never exposed to managed sessions or Omnigent runners |
 | `sandbox-egress-proxy` | none | Sandbox egress proxy boundary |
+
+`temporal-worker-deployment-control` stays on although its work is infrequent.
+Its queued activities (deployment update, stack diagnosis, deployment overview
+and scheduled release maintenance) wait for a poller until they time out, so a
+stopped worker strands them, and no other service can host the fleet without
+gaining access it lacks (see [worker topology](Temporal/ActivityCatalogAndWorkerTopology.md#process-fleet-selection)).
+The controller, not this worker, repairs an unhealthy stack.
 
 On a disposable Docker/Compose host, `python3 tools/test_docker_proxy.py` checks
 the effective proxy configuration, real API allow/deny and streaming behavior,

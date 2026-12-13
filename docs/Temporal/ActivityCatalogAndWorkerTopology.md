@@ -36,7 +36,16 @@ This document covers the **Temporal-managed worker model** only.
 
 Compose hosts the workflow, artifacts, LLM and integrations fleets in one
 `temporal-worker-core` process. Agent-runtime, sandbox and deployment-control
-remain separate services. `TEMPORAL_WORKER_FLEETS=["workflow","artifacts","llm","integrations"]`
+remain separate services because each holds access that no other worker may
+gain. Sandbox reaches only Temporal, artifact storage and its egress proxy.
+Agent-runtime has the Docker proxy and provider credentials, but managed Skills
+run there, so it has no route to the deployment controller or its bearer
+secret. Only deployment-control
+combines the Docker proxy with the controller network, that secret, writable
+deployment state and the read-only host checkout. Each separation costs a full
+worker process: adding a fleet to an existing process costs little extra memory,
+but it would give that process's code the fleet's access.
+`TEMPORAL_WORKER_FLEETS=["workflow","artifacts","llm","integrations"]`
 selects the core fleets; a JSON array or comma-separated list also works for
 custom worker processes. Names are normalized and deduplicated in order;
 blank lists and unknown names fail startup. When set, this list is authoritative
@@ -125,10 +134,11 @@ three-minute startup grace period for transient recovery. It continues to
 probe `/readyz`, accepts successful readiness immediately, and retains the same
 steady-state interval and failure threshold.
 
-`release.reconcile` runs on the existing deployment-control fleet from scheduled
-storage maintenance. It resumes durable updater owners and retires temporary
-cohorts only after verifying their authority and server drainage evidence. Other
-storage maintenance failures cannot starve this owner. Update and retention
+`release.reconcile` runs on the deployment-control fleet from scheduled storage
+maintenance. It records each legacy release job's state and removes a finished
+job's updater container. It never relaunches a job, and it reports leftover
+blue/green cohort containers without removing them. Other storage maintenance
+failures cannot starve this pass. Update and retention
 semantics are described in [Docker Compose Deployment Update System](../Steps/DockerComposeUpdateSystem.md).
 
 ---
