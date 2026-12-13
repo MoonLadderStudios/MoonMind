@@ -106,7 +106,7 @@ it('does not erase newer admission uncertainty when stale artifact preparation s
   const preparing = preparingStore.forRequest(body);
   const sendingStore = new CreateSubmissionIntents(scope);
   const sending = sendingStore.forRequest(body);
-  sendingStore.beginSubmission(sending, true);
+  sendingStore.beginSubmission(sending);
   preparing.inputArtifactRef = 'prepared-late';
   preparingStore.save(preparing);
   expect(new CreateSubmissionIntents(scope).forRequest(body).uncertain).toBe(true);
@@ -119,15 +119,15 @@ it('refreshes admission state at the send boundary and permits only owned reject
   const oldIntent = oldStore.forRequest(body);
   const currentStore = new CreateSubmissionIntents(scope);
   const current = currentStore.forRequest(body);
-  const attempt = currentStore.beginSubmission(current, true)!;
-  expect(oldStore.beginSubmission(oldIntent, true)).toBeNull();
-  expect(oldIntent.uncertain).toBe(true);
+  const attempt = currentStore.beginSubmission(current)!;
+  oldStore.save(oldIntent);
+  expect(oldIntent).toMatchObject({ uncertain: true, attempt });
 
   currentStore.rejectSubmission(current, attempt);
   // Late preparation cannot restore the uncertainty that was definitively cleared.
   oldStore.save(oldIntent);
   expect(oldIntent.uncertain).toBe(false);
-  const nextAttempt = oldStore.beginSubmission(oldIntent, true)!;
+  const nextAttempt = oldStore.beginSubmission(oldIntent)!;
   expect(nextAttempt).not.toBe(attempt);
   // An older response cannot clear the newer send's uncertainty.
   currentStore.rejectSubmission(current, attempt);
@@ -145,7 +145,7 @@ it('never reopens accepted admission at the send boundary', () => {
   const accepted = acceptedStore.forRequest(body);
   accepted.accepted = { workflowId: 'mm:accepted' };
   acceptedStore.save(accepted);
-  expect(oldStore.beginSubmission(oldIntent, false)).toBeNull();
+  expect(oldStore.beginSubmission(oldIntent)).toBeNull();
   expect(oldIntent.accepted).toEqual(accepted.accepted);
   expect(oldIntent.uncertain).toBe(false);
 });
@@ -156,12 +156,11 @@ it('keeps admission transitions safe in memory when session storage is unavailab
   try {
     const store = new CreateSubmissionIntents('offline-storage');
     const intent = store.forRequest({ payload: { task: {} } });
-    const attempt = store.beginSubmission(intent, true)!;
+    const attempt = store.beginSubmission(intent)!;
     expect(intent.uncertain).toBe(true);
-    expect(store.beginSubmission(intent, true)).toBeNull();
     store.rejectSubmission(intent, attempt);
     expect(intent.uncertain).toBe(false);
-    expect(store.beginSubmission(intent, true)).toBeTypeOf('string');
+    expect(store.beginSubmission(intent)).toBeTypeOf('string');
   } finally { get.mockRestore(); set.mockRestore(); }
 });
 
@@ -176,8 +175,10 @@ it('preserves legacy uncertain entries that predate attempt ownership metadata',
   window.sessionStorage.setItem(key, JSON.stringify(legacy));
   const store = new CreateSubmissionIntents(scope);
   const intent = store.forRequest(body);
-  expect(store.beginSubmission(intent, true)).toBeNull();
-  expect(intent.uncertain).toBe(true);
+  // Its replay keeps the original key; rejecting the replay keeps it unknown.
+  const replay = store.beginSubmission(intent)!;
+  store.rejectSubmission(intent, replay);
+  expect(intent).toMatchObject({ uncertain: true, priorUncertain: true });
 });
 
 it('does not trust older persisted certainty after a quota failure, including a reconstructed store', () => {
@@ -187,15 +188,14 @@ it('does not trust older persisted certainty after a quota failure, including a 
   const intent = store.forRequest(body);
   const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
   try {
-    const attempt = store.beginSubmission(intent, true)!;
-    expect(store.beginSubmission(intent, true)).toBeNull();
+    const attempt = store.beginSubmission(intent)!;
     const reconstructed = new CreateSubmissionIntents(scope);
     const returned = reconstructed.forRequest(body);
-    expect(reconstructed.beginSubmission(returned, true)).toBeNull();
+    expect(returned).toMatchObject({ key: intent.key, uncertain: true, attempt });
     reconstructed.rejectSubmission(returned, attempt);
     store.save(intent);
     expect(intent.uncertain).toBe(false);
-    expect(store.beginSubmission(intent, true)).toBeTypeOf('string');
+    expect(store.beginSubmission(intent)).toBeTypeOf('string');
   } finally { set.mockRestore(); }
   // Once writes recover, the live transition becomes durable, not old false.
   store.save(intent);
@@ -223,7 +223,7 @@ it('refreshes only a definitively rejected relative time and never resurrects it
   const store = new CreateSubmissionIntents(scope);
   const intent = store.forRequest(body);
   const first = store.prepareScheduledFor(intent, '2030-01-01T09:10:00Z');
-  const attempt = store.beginSubmission(intent, false)!;
+  const attempt = store.beginSubmission(intent)!;
   const staleStore = new CreateSubmissionIntents(scope);
   const stale = staleStore.forRequest(body);
   expect(staleStore.prepareScheduledFor(stale, '2030-01-01T10:10:00Z')).toBe(first);
@@ -231,7 +231,7 @@ it('refreshes only a definitively rejected relative time and never resurrects it
   staleStore.save(stale);
   expect(stale.scheduledFor).toBeUndefined();
   const refreshed = staleStore.prepareScheduledFor(stale, '2030-01-01T10:10:00Z');
-  const next = staleStore.beginSubmission(stale, false)!;
+  const next = staleStore.beginSubmission(stale)!;
   store.rejectSubmission(intent, attempt);
   expect(intent).toMatchObject({ uncertain: true, attempt: next, scheduledFor: refreshed });
   stale.accepted = { workflowId: 'mm:accepted' };
@@ -247,7 +247,7 @@ it('retains a rejected time reset across live reconstruction when only storage w
   const store = new CreateSubmissionIntents(scope);
   const intent = store.forRequest(body);
   store.prepareScheduledFor(intent, '2030-01-01T09:10:00Z');
-  const attempt = store.beginSubmission(intent, false)!;
+  const attempt = store.beginSubmission(intent)!;
   const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
   try {
     store.rejectSubmission(intent, attempt);
@@ -264,8 +264,8 @@ it('does not mistake a rejected replay for rejection of its earlier uncertain ad
   const store = new CreateSubmissionIntents(scope);
   const intent = store.forRequest(body);
   store.prepareScheduledFor(intent, '2030-01-01T09:10:00Z');
-  store.beginSubmission(intent, false);
-  const replay = store.beginSubmission(intent, false)!;
+  store.beginSubmission(intent);
+  const replay = store.beginSubmission(intent)!;
   store.rejectSubmission(intent, replay);
   expect(new CreateSubmissionIntents(scope).forRequest(body)).toMatchObject({
     uncertain: true, priorUncertain: true, scheduledFor: '2030-01-01T09:10:00Z',

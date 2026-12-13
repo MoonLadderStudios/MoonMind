@@ -178,9 +178,11 @@ export class CreateSubmissionIntents {
     return intent;
   }
 
-  beginSubmission(intent: CreateSubmissionIntent, recurring: boolean): string | null {
+  beginSubmission(intent: CreateSubmissionIntent): string | null {
     this.save(intent);
-    if (intent.accepted || (recurring && intent.uncertain)) return null;
+    // An uncertain admission, one-off or recurring, replays under its key:
+    // the server returns or finishes the original instead of creating another.
+    if (intent.accepted) return null;
     const attempt = newRequestId();
     this.persist(intent, { begin: attempt });
     return attempt;

@@ -427,13 +427,15 @@ describe("Workflow Create form trust", () => {
     await waitFor(() => expect(navigateTo).toHaveBeenCalledExactlyOnceWith("/schedules/schedule-after-repair"));
   });
 
-  it("does not blindly retry an uncertain recurring definition without a replay contract", async () => {
+  it("retries an uncertain recurring Create under its key and opens the original schedule", async () => {
     const original = fetchSpy.getMockImplementation()!;
-    let creates = 0;
+    const bodies: string[] = [];
     fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/executions" && init?.method === "POST") {
-        creates += 1;
-        throw new Error("Acknowledgment lost");
+        bodies.push(String(init.body));
+        // The server saved the schedule; only this acknowledgment was lost.
+        if (bodies.length === 1) throw new Error("Acknowledgment lost");
+        return { ok: true, json: async () => ({ scheduled: true, definitionId: "schedule-original", redirectPath: "/schedules/schedule-original" }) } as Response;
       }
       return original(input, init);
     });
@@ -442,10 +444,12 @@ describe("Workflow Create form trust", () => {
     fireEvent.change(screen.getByLabelText("Schedule Mode"), { target: { value: "recurring" } });
     fireEvent.change(screen.getByLabelText("Cron Expression"), { target: { value: "0 8 * * *" } });
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    await screen.findByText(/Schedule creation outcome is unknown/);
+    await screen.findByText(/Schedule creation outcome is unknown\. Submit again to find or finish the same schedule/);
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    await screen.findByText(/Schedule creation outcome is unknown/);
-    expect(creates).toBe(1);
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledExactlyOnceWith("/schedules/schedule-original"));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(JSON.parse(bodies[0]!).payload.task.idempotencyKey).toMatch(/^create:/);
   });
 
   it("keeps a newer route when the first Create settles late", async () => {
@@ -669,13 +673,19 @@ describe("Workflow Create form trust", () => {
     expect(fetchSpy.mock.calls.filter(([url, init]) => String(url) === "/api/artifacts" && init?.method === "POST")).toHaveLength(0);
   });
 
-  it.each([[503, "temporal_submit_disabled"], [503, "unknown_gateway_error"], [422, "invalid_recurring_workflow"], [401, "auth_required"], [403, "inactive"]] as const)("handles recurring %i %s according to admission certainty", async (status, code) => {
+  it.each([[503, "temporal_submit_disabled"], [503, "unknown_gateway_error"], [422, "invalid_recurring_workflow"], [422, "schedule_synchronization_pending"], [401, "auth_required"], [403, "inactive"]] as const)("retries recurring %i %s under its original key", async (status, code) => {
     const original = fetchSpy.getMockImplementation()!;
-    let creates = 0;
+    const keys: string[] = [];
+    const saved = code === "schedule_synchronization_pending";
     fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/executions" && init?.method === "POST") {
-        creates += 1;
-        if (creates === 1) return { ok: false, status, text: async () => JSON.stringify({ detail: { code, message: code === "invalid_recurring_workflow" ? "Failed to create schedule: timed out waiting for acknowledgment" : "Submission temporarily unavailable" } }) } as Response;
+        keys.push(JSON.parse(String(init.body)).payload.task.idempotencyKey);
+        if (keys.length === 1) return { ok: false, status, text: async () => JSON.stringify({ detail: {
+          code,
+          message: saved ? "Schedule schedule-saved was saved, but Temporal synchronization is pending: timed out. Submit the same request again to finish it."
+            : code === "invalid_recurring_workflow" ? "Failed to create schedule: timed out waiting for acknowledgment" : "Submission temporarily unavailable",
+          ...(saved ? { definitionId: "schedule-saved", redirectPath: "/schedules/schedule-saved" } : {}),
+        } }) } as Response;
         return { ok: true, json: async () => ({ definitionId: "schedule-retried" }) } as Response;
       }
       return original(input, init);
@@ -685,15 +695,14 @@ describe("Workflow Create form trust", () => {
     fireEvent.change(screen.getByLabelText("Schedule Mode"), { target: { value: "recurring" } });
     fireEvent.change(screen.getByLabelText("Cron Expression"), { target: { value: "0 8 * * *" } });
     fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    await screen.findByText(/Submission temporarily unavailable|Failed to create schedule/);
-    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
-    if (code === "temporal_submit_disabled" || code === "auth_required" || code === "inactive") {
-      await waitFor(() => expect(navigateTo).toHaveBeenCalledWith("/schedules/schedule-retried"));
-      expect(creates).toBe(2);
-    } else {
-      await screen.findByText(/Schedule creation outcome is unknown/);
-      expect(creates).toBe(1);
+    await screen.findByText(/Submission temporarily unavailable|Failed to create schedule|Temporal synchronization is pending/);
+    if (saved) {
+      expect(screen.getByRole("link", { name: "Open saved schedule" }).getAttribute("href")).toBe("/schedules/schedule-saved");
     }
+    fireEvent.click(screen.getByRole("button", { name: "Start Workflow" }));
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledWith("/schedules/schedule-retried"));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("reconstructs uploaded attachment refs after reload but separates changed contents", async () => {
@@ -1113,7 +1122,7 @@ describe("Workflow Create form trust", () => {
     const original = fetchSpy.getMockImplementation()!;
     let finishOld!: (value: Response) => void;
     let artifactCreates = 0;
-    let creates = 0;
+    const creates: string[] = [];
     const artifactResponse = (id: string) => ({ ok: true, json: async () => ({
       artifact_ref: { artifact_id: id }, upload: { upload_url: `/api/artifacts/${id}/content` },
     }) } as Response);
@@ -1125,7 +1134,7 @@ describe("Workflow Create form trust", () => {
         return artifactResponse("canonical-input");
       }
       if (url === "/api/executions" && init?.method === "POST") {
-        creates += 1;
+        creates.push(String(init.body));
         throw new Error("Lost recurring acknowledgment");
       }
       return original(input, init);
@@ -1143,14 +1152,18 @@ describe("Workflow Create form trust", () => {
     const current = renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
     await submitSameDraft();
     await screen.findByText(/Schedule creation outcome is unknown/);
-    expect(creates).toBe(1);
+    expect(creates).toHaveLength(1);
     await act(async () => finishOld(artifactResponse("late-orphan")));
     await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/artifacts/late-orphan/complete")).toBe(true));
     current.unmount();
     renderWithClient(<WorkflowStartPage payload={payloadWith()} />);
     await submitSameDraft();
+    // After reload the same draft replays its key and prepared input.
+    await waitFor(() => expect(creates).toHaveLength(2));
     await screen.findByText(/Schedule creation outcome is unknown/);
-    expect(creates).toBe(1);
+    expect(creates[1]).toBe(creates[0]);
+    expect(creates[0]).toContain("canonical-input");
+    expect(creates[0]).not.toContain("late-orphan");
     expect(artifactCreates).toBe(2);
     expect(navigateTo).not.toHaveBeenCalled();
   });

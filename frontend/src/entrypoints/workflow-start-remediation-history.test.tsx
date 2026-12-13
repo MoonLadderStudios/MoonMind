@@ -157,7 +157,7 @@ describe("Create history identity after discarding remediation", () => {
     window.history.replaceState(window.history.state, "", `/workflows/new?intent=remediate&draftId=${draftId}`);
     const intents = new CreateSubmissionIntents(`${createSubmissionScope()}:/workflows/new:${window.history.state.key}`);
     const intent = intents.forRequest(request);
-    intents.beginSubmission(intent, false);
+    intents.beginSubmission(intent);
     const originalFetch = vi.mocked(window.fetch).getMockImplementation()!;
     const requests: unknown[] = [];
     vi.mocked(window.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {

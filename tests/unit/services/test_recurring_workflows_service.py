@@ -4277,12 +4277,13 @@ async def test_schedule_dispatch_failure_retains_reconcilable_admission(
             )
             with pytest.raises(RecurringWorkflowValidationError, match="lost response") as error:
                 await _mm3935_plan_less_schedule(session, service)
-            assert error.value.code == "invalid_recurring_workflow"
+            assert error.value.code == "schedule_synchronization_pending"
             await session.rollback()
         async with session_maker() as session:
             definitions = (await session.execute(select(RecurringWorkflowDefinition))).scalars().all()
             assert len(definitions) == 1
             definition = definitions[0]
+            assert error.value.definition_id == definition.id
             assert definition.temporal_schedule_id == f"mm-schedule:{definition.id}"
             mock_temporal_adapter.create_schedule.side_effect = None
             mock_temporal_adapter.describe_schedule.side_effect = ScheduleNotFoundError("missing")
@@ -4452,3 +4453,332 @@ async def test_occurrence_processing_denial_preserves_actionable_diagnostic(monk
     with pytest.raises(RecurringWorkflowValidationError, match="Model delivery is disabled"):
         await service.admit_occurrence_execution_plan(workflow_id="scheduled-assessment", initial_parameters={})
     readmit.assert_awaited_once()
+
+
+class _ControlledScheduleAdapter:
+    """In-memory Temporal Schedules that can fail before or after accepting.
+
+    ``before_accept`` raises without recording the schedule; ``after_accept``
+    records it and then loses the acknowledgment, as a timed-out RPC would.
+    """
+
+    def __init__(self, *create_failures: str) -> None:
+        self.create_failures = list(create_failures)
+        self.schedules: dict[str, dict[str, object]] = {}
+        self.create_schedule = AsyncMock(side_effect=self._create)
+        self.update_schedule = AsyncMock(side_effect=self._update)
+        self.resolve_workflow_task_queue = MagicMock(return_value="mm.workflow.user.v2")
+
+    async def _create(self, *, definition_id, **kwargs):
+        from moonmind.workflows.temporal.schedule_errors import (
+            ScheduleAlreadyExistsError,
+        )
+
+        failure = self.create_failures.pop(0) if self.create_failures else None
+        if failure == "before_accept":
+            raise ScheduleOperationError("Temporal frontend unavailable")
+        schedule_id = f"mm-schedule:{definition_id}"
+        if schedule_id in self.schedules:
+            raise ScheduleAlreadyExistsError(schedule_id)
+        self.schedules[schedule_id] = dict(kwargs)
+        if failure == "after_accept":
+            raise ScheduleOperationError("deadline exceeded awaiting acknowledgment")
+        return schedule_id
+
+    async def _update(self, *, definition_id, **kwargs):
+        schedule_id = f"mm-schedule:{definition_id}"
+        if schedule_id not in self.schedules:
+            raise ScheduleNotFoundError(schedule_id)
+        self.schedules[schedule_id].update(
+            {key: value for key, value in kwargs.items() if value is not None}
+        )
+
+
+async def _create_keyed_definition(
+    session,
+    adapter,
+    *,
+    key: str = "create:replay",
+    digest: str = "sha256:" + "1" * 64,
+    instructions: str = "Recurring check.",
+):
+    service = RecurringWorkflowsService(session, temporal_client_adapter=adapter)
+    return await service.create_definition(
+        name="Daily replay",
+        description=None,
+        enabled=True,
+        schedule_type="cron",
+        cron="0 8 * * *",
+        timezone="UTC",
+        scope_type="personal",
+        scope_ref=None,
+        owner_user_id=None,
+        target={
+            "workflowType": "MoonMind.UserWorkflow",
+            "initialParameters": {"task": {"instructions": instructions}},
+        },
+        policy=None,
+        create_idempotency_key=key,
+        create_request_digest=digest,
+    )
+
+
+async def _stored_definitions(session_maker):
+    async with session_maker() as session:
+        return list(
+            (await session.execute(select(RecurringWorkflowDefinition))).scalars()
+        )
+
+
+async def test_create_replay_after_lost_response_returns_original_schedule(
+    tmp_path: Path,
+) -> None:
+    """MoonLadderStudios/MoonMind#5664: a lost acknowledgment after dispatch."""
+
+    adapter = _ControlledScheduleAdapter()
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            original = await _create_keyed_definition(session, adapter)
+        dispatched = dict(adapter.schedules[f"mm-schedule:{original.id}"])
+
+        async with session_maker() as session:
+            replayed = await RecurringWorkflowsService(
+                session, temporal_client_adapter=adapter
+            ).resume_created_definition(
+                idempotency_key="create:replay",
+                request_digest="sha256:" + "1" * 64,
+            )
+
+        stored = await _stored_definitions(session_maker)
+
+    assert replayed is not None and replayed.id == original.id
+    assert [definition.id for definition in stored] == [original.id]
+    assert list(adapter.schedules) == [f"mm-schedule:{original.id}"]
+    assert adapter.schedules[f"mm-schedule:{original.id}"]["workflow_input"] == (
+        dispatched["workflow_input"]
+    )
+
+
+async def test_create_replay_for_an_unknown_key_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    adapter = _ControlledScheduleAdapter()
+    async with recurring_db(tmp_path) as session_maker, session_maker() as session:
+        replayed = await RecurringWorkflowsService(
+            session, temporal_client_adapter=adapter
+        ).resume_created_definition(
+            idempotency_key="create:never-saved", request_digest="sha256:" + "1" * 64
+        )
+    assert replayed is None
+    adapter.create_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["before_accept", "after_accept"])
+async def test_create_replay_reconciles_a_saved_definition_after_temporal_failure(
+    tmp_path: Path, failure: str
+) -> None:
+    """A committed definition whose Temporal call failed or lost its ack."""
+
+    from api_service.services.recurring_workflows_service import (
+        RecurringScheduleSyncPendingError,
+    )
+
+    adapter = _ControlledScheduleAdapter(failure)
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            with pytest.raises(RecurringScheduleSyncPendingError) as pending:
+                await _create_keyed_definition(session, adapter)
+        definition_id = pending.value.definition_id
+        assert pending.value.code == "schedule_synchronization_pending"
+        assert str(definition_id) in str(pending.value)
+        first_input = adapter.create_schedule.await_args.kwargs["workflow_input"]
+        assert len(adapter.schedules) == (1 if failure == "after_accept" else 0)
+
+        async with session_maker() as session:
+            replayed = await RecurringWorkflowsService(
+                session, temporal_client_adapter=adapter
+            ).resume_created_definition(
+                idempotency_key="create:replay",
+                request_digest="sha256:" + "1" * 64,
+            )
+
+        stored = await _stored_definitions(session_maker)
+
+    assert replayed is not None and replayed.id == definition_id
+    assert [definition.id for definition in stored] == [definition_id]
+    assert list(adapter.schedules) == [f"mm-schedule:{definition_id}"]
+    assert adapter.schedules[f"mm-schedule:{definition_id}"]["workflow_input"] == (
+        first_input
+    )
+    if failure == "after_accept":
+        assert (
+            adapter.update_schedule.await_args.kwargs["preserve_existing_admission"]
+            is True
+        )
+    else:
+        adapter.update_schedule.assert_not_awaited()
+
+
+async def test_create_replay_reports_a_saved_definition_while_temporal_is_still_down(
+    tmp_path: Path,
+) -> None:
+    from api_service.services.recurring_workflows_service import (
+        RecurringScheduleSyncPendingError,
+    )
+
+    adapter = _ControlledScheduleAdapter("before_accept", "before_accept")
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            with pytest.raises(RecurringScheduleSyncPendingError) as first:
+                await _create_keyed_definition(session, adapter)
+        async with session_maker() as session:
+            with pytest.raises(RecurringScheduleSyncPendingError) as retry:
+                await RecurringWorkflowsService(
+                    session, temporal_client_adapter=adapter
+                ).resume_created_definition(
+                    idempotency_key="create:replay",
+                    request_digest="sha256:" + "1" * 64,
+                )
+        stored = await _stored_definitions(session_maker)
+
+    assert retry.value.definition_id == first.value.definition_id
+    assert [definition.id for definition in stored] == [first.value.definition_id]
+    assert adapter.schedules == {}
+
+
+async def test_racing_creates_with_one_key_keep_one_definition(
+    tmp_path: Path,
+) -> None:
+    """A loser that passed the early lookup adopts the committed winner."""
+
+    adapter = _ControlledScheduleAdapter()
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as winner_session:
+            winner = await _create_keyed_definition(winner_session, adapter)
+        async with session_maker() as loser_session:
+            loser = await _create_keyed_definition(loser_session, adapter)
+        stored = await _stored_definitions(session_maker)
+
+    assert loser.id == winner.id
+    assert [definition.id for definition in stored] == [winner.id]
+    assert list(adapter.schedules) == [f"mm-schedule:{winner.id}"]
+
+
+async def test_concurrent_creates_with_one_key_keep_one_definition(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    adapter = _ControlledScheduleAdapter()
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as first, session_maker() as second:
+            created = await asyncio.gather(
+                _create_keyed_definition(first, adapter),
+                _create_keyed_definition(second, adapter),
+            )
+        stored = await _stored_definitions(session_maker)
+
+    assert {definition.id for definition in created} == {stored[0].id}
+    assert len(stored) == 1
+    assert list(adapter.schedules) == [f"mm-schedule:{stored[0].id}"]
+
+
+async def test_create_key_reused_with_different_inputs_is_rejected(
+    tmp_path: Path,
+) -> None:
+    from api_service.services.recurring_workflows_service import (
+        RecurringWorkflowCreateConflictError,
+    )
+
+    adapter = _ControlledScheduleAdapter()
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            original = await _create_keyed_definition(session, adapter)
+        adapter.create_schedule.reset_mock()
+        adapter.update_schedule.reset_mock()
+
+        async with session_maker() as session:
+            with pytest.raises(RecurringWorkflowCreateConflictError) as replay:
+                await RecurringWorkflowsService(
+                    session, temporal_client_adapter=adapter
+                ).resume_created_definition(
+                    idempotency_key="create:replay",
+                    request_digest="sha256:" + "2" * 64,
+                )
+        async with session_maker() as session:
+            with pytest.raises(RecurringWorkflowCreateConflictError):
+                await _create_keyed_definition(
+                    session,
+                    adapter,
+                    digest="sha256:" + "2" * 64,
+                    instructions="A different recurring check.",
+                )
+        stored = await _stored_definitions(session_maker)
+
+    assert replay.value.code == "idempotency_key_conflict"
+    assert [definition.id for definition in stored] == [original.id]
+    assert stored[0].target["initialParameters"]["task"]["instructions"] == (
+        "Recurring check."
+    )
+    adapter.create_schedule.assert_not_awaited()
+    adapter.update_schedule.assert_not_awaited()
+
+
+async def test_create_replay_keeps_the_saved_target_after_defaults_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery neither re-resolves nor depends on today's runtime default."""
+
+    from api_service.services.recurring_workflows_service import (
+        RecurringScheduleSyncPendingError,
+    )
+    from moonmind.config.settings import settings
+
+    adapter = _ControlledScheduleAdapter("before_accept")
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            with pytest.raises(RecurringScheduleSyncPendingError) as pending:
+                await _create_keyed_definition(session, adapter)
+        accepted_input = adapter.create_schedule.await_args.kwargs["workflow_input"]
+
+        # The saved default changes and its profile can no longer be resolved.
+        monkeypatch.setattr(settings.workflow, "default_runtime", "omnigent")
+        resolver = AsyncMock(side_effect=RuntimeError("default profile removed"))
+        monkeypatch.setattr(
+            "api_service.services.recurring_workflows_service."
+            "resolve_default_agent_profile_snapshot",
+            resolver,
+        )
+        async with session_maker() as session:
+            replayed = await RecurringWorkflowsService(
+                session, temporal_client_adapter=adapter
+            ).resume_created_definition(
+                idempotency_key="create:replay",
+                request_digest="sha256:" + "1" * 64,
+            )
+
+    assert replayed is not None and replayed.id == pending.value.definition_id
+    resolver.assert_not_awaited()
+    schedule = adapter.schedules[f"mm-schedule:{replayed.id}"]
+    assert schedule["workflow_input"] == accepted_input
+    assert "targetRuntime" not in replayed.target["initialParameters"]
+
+
+async def test_create_dispatch_accepts_a_schedule_a_replay_created_first(
+    tmp_path: Path,
+) -> None:
+    """Only this definition's saved target can own its deterministic schedule."""
+
+    from moonmind.workflows.temporal.schedule_errors import (
+        ScheduleAlreadyExistsError,
+    )
+
+    adapter = _ControlledScheduleAdapter()
+    adapter.create_schedule.side_effect = ScheduleAlreadyExistsError("exists")
+    async with recurring_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            definition = await _create_keyed_definition(session, adapter)
+        stored = await _stored_definitions(session_maker)
+
+    assert [row.id for row in stored] == [definition.id]
+    adapter.create_schedule.assert_awaited_once()

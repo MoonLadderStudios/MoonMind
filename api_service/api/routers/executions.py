@@ -12,6 +12,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11692,6 +11693,13 @@ async def _create_execution_from_workflow_request(
     except WorkflowContractError as exc:
         raise _invalid_workflow_request(str(exc)) from exc
     _reject_submit_version_identity(task_payload)
+    recurring_create = _recurring_create_identity(
+        schedule=getattr(request, "schedule", None) or payload.get("schedule"),
+        idempotency_key=(
+            task_payload.get("idempotencyKey") or payload.get("idempotencyKey")
+        ),
+        submitted=request.model_dump(mode="json", by_alias=True, exclude_unset=True),
+    )
 
     # Resolve child-agent runtime inheritance before downstream normalization
     # consumes targetRuntime / task.runtime fields.  When inheritance applies,
@@ -11722,7 +11730,17 @@ async def _create_execution_from_workflow_request(
     create_idempotency_key = str(
         task_payload.get("idempotencyKey") or payload.get("idempotencyKey") or ""
     ).strip()
-    if create_idempotency_key and isinstance(user, OperatorAdmission):
+    if recurring_create is not None:
+        # A recurring Create saves a definition, never an execution, so its
+        # key can only identify a definition saved by an earlier attempt.
+        replayed = await _resume_recurring_create(
+            recurring_create,
+            session=session,
+            temporal_client_adapter=service.client_adapter,
+        )
+        if replayed is not None:
+            return replayed
+    elif create_idempotency_key and isinstance(user, OperatorAdmission):
         # A permission handoff must not change the identity of accepted work.
         # The service owns instance create identity, including requests admitted
         # with the predecessor UUID-derived workflow ID.
@@ -11739,7 +11757,7 @@ async def _create_execution_from_workflow_request(
         if create_idempotency_key
         else f"mm:{uuid4()}"
     )
-    if create_idempotency_key and session is not None:
+    if create_idempotency_key and session is not None and recurring_create is None:
         existing_execution = await session.get(
             TemporalExecutionCanonicalRecord,
             reserved_workflow_id,
@@ -11856,6 +11874,7 @@ async def _create_execution_from_workflow_request(
         session=session,
         service=service,
         assessment_already_admitted=True,
+        recurring_create_identity=recurring_create,
     )
     if route.recurring_response is not None:
         return route.recurring_response
@@ -13507,6 +13526,117 @@ def _build_recurring_target(
     }
 
 
+_RECURRING_CREATE_KEY_MAX_LENGTH = 512
+
+
+@dataclass(frozen=True, slots=True)
+class _RecurringCreateIdentity:
+    """A keyed recurring Create: its request key and submitted-request digest."""
+
+    idempotency_key: str
+    request_digest: str
+
+
+def _recurring_create_identity(
+    *, schedule: Any, idempotency_key: Any, submitted: Mapping[str, Any]
+) -> _RecurringCreateIdentity | None:
+    """Identify a recurring Create from the request as submitted.
+
+    Taken before admission or default resolution changes the request, so
+    changed defaults never alter the digest while a changed input does.
+    """
+    mode = (
+        schedule.get("mode")
+        if isinstance(schedule, Mapping)
+        else getattr(schedule, "mode", None)
+    )
+    key = str(idempotency_key or "").strip()
+    if mode != "recurring" or not key:
+        return None
+    if len(key) > _RECURRING_CREATE_KEY_MAX_LENGTH:
+        raise _invalid_workflow_request(
+            "A recurring schedule idempotencyKey can have at most "
+            f"{_RECURRING_CREATE_KEY_MAX_LENGTH} characters."
+        )
+    return _RecurringCreateIdentity(
+        idempotency_key=key,
+        request_digest="sha256:" + compute_request_digest(dict(submitted)),
+    )
+
+
+def _schedule_created_response(definition: Any) -> ScheduleCreatedResponse:
+    return ScheduleCreatedResponse(
+        definitionId=str(definition.id),
+        name=definition.name,
+        cron=definition.cron,
+        timezone=definition.timezone,
+        nextRunAt=definition.next_run_at,
+        redirectPath=f"/schedules/{definition.id}",
+    )
+
+
+@contextmanager
+def _recurring_create_errors():
+    """Map recurring Create failures, naming a definition that was saved."""
+    from api_service.services.recurring_workflows_service import (
+        RecurringScheduleSyncPendingError,
+        RecurringWorkflowCreateConflictError,
+        RecurringWorkflowValidationError,
+    )
+
+    try:
+        yield
+    except ProviderProfileRuntimeMismatchError as exc:
+        # The service re-checks the invariant it owns; keep the 409 contract
+        # identical to the one this router already raises while authoring.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=exc.detail,
+        ) from exc
+    except RecurringWorkflowCreateConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except RecurringWorkflowValidationError as exc:
+        detail = {"code": exc.code, "message": str(exc)}
+        if isinstance(exc, RecurringScheduleSyncPendingError):
+            detail["definitionId"] = str(exc.definition_id)
+            detail["redirectPath"] = f"/schedules/{exc.definition_id}"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=detail,
+        ) from exc
+
+
+async def _resume_recurring_create(
+    identity: _RecurringCreateIdentity,
+    *,
+    session: Any,
+    temporal_client_adapter: TemporalClientAdapter,
+) -> ScheduleCreatedResponse | None:
+    """Return the schedule an earlier Create with this key saved, if any.
+
+    Runs before inheritance, admission and default resolution, like one-off
+    execution replay, so a retry neither repeats admission nor depends on
+    defaults that changed after the original was accepted.
+    """
+    from api_service.services.recurring_workflows_service import (
+        RecurringWorkflowsService,
+    )
+
+    if session is None:
+        return None
+    with _recurring_create_errors():
+        definition = await RecurringWorkflowsService(
+            session, temporal_client_adapter=temporal_client_adapter
+        ).resume_created_definition(
+            idempotency_key=identity.idempotency_key,
+            request_digest=identity.request_digest,
+        )
+    return None if definition is None else _schedule_created_response(definition)
+
+
 async def _handle_recurring_schedule(
     *,
     schedule: ScheduleParameters,
@@ -13515,11 +13645,11 @@ async def _handle_recurring_schedule(
     session: Any,
     temporal_client_adapter: TemporalClientAdapter,
     assessment_already_admitted: bool = False,
+    create_identity: _RecurringCreateIdentity | None = None,
 ) -> ScheduleCreatedResponse:
     """Delegate recurring schedule creation to RecurringWorkflowsService."""
     from api_service.services.recurring_workflows_service import (
         RecurringWorkflowsService,
-        RecurringWorkflowValidationError,
     )
 
     # Single-user (#4351): no human-owner gate. The admitted operator
@@ -13543,7 +13673,7 @@ async def _handle_recurring_schedule(
         agent_profile_selection, Mapping
     ):
         raise _invalid_workflow_request("agentProfile must be an object.")
-    try:
+    with _recurring_create_errors():
         definition = await svc.create_definition(
             name=schedule.name or "Inline schedule",
             description=schedule.description,
@@ -13561,30 +13691,14 @@ async def _handle_recurring_schedule(
             policy=schedule.policy,
             agent_profile_selection=agent_profile_selection,
             actor=user,
+            create_idempotency_key=(
+                create_identity.idempotency_key if create_identity else None
+            ),
+            create_request_digest=(
+                create_identity.request_digest if create_identity else None
+            ),
         )
-    except ProviderProfileRuntimeMismatchError as exc:
-        # The service re-checks the invariant it owns; keep the 409 contract
-        # identical to the one this router already raises while authoring.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=exc.detail,
-        ) from exc
-    except RecurringWorkflowValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "code": exc.code,
-                "message": str(exc),
-            },
-        ) from exc
-    return ScheduleCreatedResponse(
-        definitionId=str(definition.id),
-        name=definition.name,
-        cron=definition.cron,
-        timezone=definition.timezone,
-        nextRunAt=definition.next_run_at,
-        redirectPath=f"/schedules/{definition.id}",
-    )
+    return _schedule_created_response(definition)
 
 
 class _ScheduleRouteResult:
@@ -13612,6 +13726,7 @@ async def _resolve_schedule_routing(
     session: Any | None,
     service: TemporalExecutionService,
     assessment_already_admitted: bool = False,
+    recurring_create_identity: _RecurringCreateIdentity | None = None,
 ) -> _ScheduleRouteResult:
     """Shared schedule routing for both Temporal and task-shaped requests.
 
@@ -13639,6 +13754,7 @@ async def _resolve_schedule_routing(
             session=session,
             temporal_client_adapter=service.client_adapter,
             assessment_already_admitted=assessment_already_admitted,
+            create_identity=recurring_create_identity,
         )
         return _ScheduleRouteResult(recurring_response=response)
 
@@ -15085,6 +15201,21 @@ async def create_execution(
             request.initial_parameters.get("assessmentScope"),
             principal=(principal_context or {}).get("verified_principal"),
         )
+        recurring_create = _recurring_create_identity(
+            schedule=request.schedule,
+            idempotency_key=request.idempotency_key,
+            submitted=request.model_dump(
+                mode="json", by_alias=True, exclude_unset=True
+            ),
+        )
+        if recurring_create is not None:
+            replayed = await _resume_recurring_create(
+                recurring_create,
+                session=session,
+                temporal_client_adapter=service.client_adapter,
+            )
+            if replayed is not None:
+                return replayed
 
         # Match the service's create identity for scoped fan-out as well as
         # ordinary instance-owned requests. An admitted retry keeps its saved
@@ -15099,7 +15230,7 @@ async def create_execution(
                 owner_type=owner_type,
                 workflow_type=request.workflow_type,
             )
-            if request.idempotency_key
+            if request.idempotency_key and recurring_create is None
             else None
         )
         if existing is not None:
@@ -15147,6 +15278,7 @@ async def create_execution(
             session=session,
             service=service,
             assessment_already_admitted=True,
+            recurring_create_identity=recurring_create,
         )
         if route.recurring_response is not None:
             return route.recurring_response

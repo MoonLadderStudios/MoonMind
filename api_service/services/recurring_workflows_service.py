@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from uuid import UUID, uuid4
 
 from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -134,6 +135,33 @@ class _SchedulePlanRejected(RecurringWorkflowValidationError):
     """Plan compilation failed before the proposed definition was saved."""
 
     code = "schedule_plan_rejected"
+
+
+class RecurringScheduleSyncPendingError(RecurringWorkflowValidationError):
+    """The definition is saved, but its Temporal Schedule is unconfirmed."""
+
+    code = "schedule_synchronization_pending"
+
+    def __init__(
+        self, definition_id: UUID, cause: BaseException, *, replayable: bool
+    ) -> None:
+        # Only a keyed Create can resume this definition by resubmitting.
+        remedy = (
+            "Submit the same request again to finish it."
+            if replayable
+            else "Refresh this definition rather than creating another."
+        )
+        super().__init__(
+            f"Schedule {definition_id} was saved, but Temporal synchronization "
+            f"is pending: {cause}. {remedy}"
+        )
+        self.definition_id = definition_id
+
+
+class RecurringWorkflowCreateConflictError(RuntimeError):
+    """A Create request key was reused for a different request."""
+
+    code = "idempotency_key_conflict"
 
 
 class RecurringWorkflowConflictError(RuntimeError):
@@ -2344,6 +2372,8 @@ class RecurringWorkflowsService:
         agent_profile_selection: Mapping[str, Any] | None = None,
         actor: OperatorAdmission | None = None,
         assessment_already_admitted: bool = False,
+        create_idempotency_key: str | None = None,
+        create_request_digest: str | None = None,
     ) -> RecurringWorkflowDefinition:
         schedule_kind = _normalize_schedule_type(schedule_type)
         cron_normalized = str(cron or "").strip()
@@ -2412,12 +2442,28 @@ class RecurringWorkflowsService:
             input_artifact_root_id=input_root_id,
             policy=policy_payload,
             temporal_schedule_id=f"mm-schedule:{definition_id}",
+            create_idempotency_key=create_idempotency_key,
+            create_request_digest=create_request_digest,
             created_at=now,
             updated_at=now,
             version=1,
         )
         self._session.add(definition)
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError:
+            if not create_idempotency_key:
+                raise
+            # A concurrent retry with this key saved first. Discard this
+            # attempt's admission and resume that definition instead.
+            await self._session.rollback()
+            saved = await self.resume_created_definition(
+                idempotency_key=create_idempotency_key,
+                request_digest=create_request_digest,
+            )
+            if saved is None:
+                raise
+            return saved
 
         workflow_type, workflow_input = self._workflow_bundle_for_target(
             definition_id=definition_id,
@@ -2454,11 +2500,65 @@ class RecurringWorkflowsService:
                     workflow_input=workflow_input,
                     **start_metadata,
                 )
+            except ScheduleAlreadyExistsError:
+                # A same-key retry projected this new definition's saved
+                # target first; its schedule ID is unique to the definition.
+                pass
             except Exception as exc:
                 logger.error(f"Failed to create temporal schedule for {definition_id}: {exc}")
-                raise RecurringWorkflowValidationError(
-                    f"Schedule {definition_id} was saved, but Temporal synchronization "
-                    f"is pending: {exc}. Refresh this definition rather than creating another."
+                raise RecurringScheduleSyncPendingError(
+                    definition_id, exc, replayable=bool(create_idempotency_key)
+                ) from exc
+        return definition
+
+    async def resume_created_definition(
+        self,
+        *,
+        idempotency_key: str,
+        request_digest: str | None,
+    ) -> RecurringWorkflowDefinition | None:
+        """Return the definition a Create with this key saved, synchronized.
+
+        The managed schedule is projected from the saved target, so a retry
+        never re-resolves the submission against changed defaults. Temporal may
+        already hold it (lost acknowledgment) or not (failed call).
+        """
+        definition_id = await self._session.scalar(
+            select(RecurringWorkflowDefinition.id).where(
+                RecurringWorkflowDefinition.create_idempotency_key == idempotency_key
+            )
+        )
+        if definition_id is None:
+            return None
+        async with self._dispatch_committed_definition(definition_id) as definition:
+            if definition is None:
+                return None
+            if definition.create_request_digest != request_digest:
+                raise RecurringWorkflowCreateConflictError(
+                    f"Request key {idempotency_key!r} already created schedule "
+                    f"{definition_id} from a different request. Submit a changed "
+                    "schedule as a new request."
+                )
+            try:
+                await self._recreate_temporal_schedule(
+                    definition,
+                    _normalize_policy(
+                        (
+                            definition.policy
+                            if isinstance(definition.policy, Mapping)
+                            else None
+                        ),
+                        global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL,
+                    ),
+                )
+            except Exception as exc:
+                logger.error(
+                    "Failed to synchronize temporal schedule for %s: %s",
+                    definition_id,
+                    exc,
+                )
+                raise RecurringScheduleSyncPendingError(
+                    definition_id, exc, replayable=True
                 ) from exc
         return definition
 

@@ -5591,6 +5591,7 @@ function WorkflowStartPageContent({
   } | null>(null);
   const createMountedRef = useRef(true);
   const [acceptedCreatePath, setAcceptedCreatePath] = useState<string | null>(null);
+  const [savedSchedulePath, setSavedSchedulePath] = useState<string | null>(null);
   const attachmentUploadsRef = useRef(new WeakMap<File, Map<string, StepAttachmentRef>>());
   useEffect(() => {
     createMountedRef.current = true;
@@ -5598,6 +5599,7 @@ function WorkflowStartPageContent({
     // Route changes invalidate responses even after Back returns to the old URL.
     createDraftRevisionRef.current += 1;
     setAcceptedCreatePath(null);
+    setSavedSchedulePath(null);
     setAssessmentSetupRequested(false);
     invalidateAssessmentReview();
     submitExpansionInFlightRef.current = false;
@@ -11268,12 +11270,10 @@ function WorkflowStartPageContent({
         retainedRemediationSubmissionRef.current = remediationSubmission;
       }
       const createAttempt = createIntent
-        ? createIntentStore?.beginSubmission(createIntent, scheduleMode === "recurring") : null;
+        ? createIntentStore?.beginSubmission(createIntent) : null;
       let created = createIntent?.accepted;
       if (!created) {
-        if (createIntent && !createAttempt && scheduleMode === "recurring") {
-          throw new Error("Schedule creation outcome is unknown. Check Schedules before starting another schedule.");
-        }
+        setSavedSchedulePath(null);
         let response: Response;
         try {
           response = await fetchApiResponse(temporalCreateEndpoint, {
@@ -11296,6 +11296,13 @@ function WorkflowStartPageContent({
             if (createAttempt) createIntentStore?.rejectSubmission(createIntent, createAttempt);
           }
           if (!isCurrentCreate()) return;
+          // Saved, but its Temporal Schedule is unconfirmed: link the saved
+          // definition while a same-key retry finishes it.
+          const savedPath = error.code === "schedule_synchronization_pending"
+            ? recordValue(error.detail).redirectPath : null;
+          if (typeof savedPath === "string" && savedPath.startsWith("/schedules/")) {
+            setSavedSchedulePath(savedPath);
+          }
           if (error.code?.startsWith("dependency_")) {
             setDependencyMessage(error.message);
             return;
@@ -11358,7 +11365,9 @@ function WorkflowStartPageContent({
       const failure =
         error instanceof Error ? error : new Error("Failed to start workflow.");
       if (createIntent?.uncertain && scheduleMode === "recurring") {
-        setSubmitMessage(`Schedule creation outcome is unknown. Check Schedules before starting another schedule. ${failure.message}`);
+        setSubmitMessage(failure instanceof ApiError && failure.code === "schedule_synchronization_pending"
+          ? failure.message
+          : `Schedule creation outcome is unknown. Submit again to find or finish the same schedule; it is not created twice. ${failure.message}`);
         focusSubmitErrorRef.current = true;
         return;
       }
@@ -13789,6 +13798,8 @@ function WorkflowStartPageContent({
           ) : null}
           {acceptedCreatePath ? (
             <a href={acceptedCreatePath}>Open accepted result</a>
+          ) : savedSchedulePath ? (
+            <a href={savedSchedulePath}>Open saved schedule</a>
           ) : null}
           {/* Branch and source notes describe the controls a collapsed phone
               bar hides, so they show with those controls. */}
