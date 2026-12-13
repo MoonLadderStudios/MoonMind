@@ -613,3 +613,38 @@ async def test_absent_cleanup_authority_is_unclaimed(store) -> None:
     assert result.outcome is ControlPlaneOutcome.NOT_OWNER
     assert isinstance(result.record, CleanupAuthorityRecord)
     assert result.record.state == "unclaimed"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_authority_tells_completed_teardown_from_a_live_owner(
+    store,
+) -> None:
+    # MoonLadderStudios/MoonMind#5663: both used to read as "no claim", so a
+    # janitor treated finished cleanup as a live competitor forever.
+    from moonmind.omnigent.control_plane.cleanup_authority import (
+        CanonicalCleanupAuthority,
+        CanonicalCleanupClaim,
+        CanonicalCleanupCompleted,
+        cleanup_claim_token,
+    )
+
+    await _new_session(store)
+    authority = CanonicalCleanupAuthority(store)
+    claim = await authority.claim_or_completed("s1", owner_class="generic")
+    assert isinstance(claim, CanonicalCleanupClaim)
+    # A live claim held by another owner stays refused, never "completed".
+    assert await authority.claim_or_completed("s1", owner_class="supervisor") is None
+    assert await authority.complete(claim)
+
+    completed = await authority.claim_or_completed("s1", owner_class="supervisor")
+    assert completed == CanonicalCleanupCompleted(
+        session_id="s1",
+        owner_class="generic",
+        claim_token=cleanup_claim_token("s1", "generic"),
+        generation=claim.generation,
+    )
+    # Settled cleanup carries the exact completer, and is still not a claim
+    # for owners that only ask whether they may release resources.
+    assert await authority.claim("s1", owner_class="generic") is None
+    async with store.transaction() as repos:
+        assert (await repos.cleanup.get("s1")).generation == claim.generation

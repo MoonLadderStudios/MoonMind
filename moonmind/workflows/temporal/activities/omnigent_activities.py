@@ -1413,6 +1413,7 @@ async def omnigent_oauth_host_janitor_activity(
             "errorCode": str(getattr(exc, "code", "") or type(exc).__name__),
         }
     if generic_host_enabled():
+        from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
         from moonmind.omnigent.generic_host_janitor import GenericOmnigentHostJanitor
         from moonmind.omnigent.production import (
             build_generic_omnigent_execution_services,
@@ -1428,6 +1429,7 @@ async def omnigent_oauth_host_janitor_activity(
                 runtime_bindings=services.runtime_binding_store,
                 realizer=services.generic_realizer,
                 pass_budget_seconds=deadline - loop.time(),
+                bridge_sessions=OmnigentBridgeSessionStore(async_session_maker),
             ).run()
         except Exception as exc:
             logger.warning("Generic Omnigent host janitor pass failed", exc_info=exc)

@@ -64,6 +64,12 @@ class HarnessPlatformFailure(StrEnum):
     OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE = "OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE"
     OMNIGENT_RUNTIME_BINDING_CONFLICT = "OMNIGENT_RUNTIME_BINDING_CONFLICT"
     OMNIGENT_CLEANUP_DEFERRED = "OMNIGENT_CLEANUP_DEFERRED"
+    # Canonical cleanup completed, but nothing proves this binding's own host
+    # and credentials were part of it, so recovery releases nothing.
+    OMNIGENT_CLEANUP_OWNERSHIP_UNVERIFIED = "OMNIGENT_CLEANUP_OWNERSHIP_UNVERIFIED"
+    # Runtime resources are released; the only copy of unsaved work stays at
+    # its recovery location until a save succeeds.
+    OMNIGENT_WORKSPACE_SAVE_DEFERRED = "OMNIGENT_WORKSPACE_SAVE_DEFERRED"
     OMNIGENT_GENERIC_REALIZER_NOT_READY = "OMNIGENT_GENERIC_REALIZER_NOT_READY"
     OMNIGENT_GENERIC_DISPATCH_FAILED = "OMNIGENT_GENERIC_DISPATCH_FAILED"
     OMNIGENT_WORKSPACE_SAVE_FAILED = "OMNIGENT_WORKSPACE_SAVE_FAILED"
@@ -134,6 +140,8 @@ _FAILURE_REMEDIATION: dict[str, str] = {
     HarnessPlatformFailure.OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE: "select_available_realizer",
     HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT: "reconcile_runtime_binding",
     HarnessPlatformFailure.OMNIGENT_CLEANUP_DEFERRED: "delegate_to_janitor",
+    HarnessPlatformFailure.OMNIGENT_CLEANUP_OWNERSHIP_UNVERIFIED: "inspect_cleanup_ownership",
+    HarnessPlatformFailure.OMNIGENT_WORKSPACE_SAVE_DEFERRED: "recover_retained_workspace",
     HarnessPlatformFailure.OMNIGENT_GENERIC_REALIZER_NOT_READY: "enable_generic_omnigent_after_setup",
     HarnessPlatformFailure.OMNIGENT_CURRENT_TURN_NOT_STARTED: "retry_step_execution",
     HarnessPlatformFailure.OMNIGENT_SESSION_HOST_LOST: "retry_step_execution",

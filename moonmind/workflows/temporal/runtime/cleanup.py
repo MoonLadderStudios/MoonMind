@@ -221,8 +221,9 @@ class SandboxWorkspaceOwner:
     claim_grantees: tuple[str, ...] = ()
     record_paths: tuple[Path, ...] = ()
     error: str | None = None
-    # A required save has not completed; the workspace is the only copy.
-    unsaved_until: datetime | None = None
+    # The unsaved-work decision of a required save no verified save has
+    # superseded; the workspace is the only copy.
+    unsaved: Mapping[str, Any] | None = None
     # A verified save postdates every later use, so another copy exists.
     save_current: bool = False
 
@@ -642,7 +643,7 @@ class ManagedRuntimeWorkspaceJanitor:
         until usage is below the watermark and available bytes reach the free
         target. A workspace without that positive evidence may hold the only
         copy of its work and keeps full retention. Every other gate still
-        applies: open owners or claims, live mounts and an unexpired
+        applies: open owners or claims, live mounts and an unsuperseded
         unsaved-work marker keep the workspace. When the target is not met,
         the outcome counts the protections that kept the remaining workspaces.
         """
@@ -1118,6 +1119,9 @@ class ManagedRuntimeWorkspaceJanitor:
             record_paths = store.record_paths(workspace_id)
             unsaved = store.read_unsaved(workspace_id)
             save_current = store.save_is_current(workspace_id)
+            unsaved_superseded = unsaved is not None and store.unsaved_superseded(
+                workspace_id
+            )
         except (OSError, ValueError) as exc:
             return SandboxWorkspaceOwner(
                 workspace_id=workspace_id,
@@ -1129,18 +1133,24 @@ class ManagedRuntimeWorkspaceJanitor:
             workflow_id=record.workflow_id,
             claim_grantees=grantees,
             record_paths=record_paths,
-            unsaved_until=(
-                datetime.fromisoformat(unsaved["retainUntil"]) if unsaved else None
-            ),
+            unsaved=None if unsaved_superseded else unsaved,
             save_current=save_current,
         )
 
     def _unsaved_protects(self, candidate: ManagedRuntimeCleanupCandidate) -> bool:
+        # An elapsed retention window is not a save: the only copy stays until
+        # a verified save newer than the failed one holds its work.
         owner = candidate.sandbox_owner
+        return owner is not None and owner.unsaved is not None
+
+    def _unsaved_reason(self, owner: SandboxWorkspaceOwner) -> str:
+        unsaved = owner.unsaved or {}
+        window = datetime.fromisoformat(unsaved["retainUntil"])
         return (
-            owner is not None
-            and owner.unsaved_until is not None
-            and self._now() < owner.unsaved_until
+            "required save incomplete (locally_retained_but_unsaved, "
+            f"{unsaved.get('reasonCode') or 'unknown'}); retention window "
+            f"{'ended' if self._now() >= window else 'ends'} {window.isoformat()}, "
+            "kept until a verified save"
         )
 
     def _refresh_closed_workflows(
@@ -1371,8 +1381,7 @@ class ManagedRuntimeWorkspaceJanitor:
                 return self._decision(
                     candidate,
                     "protected_unsaved",
-                    "required save incomplete (locally_retained_but_unsaved) "
-                    f"until {candidate.sandbox_owner.unsaved_until.isoformat()}",
+                    self._unsaved_reason(candidate.sandbox_owner),
                 )
             newest = self._newest_activity(candidate)
             if newest is None:
@@ -1762,10 +1771,9 @@ class ManagedRuntimeWorkspaceJanitor:
                     raise _SandboxWorkspaceClaimed(
                         "workspace was claimed before delete"
                     )
-                unsaved = store.read_unsaved(owner.workspace_id)
-                if unsaved and self._now() < datetime.fromisoformat(
-                    unsaved["retainUntil"]
-                ):
+                if store.read_unsaved(
+                    owner.workspace_id
+                ) is not None and not store.unsaved_superseded(owner.workspace_id):
                     raise _SandboxWorkspaceUnsaved(
                         "required save became incomplete before delete"
                     )

@@ -677,20 +677,18 @@ def test_quarantine_lock_rejects_reader_waiting_at_rename(
     assert not workspace.exists()
 
 
-def test_unsaved_workspace_outlives_ordinary_retention_until_its_bound(
+def test_unsaved_workspace_outlives_its_retention_window_until_saved(
     tmp_path: Path,
 ) -> None:
-    """A failed required save keeps the only local copy, but not forever.
+    """A failed required save keeps the only local copy until a save holds it.
 
     The realizer's durable unsaved decision protects the workspace past the
-    ordinary retention window. Repeated recording cannot extend the bound,
-    and once the explicit #4017 limit passes ordinary cleanup applies and
-    takes the marker with it.
+    ordinary retention window. Repeated recording cannot move the decision,
+    and an elapsed window is not a save (MoonLadderStudios/MoonMind#5663): only
+    a verified save newer than the decision returns it to ordinary cleanup.
     """
 
-    from moonmind.schemas.saved_work_retention import (
-        SAVED_WORK_UNSAVED_LOCAL_RETENTION,
-    )
+    from moonmind.schemas.saved_work_retention import SAVED_WORK_UNSAVED_LOCAL_RETENTION
 
     root = tmp_path / "agent_jobs"
     workspace = _sandbox_workspace(root)
@@ -711,6 +709,7 @@ def test_unsaved_workspace_outlives_ordinary_retention_until_its_bound(
     decision = _decision(protected, workspace)
     assert decision.classification == "protected_unsaved"
     assert "locally_retained_but_unsaved" in decision.reason
+    assert "WORKSPACE_SAVE_UNAVAILABLE" in decision.reason
     assert workspace.exists()
     # Operator-facing summaries count the retained only copy as protected.
     assert protected.protected_roots == 1
@@ -726,7 +725,24 @@ def test_unsaved_workspace_outlives_ordinary_retention_until_its_bound(
     _age(store.store_root)
     expired = _janitor(root, closures).run()
 
-    assert _decision(expired, workspace).classification == "deleted"
+    decision = _decision(expired, workspace)
+    assert decision.classification == "protected_unsaved"
+    assert "window ended" in decision.reason
+    assert workspace.exists()
+
+    # A verified save older than the failed one does not hold the newer work.
+    unsaved_marker = store.store_root / f"{WORKSPACE_ID}.unsaved.json"
+    saved_marker = store.store_root / f"{WORKSPACE_ID}.saved.json"
+    store.mark_saved(WORKSPACE_ID, recorded_at=OLD)
+    _age(store.store_root, OLD)
+    _age(unsaved_marker, OLD + timedelta(hours=1))
+    stale_save = _janitor(root, closures).run()
+    assert _decision(stale_save, workspace).classification == "protected_unsaved"
+
+    _age(saved_marker, OLD + timedelta(hours=2))
+    saved = _janitor(root, closures).run()
+
+    assert _decision(saved, workspace).classification == "deleted"
     assert not workspace.exists()
     assert store.read_unsaved(WORKSPACE_ID) is None
 

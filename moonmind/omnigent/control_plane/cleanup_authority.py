@@ -11,7 +11,9 @@ this service instead of fencing only their own host-lease or OAuth-host rows.
 
 The claim token is derived, not supplied: one canonical session has one cleanup
 owner per owner class, so a retry of the same teardown resumes its own claim
-idempotently while a second owner is refused.
+idempotently while a second owner is refused. Completed cleanup is reported
+separately from a live competing claim, with its completer and generation, so a
+recovery owner can settle its own finished teardown instead of waiting on it.
 """
 
 from __future__ import annotations
@@ -29,6 +31,16 @@ class CanonicalCleanupClaim:
     session_id: str
     owner_class: str
     claim_token: str
+    generation: int
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalCleanupCompleted:
+    """Settled cleanup: the exact owner and generation that completed it."""
+
+    session_id: str
+    owner_class: str | None
+    claim_token: str | None
     generation: int
 
 
@@ -54,6 +66,17 @@ class CanonicalCleanupAuthority:
         janitor, or cleanup is already complete.
         """
 
+        result = await self.claim_or_completed(session_id, owner_class=owner_class)
+        return result if isinstance(result, CanonicalCleanupClaim) else None
+
+    async def claim_or_completed(
+        self, session_id: str, *, owner_class: str
+    ) -> CanonicalCleanupClaim | CanonicalCleanupCompleted | None:
+        """Claim cleanup, report who already completed it, or ``None``.
+
+        ``None`` now means only that another owner holds a live claim.
+        """
+
         if not session_id:
             return None
         claim_token = cleanup_claim_token(session_id, owner_class)
@@ -61,13 +84,21 @@ class CanonicalCleanupAuthority:
             result = await repos.cleanup.claim_cleanup(
                 session_id, owner_class=owner_class, claim_token=claim_token
             )
+        record = result.record
+        if result.outcome is ControlPlaneOutcome.ALREADY_APPLIED:
+            return CanonicalCleanupCompleted(
+                session_id=session_id,
+                owner_class=record.owner_class,
+                claim_token=record.claim_token,
+                generation=record.generation,
+            )
         if result.outcome is not ControlPlaneOutcome.APPLIED:
             return None
         return CanonicalCleanupClaim(
             session_id=session_id,
             owner_class=owner_class,
             claim_token=claim_token,
-            generation=result.record.generation,
+            generation=record.generation,
         )
 
     async def resolve_session_id(self, provider_session_ref: str) -> str:
@@ -103,5 +134,6 @@ class CanonicalCleanupAuthority:
 __all__ = [
     "CanonicalCleanupAuthority",
     "CanonicalCleanupClaim",
+    "CanonicalCleanupCompleted",
     "cleanup_claim_token",
 ]

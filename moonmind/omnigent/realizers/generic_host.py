@@ -17,7 +17,11 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
-from moonmind.omnigent.control_plane.cleanup_authority import CanonicalCleanupClaim
+from moonmind.omnigent.control_plane.cleanup_authority import (
+    CanonicalCleanupClaim,
+    CanonicalCleanupCompleted,
+    cleanup_claim_token,
+)
 from moonmind.omnigent.attempt_completion import complete_skill_turns
 from moonmind.omnigent.credential_materializers import (
     CredentialRuntimeHandle,
@@ -2337,14 +2341,25 @@ class GenericOmnigentHostRealizer:
             binding.omnigentSessionId
         )
 
-    async def _claim_canonical_cleanup(self, session_id: str) -> Any:
-        """Return the shared cleanup claim, or the not-owned sentinel."""
+    async def _claim_canonical_cleanup(
+        self, session_id: str, *, report_completed: bool = False
+    ) -> Any:
+        """Return the shared cleanup claim, or the not-owned sentinel.
+
+        With ``report_completed`` settled cleanup is returned as
+        :class:`CanonicalCleanupCompleted` instead of reading as not owned.
+        """
 
         if self._cleanup_authority is None or not session_id:
             return None
-        claim = await self._cleanup_authority.claim(
-            session_id, owner_class=_GENERIC_HOST_CLEANUP_OWNER
-        )
+        if report_completed:
+            claim = await self._cleanup_authority.claim_or_completed(
+                session_id, owner_class=_GENERIC_HOST_CLEANUP_OWNER
+            )
+        else:
+            claim = await self._cleanup_authority.claim(
+                session_id, owner_class=_GENERIC_HOST_CLEANUP_OWNER
+            )
         return claim if claim is not None else _CLEANUP_NOT_OWNED
 
     async def _complete_canonical_cleanup(self, claim: Any) -> dict[str, Any]:
@@ -2831,6 +2846,15 @@ class GenericOmnigentHostRealizer:
         return request.model_copy(update={"parameters": parameters})
 
     async def reconcile(self, plan_ref: str, runtime_binding_ref: str | None) -> None:
+        """Recover an abandoned binding without repeating confirmed teardown.
+
+        Canonical cleanup ownership is decided before any binding write, so a
+        live competing claim or unverifiable completion is reported without
+        advancing the fence. Cleanup this realizer already completed is settled
+        from its exact evidence. Released resources are recorded in
+        ``cleanupSettlement``, after which a pass only retries a deferred save.
+        """
+
         if not runtime_binding_ref:
             return
         binding = await self._runtime_bindings.get(runtime_binding_ref)
@@ -2840,6 +2864,29 @@ class GenericOmnigentHostRealizer:
                 code=HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT,
             )
         if binding.state is RuntimeBindingState.cleaned:
+            return
+        saved_request = _recovery_request(binding)
+        phases = binding.phaseResults or {}
+        if "cleanupSettlement" in phases:
+            await self._finish_recovery(binding, saved_request, retry_save=True)
+            return
+        recorded = phases.get("cleanupClaim") or {}
+        session_id = await self._recovered_session_id(binding) or str(
+            recorded.get("session_id") or ""
+        )
+        cleanup_claim = await self._claim_canonical_cleanup(
+            session_id, report_completed=True
+        )
+        if cleanup_claim is _CLEANUP_NOT_OWNED:
+            # Recovery must not release a host or credentials that a live
+            # cleanup owner -- or a newly admitted turn -- now owns.
+            raise HarnessPlatformError(
+                "canonical cleanup authority is owned by another janitor",
+                code=HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT,
+            )
+        if isinstance(cleanup_claim, CanonicalCleanupCompleted):
+            binding = await self._settle_completed_cleanup(binding, cleanup_claim)
+            await self._finish_recovery(binding, saved_request, retry_save=True)
             return
         binding = await self._runtime_bindings.update(
             binding.bindingId,
@@ -2856,40 +2903,14 @@ class GenericOmnigentHostRealizer:
         cleanup_handles = await self._credentials.load_cleanup_handles(
             binding.providerLeases, binding.credentialRuntimeHandles
         )
-        cleanup_claim = await self._claim_canonical_cleanup(
-            await self._recovered_session_id(binding)
-        )
-        if cleanup_claim is _CLEANUP_NOT_OWNED:
-            # Recovery must not release a host or credentials that a live
-            # cleanup owner -- or a newly admitted turn -- now owns.
-            raise HarnessPlatformError(
-                "canonical cleanup authority is owned by another janitor",
-                code=HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT,
-            )
         if host_lease is not None and host_lease.status != "cleaned":
             host_lease, _evidence = await self._drain_bound_session(
                 binding, host_lease, host_lease.cleanupHandle
             )
-        saved_request = (binding.phaseResults or {}).get("workspace")
-        if saved_request:
+        if saved_request is not None:
             # A failed drain may have already removed the owned host. Its
             # caller-owned workspace still needs saving after an interruption.
-            # Historical receipts omitted the top-level copy of the Step
-            # Execution's plan; recover only that proven omission.
-            saved_request = dict(saved_request)
-            step_plan = (saved_request.get("stepExecution") or {}).get(
-                "omnigentExecutionPlan"
-            )
-            if step_plan and step_plan.get("planRef") != binding.executionPlanRef:
-                raise HarnessPlatformError(
-                    "saved workspace plan differs from its runtime binding",
-                    code=HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT,
-                )
-            if step_plan and "omnigentExecutionPlan" not in saved_request:
-                saved_request["omnigentExecutionPlan"] = step_plan
-            binding = await self._save_or_retain(
-                AgentExecutionRequest.model_validate(saved_request), binding
-            )
+            binding = await self._save_or_retain(saved_request, binding)
         if host_lease is not None and host_lease.status != "cleaned":
             claimed = await self._host_leases.claim_cleanup(
                 host_lease.leaseRef, expected_generation=host_lease.generation
@@ -2909,14 +2930,155 @@ class GenericOmnigentHostRealizer:
             )
         await self._host_runtime.cleanup_authorities(binding.cleanupAuthorityRefs)
         await self._credentials.cleanup_all(cleanup_handles)
-        await self._complete_canonical_cleanup(cleanup_claim)
+        settlement = await self._complete_canonical_cleanup(cleanup_claim)
         await self._provider_leases.release_from_binding(binding.providerLeases)
-        await self._runtime_bindings.update(
-            binding.bindingId,
-            expected_revision=binding.revision,
-            expected_fencing_generation=binding.fencingGeneration,
-            state=RuntimeBindingState.cleaned,
+        await self._finish_recovery(
+            binding, saved_request, settlement=settlement, retry_save=False
+        )
+
+    async def _settle_completed_cleanup(
+        self, binding: StableRuntimeBinding, completed: CanonicalCleanupCompleted
+    ) -> StableRuntimeBinding:
+        """Settle cleanup this realizer completed before the binding recorded it.
+
+        This owner releases the host and credentials before it completes
+        canonical cleanup, so completion by this owner's exact claim plus a
+        released host lease proves only provider capacity can remain. Provider
+        lease releases are fenced to their grant, so a repeat cannot free a
+        newer holder. Anything less exact releases nothing.
+        """
+
+        recorded = (binding.phaseResults or {}).get("cleanupClaim")
+        host_lease = (
+            await self._host_leases.get(binding.hostLeaseRef)
+            if binding.hostLeaseRef
+            else None
+        )
+        expected = {
+            "session_id": completed.session_id,
+            "owner_class": _GENERIC_HOST_CLEANUP_OWNER,
+            "claim_token": cleanup_claim_token(
+                completed.session_id, _GENERIC_HOST_CLEANUP_OWNER
+            ),
+        }
+        mismatches = [
+            name
+            for name, value in expected.items()
+            if getattr(completed, name) != value
+            or (recorded and recorded.get(name) != value)
+        ]
+        if host_lease is not None and host_lease.status != "cleaned":
+            mismatches.append("hostLease")
+        if mismatches:
+            raise HarnessPlatformError(
+                f"canonical cleanup of session {completed.session_id} completed at "
+                f"generation {completed.generation} by {completed.owner_class}, "
+                "but this binding has no exact evidence that its own resources "
+                "were released (" + ", ".join(mismatches) + ")",
+                code=HarnessPlatformFailure.OMNIGENT_CLEANUP_OWNERSHIP_UNVERIFIED,
+            )
+        await self._provider_leases.release_from_binding(binding.providerLeases)
+        return await self._update_binding(
+            binding,
+            updates={
+                "phaseResults": {
+                    **(binding.phaseResults or {}),
+                    "cleanupSettlement": {
+                        "status": "already_completed",
+                        "sessionId": completed.session_id,
+                        "generation": completed.generation,
+                    },
+                },
+            },
+        )
+
+    async def _finish_recovery(
+        self,
+        binding: StableRuntimeBinding,
+        saved_request: AgentExecutionRequest | None,
+        *,
+        retry_save: bool,
+        settlement: dict[str, Any] | None = None,
+    ) -> None:
+        """Mark released resources cleaned once any required save is durable.
+
+        Until then the binding stays ``cleanup_pending`` so later passes retry
+        only the save, and each pass reports the original failure and the
+        retained copy. An elapsed retention window is never a save.
+        """
+
+        phases = binding.phaseResults or {}
+        if retry_save and saved_request is not None and "saved" not in phases:
+            binding = await self._save_or_retain(saved_request, binding)
+            phases = binding.phaseResults or {}
+        updates = None
+        if settlement is not None and "cleanupSettlement" not in phases:
+            updates = {"phaseResults": {**phases, "cleanupSettlement": settlement}}
+        if saved_request is None or "saved" in phases:
+            await self._runtime_bindings.update(
+                binding.bindingId,
+                expected_revision=binding.revision,
+                expected_fencing_generation=binding.fencingGeneration,
+                state=RuntimeBindingState.cleaned,
+                updates=updates,
+            )
+            return
+        if updates is not None:
+            binding = await self._update_binding(binding, updates=updates)
+        deferred = (binding.phaseResults or {}).get("saveDeferred") or {}
+        try:
+            location = str(
+                self._workspace_publisher.resolve_request_workspace(
+                    saved_request, must_exist=False
+                )
+            )
+        except Exception:  # noqa: BLE001 - the locator still names the copy
+            location = json.dumps(
+                (saved_request.workspace_spec or {}).get("workspaceLocator"),
+                sort_keys=True,
+            )
+        raise UnsavedWorkspaceRetained(
+            cause=str(deferred.get("reasonCode") or "unknown"),
+            recovery_location=location,
         )
 
 
-__all__ = ["GenericOmnigentHostRealizer"]
+def _recovery_request(binding: StableRuntimeBinding) -> AgentExecutionRequest | None:
+    """Return the persisted request whose workspace recovery must save."""
+
+    saved_request = (binding.phaseResults or {}).get("workspace")
+    if not saved_request:
+        return None
+    # Historical receipts omitted the top-level copy of the Step Execution's
+    # plan; recover only that proven omission.
+    saved_request = dict(saved_request)
+    step_plan = (saved_request.get("stepExecution") or {}).get(
+        "omnigentExecutionPlan"
+    )
+    if step_plan and step_plan.get("planRef") != binding.executionPlanRef:
+        raise HarnessPlatformError(
+            "saved workspace plan differs from its runtime binding",
+            code=HarnessPlatformFailure.OMNIGENT_RUNTIME_BINDING_CONFLICT,
+        )
+    if step_plan and "omnigentExecutionPlan" not in saved_request:
+        saved_request["omnigentExecutionPlan"] = step_plan
+    return AgentExecutionRequest.model_validate(saved_request)
+
+
+class UnsavedWorkspaceRetained(HarnessPlatformError):
+    """Runtime resources are released but the required save is still deferred.
+
+    ``diagnostics`` carries the original save failure and where the only copy
+    of the work is kept, for the operator.
+    """
+
+    def __init__(self, *, cause: str, recovery_location: str) -> None:
+        super().__init__(
+            f"workspace save is still deferred ({cause}); the only copy of the "
+            f"work is retained at {recovery_location}",
+            code=HarnessPlatformFailure.OMNIGENT_WORKSPACE_SAVE_DEFERRED,
+        )
+        self.diagnostics = {"cause": cause, "recoveryLocation": recovery_location}
+
+
+__all__ = ["GenericOmnigentHostRealizer", "UnsavedWorkspaceRetained"]

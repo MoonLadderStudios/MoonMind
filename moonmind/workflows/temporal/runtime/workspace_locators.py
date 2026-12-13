@@ -386,8 +386,8 @@ class SandboxWorkspaceRecordStore:
     ) -> dict[str, Any]:
         """Keep the only copy of work whose required save has not completed.
 
-        The first recording fixes the bounded retention window; a repeated
-        failure reports the same decision instead of extending it.
+        The first recording fixes the decision and its retention window; a
+        repeated failure reports the same decision instead of extending it.
         """
 
         from moonmind.schemas.saved_work_retention import (
@@ -423,6 +423,23 @@ class SandboxWorkspaceRecordStore:
         """Release the unsaved decision once the required save is durable."""
 
         self._unsaved_marker_path(workspace_id).unlink(missing_ok=True)
+
+    def unsaved_superseded(self, workspace_id: str) -> bool:
+        """Whether a current verified save postdates the unsaved decision.
+
+        Only such a save holds the work the failed save left behind; the
+        decision's retention window elapsing is not a save.
+        """
+
+        if not self.save_is_current(workspace_id):
+            return False
+        try:
+            return (
+                self._saved_marker_path(workspace_id).stat().st_mtime
+                > self._unsaved_marker_path(workspace_id).stat().st_mtime
+            )
+        except FileNotFoundError:
+            return False
 
     def _saved_marker_path(self, workspace_id: str) -> Path:
         candidate = (self.store_root / f"{workspace_id}.saved.json").resolve()

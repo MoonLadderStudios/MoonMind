@@ -299,7 +299,7 @@ eligibility:
     - every unexpired existing-workspace claim belongs to a closed workflow
     - newest activity (owner close time, record files, path mtime) is older than workspace retention, or than grace under critical storage pressure once a current verified save exists
     - no live container mounts the workspace path or its volume subpath
-    - no unexpired unsaved-work marker records a failed required save
+    - no unsaved-work marker without a newer verified save records a failed required save
   deleteWith:
     - the owner record, materialization/readiness/unsaved markers and claim directory
 safety:
@@ -317,13 +317,13 @@ A failed or unavailable Temporal lookup, for the whole pass or for one
 workflow, keeps every affected workspace and is reported as a pass error.
 New claims record the workflow actually using the workspace, so a running
 reader of a closed owner's workspace keeps it. Legacy claims without verified
-reader identity remain protected until expiry. The janitor holds the same
-process- and thread-safe filesystem lock as grant admission across its final
+reader identity remain protected until expiry. The janitor holds grant
+admission's process- and thread-safe filesystem lock across its final
 claim check, the move into quarantine and the record removal. The lock inode
 lives outside the removed records; grant admission rechecks that the workspace
 still exists while holding it, so a late claim cannot reopen deleted content. Owner close
 time, not workspace creation, starts the retention window, so a long-running
-workflow keeps its checkout for the full window after it finishes.
+workflow keeps its checkout for the full window.
 
 When a required save fails, the generic Omnigent realizer still stops the host
 and releases credentials and provider capacity, but first records an
@@ -331,13 +331,12 @@ unsaved-work marker (`<workspace_id>.unsaved.json`) beside the owner record and
 an identical `saveDeferred` runtime-binding receipt. The workspace is then the
 only copy of the work (`locally_retained_but_unsaved`). The janitor classifies
 it `protected_unsaved`, including in its rescan and under the claims lock,
-until the marker's `retainUntil`. That bound is fixed when the failure is first
-recorded, using `SAVED_WORK_UNSAVED_LOCAL_RETENTION` from the saved-work
-retention owner, and repeated failures do not extend it. A later
-successful save clears the marker and returns the workspace to ordinary
-retention. If the marker cannot be written, cleanup stays pending instead of
-releasing anything. When a full or unreachable artifact store stops a running
-turn, the attempt reports `OMNIGENT_ARTIFACT_STORAGE_UNAVAILABLE` with
+until the marker is cleared or a newer verified save exists. The marker's
+`retainUntil`, fixed at the first failure, is reported but is not a save. A
+binding the janitor recovers stays `cleanup_pending` while it retries the save
+each pass, reporting `OMNIGENT_WORKSPACE_SAVE_DEFERRED`, the original cause and the
+workspace path. If the marker cannot be written, cleanup stays pending.
+When a full or unreachable artifact store stops a running turn, the attempt reports `OMNIGENT_ARTIFACT_STORAGE_UNAVAILABLE` with
 `retry_step_execution`: the parent's after-execution checkpoint capture waits
 for storage, and only that step restarts, from the captured workspace. A
 finished turn never restarts, which would bill it again: its save waits up to
@@ -668,7 +667,7 @@ Before deleting a workspace or artifact root, the janitor must verify all of the
 9. The newest relevant timestamp is older than both retention (none for a
    sandbox workspace with a current verified save under critical storage
    pressure) and grace windows,
-   and no unexpired unsaved-work marker protects a sandbox workspace.
+   and no unsuperseded unsaved-work marker protects a sandbox workspace.
 10. The candidate is still eligible after a second just-before-delete scan.
 11. The per-pass path and byte budgets allow deletion.
 12. Dry-run mode is disabled.
@@ -743,7 +742,7 @@ Each candidate should receive exactly one final classification:
 | `protected_active` | At least one owner is active or has `activeTurnId`. |
 | `protected_recent` | All owners are terminal, but retention/grace has not elapsed. |
 | `protected_shared` | A shared workspace has at least one recent or active owner. |
-| `protected_unsaved` | A required save failed and the bounded unsaved-work retention has not expired. |
+| `protected_unsaved` | A required save failed and no newer verified save holds its work. |
 | `eligible` | All deletion gates pass, but dry-run may prevent deletion. |
 | `deleted` | Candidate was renamed and removed. |
 | `skipped_unsafe_path` | Path is outside canonical roots, symlinked, or traversal-like. |

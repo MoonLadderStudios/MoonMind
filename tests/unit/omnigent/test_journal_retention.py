@@ -1387,3 +1387,103 @@ async def test_batch_retired_only_by_its_complete_immutable_pair(journals):
     assert (after.event_id, after.artifact_ref) == (before.event_id, pair[1])
     artifact = await _artifact(sessions, service, after.artifact_ref)
     assert json.loads(blobs.read_bytes(artifact.storage_key)) == event
+
+
+async def _stale_generic_session(sessions, session_id, *, run_id="run-test"):
+    async with sessions() as session:
+        row = await session.get(OmnigentBridgeSession, session_id)
+        row.status = "active"
+        row.moonmind_workflow_id = "workflow-test"
+        row.moonmind_run_id = run_id
+        row.host_lease_ref = "omnigent-host-lease:sha256:" + "a" * 64
+        row.updated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_owner_closure_reconciles_stale_status_but_keeps_uncommitted_chunks(
+    journals,
+):
+    """MoonLadderStudios/MoonMind#5663: closed owners' rows stop pinning journals.
+
+    Reconciliation only ends the stale status. Uncommitted chunk pairs stay
+    protected, and expiry of the rest is left to the ordinary lifecycle.
+    """
+
+    store, session_id, sessions, service, blobs, publish = journals
+    committed = await publish(1)
+    await store.attach_active_journal_refs(
+        session_id, raw_ref=committed[0], normalized_ref=committed[1]
+    )
+    pending = await publish(2, chunk=1)
+    async with sessions() as session:
+        row = await session.get(OmnigentBridgeSession, session_id)
+        row.metadata_ = {
+            **(row.metadata_ or {}),
+            bridge_store.SEALED_JOURNAL_CHUNKS_KEY: [
+                {"raw": pending[0], "normalized": pending[1]}
+            ],
+        }
+        await session.commit()
+    await _stale_generic_session(sessions, session_id)
+
+    stale = await store.list_stale_open_generic_sessions(
+        updated_before=datetime.now(UTC) - timedelta(minutes=5)
+    )
+    assert [row.bridge_session_id for row in stale] == [session_id]
+    closure = {"workflowId": "workflow-test", "runId": "run-test", "status": "canceled"}
+    assert await store.reconcile_closed_owner(
+        session_id, status="canceled", owner_closure=closure
+    )
+    # A second reconciliation of a terminal row writes nothing.
+    assert not await store.reconcile_closed_owner(
+        session_id, status="failed", owner_closure=closure
+    )
+    assert await store.list_stale_open_generic_sessions(
+        updated_before=datetime.now(UTC)
+    ) == []
+
+    async with sessions() as session:
+        row = await session.get(OmnigentBridgeSession, session_id)
+        assert row.status == "canceled"
+        assert row.terminal_refs["ownerClosure"] == closure
+        assert row.metadata_[bridge_store.SEALED_JOURNAL_CHUNKS_KEY]
+        artifacts = service(session)
+        for ref in committed + pending:
+            artifact = await artifacts._repository.get_artifact(
+                ref.removeprefix("artifact:")
+            )
+            artifact.expires_at = datetime.now(UTC) - timedelta(days=1)
+        await artifacts._repository.commit()
+        result = await artifacts.sweep_lifecycle(
+            principal="service:storage-maintenance"
+        )
+        # Uncommitted chunk pairs keep the whole history for their compactor.
+        assert result.soft_deleted_count == 0
+        for ref in committed + pending:
+            artifact = await artifacts._repository.get_artifact(
+                ref.removeprefix("artifact:")
+            )
+            assert artifact.status is TemporalArtifactStatus.COMPLETE
+
+        # Once the compactor's ref swap retires the pairs, expiry is ordinary.
+        row.metadata_ = {
+            key: value
+            for key, value in row.metadata_.items()
+            if key != bridge_store.SEALED_JOURNAL_CHUNKS_KEY
+        }
+        await session.commit()
+        result = await artifacts.sweep_lifecycle(
+            principal="service:storage-maintenance"
+        )
+        assert result.soft_deleted_count == 4
+
+
+@pytest.mark.asyncio
+async def test_rows_without_exact_owner_run_are_never_listed_for_closure(journals):
+    store, session_id, sessions, _service, _blobs, _publish = journals
+    await _stale_generic_session(sessions, session_id, run_id=None)
+
+    assert await store.list_stale_open_generic_sessions(
+        updated_before=datetime.now(UTC)
+    ) == []
