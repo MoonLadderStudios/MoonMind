@@ -348,12 +348,14 @@ jobs:
           path: artifacts/owner-receipts/hermetic
           merge-multiple: false
       - name: Download exact host owner receipts
-        if: needs.select-test-suites.outputs.host_recovery == 'true'
+        # The directory keeps the artifact's own attempt: a failed-job rerun
+        # retains this job's earlier receipt, and a lone pattern match would be
+        # extracted without its name, so its attempt would be misread.
+        if: needs.omnigent-host-recovery.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: omnigent-host-recovery-${{ github.run_id }}-*
-          path: artifacts/owner-receipts/host-recovery
-          merge-multiple: false
+          name: omnigent-host-recovery-${{ github.run_id }}-${{ needs.omnigent-host-recovery.outputs.attempt }}
+          path: artifacts/owner-receipts/host-recovery/omnigent-host-recovery-${{ github.run_id }}-${{ needs.omnigent-host-recovery.outputs.attempt }}
       - name: Download frontend owner receipt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1596,6 +1598,7 @@ jobs:
       CANDIDATE_ARCHIVE: ${{ inputs.candidate_oci_artifact || needs.prepare-app-image.outputs.artifact_name }}
     outputs:
       qualified_image: ${{ steps.candidate.outputs.image }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
