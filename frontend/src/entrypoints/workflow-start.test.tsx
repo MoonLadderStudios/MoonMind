@@ -10723,6 +10723,27 @@ describe("resolveDefaultProviderProfileId", () => {
     ).toBe("missing-profile");
   });
 
+  it("takes a native Harness's own account, as the launch path does", () => {
+    const inventory = [
+      { profile_id: "codex-default", runtime_id: "codex_cli", is_default: true, enabled: true },
+      { profile_id: "claude-z", runtime_id: "claude_code", priority: 50, enabled: true },
+      { profile_id: "claude-b", runtime_id: "claude_code", priority: 10, enabled: true },
+      { profile_id: "claude-a", runtime_id: "claude_code", priority: 10, enabled: true },
+      { profile_id: "claude-off", runtime_id: "claude_code", is_default: true, enabled: false },
+    ];
+    expect(resolveDefaultProviderProfileId(inventory, null, "claude_code")).toBe("claude-z");
+    inventory[2]!.is_default = true;
+    expect(resolveDefaultProviderProfileId(inventory, null, "claude_code")).toBe("claude-b");
+    inventory[2]!.is_default = false;
+    inventory[0]!.priority = 0;
+    expect(resolveDefaultProviderProfileId(inventory.slice(2), null, "claude_code")).toBe("claude-a");
+    // No enabled account for the Harness: none rather than another Harness's.
+    expect(resolveDefaultProviderProfileId(inventory.slice(0, 1).concat(inventory.slice(4)), null, "claude_code")).toBe("");
+    expect(resolveDefaultProviderProfileId(inventory, "claude-off", "claude_code")).toBe("claude-off");
+    // OpenCode names no account, so the inventory default still applies.
+    expect(resolveDefaultProviderProfileId(inventory, null, "omnigent")).toBe("codex-default");
+  });
+
   it("falls back to is_default when the configured ref is blank", () => {
     expect(resolveDefaultProviderProfileId(profiles, "   ")).toBe("codex");
     expect(resolveDefaultProviderProfileId(profiles, null)).toBe("codex");
@@ -11065,6 +11086,7 @@ describe("Task Create runtime switch layout stability", () => {
         ...mockDashboardConfig,
         system: {
           ...mockDashboardConfig.system,
+          defaultAgentRuntime: "claude_code",
           runtimeTargetCatalog: {
             ...catalog,
             targets: [
@@ -11148,7 +11170,9 @@ describe("Task Create runtime switch layout stability", () => {
         { profile_id: "selected-profile", runtime_id: runtimeId, is_default: true },
       ]],
     ], (_url, init, input) => fallback(input, init)));
-    renderWithClient(<WorkflowStartPage payload={mockPayload} />);
+    renderWithClient(<WorkflowStartPage payload={{ ...mockPayload, initialData: { dashboardConfig: {
+      ...mockDashboardConfig, system: { ...mockDashboardConfig.system, providerProfiles: { defaultProfileRef: "selected-profile" } },
+    } } }} />);
     await waitFor(() => expect((screen.getByLabelText("Provider Profile") as HTMLSelectElement).value).toBe("selected-profile"));
     await waitFor(() => expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe(runtimeId));
     fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Preserve the selected Profile's runtime intent." } });
@@ -11381,10 +11405,35 @@ describe("Task Create runtime switch layout stability", () => {
     } } }} />);
     const link = await screen.findByRole("link", { name: "Fix the default" });
     expect(link.getAttribute("href")).toBe("/settings/providers-secrets#new-work-defaults");
-    expect(link.closest("p")?.textContent).toContain("New work defaults to disabled-default, which is disabled.");
+    expect(link.closest("p")?.textContent).toContain(
+      "New work defaults to disabled-default, which is disabled. Create won't switch to another account on its own.",
+    );
     expect(link.closest('[aria-label="Dashboard notifications"]')).toBeNull();
+    // MoonLadderStudios/MoonMind#5665: the unavailable account stays selected.
+    expect((screen.getByLabelText("Provider Profile") as HTMLSelectElement).value).toBe("disabled-default");
     fireEvent.change(screen.getByLabelText("Provider Profile"), { target: { value: "healthy-choice" } });
     await waitFor(() => expect(screen.queryByRole("link", { name: "Fix the default" })).toBeNull());
+  });
+
+  it("keeps a harness-only default on its Harness when that Harness has no enabled profile", async () => {
+    const fallback = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(routeFetch([
+      [/^\/api\/v1\/provider-profiles/, [
+        { profile_id: "codex-default", runtime_id: "codex_cli", enabled: true, is_default: true },
+        { profile_id: "claude-off", runtime_id: "claude_code", enabled: false, is_default: true },
+      ]],
+    ], (_url, init, input) => fallback(input, init)));
+    renderWithClient(<WorkflowStartPage payload={{ ...mockPayload, initialData: { dashboardConfig: {
+      ...mockDashboardConfig, system: { ...mockDashboardConfig.system, defaultAgentRuntime: "claude_code" },
+    } } }} />);
+    const link = await screen.findByRole("link", { name: "Fix the default" });
+    expect(link.closest("p")?.textContent).toContain(
+      "New work defaults to Claude Code, which has no enabled profile. Create won't switch to another account on its own.",
+    );
+    expect((screen.getByLabelText("Harness") as HTMLSelectElement).value).toBe("claude_code");
+    const profile = screen.getByLabelText("Provider Profile") as HTMLSelectElement;
+    expect(profile.value).toBe("");
+    expect(profile.selectedOptions[0]?.textContent).toBe("Choose a Claude Code Provider Profile");
   });
 
   it("GH5235 removes the blocked-default warning after an explicit Harness choice", async () => {

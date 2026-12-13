@@ -1123,9 +1123,8 @@ async def resolve_dashboard_runtime_config(
     - ``workflow.default_runtime``
     - ``workflow.default_publish_mode``
     - ``workflow.default_provider_profile_ref`` (falls back to the deployment
-      environment). Refs are dropped when their diagnostics indicate the
-      profile is missing or disabled, so the frontend can fall back to its
-      ``is_default`` lookup instead of selecting a stale ID.
+      environment). A missing or disabled ref is still sent, so Create names
+      the unavailable account instead of silently selecting another one.
     """
 
     # Create-page config performs blocking GitHub repository discovery; run it
@@ -1157,15 +1156,10 @@ async def resolve_dashboard_runtime_config(
         profile_eff = await service.effective_value_async(
             "workflow.default_provider_profile_ref"
         )
-        # This is a form suggestion only. Submission preserves the configured
-        # account even when unavailable, so unattended callers cannot switch it.
+        # Submission preserves the configured account even when unavailable,
+        # so Create shows that account rather than switching to another one.
         if isinstance(profile_eff.value, str) and profile_eff.value.strip():
-            if not any(
-                diagnostic.code
-                in {"provider_profile_not_found", "provider_profile_disabled"}
-                for diagnostic in profile_eff.diagnostics
-            ):
-                profile_ref = profile_eff.value.strip()
+            profile_ref = profile_eff.value.strip()
     except Exception:
         # Settings overrides are best-effort. If the DB is unreachable or the
         # catalog service raises, fall back to the env/settings-only defaults

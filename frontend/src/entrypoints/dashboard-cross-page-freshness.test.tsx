@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import type { BootPayload } from '../boot/parseBootPayload';
 import { navigateTo } from '../lib/navigation';
+import { DASHBOARD_UI_INFO_QUERY_KEY } from '../lib/sharedQueryKeys';
 import { act, fireEvent, renderWithClient, screen, waitFor, within } from '../utils/test-utils';
 import { DashboardApp } from './dashboard-app';
 
@@ -23,9 +24,10 @@ type FakeProfile = {
   enabled: boolean;
   launch_ready: boolean;
   is_default: boolean;
+  priority: number;
 };
 
-function profile(profileId: string): FakeProfile {
+function profile(profileId: string, overrides: Partial<FakeProfile> = {}): FakeProfile {
   return {
     profile_id: profileId,
     runtime_id: 'codex_cli',
@@ -40,7 +42,13 @@ function profile(profileId: string): FakeProfile {
     enabled: true,
     launch_ready: true,
     is_default: false,
+    priority: 100,
+    ...overrides,
   };
+}
+
+function claudeProfile(profileId: string, overrides: Partial<FakeProfile> = {}): FakeProfile {
+  return profile(profileId, { runtime_id: 'claude_code', provider_id: 'anthropic', ...overrides });
 }
 
 const presetField = (value: unknown, editable = true) => ({
@@ -115,6 +123,8 @@ let server: {
   defaultRuntime: string;
   defaultProfileRef: string | null;
   settingsVersion: number;
+  submissions: Array<{ payload: { task: { instructions?: string; runtime?: { mode?: string; profileId?: string } } } }>;
+  executions: Record<string, unknown>;
 };
 
 function uiInfo() {
@@ -131,6 +141,7 @@ function uiInfo() {
     limits: {},
     endpoints: {},
     dashboardConfig: {
+      features: { temporalDashboard: { temporalTaskEditing: true } },
       sources: {
         temporal: { create: '/api/executions', list: '/api/executions', artifactCreate: '/api/artifacts' },
         github: { branches: '/api/github/branches?repository={repository}' },
@@ -139,7 +150,7 @@ function uiInfo() {
         defaultRepository: 'MoonLadderStudios/MoonMind',
         defaultAgentRuntime: server.defaultRuntime,
         defaultPublishMode: 'pr',
-        supportedAgentRuntimes: ['codex_cli'],
+        supportedAgentRuntimes: ['codex_cli', 'claude_code'],
         providerProfiles: {
           list: '/api/v1/provider-profiles',
           defaultProfileRef: server.defaultProfileRef,
@@ -157,7 +168,7 @@ function settingsCatalog() {
         settingDescriptor('workflow.default_runtime', 'Default Harness', {
           type: 'enum', ui: 'select', effective_value: server.defaultRuntime,
           value_version: server.settingsVersion,
-          options: [{ value: 'codex_cli', label: 'Codex' }],
+          options: [{ value: 'codex_cli', label: 'Codex' }, { value: 'claude_code', label: 'Claude Code' }],
         }),
         settingDescriptor('workflow.default_provider_profile_ref', 'Default Provider Profile', {
           type: 'string', ui: 'provider_profile_picker', order: 70,
@@ -246,6 +257,14 @@ async function fakeApi(input: RequestInfo | URL, init?: RequestInit): Promise<Re
     return jsonResponse({ items: { worker: server.skills } });
   }
 
+  const detail = url.match(/^\/api\/executions\/([^/?]+)\?source=temporal$/);
+  if (detail?.[1] && server.executions[decodeURIComponent(detail[1])]) {
+    return jsonResponse(server.executions[decodeURIComponent(detail[1])]);
+  }
+  if (url === '/api/executions' && method === 'POST') {
+    server.submissions.push(JSON.parse(String(init?.body)));
+    return jsonResponse({ workflowId: `mm:fresh-${server.submissions.length}` }, 201);
+  }
   if (url.startsWith('/api/github/branches')) {
     return jsonResponse({ items: [{ value: 'main', label: 'main', source: 'github' }], defaultBranch: 'main', error: null });
   }
@@ -263,6 +282,8 @@ beforeEach(() => {
     defaultRuntime: 'codex_cli',
     defaultProfileRef: null,
     settingsVersion: 1,
+    submissions: [],
+    executions: {},
   };
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -389,4 +410,170 @@ describe('a change saved on another page reaches an open Create form', () => {
     const after = await createProviderProfileSelect();
     await waitFor(() => expect(after.value).toBe('codex-beta'));
   }, 30_000);
+});
+
+// MoonLadderStudios/MoonMind#5665: Create must show and submit the saved
+// default for new work. A harness-only default names a harness, so the account
+// is that harness's preferred profile, as the launch path picks it, even when
+// another harness's default profile is listed first.
+describe('a fresh Create uses the default for new work', () => {
+  beforeEach(() => {
+    server.profiles = [
+      profile('codex-default', { is_default: true }),
+      claudeProfile('claude-backup', { priority: 50 }),
+      claudeProfile('claude-preferred', { is_default: true }),
+    ];
+    server.defaultRuntime = 'claude_code';
+  });
+
+  async function expectCreatePair(runtimeId: string, profileId: string) {
+    await createProviderProfileSelect();
+    const pair = () => [
+      (screen.getByLabelText('Harness') as HTMLSelectElement).value,
+      (screen.getByLabelText('Provider Profile') as HTMLSelectElement).value,
+    ];
+    await waitFor(() => expect(pair()).toEqual([runtimeId, profileId]));
+    // An unset profile briefly displays the first option; the settled pair must hold.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    expect(pair()).toEqual([runtimeId, profileId]);
+  }
+
+  async function submitCreate(instructions: string) {
+    fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: instructions } });
+    const before = server.submissions.length;
+    const start = screen.getByRole('button', { name: 'Start Workflow' }) as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(server.submissions).toHaveLength(before + 1));
+    // Create opens the new workflow. The URL changes before the workflow page
+    // renders, and until then the submitted form stays mounted, so wait for it
+    // to leave as an operator would before returning to Create.
+    await waitFor(() => expect(window.location.pathname).toBe(`/workflows/mm%3Afresh-${before + 1}`));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Start Workflow' })).toBeNull(), { timeout: 10_000 });
+    return server.submissions.at(-1)!.payload.task.runtime;
+  }
+
+  async function refetchUiInfo(queryClient: { invalidateQueries: (filters: { queryKey: readonly unknown[] }) => Promise<void> }) {
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: DASHBOARD_UI_INFO_QUERY_KEY });
+    });
+  }
+
+  async function saveDefaultInSettings(selection: string) {
+    navigateInApp('/settings/providers-secrets');
+    const card = await screen.findByRole('region', { name: 'Defaults for new work' }, { timeout: 10_000 });
+    const picker = (await within(card).findByLabelText('Default for new work')) as HTMLSelectElement;
+    await waitFor(() => expect(optionValues(picker)).toContain(selection));
+    const version = server.settingsVersion;
+    fireEvent.change(picker, { target: { value: selection } });
+    fireEvent.click(within(card).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(server.settingsVersion).toBe(version + 1));
+    await waitFor(() => expect(within(card).queryByRole('button', { name: 'Save' })).toBeNull());
+  }
+
+  it('shows and submits the default pair on a direct visit, from Workflows, after another pair, and after a cold reload', async () => {
+    const firstApp = renderWithClient(<DashboardApp payload={payload} />);
+
+    await expectCreatePair('claude_code', 'claude-preferred');
+    expect(await submitCreate('Direct visit.')).toMatchObject({ mode: 'claude_code', profileId: 'claude-preferred' });
+
+    navigateInApp('/workflows');
+    await returnToCreateThroughNav();
+    await expectCreatePair('claude_code', 'claude-preferred');
+
+    // Work submitted with another pair does not carry into the next Create.
+    fireEvent.change(screen.getByLabelText('Harness'), { target: { value: 'codex_cli' } });
+    fireEvent.change(await createProviderProfileSelect(), { target: { value: 'codex-default' } });
+    await expectCreatePair('codex_cli', 'codex-default');
+    expect(await submitCreate('Another pair.')).toMatchObject({ mode: 'codex_cli', profileId: 'codex-default' });
+    await returnToCreateThroughNav();
+    await expectCreatePair('claude_code', 'claude-preferred');
+
+    firstApp.unmount();
+    window.history.replaceState({}, '', '/workflows/new');
+    renderWithClient(<DashboardApp payload={payload} />);
+    await expectCreatePair('claude_code', 'claude-preferred');
+    expect(await submitCreate('Cold reload.')).toMatchObject({ mode: 'claude_code', profileId: 'claude-preferred' });
+  }, 60_000);
+
+  it('starts a fresh Create from the default after Rerun used another pair, and Rerun keeps its pair', async () => {
+    server.executions['mm:recorded'] = {
+      workflowId: 'mm:recorded',
+      runId: 'mm:recorded-run',
+      workflowType: 'MoonMind.UserWorkflow',
+      state: 'completed',
+      targetRuntime: 'codex_cli',
+      repository: 'MoonLadderStudios/MoonMind',
+      startingBranch: 'main',
+      publishMode: 'pr',
+      inputParameters: {
+        targetRuntime: 'codex_cli',
+        workflow: {
+          instructions: 'Recorded instructions.',
+          runtime: { mode: 'codex_cli', profileId: 'codex-default' },
+          git: { startingBranch: 'main' },
+          publish: { mode: 'pr' },
+        },
+      },
+      actions: { canRerun: true, canEditForRerun: true },
+    };
+    const rerunPath = '/workflows/new?rerunExecutionId=mm%3Arecorded&mode=edit';
+    window.history.replaceState({}, '', rerunPath);
+    renderWithClient(<DashboardApp payload={payload} />);
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toBe('Recorded instructions.'),
+      { timeout: 10_000 });
+    await expectCreatePair('codex_cli', 'codex-default');
+
+    await returnToCreateThroughNav();
+    await expectCreatePair('claude_code', 'claude-preferred');
+    expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toBe('');
+    expect(await submitCreate('Genuinely new work.')).toMatchObject({ mode: 'claude_code', profileId: 'claude-preferred' });
+
+    navigateInApp(rerunPath);
+    await waitFor(() =>
+      expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toBe('Recorded instructions.'));
+    await expectCreatePair('codex_cli', 'codex-default');
+  }, 60_000);
+
+  it('reflects a harness change and a same-harness profile change saved in Settings', async () => {
+    server.defaultRuntime = 'codex_cli';
+    renderWithClient(<DashboardApp payload={payload} />);
+    await expectCreatePair('codex_cli', 'codex-default');
+
+    await saveDefaultInSettings('runtime:claude_code');
+    expect(server.defaultRuntime).toBe('claude_code');
+    await returnToCreateThroughNav();
+    await expectCreatePair('claude_code', 'claude-preferred');
+
+    await saveDefaultInSettings('profile:claude-backup');
+    expect(server.defaultProfileRef).toBe('claude-backup');
+    await returnToCreateThroughNav();
+    await expectCreatePair('claude_code', 'claude-backup');
+    expect(await submitCreate('Changed default.')).toMatchObject({ mode: 'claude_code', profileId: 'claude-backup' });
+  }, 60_000);
+
+  it('updates an open, untouched Create when the default changes elsewhere, and keeps an explicit choice', async () => {
+    server.defaultRuntime = 'codex_cli';
+    const { queryClient } = renderWithClient(<DashboardApp payload={payload} />);
+    await expectCreatePair('codex_cli', 'codex-default');
+    fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'Typed before the change.' } });
+
+    // Saved in another tab; this tab refetches /api/ui/info on focus.
+    server.defaultRuntime = 'claude_code';
+    await refetchUiInfo(queryClient);
+    await expectCreatePair('claude_code', 'claude-preferred');
+
+    server.defaultProfileRef = 'claude-backup';
+    await refetchUiInfo(queryClient);
+    await expectCreatePair('claude_code', 'claude-backup');
+
+    fireEvent.change(await createProviderProfileSelect(), { target: { value: 'claude-preferred' } });
+    server.defaultRuntime = 'codex_cli';
+    server.defaultProfileRef = null;
+    await refetchUiInfo(queryClient);
+    await expectCreatePair('claude_code', 'claude-preferred');
+    expect(await submitCreate('Explicit choice.')).toMatchObject({ mode: 'claude_code', profileId: 'claude-preferred' });
+  }, 60_000);
 });
