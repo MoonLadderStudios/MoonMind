@@ -54,7 +54,11 @@ marker into a CLI override.
 
 The process shares one Temporal client, metrics listener, health listener, and
 Omnigent transport lifecycle. Each fleet keeps its own handlers and queue slot
-budgets. Readiness waits for every selected poller; any poller failure stops the
+budgets, and builds only the handler families its catalog activities bind and
+the native tools whose trusted definitions route to it. Other fleets' tool
+modules and agent-runtime dependencies load only in a process that selects
+those fleets, which keeps each worker's resident memory to what it serves;
+a missing family fails startup rather than the first task. Readiness waits for every selected poller; any poller failure stops the
 group. Shutdown withdraws readiness and drains all workers before closing fleet
 resources and shared transports. `/readyz` exposes the selected `fleets` and
 per-fleet `fleetSpecs`. Top-level queues and registrations are unions, with shared
