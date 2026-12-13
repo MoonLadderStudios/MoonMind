@@ -631,9 +631,14 @@ a release-number difference alone does not quarantine an otherwise qualified
 host. The resolver also runs
 `services/omnigent/moonmind-host/verify-warm-plugin-cache.sh` against the exact
 selected OpenCode image, proving plugin-enabled server startup with networking
-disabled. Missing or incomplete caches, failed startup, and probe timeouts
-block compatibility even when labels and versions match. Host Class selection
-and advertised inventory consume that verdict until reconciliation succeeds.
+disabled. A missing or incomplete cache, failed startup or probe timeout blocks
+compatibility even when labels and versions match. Every reconciliation pass
+still observes the live server, refreshes tags and rereads build labels. A
+successful version or bootstrap probe is reused for up to an hour while its
+image digest, platform and probe are unchanged (for a host, also the server
+digest and build pin); a failed probe reruns on the next pass. Host Class
+selection and advertised inventory consume that verdict until reconciliation
+succeeds.
 
 Host admission uses observed deployment authority. On the default mutable-tag
 path the resolver judges the freshly resolved tag first and

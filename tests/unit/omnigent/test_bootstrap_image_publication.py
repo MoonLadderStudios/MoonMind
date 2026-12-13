@@ -21,6 +21,15 @@ HOST_REF = "ghcr.io/moonladderstudios/omnigent-host-opencode@sha256:" + "2" * 64
 BUILD_DIGEST = "sha256:" + "3" * 64
 
 
+@pytest.fixture(autouse=True)
+def _forget_reused_image_checks():
+    """Each test starts without probe results another test recorded."""
+
+    image_resolution.reset_image_check_reuse()
+    yield
+    image_resolution.reset_image_check_reuse()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe_exit", [0, 1, 78, 124])
 async def test_image_admission_checks_bootstrap_contents_not_only_version(monkeypatch, probe_exit):
@@ -165,6 +174,8 @@ async def test_compatibility_uses_the_running_compose_server_image(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -222,6 +233,8 @@ async def test_mutable_server_fails_closed_without_live_compose_evidence(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -421,6 +434,8 @@ async def test_default_resolution_records_independent_build_provenance(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -489,6 +504,8 @@ async def test_resolution_quarantines_operator_and_host_build_identity_mismatch(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -558,6 +575,8 @@ async def test_resolution_accepts_an_explicit_independently_paired_build(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -601,6 +620,8 @@ async def test_resolution_records_server_and_host_build_drift_without_quarantine
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -662,6 +683,8 @@ async def test_resolution_records_mislabeled_host_version_drift(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             assert cmd[1].endswith("services/omnigent/moonmind-host/verify-warm-plugin-cache.sh")
             return 0, '', ''
@@ -1065,6 +1088,8 @@ def _install_paired_runtime_fakes(
 
     async def run(cmd, timeout=30):
         del timeout
+        if cmd[-1] == image_resolution._PLATFORM_FORMAT:
+            return 0, "linux/amd64", ""
         if cmd[0] == "sh":
             observed["probes"].append(cmd[2])
             if cmd[2] in bootstrap_fail_hosts:
@@ -1806,3 +1831,332 @@ async def test_malformed_shared_selection_never_pulls_a_substituted_image(
     result = await image_resolution.resolve_omnigent_images(configuration)
     assert result.shared_host_image_ref is None
     pull.assert_not_awaited()
+
+
+# --- Reconciliation passes over unchanged inputs ----------------------------
+#
+# The API reconciler resolves images 5 s after startup and every 120 s after
+# that. Live server observation, tag refresh and the admission ladder run on
+# every pass; the probe containers run only when their exact inputs are new,
+# changed, expired or previously failed.
+
+SERVER_REPOSITORY = "ghcr.io/omnigent-ai/omnigent-server"
+SERVER_A = SERVER_REPOSITORY + "@sha256:" + "1" * 64
+SERVER_B = SERVER_REPOSITORY + "@sha256:" + "4" * 64
+HOST_A = HOST_REPOSITORY + "@sha256:" + "c" * 64
+HOST_B = HOST_REPOSITORY + "@sha256:" + "d" * 64
+_PASS_BUILDS = {
+    SERVER_A: RUNNING_SERVER_BUILD,
+    SERVER_B: NEWER_SERVER_BUILD,
+    HOST_A: RUNNING_SERVER_BUILD,
+    HOST_B: NEWER_SERVER_BUILD,
+}
+_COMPOSE_DEFAULTS = {
+    "OMNIGENT_IMAGE_REF": "",
+    "OMNIGENT_IMAGE": SERVER_REPOSITORY,
+    "OMNIGENT_IMAGE_TAG": "latest",
+    "OMNIGENT_OPENCODE_HOST_IMAGE_REF": "",
+    "OMNIGENT_OPENCODE_HOST_IMAGE": HOST_REPOSITORY,
+    "OMNIGENT_OPENCODE_HOST_IMAGE_TAG": "latest",
+    "OMNIGENT_PI_HOST_IMAGE_REF": "",
+    "OMNIGENT_SHARED_HOST_IMAGE_REF": "",
+    "OMNIGENT_SHARED_HOST_IMAGE": HOST_REPOSITORY,
+    "OMNIGENT_SHARED_HOST_IMAGE_TAG": "latest",
+}
+
+
+class _FakeDockerHost:
+    """One Docker daemon and registry serving the default Compose coordinates."""
+
+    def __init__(self) -> None:
+        self.registry = {
+            SERVER_REPOSITORY + ":latest": SERVER_A,
+            HOST_REPOSITORY + ":latest": HOST_A,
+        }
+        self.local_tags: dict[str, str] = {}
+        self.running_server: str | None = SERVER_A
+        self.platform = "linux/amd64"
+        self.failing_bootstrap: set[str] = set()
+        self.calls: list[list[str]] = []
+
+    @staticmethod
+    def _image_id(ref: str) -> str:
+        import hashlib
+
+        return "sha256:" + hashlib.sha256(ref.encode()).hexdigest()
+
+    def _local_ref(self, target: str) -> str | None:
+        if target in _PASS_BUILDS:
+            return target
+        if self.running_server and target == self._image_id(self.running_server):
+            return self.running_server
+        return self.local_tags.get(target)
+
+    async def run(self, cmd, timeout=30):
+        import json
+
+        del timeout
+        self.calls.append(list(cmd))
+        if cmd[0] == "sh":
+            assert cmd[1].endswith("verify-warm-plugin-cache.sh")
+            if cmd[2] in self.failing_bootstrap:
+                return 1, "", "opencode plugin did not become active"
+            return 0, "plugin became active offline", ""
+        if cmd[:2] == ["docker", "ps"]:
+            return 0, "omnigent-1\n" if self.running_server else "", ""
+        if cmd[:2] == ["docker", "inspect"]:
+            assert self.running_server and cmd[-1] == "omnigent-1"
+            return 0, self._image_id(self.running_server) + "\n", ""
+        if cmd[:2] == ["docker", "pull"]:
+            if cmd[2] in self.registry:
+                self.local_tags[cmd[2]] = self.registry[cmd[2]]
+                return 0, "", ""
+            return (0, "", "") if cmd[2] in _PASS_BUILDS else (1, "", "not found")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            ref = self._local_ref(cmd[3])
+            if ref is None:
+                return 1, "", "No such image"
+            if cmd[-1] == "{{json .RepoDigests}}":
+                return 0, json.dumps([ref]), ""
+            if cmd[-1] == "{{json .Config.Labels}}":
+                labels = {"moonmind.omnigent.build_digest": _PASS_BUILDS[ref]}
+                return 0, json.dumps(labels), ""
+            if cmd[-1] == "{{.Architecture}}":
+                return 0, self.platform.split("/")[1], ""
+            return 0, self.platform + "\n", ""
+        if cmd[:3] == ["docker", "run", "--rm"]:
+            return 0, "omnigent 0.12.0 (built for test)\n", ""
+        if cmd[:2] == ["docker", "images"]:
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    def take_calls(self) -> list[list[str]]:
+        calls, self.calls = self.calls, []
+        return calls
+
+
+def _probe_containers(calls: list[list[str]]) -> list[tuple[str, str]]:
+    """Short-lived containers started outside Compose, as (probe, image)."""
+
+    probes = []
+    for cmd in calls:
+        if cmd[0] == "sh":
+            probes.append(("bootstrap", cmd[2]))
+        elif cmd[:2] == ["docker", "run"]:
+            probes.append(("version", cmd[-2]))
+    return probes
+
+
+@pytest.fixture
+def docker_host(monkeypatch, tmp_path) -> _FakeDockerHost:
+    host = _FakeDockerHost()
+    monkeypatch.setenv(
+        "MOONMIND_OMNIGENT_RESOLVED_IMAGES_PATH", str(tmp_path / "resolved.json")
+    )
+    monkeypatch.setattr(image_resolution, "_run", host.run)
+    return host
+
+
+async def _reconcile_pass(configuration=None) -> ResolvedOmnigentDeploymentState:
+    from moonmind.omnigent.bootstrap import store
+
+    state = await image_resolution.resolve_omnigent_images(
+        dict(_COMPOSE_DEFAULTS, **(configuration or {}))
+    )
+    store.save_resolved_state(state)
+    return state
+
+
+def _assert_ready(state, server=SERVER_A, host=HOST_A) -> None:
+    compatibility = state.details["opencodeHostCompatibility"]
+    assert compatibility["status"] == "ready", compatibility
+    assert state.server_image_ref == server
+    assert state.opencode_host_image_ref == host
+    assert state.shared_host_image_ref == host
+
+
+@pytest.mark.asyncio
+async def test_unchanged_idle_passes_start_no_probe_containers(docker_host):
+    full_check = [
+        ("version", SERVER_A),
+        ("version", HOST_A),
+        ("bootstrap", HOST_A),
+    ]
+    for index in range(4):  # startup plus three healthy idle passes
+        state = await _reconcile_pass()
+        calls = docker_host.take_calls()
+
+        _assert_ready(state)
+        assert _probe_containers(calls) == (full_check if index == 0 else [])
+        # The live server is observed and the shared default host coordinate
+        # is refreshed against the registry once per pass.
+        assert sum(cmd[:2] == ["docker", "ps"] for cmd in calls) == 1
+        assert [cmd for cmd in calls if cmd[:2] == ["docker", "pull"]] == [
+            ["docker", "pull", HOST_REPOSITORY + ":latest"]
+        ]
+
+
+def _change_server(docker_host, _monkeypatch):
+    docker_host.running_server = SERVER_B
+    return {}
+
+
+def _change_host(docker_host, _monkeypatch):
+    docker_host.registry[HOST_REPOSITORY + ":latest"] = HOST_B
+    return {}
+
+
+def _change_build_pin(_docker_host, _monkeypatch):
+    return {"OMNIGENT_BUILD_DIGEST": _PASS_BUILDS[HOST_A]}
+
+
+def _change_platform(docker_host, _monkeypatch):
+    docker_host.platform = "linux/arm64"
+    return {}
+
+
+def _change_probe(_docker_host, monkeypatch):
+    monkeypatch.setattr(
+        image_resolution, "_bootstrap_probe_identity", lambda: "changed-probe"
+    )
+    return {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change, expected_server, expected_host, rechecked",
+    [
+        (
+            _change_server,
+            SERVER_B,
+            HOST_A,
+            [("version", SERVER_B), ("version", HOST_A), ("bootstrap", HOST_A)],
+        ),
+        (_change_host, SERVER_A, HOST_B, [("version", HOST_B), ("bootstrap", HOST_B)]),
+        (
+            _change_build_pin,
+            SERVER_A,
+            HOST_A,
+            [("version", HOST_A), ("bootstrap", HOST_A)],
+        ),
+        (
+            _change_platform,
+            SERVER_A,
+            HOST_A,
+            [("version", SERVER_A), ("version", HOST_A), ("bootstrap", HOST_A)],
+        ),
+        (_change_probe, SERVER_A, HOST_A, [("version", HOST_A), ("bootstrap", HOST_A)]),
+    ],
+    ids=["server", "host", "build-pin", "platform", "probe-version"],
+)
+async def test_changed_inputs_rerun_the_full_check(
+    docker_host, monkeypatch, change, expected_server, expected_host, rechecked
+):
+    await _reconcile_pass()
+    await _reconcile_pass()
+    docker_host.take_calls()
+
+    configuration = change(docker_host, monkeypatch)
+    changed = await _reconcile_pass(configuration)
+    _assert_ready(changed, expected_server, expected_host)
+    assert _probe_containers(docker_host.take_calls()) == rechecked
+
+    # The new success is reused while its inputs stay unchanged.
+    _assert_ready(await _reconcile_pass(configuration), expected_server, expected_host)
+    assert _probe_containers(docker_host.take_calls()) == []
+
+
+@pytest.mark.asyncio
+async def test_missing_live_server_evidence_never_admits_on_a_cached_success(
+    docker_host,
+):
+    _assert_ready(await _reconcile_pass())
+
+    docker_host.running_server = None
+    unavailable = await _reconcile_pass()
+    compatibility = unavailable.details["opencodeHostCompatibility"]
+    assert unavailable.server_image_ref is None
+    assert compatibility["status"] == "blocked"
+    assert compatibility["failureCode"] == "omnigent_server_build_unavailable"
+    # The admitted host is retained, not replaced or newly admitted.
+    assert unavailable.opencode_host_image_ref == HOST_A
+
+    docker_host.running_server = SERVER_A
+    docker_host.take_calls()
+    _assert_ready(await _reconcile_pass())
+    assert _probe_containers(docker_host.take_calls()) == []
+
+
+@pytest.mark.asyncio
+async def test_mismatched_build_pin_never_admits_on_a_cached_success(docker_host):
+    _assert_ready(await _reconcile_pass())
+
+    mismatched = await _reconcile_pass({"OMNIGENT_BUILD_DIGEST": "sha256:" + "7" * 64})
+
+    compatibility = mismatched.details["opencodeHostCompatibility"]
+    assert compatibility["status"] == "blocked"
+    assert compatibility["failureCode"] == "omnigent_operator_host_build_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_failed_probe_is_rechecked_until_recovery(docker_host):
+    docker_host.failing_bootstrap.add(HOST_A)
+    for _ in range(2):
+        failed = await _reconcile_pass()
+        compatibility = failed.details["opencodeHostCompatibility"]
+        assert compatibility["failureCode"] == (
+            "omnigent_host_bootstrap_contract_missing"
+        )
+        # A failure is never reused: every pass probes the host again.
+        assert ("bootstrap", HOST_A) in _probe_containers(docker_host.take_calls())
+
+    docker_host.failing_bootstrap.clear()
+    _assert_ready(await _reconcile_pass())
+    assert ("bootstrap", HOST_A) in _probe_containers(docker_host.take_calls())
+    _assert_ready(await _reconcile_pass())
+    assert _probe_containers(docker_host.take_calls()) == []
+
+
+@pytest.mark.asyncio
+async def test_reused_checks_expire_after_the_freshness_window(
+    docker_host, monkeypatch
+):
+    now = [1000.0]
+    monkeypatch.setattr(image_resolution, "_monotonic", lambda: now[0])
+    window = image_resolution._CHECK_REUSE_SECONDS
+
+    await _reconcile_pass()
+    docker_host.take_calls()
+
+    now[0] += window - 1
+    _assert_ready(await _reconcile_pass())
+    assert _probe_containers(docker_host.take_calls()) == []
+
+    now[0] += 2
+    _assert_ready(await _reconcile_pass())
+    assert _probe_containers(docker_host.take_calls()) == [
+        ("version", SERVER_A),
+        ("version", HOST_A),
+        ("bootstrap", HOST_A),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_newer_host_keeps_the_reused_admitted_host(docker_host):
+    _assert_ready(await _reconcile_pass())
+
+    docker_host.registry[HOST_REPOSITORY + ":latest"] = HOST_B
+    docker_host.failing_bootstrap.add(HOST_B)
+    docker_host.take_calls()
+    for _ in range(2):
+        state = await _reconcile_pass()
+
+        _assert_ready(state)
+        pending = state.details["opencodeHostCompatibility"]["pendingHost"]
+        assert pending["imageRef"] == HOST_B
+        assert pending["failureCode"] == "omnigent_host_bootstrap_contract_missing"
+        # The failing candidate is probed again; the admitted pair is reused.
+        assert _probe_containers(docker_host.take_calls()) == [
+            ("version", HOST_B),
+            ("bootstrap", HOST_B),
+        ]
