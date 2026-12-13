@@ -724,6 +724,10 @@ class ContainerJobService:
             source = record.source_json or {}
             if source.get("source") != source_kind or source.get(session_field) != session_id:
                 continue
+            # Stopping an earlier job awaits Temporal, and loaded rows survive
+            # commits here, so reread the state: a job that finished meanwhile
+            # keeps its terminal outcome instead of becoming ``canceling``.
+            await self._session.refresh(record)
             results.append(
                 await self.cancel(
                     owner=OwnerIdentity(

@@ -541,6 +541,53 @@ async def test_host_cleanup_stops_only_unfinished_jobs_from_that_host(
 
 
 @pytest.mark.asyncio
+async def test_host_cleanup_keeps_a_job_that_finishes_during_cleanup(
+    session_factory, temporal
+) -> None:
+    owner = OwnerIdentity(principalId="step-1", principalType="service")
+    async with session_factory() as session:
+        service = ContainerJobService(session, temporal=temporal)
+        job_ids = []
+        for key in ("first", "second"):
+            record, _ = await service.repository.create_or_replay(
+                owner=owner, request=_host_job(key, lease="lease-1")
+            )
+            job_ids.append(record.job_id)
+        await session.commit()
+
+    finished: list[str] = []
+
+    async def other_job_finishes(job_id: str) -> None:
+        # While cleanup stops one job, the other one finishes on its own.
+        if finished:
+            return
+        other = next(item for item in job_ids if item != job_id)
+        async with session_factory() as worker_session:
+            await ContainerJobService(worker_session).repository.record_observation(
+                owner=owner, job_id=other, state=ContainerJobState.SUCCEEDED
+            )
+            await worker_session.commit()
+        finished.append(other)
+
+    temporal.signal_container_job_cancel.side_effect = other_job_finishes
+    async with session_factory() as session:
+        results = await ContainerJobService(
+            session, temporal=temporal
+        ).cancel_host_jobs(source_kind="omnigent", session_id="lease-1")
+        await session.commit()
+
+    assert [item.job_id for item in results if item.accepted] == [
+        job_id for job_id in job_ids if job_id not in finished
+    ]
+    temporal.signal_container_job_cancel.assert_awaited_once()
+    async with session_factory() as session:
+        record = await ContainerJobService(session).repository.get_for_owner(
+            owner=owner, job_id=finished[0]
+        )
+        assert record.state == "succeeded"
+
+
+@pytest.mark.asyncio
 async def test_logs_return_bounded_owner_scoped_pages(session_factory, temporal) -> None:
     owner = OwnerIdentity(principalId="log-owner", principalType="user")
     payload = b"line-0\nline-1\nline-2\n[stderr]\nerr-0\n"
