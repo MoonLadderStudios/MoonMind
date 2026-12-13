@@ -445,8 +445,11 @@ describe('a fresh Create uses the default for new work', () => {
     await waitFor(() => expect(start.disabled).toBe(false));
     fireEvent.click(start);
     await waitFor(() => expect(server.submissions).toHaveLength(before + 1));
-    // Create opens the new workflow.
+    // Create opens the new workflow. The URL changes before the workflow page
+    // renders, and until then the submitted form stays mounted, so wait for it
+    // to leave as an operator would before returning to Create.
     await waitFor(() => expect(window.location.pathname).toBe(`/workflows/mm%3Afresh-${before + 1}`));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Start Workflow' })).toBeNull(), { timeout: 10_000 });
     return server.submissions.at(-1)!.payload.task.runtime;
   }
 
