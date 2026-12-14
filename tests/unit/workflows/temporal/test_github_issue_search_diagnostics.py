@@ -142,7 +142,11 @@ async def test_idle_summary_names_the_operational_causes(http_plan):
         if number == 74:
             raise ActiveIssueClaimConflict(
                 "retry_lineage_blocks_admission",
-                evidence={"source": "github_comments", "reasonCode": "cooling_down"},
+                evidence={
+                    "source": "github_comments",
+                    "reasonCode": "cooling_down",
+                    "retry": {"cooldownUntil": "2026-12-14T17:55:44+00:00"},
+                },
             )
         raise ActiveIssueClaimConflict(
             "retry_lineage_blocks_admission",
@@ -191,6 +195,7 @@ async def test_idle_summary_names_the_operational_causes(http_plan):
         "recorded an outcome), 7 by lifecycle status, 1 by a prerequisite, and "
         "1 by cooldown."
     )
+    assert "Next retry window: #74 at 2026-12-14 17:55:44 UTC." in result["summary"]
     # Budget samples carry the charged attempts, even behind label rejections.
     budget = [
         item

@@ -493,3 +493,69 @@ def test_a_recorded_cooldown_still_wins_when_it_is_the_later_one() -> None:
     assert decision.allowed is False
     assert decision.reason_code == "cooling_down"
     assert decision.cooldown_until == recorded
+
+
+def test_audited_reset_restarts_lapse_escalation_without_erasing_old_history() -> None:
+    old = [
+        _announcement(f"att-00000000000{i}-aaaa", activity="active", lapsed_minutes=14_000 - i)
+        for i in range(1, 6)
+    ]
+    charged = _terminal("att-000000000006-aaaa", "no_work")
+    reset = replace(
+        _terminal("att-000000000007-aaaa", "retry_reset"),
+        reset_authorization="operator",
+        retry_history=(charged.attempt_id,),
+    )
+    fresh = [
+        _announcement("att-000000000008-aaaa", activity="active", lapsed_minutes=960),
+        _announcement("att-000000000009-aaaa", activity="active", lapsed_minutes=420),
+    ]
+    chain = [*old, charged, reset, *fresh]
+    args = dict(max_attempts=3, now_epoch=_now().timestamp())
+    unauthorized = compute_effective_retry(chain, **args)
+    assert unauthorized.reason_code == "cooling_down"
+    assert unauthorized.remaining == 2
+
+    authorized = compute_effective_retry(
+        chain, **args, authorized_resets={reset.attempt_id}
+    )
+    assert authorized.allowed
+    assert authorized.remaining == 3
+    latest_lapse = datetime.fromisoformat(fresh[-1].lease_expires_at)
+    assert datetime.fromisoformat(authorized.cooldown_until) == latest_lapse + timedelta(
+        seconds=2 * RUNTIME_UNAVAILABLE_COOLDOWN_SECONDS
+    )
+
+
+def test_later_reset_does_not_rewrite_an_earlier_escalation_window() -> None:
+    old = [
+        _announcement(f"att-00000000000{i}-aaaa", activity="active", lapsed_minutes=14_000 - i)
+        for i in range(1, 6)
+    ]
+    first_charge = _terminal("att-000000000006-aaaa", "no_work")
+    first_reset = replace(
+        _terminal("att-000000000007-aaaa", "retry_reset"),
+        reset_authorization="operator",
+        retry_history=(first_charge.attempt_id,),
+    )
+    intervening = _announcement(
+        "att-000000000008-aaaa", activity="active", lapsed_minutes=420
+    )
+    second_charge = _terminal("att-000000000009-aaaa", "no_work")
+    second_reset = replace(
+        _terminal("att-000000000010-aaaa", "retry_reset"),
+        reset_authorization="operator",
+        retry_history=(second_charge.attempt_id,),
+    )
+    decision = compute_effective_retry(
+        [*old, first_charge, first_reset, intervening, second_charge, second_reset],
+        max_attempts=3,
+        now_epoch=_now().timestamp(),
+        authorized_resets={first_reset.attempt_id, second_reset.attempt_id},
+    )
+    assert decision.allowed
+    assert decision.remaining == 3
+    assert datetime.fromisoformat(decision.cooldown_until) == (
+        datetime.fromisoformat(intervening.lease_expires_at)
+        + timedelta(seconds=RUNTIME_UNAVAILABLE_COOLDOWN_SECONDS)
+    )
