@@ -855,12 +855,18 @@ async def test_continue_as_new_chain_visits_prior_run_children():
         ("parent", "terminal-run"),
         ("parent", "prev-run"),
     ]
-    agents, completed, undispatched_agents = await recovery._closed_execution_tree(
+    (
+        agents,
+        completed,
+        undispatched_agents,
+        runtimeless_agents,
+    ) = await recovery._closed_execution_tree(
         client, SimpleNamespace(owner="default/parent"), now
     )
     assert agents == {("child-agent", "child-run")}
     assert completed is False
     assert undispatched_agents == set()
+    assert runtimeless_agents == set()
 
 
 @pytest.mark.asyncio
@@ -1165,3 +1171,270 @@ async def test_missing_temporal_history_is_reported_as_unrecoverable_evidence(jo
 
     assert recovered["released"] == 0
     assert recovered["results"][0]["reasonCode"] == "execution_history_unavailable"
+
+
+async def _dispatch_result(**fields):
+    from temporalio.api.common.v1 import Payloads
+
+    from moonmind.schemas.agent_runtime_models import AgentRunResult
+    from moonmind.workflows.temporal.data_converter import (
+        MOONMIND_TEMPORAL_DATA_CONVERTER,
+    )
+
+    encoded = await MOONMIND_TEMPORAL_DATA_CONVERTER.encode([AgentRunResult(**fields)])
+    return Payloads(payloads=encoded)
+
+
+def _agent_activity_events(activities):
+    """``(name, result payloads or None)`` pairs as an AgentRun records them."""
+    from temporalio.api.history.v1 import HistoryEvent
+
+    events = []
+    next_id = 5
+    for name, result in activities:
+        scheduled = HistoryEvent(event_id=next_id)
+        scheduled.activity_task_scheduled_event_attributes.activity_type.name = name
+        started = HistoryEvent(event_id=next_id + 1)
+        started.activity_task_started_event_attributes.scheduled_event_id = next_id
+        events += [scheduled, started]
+        if result is not None:
+            completed = HistoryEvent(event_id=next_id + 2)
+            attributes = completed.activity_task_completed_event_attributes
+            attributes.scheduled_event_id = next_id
+            attributes.result.CopyFrom(result)
+            events.append(completed)
+        next_id += 3
+    return events
+
+
+def _seed_audited_retry_reset(state):
+    """An exhausted attempt and the operator's audited reset that cleared it."""
+    from moonmind.workflows.temporal.github_issue_attempts import (
+        build_attempt_handoff,
+        build_retry_reset_handoff,
+    )
+
+    exhausted = build_attempt_handoff(
+        attempt_id="att-exhausted-before-reset",
+        deployment_id="inst-test-claims",
+        repository="example/repo",
+        issue_number=3970,
+        activity="released",
+        writers_stopped=True,
+        outcome="failed",
+        next_action="obtain_attention",
+        retry_allowance=3,
+        retry_remaining=0,
+    )
+    reset = build_retry_reset_handoff(
+        attempt_id="att-operator-retry-reset",
+        deployment_id="operator-retry-reset",
+        repository="example/repo",
+        issue_number=3970,
+        authorized_by="fixture-owner",
+        authorized_at="2026-09-01T00:00:00+00:00",
+        reason="Operator approved retrying issues blocked by exhausted attempts.",
+        predecessor_attempt_id=exhausted.attempt_id,
+        predecessor_comment_id="1",
+        superseded_attempt_ids=[exhausted.attempt_id],
+    )
+    state["comments"] = [
+        {
+            "id": index,
+            "body": render_attempt_comment(handoff),
+            "user": {"id": 123, "login": "fixture-owner"},
+            "author_association": "COLLABORATOR",
+            "created_at": "2026-09-01T00:00:00Z",
+        }
+        for index, handoff in enumerate((exhausted, reset), start=1)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "runtime",
+    [
+        "dispatch_failed_before_binding",
+        "dispatch_failed_after_cleaned_binding",
+        "cleanup_pending",
+        "capacity_held",
+        "other_dispatch_result",
+        "unfinished_dispatch",
+        "other_runtime_lane",
+    ],
+)
+async def test_a_generic_dispatch_failure_before_any_runtime_is_released_for_retry(
+    journey, runtime
+):
+    """A FIFO claim whose implementation dispatch failed is released, not stranded.
+
+    Both FIFO schedules claimed one issue after an audited retry reset and
+    failed with ``OMNIGENT_GENERIC_DISPATCH_FAILED`` before any agent ran.
+    No terminal release was recorded, so every lapsed attempt cooled the
+    issue down instead of returning it. The generic realizer records its
+    runtime binding before any host, credential or workspace exists, so a
+    dispatch that failed without one did no work. Live capacity, an
+    uncleaned runtime and unproven dispatch outcomes still hold the claim.
+    """
+    from temporalio.api.common.v1 import WorkflowExecution
+    from temporalio.api.history.v1 import (
+        ChildWorkflowExecutionStartedEventAttributes,
+        HistoryEvent,
+        StartChildWorkflowExecutionInitiatedEventAttributes,
+    )
+
+    from api_service.db.models import (
+        OmnigentExecutionPlanRecord,
+        OmnigentRuntimeBindingRecord,
+        ProviderProfileSlotLease,
+    )
+    from moonmind.workflows.temporal.github_issue_claim_lease import renew_owned_claim
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    _seed_audited_retry_reset(state)
+    owner = "default/fifo-dispatch-failed"
+    await _announce(service, owner)
+    await renew_owned_claim(store=store, service=service, owner=owner)
+    own_index = len(state["comments"]) - 1
+    claimed = parse_attempt_comment(state["comments"][own_index]["body"]).handoff
+    assert claimed.activity == "active"
+    assert claimed.predecessor_attempt_id == "att-operator-retry-reset"
+
+    async with sessions.kw["bind"].begin() as connection:
+        for table in (
+            OmnigentExecutionPlanRecord.__table__,
+            OmnigentRuntimeBindingRecord.__table__,
+            ProviderProfileSlotLease.__table__,
+        ):
+            await connection.run_sync(
+                lambda conn, table=table: table.create(conn, checkfirst=True)
+            )
+    async with sessions() as session:
+        async with session.begin():
+            session.add(
+                ProviderProfileSlotLease(
+                    runtime_id="omnigent",
+                    workflow_id="agent-implement",
+                    profile_id="profile",
+                    lease_state="held" if runtime == "capacity_held" else "released",
+                )
+            )
+    if runtime in {"dispatch_failed_after_cleaned_binding", "cleanup_pending"}:
+        await persist_saved_binding(
+            sessions,
+            agent_id="agent-implement",
+            run_id="agent-run",
+            saved={},
+            workspace=False,
+            state="cleanup_pending" if runtime == "cleanup_pending" else "cleaned",
+        )
+
+    dispatch_failed = await _dispatch_result(
+        summary=(
+            "Admitted Omnigent execution-plan dispatch failed: "
+            "too many values to unpack (expected 5, got 9)"
+        ),
+        failureClass="integration_error",
+        providerErrorCode="OMNIGENT_GENERIC_DISPATCH_FAILED",
+        retryRecommendation="contact_administrator",
+    )
+    activities = [
+        ("omnigent.evaluate_session_admission", await _dispatch_result()),
+        (
+            "integration.omnigent.execute",
+            {
+                "other_dispatch_result": await _dispatch_result(summary="done"),
+                "unfinished_dispatch": None,
+            }.get(runtime, dispatch_failed),
+        ),
+    ]
+    if runtime == "other_runtime_lane":
+        activities.append(("agent_runtime.launch", await _dispatch_result()))
+
+    initiated = HistoryEvent(event_id=2)
+    initiated.start_child_workflow_execution_initiated_event_attributes.CopyFrom(
+        StartChildWorkflowExecutionInitiatedEventAttributes(
+            namespace="default", workflow_id="agent-implement"
+        )
+    )
+    started = HistoryEvent(event_id=3)
+    started.child_workflow_execution_started_event_attributes.CopyFrom(
+        ChildWorkflowExecutionStartedEventAttributes(
+            workflow_execution=WorkflowExecution(
+                workflow_id="agent-implement", run_id="agent-run"
+            ),
+            initiated_event_id=2,
+        )
+    )
+
+    async def _dispatch_failed():
+        raise RuntimeError(
+            "Step implement failed: OMNIGENT_GENERIC_DISPATCH_FAILED: Admitted "
+            "Omnigent execution-plan dispatch failed: too many values to unpack "
+            "(expected 5, got 9)"
+        )
+
+    parent = SimpleNamespace(
+        describe=AsyncMock(
+            return_value=_closed(
+                WorkflowExecutionStatus.FAILED, "MoonMind.UserWorkflow", "parent-run"
+            )
+        ),
+        fetch_history_events=lambda **kwargs: history_events([initiated, started]),
+        result=_dispatch_failed,
+    )
+    child = SimpleNamespace(
+        describe=AsyncMock(
+            return_value=_closed(
+                WorkflowExecutionStatus.COMPLETED, "MoonMind.AgentRun", "agent-run"
+            )
+        ),
+        fetch_history_events=lambda **kwargs: history_events(
+            _agent_activity_events(activities)
+        ),
+        result=AsyncMock(return_value={}),
+    )
+    client = SimpleNamespace(
+        get_workflow_handle=lambda workflow_id, **kwargs: (
+            child if workflow_id == "agent-implement" else parent
+        )
+    )
+
+    recovered = await recovery.reconcile_local_claims(
+        state={},
+        store=store,
+        service=service,
+        client_factory=AsyncMock(return_value=client),
+    )
+
+    if runtime not in {
+        "dispatch_failed_before_binding",
+        "dispatch_failed_after_cleaned_binding",
+    }:
+        assert recovered["released"] == 0, recovered
+        assert recovered["results"][0]["reasonCode"] == (
+            "runtime_cleanup_pending"
+            if runtime in {"cleanup_pending", "capacity_held"}
+            else "saved_work_requires_recovery"
+        )
+        assert not (await store.get(owner)).released
+        assert "status: in-progress" in state["labels"]
+        return
+
+    assert recovered["released"] == 1, recovered
+    handoff = parse_attempt_comment((await store.get(owner)).comment_body).handoff
+    assert handoff.activity == "released" and handoff.writers_stopped
+    assert handoff.outcome == "no_work" and handoff.next_action == "fresh_retry"
+    assert "status: in-progress" not in state["labels"]
+    assert not {"moonmind:needs-attention", "status: needs-attention"} & set(
+        state["labels"]
+    )
+
+    # No label edit or reset: the next scheduled search claims the issue again.
+    await _announce(service, "default/next-fifo-run")
+    successor = await store.get("default/next-fifo-run")
+    assert successor.issue_number == 3970
+    continued = parse_attempt_comment(state["comments"][-1]["body"]).handoff
+    assert continued.predecessor_attempt_id == handoff.attempt_id
+    assert continued.retry_remaining == 2
