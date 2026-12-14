@@ -6139,6 +6139,52 @@ async def test_github_assessment_block_reports_durable_reason_before_writes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("independent_work", ["ready", "missing_row", None])
+async def test_partial_assessment_waits_only_when_no_independent_work_remains(
+    monkeypatch, independent_work
+):
+    monkeypatch.setattr(story_tools.httpx, "AsyncClient", _FakeHttpClient)
+    payload = {
+        "verdict": "PARTIALLY_IMPLEMENTED",
+        "summary": "The deployment owner must activate the image.",
+        "recoverableInCurrentRuntime": False,
+        "recommendedNextAction": "needs_human",
+        "requirements": [
+            {"id": "pin", "status": "met", "description": "Pin the image."},
+            {"id": "access", "status": "needs_human", "description": "Activate the source."},
+            {"id": "job", "status": "not_met", "description": "Run the fixture."},
+        ],
+        "admission": {
+            "readyRequirementIds": ["pin"],
+            "blockedRequirementIds": ["access", "job"],
+        },
+    }
+    if independent_work == "ready":
+        payload["requirements"].append(
+            {"id": "code", "status": "not_met", "description": "Fix the launcher."}
+        )
+    if independent_work:
+        payload["admission"]["readyRequirementIds"].append("code")
+    result = await check_github_issue_blockers(
+        {"repository": "MoonLadderStudios/MoonMind", "issueNumber": 1067,
+         "assessmentArtifactRef": "art_partial"},
+        {"temporal_artifact_service": _FakeAssessmentArtifactService({"art_partial": payload})},
+        github_service_factory=_FakeGitHubService,
+    )
+    assert result.outputs["assessmentVerdict"] == "PARTIALLY_IMPLEMENTED"
+    if independent_work:
+        assert result.status == "COMPLETED" and result.outputs["decision"] == "continue"
+    else:
+        assert result.status == "FAILED"
+        assert result.outputs["decision"] == "blocked"
+        assert result.outputs["blockedPrerequisite"] is True
+        assert result.outputs["remainingRequirements"] == [
+            "access: Activate the source.", "job: Run the fixture."
+        ]
+        assert payload["summary"] in result.outputs["summary"]
+
+
+@pytest.mark.asyncio
 async def test_github_blocker_preserves_exact_unmet_assessment_requirements(monkeypatch):
     monkeypatch.setattr(story_tools.httpx, "AsyncClient", _FakeHttpClient)
     artifact_service = _FakeAssessmentArtifactService(

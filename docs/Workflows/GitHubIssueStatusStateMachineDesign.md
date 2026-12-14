@@ -172,13 +172,13 @@ Report live deadline, expired/unleased reservation, hold, prerequisite blocker, 
 
 ### 5.2 Advisory claim
 
-Persist the durable claim receipt, announce one attempt comment, then apply in-progress before expensive assessment/editing. Re-read issue/comments before launch, retaining the exact selected issue through recovery. A later start resolves the receipt from its execution owner and authenticates the live comment; a bare attempt ID, trusted-looking brief, or label is insufficient.
+Persist the claim receipt, announce one attempt and apply in-progress before assessment. Before launch, verify the selected issue and live comment against the owning execution's receipt. Transient comment reads get two retries. Incomplete history blocks writes and reports the reason and any rate-limit delay.
 
 Live active contenders and recent unleased reservations block shared effects. Simultaneously preparing contenders use GitHub comment-ID order: the earliest confirmed announcement proceeds; later preparing attempts quiesce. Active contenders block regardless of order. Losers stop their writers and preserve independent output where authorized, without clearing another owner's status. Only conclusively settled abandonment permits moving to another candidate. Extra labels or settling delays do not create exclusive locks.
 
 ### 5.3 Shared retry history
 
-New workflow IDs, deployments, and label removal do not reset allowance, cooldown, or no-progress history. Internal step retries are not new issue attempts. Lapsed version-2 records retain work without a charge; version-1 unfinished accounting remains visible.
+New workflow IDs, deployments, label removal and internal retries preserve the issue budget. A lapsed version-2 lease stays uncharged until recovery records an outcome. The terminal handoff counts that outcome once, even after expiry. Unfinished version-1 accounting remains visible.
 
 A reset is a released `retry_reset` attempt naming authorizer, time, reason, and superseded attempts. Only the authenticated posting account may authorize it; configured trusted posters alone cannot reset allowance (`unauthorizedResets`). It applies only to named attempts recorded before the reset in GitHub order, never intervening later attempts, holds, or ownership. Conflicting lineage/policy fails to attention. Concurrent starts and undetectable deletion preclude exact global-count guarantees.
 
@@ -190,7 +190,7 @@ When no unmet requirement is work the Linux runtime can advance (for example phy
 
 Remaining container work or missing credentials/permission/approval alone is not manual-only. Search skips the label; explicit workflows report it at the blocker step. Only a person removes it after manual work or to retry automation.
 
-`BLOCKED` without valid manual-only evidence fails before In Progress/implementation, retaining bounded redacted assessment summary/ref (or explicit unavailable summary). Required unreadable/malformed assessments fail with repair guidance. Durable verdicts override stale compact outputs; the defensive In Progress gate agrees. Ordinary failed-attempt finalization owns release/status, not the blocker tool.
+The blocker and In Progress checks prefer the durable assessment. An unreadable required assessment fails with repair guidance. A `BLOCKED` verdict or an external prerequisite that prevents all remaining implementation routes to needs-attention through failed-attempt finalization. Partial work can proceed when independent requirements remain actionable.
 
 ## 6. Failure handling and recovery
 

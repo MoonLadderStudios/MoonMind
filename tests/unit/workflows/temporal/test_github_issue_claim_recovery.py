@@ -457,7 +457,8 @@ async def test_slow_owner_cannot_starve_rotation_and_next_sweep(journey, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_fresh_workflow_ids_cannot_reset_the_portable_retry_allowance(journey):
+@pytest.mark.parametrize("after_expiry", [False, True])
+async def test_fresh_workflow_ids_cannot_reset_the_portable_retry_allowance(journey, after_expiry):
     state, service, sessions = journey
     store = IssueClaimStore(sessions)
     handle = SimpleNamespace(
@@ -480,6 +481,7 @@ async def test_fresh_workflow_ids_cannot_reset_the_portable_retry_allowance(jour
         )
         assert result.status == "COMPLETED" and result.completion_disposition != "idle"
         recovered = await recovery.reconcile_local_claims(
+            now=datetime.now(UTC) + timedelta(hours=1) if after_expiry else None,
             state={},
             store=store,
             service=service,

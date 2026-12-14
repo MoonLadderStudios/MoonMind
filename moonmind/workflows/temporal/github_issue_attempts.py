@@ -49,7 +49,7 @@ import json
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Collection, Mapping, Sequence
 
@@ -1475,6 +1475,7 @@ def reconstruct_from_comments(
     max_attempts: int = 3,
     now_epoch: float = 0.0,
     reset_authorizer_id: Any = "",
+    pending_outcome: tuple[str, str] | None = None,
 ) -> Reconstruction:
     """Reconstruct remaining work and retry restrictions from GitHub alone.
 
@@ -1572,8 +1573,19 @@ def reconstruct_from_comments(
         and poster_ids.get(_string(item.comment_id)) == authorizer
         and _reset_bound_to_poster(item.handoff, item.author_login)
     }
+    # A stopped owner may settle after its lease expires. Count the terminal
+    # outcome in the same reset window as admission, without changing history.
+    accounting = lineage
+    if pending_outcome is not None:
+        attempt_id, outcome = pending_outcome
+        accounting = [
+            replace(item, outcome=outcome)
+            if item.attempt_id == attempt_id and item.outcome == "in_progress"
+            else item
+            for item in lineage
+        ]
     retry = compute_effective_retry(
-        lineage,
+        accounting,
         max_attempts=max_attempts,
         now_epoch=now_epoch,
         authorized_resets=authorized_resets,

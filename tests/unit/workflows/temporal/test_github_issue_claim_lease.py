@@ -30,6 +30,46 @@ assert _JOURNEY_FIXTURE is journey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "reason", ["outcome_unknown", "list_failed", "rate_limited", "denied", "incomplete_evidence"]
+)
+async def test_claim_verification_retries_only_transient_reads(journey, monkeypatch, reason):
+    state, service, sessions = journey
+    owner = "default/verify-read"
+    await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueSearch": ""},
+        {"execution_owner": owner},
+        github_service_factory=lambda: service,
+    )
+    receipt = await IssueClaimStore(sessions).get(owner)
+    failure = {"ok": False, "reasonCode": reason, "summary": "untrusted provider text"}
+    if reason == "rate_limited":
+        failure["retryAfterSeconds"] = 90
+    if reason == "list_failed":
+        failure["httpStatus"] = 503
+    read = AsyncMock(
+        side_effect=[failure] * 3 if reason == "list_failed"
+        else [failure, {"ok": True, "comments": state["comments"]}]
+    )
+    monkeypatch.setattr(service, "list_issue_comments", read)
+    if reason == "outcome_unknown":
+        assert await verify_claim(receipt, service)
+        assert read.await_count == 2
+    else:
+        with pytest.raises(ValueError, match=reason) as error:
+            await verify_claim(receipt, service)
+        assert "untrusted provider text" not in str(error.value)
+        if reason == "rate_limited":
+            assert "90" in str(error.value)
+        if reason == "list_failed":
+            assert "HTTP 503" in str(error.value)
+            assert read.await_count == 3
+        else:
+            assert read.await_count == 1
+    assert state["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "fault", ["expired", "live", "unleased", "hold", "read_failure"]
 )
 async def test_foreign_claim_requires_only_github_and_expired_owner_cannot_resume(
