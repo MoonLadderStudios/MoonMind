@@ -1493,6 +1493,7 @@ class RecurringWorkflowsService:
         from moonmind.workflows.temporal.artifacts import (
             ExecutionRef,
             TemporalArtifactAuthorizationError,
+            TemporalArtifactBytesMissingError,
             TemporalArtifactNotFoundError,
             TemporalArtifactRepository,
             TemporalArtifactService,
@@ -1563,6 +1564,19 @@ class RecurringWorkflowsService:
             raise RecurringWorkflowValidationError(
                 "scheduled input authority is unavailable"
             ) from None
+        except TemporalArtifactBytesMissingError as exc:
+            # Storage confirmed the object is gone while its row says it is
+            # kept, so no retry and no recorded plan can start this occurrence.
+            # The run's failure must name the input and the way out.
+            raise TemporalArtifactBytesMissingError(
+                exc.artifact_id,
+                operation=exc.operation,
+                message=(
+                    f"scheduled input {exc.artifact_id} is missing from artifact "
+                    "storage, so this schedule cannot start runs; recreate the "
+                    "schedule to save new inputs"
+                ),
+            ) from exc.__cause__
         except TemporalArtifactAuthorizationError as exc:
             # The shared model admission owner supplies a bounded policy reason.
             raise RecurringWorkflowValidationError(str(exc)) from None

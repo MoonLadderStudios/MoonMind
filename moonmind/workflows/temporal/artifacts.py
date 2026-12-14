@@ -390,10 +390,17 @@ class TemporalArtifactBytesMissingError(TemporalArtifactStateError):
 
     code = "artifact_bytes_missing"
 
-    def __init__(self, artifact_id: str, *, operation: str) -> None:
+    def __init__(
+        self, artifact_id: str, *, operation: str, message: str | None = None
+    ) -> None:
         self.artifact_id = artifact_id
         self.operation = operation
-        super().__init__("artifact bytes are missing")
+        # This text becomes the run's failure. The worker log that also names
+        # the artifact is gone once its container is recreated.
+        super().__init__(
+            message
+            or "artifact bytes are missing" + (f": {artifact_id}" if artifact_id else "")
+        )
 
 
 def _artifact_authority_boundary(function):

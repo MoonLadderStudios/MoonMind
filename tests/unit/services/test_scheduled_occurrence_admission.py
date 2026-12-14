@@ -501,6 +501,64 @@ async def test_worker_activity_admits_the_occurrence_through_the_schedule_owner(
     assert session.commits == 2  # Plan persistence plus caller-owned input admission.
 
 
+@pytest.mark.asyncio
+async def test_worker_activity_names_the_saved_input_storage_no_longer_holds(
+    monkeypatch,
+) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from temporalio import activity
+
+    from api_service.db import base as db_base
+    from moonmind.workflows.temporal.activities import omnigent_activities
+    from moonmind.workflows.temporal.artifacts import (
+        TemporalArtifactBytesMissingError,
+    )
+
+    workflow_id = "mm:11111111-1111-4111-8111-111111111111-2026-11-09T00:00:00Z"
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def session_maker():
+        yield session
+
+    monkeypatch.setattr(db_base, "async_session_maker", session_maker)
+    monkeypatch.setattr(activity, "in_activity", lambda: True)
+    monkeypatch.setattr(
+        activity,
+        "info",
+        lambda: SimpleNamespace(
+            workflow_id=workflow_id, workflow_run_id="run-1", namespace="default"
+        ),
+    )
+    # The artifact row is complete, but its object left storage outside MoonMind.
+    _bind_caller_artifacts(
+        monkeypatch,
+        SimpleNamespace(
+            readmit_scheduled_inputs=AsyncMock(
+                side_effect=TemporalArtifactBytesMissingError(
+                    "art_saved_plan", operation="read"
+                )
+            )
+        ),
+    )
+
+    with pytest.raises(TemporalArtifactBytesMissingError) as raised:
+        await omnigent_activities.omnigent_admit_scheduled_occurrence_plan_activity(
+            {"workflowId": workflow_id, "initialParameters": {"task": {}}}
+        )
+
+    # The operator must learn which input is gone and that waiting will not
+    # bring it back, without reading worker logs.
+    assert raised.value.code == "artifact_bytes_missing"
+    assert raised.value.retryable is False
+    assert raised.value.artifact_id == "art_saved_plan"
+    assert "scheduled input art_saved_plan" in str(raised.value)
+    assert "recreate the schedule" in str(raised.value)
+    session.commit.assert_not_awaited()
+
+
 async def _successor_admission(monkeypatch, artifacts, parameters, session):
     from contextlib import asynccontextmanager
 

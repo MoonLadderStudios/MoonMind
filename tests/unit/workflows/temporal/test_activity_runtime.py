@@ -2012,6 +2012,10 @@ async def test_artifact_read_binding_carries_retry_meaning(tmp_path, monkeypatch
             wire = Failure()
             DefaultFailureConverter().to_failure(raised.value, DefaultPayloadConverter(), wire)
             assert "synthetic" not in str(wire)
+            if code == "artifact_bytes_missing":
+                # Worker logs go with the container; the run's failure is the
+                # only lasting record of which artifact storage no longer holds.
+                assert artifact.artifact_id in wire.message
 
 
 async def test_build_activity_bindings_artifact_handlers_preserve_typed_request_signature(
