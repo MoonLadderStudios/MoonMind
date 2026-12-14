@@ -28,7 +28,7 @@ For merge and fix-only, the gate waits for configured review/check/Jira state, t
 
 After verified merge or already-merged, trusted issue Activities complete required Jira/GitHub effects. Merge finish requires successful completion or no-op. Fix-only succeeds at a verified clean gate without merging or post-merge effects. Review-only succeeds with review_complete, including when the review has findings. Blocked, failed, and expired fail the parent; canceled cancels it.
 
-A resolver may repair and merge a newer head than the original candidate. On either merged disposition the gate re-reads the tracked PR through the repository readiness Activity before post-merge effects, because the resolver's success claim or a stale returned head cannot substitute for remote observation. Issue finalization independently checks repository, PR, head, branch, issue association, merge, and completion target.
+A resolver may merge a newer head. Before post-merge effects, the gate confirms the merge and head through the same repository connection. A transient unknown result gets up to two more reads within the deadline, without rerunning the resolver. Persistent unavailability retains the diagnostic. Issue finalization independently checks repository, PR, head, branch, issue association, merge and completion target.
 
 ## 3. Why Child Workflows
 

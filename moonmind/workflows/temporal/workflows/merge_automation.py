@@ -18,6 +18,7 @@ from temporalio.exceptions import (
 from temporalio.workflow import ActivityCancellationType, ChildWorkflowCancellationType
 
 with workflow.unsafe.imports_passed_through():
+    from pydantic import ValidationError
     from pr_resolver_core.review_providers import review_comment_is_after
     from moonmind.config.settings import settings
     from moonmind.schemas.temporal_activity_models import ArtifactWriteCompleteInput
@@ -122,6 +123,9 @@ MERGE_AUTOMATION_RESOLVER_VERIFICATION_CAPABILITY_PATCH = (
 )
 MERGE_AUTOMATION_RESOLVER_MERGE_CONFIRMATION_PATCH = (
     "merge-automation-resolver-merge-confirmation-v1"
+)
+MERGE_AUTOMATION_RETRY_MERGE_CONFIRMATION_PATCH = (
+    "merge-automation-retry-merge-confirmation-v1"
 )
 # Unchanged reenter_gate handoffs consume the no-progress budget even when no
 # automated review loop is configured, so they cannot relaunch agents forever.
@@ -2760,6 +2764,52 @@ class MoonMindMergeAutomationWorkflow:
             await self._wait_for_next_poll(timeout)
             self._continue_as_new_if_due(expire_at=expire_at)
 
+    async def _confirm_resolver_merge(
+        self, expire_at: datetime | None
+    ) -> dict[str, Any] | None:
+        """Confirm the actual merged revision without ever re-running the resolver."""
+        for delay in (1, 2, None):
+            try:
+                evaluation, evidence, terminal = await self._evaluate_readiness_once()
+            except ValidationError:
+                # A missing or malformed remote head cannot authorize finalization.
+                break
+            if terminal is not None:
+                return terminal
+            if evidence.pull_request_merged:
+                if self._refresh_tracked_head_sha(evaluation):
+                    return None
+                break
+            # Readiness can return a successful Activity with unknown external
+            # state. An explicit open or unmerged PR contradicts the resolver.
+            if (
+                evidence.pull_request_open is not None
+                or evaluation.get("pullRequestMerged") is not None
+                or evaluation.get("pull_request_merged") is not None
+                or not evidence.blockers
+                or not all(b.kind == "external_state_unavailable" for b in evidence.blockers)
+                or not workflow.patched(MERGE_AUTOMATION_RETRY_MERGE_CONFIRMATION_PATCH)
+            ):
+                break
+            if delay is not None and all(b.retryable for b in evidence.blockers):
+                wait = timedelta(seconds=delay)
+                if expire_at is None or workflow.now() + wait < expire_at:
+                    await workflow.sleep(wait)
+                    if expire_at is None or workflow.now() < expire_at:
+                        continue
+            self._status = STATE_FAILED
+            self._blockers = list(evidence.blockers)
+            self._summary = f"Could not confirm the merge: {self._blockers[0].summary}"
+            return await self._finish()
+
+        return await self._failed_resolver_summary(
+            summary=(
+                "Re-read the tracked pull request to confirm its "
+                "merge and exact head before post-merge finalization."
+            ),
+            blocker_kind="resolver_disposition_invalid",
+        )
+
     async def _recover_after_resolver_issue(
         self,
     ) -> tuple[str, dict[str, Any] | None]:
@@ -3243,22 +3293,9 @@ class MoonMindMergeAutomationWorkflow:
                     # returning a head SHA. Re-read the tracked PR through its
                     # existing authority before finalizing either integration.
                     # Resolver prose or an echoed pre-repair SHA is not proof.
-                    evaluation, evidence, terminal = (
-                        await self._evaluate_readiness_once()
-                    )
+                    terminal = await self._confirm_resolver_merge(expire_at)
                     if terminal is not None:
                         return terminal
-                    if (
-                        not evidence.pull_request_merged
-                        or not self._refresh_tracked_head_sha(evaluation)
-                    ):
-                        return await self._failed_resolver_summary(
-                            summary=(
-                                "Re-read the tracked pull request to confirm its "
-                                "merge and exact head before post-merge finalization."
-                            ),
-                            blocker_kind="resolver_disposition_invalid",
-                        )
                 if resolver_disposition == DISPOSITION_ALREADY_MERGED:
                     if not await self._complete_post_merge_integrations(
                         resolver_disposition=resolver_disposition

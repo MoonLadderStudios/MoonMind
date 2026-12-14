@@ -1,7 +1,9 @@
 """A resolver's terminal claim cannot replace remote merge evidence."""
 
+from asyncio import CancelledError
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,12 +15,18 @@ from tests.unit.workflows.temporal.workflows.test_merge_automation_temporal impo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disposition", ["merged", "already_merged"])
-@pytest.mark.parametrize("remote", ["merged", "open", "closed_unmerged"])
+@pytest.mark.parametrize(
+    "remote",
+    ["merged", "open", "closed_unmerged", "transient", "unavailable", "denied",
+     "canceled", "malformed"],
+)
 async def test_resolver_merge_refreshes_remote_head_before_finalization(
     monkeypatch, disposition, remote
 ):
     calls = []
     reads = 0
+    sleep = AsyncMock()
+    monkeypatch.setattr(module.workflow, "sleep", sleep)
 
     async def execute(activity, payload, **kwargs):
         nonlocal reads
@@ -36,9 +44,25 @@ async def test_resolver_merge_refreshes_remote_head_before_finalization(
                     "automatedReviewComplete": True,
                     "jiraStatusAllowed": True,
                 }
+            if remote == "malformed":
+                return None
+            if remote in {"unavailable", "denied", "canceled"} or (
+                remote == "transient" and reads == 2
+            ):
+                return {
+                    "headSha": "abc123",
+                    "pullRequestMerged": None,
+                    "pullRequestOpen": None,
+                    "blockers": [{
+                        "kind": "external_state_unavailable",
+                        "source": "github",
+                        "retryable": remote != "denied",
+                        "summary": "Artifact authority unavailable",
+                    }],
+                }
             return {
                 "headSha": "def456",
-                "pullRequestMerged": remote == "merged",
+                "pullRequestMerged": remote in {"merged", "transient"},
                 "pullRequestOpen": remote == "open",
             }
         if activity == "merge_automation.complete_post_merge_github":
@@ -49,6 +73,7 @@ async def test_resolver_merge_refreshes_remote_head_before_finalization(
         raise AssertionError(activity)
 
     async def child(*args, **kwargs):
+        calls.append("resolver")
         # The escaped resolver returned no head; the parent must read GitHub.
         return {
             "status": "success",
@@ -65,14 +90,30 @@ async def test_resolver_merge_refreshes_remote_head_before_finalization(
     )
     monkeypatch.setattr(module.workflow, "upsert_memo", lambda value: None)
     monkeypatch.setattr(module.workflow, "upsert_search_attributes", lambda value: None)
+    if remote == "canceled":
+        sleep.side_effect = CancelledError
+        with pytest.raises(CancelledError):
+            await module.MoonMindMergeAutomationWorkflow().run(
+                _payload_with_post_merge_github()
+            )
+        assert reads == 2 and calls.count("resolver") == 1
+        assert "merge_automation.complete_post_merge_github" not in calls
+        return
     result = await module.MoonMindMergeAutomationWorkflow().run(
         _payload_with_post_merge_github()
     )
-    assert reads == 2
-    if remote == "merged":
+    assert calls.count("resolver") == 1
+    assert reads == {"transient": 3, "unavailable": 4}.get(remote, 2)
+    assert sleep.await_count == reads - 2
+    if remote in {"merged", "transient"}:
         assert result["status"] == disposition
         assert result["latestHeadSha"] == "def456"
         assert calls.count("merge_automation.complete_post_merge_github") == 1
+    elif remote in {"unavailable", "denied"}:
+        assert result["status"] == "failed"
+        assert result["blockers"][0]["kind"] == "external_state_unavailable"
+        assert "Artifact authority unavailable" in result["summary"]
+        assert "merge_automation.complete_post_merge_github" not in calls
     else:
         assert result["status"] == "failed"
         assert result["blockers"][0]["kind"] == "resolver_disposition_invalid"

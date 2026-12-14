@@ -307,8 +307,9 @@ async def _finalize_and_capture_summary(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["BLOCKED", "PARTIALLY_IMPLEMENTED"])
 async def test_blocked_assessment_terminal_routes_claim_to_durable_finalizer(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, verdict: str,
 ) -> None:
     """The #2741 blocker boundary must not leave an unrecorded active claim."""
     subject = MoonMindRunWorkflow()
@@ -335,7 +336,9 @@ async def test_blocked_assessment_terminal_routes_claim_to_durable_finalizer(
     }
     subject._record_early_issue_blocker_result(
         {
-            "assessmentVerdict": "BLOCKED",
+            "assessmentVerdict": verdict,
+            "blockedPrerequisite": verdict == "PARTIALLY_IMPLEMENTED",
+            "decision": "blocked",
             "assessmentArtifactRef": "art_01M4VZXGFPWHV6Y8QZP0T72CFE",
             "remainingRequirements": [
                 "R-2: Run packaged GPU proof.",

@@ -28,6 +28,7 @@ from moonmind.workflows.executions.repository_contract import (
     github_repository_name_from_value,
 )
 from moonmind.workflows.temporal.github_issue_attempts import (
+    OUTCOME_RUNTIME_UNAVAILABLE,
     parse_attempt_comment,
     reconstruct_from_comments,
 )
@@ -888,6 +889,10 @@ async def reconcile_local_claims(
                         # the same way here as when the next attempt is admitted.
                         now_epoch=now.timestamp(),
                         reset_authorizer_id=receipt.actor_id,
+                        pending_outcome=(
+                            receipt.attempt_id,
+                            OUTCOME_RUNTIME_UNAVAILABLE if runtime_unavailable else "no_work",
+                        ),
                     )
                     if lineage.reason_code not in {
                         "allowed",
@@ -896,17 +901,6 @@ async def reconcile_local_claims(
                     }:
                         raise ValueError("retry_lineage_requires_recovery")
                     remaining = min(handoff.retry_remaining, lineage.retry_remaining)
-                    if runtime_unavailable and any(
-                        item.get("attemptId") == receipt.attempt_id
-                        for item in (lineage.retry or {}).get("chargedAttempts", ())
-                    ):
-                        # A fast capacity backoff is finalized while its own
-                        # handoff still reads in_progress under a live lease,
-                        # so lineage charged it. Its runtime_unavailable
-                        # outcome is never charged, so neither is the record.
-                        remaining = min(
-                            handoff.retry_remaining, lineage.retry_remaining + 1
-                        )
                     intent = (receipt.finalization_json or {}).get("intent")
                     if not isinstance(intent, dict):
                         intent = {}

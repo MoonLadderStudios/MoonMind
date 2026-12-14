@@ -109,6 +109,7 @@ from moonmind.workflows.temporal.issue_claim_store import (
     claim_owner,
     inspect_claim_comments,
     publish_claim_comment,
+    read_claim_comments,
     verify_claim,
 )
 
@@ -6009,6 +6010,33 @@ async def check_github_issue_blockers(
     )
 
 
+def _blocked_by_external_prerequisite(payload: Mapping[str, Any]) -> bool:
+    """A partial issue can still have independent work in this runtime."""
+    if (
+        payload.get("recommendedNextAction") != "needs_human"
+        or payload.get("recoverableInCurrentRuntime") is not False
+    ):
+        return False
+    admission = _mapping(payload.get("admission"))
+    blocked = _list(admission.get("blockedRequirementIds"))
+    ready = _list(admission.get("readyRequirementIds"))
+    accounted_for = set()
+    has_handoff = False
+    for row in _list(payload.get("requirements")):
+        if not isinstance(row, Mapping):
+            return False
+        requirement_id = _string(row.get("id"))
+        status = _string(row.get("status")).lower()
+        if status in {"met", "unverifiable", "unverified"}:
+            accounted_for.add(requirement_id)
+            continue
+        if not requirement_id or requirement_id in ready or requirement_id not in blocked:
+            return False
+        if status == "needs_human":
+            has_handoff = True
+    return has_handoff and all(_string(item) in accounted_for for item in ready)
+
+
 def _github_assessment_failure(
     inputs: Mapping[str, Any],
     context: Mapping[str, Any] | None,
@@ -6029,7 +6057,12 @@ def _github_assessment_failure(
     )
     required = bool(ref or path)
     verdict = _normalize_assessment_verdict(verdict)
-    if verdict != "BLOCKED" and not (required and (not available or not verdict)):
+    prerequisite = (
+        verdict in {"PARTIALLY_IMPLEMENTED", "NOT_IMPLEMENTED"}
+        and payload is not None
+        and _blocked_by_external_prerequisite(payload)
+    )
+    if not (prerequisite or verdict == "BLOCKED" or (required and (not available or not verdict))):
         return None
     outputs: dict[str, Any] = {"issueRef": issue_ref, "decision": "blocked"}
     location = ""
@@ -6042,8 +6075,10 @@ def _github_assessment_failure(
         artifact_name = redact_comment_body(Path(path).name)
         outputs["assessmentArtifactName"] = artifact_name
         location += f" (local artifact {artifact_name})"
-    if verdict == "BLOCKED":
+    if verdict == "BLOCKED" or prerequisite:
         outputs["assessmentVerdict"] = verdict
+        if prerequisite:
+            outputs["blockedPrerequisite"] = True
         # A fallback verdict must not inherit a contradictory artifact's reason.
         from moonmind.workflows.temporal.assessment_verdict import (
             normalize_assessment_payload,
@@ -6052,7 +6087,7 @@ def _github_assessment_failure(
         reason = ""
         if (
             payload is not None
-            and normalize_assessment_payload(payload)[0] == "BLOCKED"
+            and normalize_assessment_payload(payload)[0] == verdict
         ):
             reason = redact_comment_body(_string(payload.get("summary")).strip())[:2000]
             requirements = payload.get("requirements")
@@ -6063,7 +6098,7 @@ def _github_assessment_failure(
                         row.get("status") or ""
                     ).lower() not in {
                         "partially_met", "not_met", "unverifiable",
-                        "partial", "missing", "conflict", "unverified",
+                        "partial", "missing", "conflict", "unverified", "needs_human",
                     }:
                         continue
                     description = _string(row.get("description")).strip()
@@ -7604,10 +7639,7 @@ async def _prepare_github_issue_claim(*, inputs, context, repository, issue_numb
         inputs={**inputs, "attemptId": attempt_id, "workflowId": owner},
         context=context, pull_request_url="",
     )
-    listed = await service.list_issue_comments(repo=repository, issue_number=issue_number)
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("claim_read_failure: complete comment history required")
-    comments = listed["comments"]
+    comments = await read_claim_comments(service, repository, issue_number)
     prior_attempts = [(comment, parse_attempt_comment(comment.get("body"))) for comment in comments]
     prior_attempts = [(comment, parsed) for comment, parsed in prior_attempts if parsed.status != "no_marker"]
     # Carry portable lineage into a fresh ID instead of resetting its budget.

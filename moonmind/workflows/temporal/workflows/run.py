@@ -27101,6 +27101,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "assessmentArtifactRef": str(outputs.get("assessmentArtifactRef") or "").strip(),
             "assessmentArtifactName": str(outputs.get("assessmentArtifactName") or "").strip(),
             "decision": str(outputs.get("decision") or "").lower(),
+            "blockedPrerequisite": outputs.get("blockedPrerequisite") is True,
             "summary": str(outputs.get("summary") or "").strip(),
         }
         remaining = outputs.get("remainingRequirements")
@@ -27154,10 +27155,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             and assessment.get("decision") == "blocked"
             and (assessment_ref or assessment.get("assessmentArtifactName"))
         )
-        if verdict != "BLOCKED" and not unavailable_assessment:
+        blocked = verdict == "BLOCKED" or (
+            assessment.get("decision") == "blocked"
+            and assessment.get("blockedPrerequisite") is True
+        )
+        if not blocked and not unavailable_assessment:
             return
         self._publish_context["objectiveOutcome"] = (
-            "verification_blocked" if verdict == "BLOCKED" else "failed"
+            "verification_blocked" if blocked else "failed"
         )
         reason = self._sanitize_operator_summary(
             str(assessment.get("summary") or diagnostic.get("message") or "")
