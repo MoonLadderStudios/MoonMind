@@ -90,6 +90,72 @@ async def test_prerequisite_denial_names_the_unavailable_dependency(activity_bou
     assert not activity_boundary.requests
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", 503])
+async def test_issue_search_recovers_from_one_transient_prerequisite_failure(
+    activity_boundary, monkeypatch, failure
+):
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.github_issue_search._PREREQUISITE_RETRY_DELAY_SECONDS",
+        0,
+    )
+    candidate = issue(body="Depends on #10.")
+    activity_boundary.pages[:] = [[candidate]]
+    activity_boundary.detail.update(candidate)
+    path = f"/repos/{REPOSITORY}/issues/10"
+    calls = 0
+
+    def dependency():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("timed out")
+            return httpx.Response(failure)
+        return issue(10, state="closed", html_url=f"https://github.com/{REPOSITORY}/issues/10")
+
+    activity_boundary.dependency_details[path] = dependency
+    result = await activity_boundary.execute(
+        "github.load_issue_preset_brief",
+        {"repository": REPOSITORY, "issueSearch": "", "includeAllAuthors": False},
+    )
+    assert result.status == "COMPLETED", result.outputs
+    assert result.outputs["issue"]["number"] == candidate["number"]
+    # Initial read, one retry, then the fresh prerequisite read at claim time.
+    assert sum(request.url.path == path for request in activity_boundary.requests) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "retry_after", "start_requests", "attempts"),
+    [(503, None, 0, 2), (503, None, 99, 1), (503, "60", 0, 1), (404, None, 0, 1)],
+)
+async def test_prerequisite_retry_stops_and_keeps_unverified_state_blocked(
+    activity_boundary, monkeypatch, status, retry_after, start_requests, attempts
+):
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.github_issue_search._PREREQUISITE_RETRY_DELAY_SECONDS",
+        0,
+    )
+    path = f"/repos/{REPOSITORY}/issues/10"
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    activity_boundary.dependency_details[path] = lambda: httpx.Response(
+        status, headers=headers, text="provider detail not for display"
+    )
+    lookup = PrerequisiteLookup(requests=start_requests)
+    with pytest.raises(ValueError, match=rf"#10: HTTP {status} after {attempts} attempt") as error:
+        await check_prerequisites(
+            issue=issue(body="Depends on #10."),
+            repository=REPOSITORY,
+            github_service=GitHubService(),
+            lookup=lookup,
+        )
+    assert "provider detail" not in str(error.value)
+    assert lookup.requests == start_requests + attempts
+    assert not lookup.states
+    assert sum(request.url.path == path for request in activity_boundary.requests) == attempts
+
+
 def issue(number=4025, **overrides):
     # Minimized incident mm:66e24e5f: search selected #4025 but the following
     # native load Activity received repository="" and no issueNumber.
@@ -144,6 +210,8 @@ def activity_boundary(monkeypatch):
             payload = dependency_details.get(request.url.path, detail)
             if callable(payload):
                 payload = payload()
+            if isinstance(payload, httpx.Response):
+                return payload
         return httpx.Response(200, json=payload)
 
     client_type = httpx.AsyncClient

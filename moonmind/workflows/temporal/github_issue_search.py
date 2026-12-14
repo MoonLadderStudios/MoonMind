@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -267,6 +268,57 @@ def _observed_prerequisite_state(payload: Mapping[str, Any]) -> str:
     return github_state
 
 
+_PREREQUISITE_REQUEST_BUDGET = 100
+_PREREQUISITE_RETRY_DELAY_SECONDS = 0.5
+_PREREQUISITE_TRANSIENT_HTTP = {500, 502, 503, 504}
+
+
+async def _read_prerequisite(
+    client: httpx.AsyncClient,
+    *,
+    repository: str,
+    number: int,
+    headers: Mapping[str, str],
+    lookup: PrerequisiteLookup,
+) -> Any:
+    attempts = 0
+    while True:
+        attempts += 1
+        lookup.requests += 1
+        try:
+            response = await client.get(
+                f"https://api.github.com/repos/{repository}/issues/{number}",
+                headers=headers,
+            )
+            response.raise_for_status()
+            return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = exc.response.status_code
+                reason = f"HTTP {status}"
+                transient = (
+                    status in _PREREQUISITE_TRANSIENT_HTTP
+                    and "Retry-After" not in exc.response.headers
+                )
+            else:
+                reason = type(exc).__name__
+                transient = isinstance(
+                    exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+                )
+            if (
+                not transient
+                or attempts >= 2
+                or lookup.requests >= _PREREQUISITE_REQUEST_BUDGET
+            ):
+                # Do not include raw response bodies, URLs, or headers.
+                suffix = "attempt" if attempts == 1 else "attempts"
+                raise ValueError(
+                    f"GitHub prerequisite lookup failed for {repository}#{number}: "
+                    f"{reason} after {attempts} {suffix}."
+                ) from exc
+            await asyncio.sleep(_PREREQUISITE_RETRY_DELAY_SECONDS)
+
+
 async def check_prerequisites(
     *,
     issue: Mapping[str, Any],
@@ -309,7 +361,7 @@ async def check_prerequisites(
             key = (dependency_repo.casefold(), number)
             prerequisite_state = lookup.states.get(key)
             if prerequisite_state is None:
-                if lookup.requests >= 100:
+                if lookup.requests >= _PREREQUISITE_REQUEST_BUDGET:
                     raise ValueError(
                         "GitHub issue selection exceeded the 100-request prerequisite lookup budget; "
                         "select an explicit issue or narrow the issue search."
@@ -325,16 +377,13 @@ async def check_prerequisites(
                             f"{error or 'No authorized GitHub credential.'}"
                         )
                     tokens[key[0]] = token
-                lookup.requests += 1
-                try:
-                    response = await client.get(
-                        f"https://api.github.com/repos/{dependency_repo}/issues/{number}",
-                        headers=github_service._github_headers(token),
-                    )
-                    response.raise_for_status()
-                    payload = response.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    raise ValueError("GitHub prerequisite lookup failed.") from exc
+                payload = await _read_prerequisite(
+                    client,
+                    repository=dependency_repo,
+                    number=number,
+                    headers=github_service._github_headers(token),
+                    lookup=lookup,
+                )
                 if (
                     not isinstance(payload, Mapping)
                     or payload.get("state") not in {"open", "closed"}
