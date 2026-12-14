@@ -7524,7 +7524,7 @@ async def test_publication_transport_recovery_preserves_workspace_authority(
     original_run = publisher._run
     attempts = []
 
-    async def transport(*args, env=None, check=True):
+    async def transport(*args, env=None, check=True, machine_stdout=False):
         if operation in args:
             attempts.append((args, dict(env)))
             if failure != "recovered" or len(attempts) <= 2:
@@ -7532,7 +7532,9 @@ async def test_publication_transport_recovery_preserves_workspace_authority(
                 if failure == "authentication":
                     error = "fatal: Authentication failed for 'https://github.com/example/repo.git/'\n"
                 return 128, "", error
-        return await original_run(*args, env=env, check=check)
+        return await original_run(
+            *args, env=env, check=check, machine_stdout=machine_stdout
+        )
 
     monkeypatch.setattr(
         OmnigentWorkspacePublicationService, "_run", staticmethod(transport)
