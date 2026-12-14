@@ -931,6 +931,185 @@ async def test_generic_dispatch_names_a_cause_whose_message_is_empty() -> None:
     assert result.metadata["dispatchError"] == "TimeoutError"
 
 
+def _unpack_five(values):
+    first, _second, _third, _fourth, _fifth = values
+    return first
+
+
+def _decode_report(text):
+    import json
+
+    return json.loads(text)
+
+
+def _source_line(function, marker: str) -> int:
+    import inspect
+
+    lines, start = inspect.getsourcelines(function)
+    return start + next(i for i, line in enumerate(lines) if marker in line)
+
+
+_THIS_TEST_FILE = "tests/unit/workflows/temporal/test_omnigent_activities.py"
+
+
+async def _dispatch_raising(cause, *, explicit_binding: bool, key: str):
+    from tests.unit.omnigent.test_generic_platform_production_services import _plan
+
+    plan = _plan("opencode-go/model")
+
+    async def execute(_request, _admitted):
+        cause()
+
+    return await _try_generic_realizer_dispatch(
+        _explicit_plan_request(plan, explicit_binding=explicit_binding, key=key),
+        plan_store=SimpleNamespace(load=AsyncMock(return_value=plan)),
+        realizer_registry=SimpleNamespace(
+            require=lambda _ref: SimpleNamespace(execute=execute)
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_binding", [False, True])
+async def test_untyped_dispatch_failure_records_its_source_location(
+    explicit_binding: bool,
+) -> None:
+    """An unpack defect stored only its message; the raising line went with the image.
+
+    Both FIFO schedules recorded "too many values to unpack (expected 5, got
+    9)" and nothing else, so the failing boundary could not be located once
+    the worker image was replaced. The durable result now names the line.
+    """
+
+    result = await _dispatch_raising(
+        lambda: _unpack_five(list(range(9))),
+        explicit_binding=explicit_binding,
+        key="unpack",
+    )
+
+    assert result is not None
+    assert result.provider_error_code == "OMNIGENT_GENERIC_DISPATCH_FAILED"
+    assert result.metadata["dispatchErrorType"] == "ValueError"
+    assert result.metadata["dispatchErrorLocation"] == (
+        f"{_THIS_TEST_FILE}:{_source_line(_unpack_five, '= values')} in _unpack_five"
+    )
+    # The innermost frame is already first-party, so no separate origin.
+    assert "dispatchErrorOrigin" not in result.metadata
+    if explicit_binding:
+        assert result.metadata["dispatchError"].startswith(
+            "too many values to unpack (expected 5"
+        )
+    else:
+        # Parameter-selected dispatch still keeps exception text out of history.
+        assert "dispatchError" not in result.metadata
+        assert "unpack" not in result.summary
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failure_location_names_our_caller_of_a_library() -> None:
+    result = await _dispatch_raising(
+        lambda: _decode_report("{"), explicit_binding=True, key="library"
+    )
+
+    assert result is not None
+    assert result.metadata["dispatchErrorType"] == "JSONDecodeError"
+    # Library frames are named relative to their install root, never by the
+    # worker's absolute paths.
+    assert result.metadata["dispatchErrorLocation"].startswith("json/decoder.py:")
+    assert result.metadata["dispatchErrorOrigin"] == (
+        f"{_THIS_TEST_FILE}:{_source_line(_decode_report, 'json.loads')}"
+        " in _decode_report"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failure_location_never_records_a_host_path() -> None:
+    namespace: dict[str, Any] = {}
+    exec(
+        compile(
+            "def outside():\n    raise RuntimeError('boom')\n",
+            "/home/operator/token=ghp_example/outside.py",
+            "exec",
+        ),
+        namespace,
+    )
+
+    result = await _dispatch_raising(
+        namespace["outside"], explicit_binding=False, key="outside"
+    )
+
+    assert result is not None
+    assert result.metadata["dispatchErrorLocation"] == "outside.py:2 in outside"
+    assert result.metadata["dispatchErrorOrigin"].startswith(f"{_THIS_TEST_FILE}:")
+    assert "operator" not in str(result.metadata)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+async def test_fifo_implementation_step_dispatches_its_repository_bound_plan(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both providers' admitted implementation plans reach their realizer.
+
+    The FIFO schedules for Codex and Claude share this dispatch path. A
+    repository-bound plan admits its inputs, then runs the realizer with the
+    exact persisted plan instead of ending as a generic dispatch failure.
+    """
+
+    from moonmind.omnigent.harness_platform.execution_plan import (
+        create_execution_plan_envelope,
+    )
+    from tests.unit.omnigent.test_plan_and_realizer_dispatch import (
+        _compile_claude_plan,
+        _compile_codex_plan,
+    )
+
+    monkeypatch.delenv("MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED", raising=False)
+    monkeypatch.delenv("MOONMIND_OMNIGENT_GENERIC_CLAUDE_QUALIFIED", raising=False)
+    compiled = (_compile_codex_plan if provider == "codex" else _compile_claude_plan)()
+    repository_access = {
+        "source_read": {
+            "artifactRef": "artifact:repository-access",
+            "snapshotRef": "repository-access-snapshot:sha256:" + "1" * 64,
+        }
+    }
+    payload = compiled.payload.model_dump(mode="json", by_alias=True)
+    payload["resolvedTools"] = {
+        **(payload.get("resolvedTools") or {}),
+        "repositoryAccess": repository_access,
+    }
+    plan = create_execution_plan_envelope(payload)
+    events: list[tuple[str, str]] = []
+
+    class Gateway:
+        async def admit_execution_plan_inputs(self, *, request, plan):
+            events.append(("admit", plan.planRef))
+
+    class Realizer:
+        async def execute(self, request, admitted):
+            events.append(("execute", admitted.planRef))
+            assert admitted.payload.harnessId == f"{provider}-native"
+            assert admitted.payload.resolvedTools["repositoryAccess"] == (
+                repository_access
+            )
+            assert request.parameters["executionPlanRef"] == plan.planRef
+            return AgentRunResult(summary="implementation turn completed")
+
+    result = await _try_generic_realizer_dispatch(
+        _explicit_plan_request(plan, explicit_binding=True, key=f"fifo-{provider}"),
+        plan_store=SimpleNamespace(load=AsyncMock(return_value=plan)),
+        realizer_registry=SimpleNamespace(
+            require=lambda ref: (
+                Realizer() if ref == plan.payload.executionRealizerRef else None
+            )
+        ),
+        artifact_gateway=Gateway(),
+    )
+
+    assert result == AgentRunResult(summary="implementation turn completed")
+    assert events == [("admit", plan.planRef), ("execute", plan.planRef)]
+
+
 @pytest.mark.asyncio
 async def test_generic_dispatch_keeps_raising_ambiguous_terminal_for_retry() -> None:
     from moonmind.omnigent.execute import OmnigentSessionStillRunningError

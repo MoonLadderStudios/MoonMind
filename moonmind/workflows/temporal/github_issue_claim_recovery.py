@@ -60,6 +60,48 @@ PRE_DISPATCH_ACTIVITIES = frozenset(
 )
 
 
+#: Activities that dispatch an admitted plan through the generic Omnigent
+#: realizer, which records its runtime binding before any host, credential or
+#: workspace exists.
+GENERIC_DISPATCH_ACTIVITIES = frozenset(
+    {"integration.omnigent.execute", "integration.omnigent.profile_bound_execute"}
+)
+GENERIC_DISPATCH_FAILED = "OMNIGENT_GENERIC_DISPATCH_FAILED"
+#: Managed runtime launches; these lanes record no runtime binding.
+OTHER_RUNTIME_ACTIVITIES = frozenset(
+    {"agent_runtime.launch", "agent_runtime.launch_session", "agent_runtime.send_turn"}
+)
+
+
+def _starts_other_runtime(name):
+    return name in OTHER_RUNTIME_ACTIVITIES or (
+        name.startswith("integration.")
+        and name.endswith((".start", ".execute"))
+        and name not in GENERIC_DISPATCH_ACTIVITIES
+    )
+
+
+def _generic_dispatch_failed(result):
+    """Read a completed dispatch Activity's typed result, never its prose.
+
+    Only the generic realizer path returns ``OMNIGENT_GENERIC_DISPATCH_FAILED``
+    as a result; an unreadable payload proves nothing.
+    """
+    import json
+
+    payloads = list(result.payloads)
+    if len(payloads) != 1 or payloads[0].metadata.get("encoding") != b"json/plain":
+        return False
+    try:
+        value = json.loads(payloads[0].data)
+    except ValueError:
+        return False
+    return (
+        isinstance(value, dict)
+        and value.get("providerErrorCode") == GENERIC_DISPATCH_FAILED
+    )
+
+
 def _capacity_wait_expired(failure):
     """Recognize the closed AgentRun's capacity failure, never arbitrary errors.
 
@@ -152,7 +194,7 @@ async def _continue_as_new_chain(client, workflow_id):
 
 
 async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False):
-    """Return ``(agents, completed, undispatched agents)`` for a closed owner tree.
+    """Return ``(agents, completed, undispatched, runtimeless)`` for a closed owner tree.
 
     Raises while any execution is still running, inside the cleanup grace, or
     held by cancellation, and whenever the history cannot prove every child
@@ -162,6 +204,9 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
     history containing only known admission Activities and no child starts,
     and either a confirmed capacity request with no grant and a capacity-wait
     failure, or no capacity request and the lease owner's pre-launch failure.
+    A runtimeless agent started no other runtime lane, and every generic
+    Omnigent dispatch it scheduled completed with the generic dispatch failure;
+    together with an absent runtime binding that proves no host ever existed.
     The workflow's existence or an absent runtime binding alone proves nothing.
     """
     namespace, workflow_id = receipt.owner.split("/", 1)
@@ -172,6 +217,7 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
     executions = set()
     agents = set()
     undispatched_agents = set()
+    runtimeless_agents = set()
     completed = False
     total_events = 0
     while pending:
@@ -234,6 +280,9 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
         capacity_granted = False
         capacity_wait_expired = False
         lease_unavailable_before_launch = False
+        dispatches = set()
+        failed_dispatches = set()
+        other_runtime = False
 
         def _scheduled_id(attrs, *names):
             for name in names:
@@ -326,6 +375,10 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
                 name = event.activity_task_scheduled_event_attributes.activity_type.name
                 if name not in PRE_DISPATCH_ACTIVITIES:
                     admission_only = False
+                if name in GENERIC_DISPATCH_ACTIVITIES:
+                    dispatches.add(event.event_id)
+                elif _starts_other_runtime(name):
+                    other_runtime = True
                 # These are the production shared-mutation boundaries. A
                 # failed/unknown call cannot be inferred absent from labels.
                 if name == "mm.tool.execute" or name.startswith(
@@ -333,9 +386,12 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
                 ):
                     shared_effects.add(event.event_id)
             if event.HasField("activity_task_completed_event_attributes"):
-                shared_effects.discard(
-                    event.activity_task_completed_event_attributes.scheduled_event_id
-                )
+                completion = event.activity_task_completed_event_attributes
+                shared_effects.discard(completion.scheduled_event_id)
+                if completion.scheduled_event_id in dispatches and (
+                    _generic_dispatch_failed(completion.result)
+                ):
+                    failed_dispatches.add(completion.scheduled_event_id)
             started_id = _terminal_scheduled_id(
                 event, "activity_task_started_event_attributes"
             )
@@ -369,7 +425,15 @@ async def _closed_execution_tree(client, receipt, now, *, outcome_recorded=False
             )
         ):
             undispatched_agents.add((identity[0], described.run_id))
-    return agents, completed, undispatched_agents
+        if (
+            described.workflow_type == "MoonMind.AgentRun"
+            and not initiated
+            and not other_runtime
+            and dispatches
+            and failed_dispatches == dispatches
+        ):
+            runtimeless_agents.add((identity[0], described.run_id))
+    return agents, completed, undispatched_agents, runtimeless_agents
 
 
 #: MoonMind's own low-cardinality harness codes that mean the deployment could
@@ -517,6 +581,7 @@ async def _runtime_no_work(
     service,
     *,
     undispatched_agents=frozenset(),
+    runtimeless_agents=frozenset(),
     compare_verdicts=None,
 ):
     from moonmind.omnigent.runtime_bindings import DbRuntimeBindingStore
@@ -628,8 +693,9 @@ async def _runtime_no_work(
         # never writes this table. A missing or released slot lease proves no
         # provider capacity needs MoonMind cleanup, but it proves nothing about
         # repository work the agent may have edited or committed before
-        # failing. Only a complete pre-dispatch history can replace checkpoint
-        # evidence here; it must also wait for any capacity cleanup below.
+        # failing. Only a complete pre-dispatch history, or a generic dispatch
+        # that failed before recording its binding, can replace checkpoint
+        # evidence here; either must also wait for any capacity cleanup below.
         missing = sorted({owner for owner, _ in uncovered})
         async with store.sessions() as session:
             leases = (
@@ -649,7 +715,7 @@ async def _runtime_no_work(
                 # owns the wait and reaps leases of dead owners, so recovery
                 # retries on a later sweep instead of releasing now.
                 raise ValueError("runtime_cleanup_pending")
-        if uncovered - undispatched_agents:
+        if uncovered - undispatched_agents - runtimeless_agents:
             raise ValueError("saved_work_requires_recovery")
     return checkpoints
 
@@ -714,8 +780,9 @@ async def reconcile_local_claims(
                 recorded = parse_attempt_comment(receipt.comment_body).handoff
                 completed = False
                 undispatched_agents = set()
+                runtimeless_agents = set()
                 try:
-                    agents, completed, undispatched_agents = (
+                    agents, completed, undispatched_agents, runtimeless_agents = (
                         await _closed_execution_tree(
                             client,
                             receipt,
@@ -759,6 +826,7 @@ async def reconcile_local_claims(
                     receipt,
                     claim_service,
                     undispatched_agents=undispatched_agents,
+                    runtimeless_agents=runtimeless_agents,
                     compare_verdicts=state.setdefault("compareVerdicts", {}),
                 )
                 # ``_runtime_no_work`` returns a checkpoint for every started

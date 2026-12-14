@@ -888,6 +888,12 @@ async def _try_generic_realizer_dispatch(
                 retryRecommendation=remediation_for(provider_error_code),
                 metadata={
                     "dispatchError": detail[:1000],
+                    **(
+                        _dispatch_failure_location(exc)
+                        if provider_error_code
+                        == HarnessPlatformFailure.OMNIGENT_GENERIC_DISPATCH_FAILED.value
+                        else {}
+                    ),
                     **_capacity_cleanup_receipt(exc),
                 },
             )
@@ -1060,7 +1066,12 @@ async def _try_generic_realizer_dispatch(
             retryRecommendation=remediation_for(
                 HarnessPlatformFailure.OMNIGENT_GENERIC_DISPATCH_FAILED.value
             ),
-            metadata=_capacity_cleanup_receipt(exc),
+            # The raising code location, unlike the exception text, carries
+            # no provider or infrastructure data.
+            metadata={
+                **_dispatch_failure_location(exc),
+                **_capacity_cleanup_receipt(exc),
+            },
         )
 
 
@@ -1072,6 +1083,74 @@ async def omnigent_execute_activity(
 
     async with omnigent_activity_heartbeat():
         return await _omnigent_execute_activity(request)
+
+
+_FIRST_PARTY_PACKAGES = frozenset({"moonmind", "api_service", "omnigent"})
+
+
+def _code_path(filename: str) -> tuple[str, bool]:
+    """Return a host-independent path for *filename* and whether it is ours.
+
+    Installed and standard-library modules are named relative to their install
+    root and checkout modules relative to the checkout. Anything else keeps
+    only its file name, so no worker directory reaches durable diagnostics.
+    """
+
+    import sysconfig
+    from pathlib import Path
+
+    path = Path(filename)
+    if not path.is_absolute():
+        # Synthetic frames such as "<frozen importlib._bootstrap>".
+        return path.name, False
+    paths = sysconfig.get_paths()
+    checkout = Path(__file__).resolve().parents[4]
+    # Installed packages first: a virtual environment may live in the checkout.
+    roots = [Path(paths[key]) for key in ("purelib", "platlib") if paths.get(key)]
+    roots.append(checkout)
+    if paths.get("stdlib"):
+        roots.append(Path(paths["stdlib"]))
+    for root in roots:
+        try:
+            display = path.resolve().relative_to(root.resolve()).as_posix()
+        except (OSError, ValueError):
+            continue
+        return display, (
+            root == checkout or display.split("/", 1)[0] in _FIRST_PARTY_PACKAGES
+        )
+    return path.name, False
+
+
+def _dispatch_failure_location(exc: BaseException) -> dict[str, str]:
+    """Name the line that raised an untyped dispatch cause, durably and redacted.
+
+    The worker log keeps the traceback only until its image is replaced; the
+    result survives in workflow history. ``dispatchErrorOrigin`` adds our
+    innermost frame when the cause was raised inside a library.
+    """
+
+    import traceback
+
+    from moonmind.utils.logging import redact_sensitive_text
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return {"dispatchErrorType": type(exc).__qualname__}
+    described = []
+    for frame in frames:
+        path, first_party = _code_path(frame.filename)
+        location = redact_sensitive_text(f"{path}:{frame.lineno} in {frame.name}")
+        described.append((location[:300], first_party))
+    location, first_party = described[-1]
+    receipt = {
+        "dispatchErrorType": type(exc).__qualname__,
+        "dispatchErrorLocation": location,
+    }
+    if not first_party:
+        origin = next((item for item, ours in reversed(described) if ours), None)
+        if origin is not None:
+            receipt["dispatchErrorOrigin"] = origin
+    return receipt
 
 
 def _capacity_cleanup_receipt(exc: BaseException) -> dict[str, Any]:
