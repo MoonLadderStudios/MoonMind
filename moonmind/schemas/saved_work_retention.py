@@ -68,9 +68,10 @@ SAVED_WORK_OPERATION_KINDS: tuple[str, ...] = (
 )
 
 # A required save that failed leaves its only copy on the local workspace
-# volume (``locally_retained_but_unsaved``). Cleanup keeps that copy for this
-# explicit, non-extendable window after the failure is first recorded so
-# finalization can retry the save; it is never retained without limit.
+# volume (``locally_retained_but_unsaved``). This non-extendable window after
+# the failure is first recorded is when finalization is expected to retry the
+# save. Its end is reported, but is not a save: cleanup keeps the copy until a
+# verified save supersedes the decision.
 SAVED_WORK_UNSAVED_LOCAL_RETENTION = timedelta(days=30)
 
 # Default per-scope quotas. Scopes are admission-time owner handles

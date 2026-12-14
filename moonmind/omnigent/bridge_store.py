@@ -978,6 +978,68 @@ class OmnigentBridgeSessionStore:
         )
         return detached
 
+    async def list_stale_open_generic_sessions(
+        self, *, updated_before: datetime, after: str = "", limit: int = 100
+    ) -> list[OmnigentBridgeSession]:
+        """Return non-terminal generic-host rows with an exact owner run.
+
+        Rows without the owner workflow and run cannot prove closure, so they
+        are never candidates for owner-closure reconciliation.
+        """
+
+        async with self._session_factory() as session:
+            rows = list(
+                await session.scalars(
+                    select(OmnigentBridgeSession)
+                    .where(
+                        OmnigentBridgeSession.status.not_in(_TERMINAL_STATUSES),
+                        OmnigentBridgeSession.host_lease_ref.like(
+                            "omnigent-host-lease:sha256:%"
+                        ),
+                        OmnigentBridgeSession.moonmind_run_id.is_not(None),
+                        OmnigentBridgeSession.updated_at < updated_before,
+                        OmnigentBridgeSession.bridge_session_id > after,
+                    )
+                    .order_by(OmnigentBridgeSession.bridge_session_id)
+                    .limit(limit)
+                )
+            )
+            return [_detached(session, row) for row in rows]
+
+    async def reconcile_closed_owner(
+        self,
+        bridge_session_id: str,
+        *,
+        status: str,
+        owner_closure: dict[str, Any],
+    ) -> bool:
+        """End a still-open row whose owner run is verified closed.
+
+        Only the status changes, with ``ownerClosure`` added to the terminal
+        refs. Journal refs, uncommitted chunk pairs and other terminal evidence
+        are left for their existing owners, so artifact expiry follows the
+        ordinary lifecycle. Returns ``False`` when the row is already terminal.
+        """
+
+        async with self._session_factory() as session:
+            row = (
+                await session.scalars(
+                    select(OmnigentBridgeSession)
+                    .where(OmnigentBridgeSession.bridge_session_id == bridge_session_id)
+                    .with_for_update()
+                    .limit(1)
+                )
+            ).first()
+            if row is None or row.status in _TERMINAL_STATUSES:
+                return False
+            row.status = coalesce_bridge_status(status)
+            row.terminal_refs = {
+                **(row.terminal_refs or {}),
+                "ownerClosure": dict(owner_closure),
+            }
+            await session.commit()
+            return True
+
     async def embedded_reconciliation_host_lease_refs(
         self, *, abandoned_before: datetime
     ) -> dict[str, str]:

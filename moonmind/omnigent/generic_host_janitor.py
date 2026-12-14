@@ -7,7 +7,10 @@ its lifecycle ownership. Each binding gets its own time budget inside the pass
 deadline, so one slow drain or workspace save cannot stop the rest of the pass.
 A failure is logged with its original exception. A binding whose owner has
 closed also gets the failure code, written within a short allowance so a
-stalled store cannot hold up the pass. It never reconciles whether a calculated
+stalled store cannot hold up the pass. A bridge row still marked open after its
+exact owner run closed, and after its binding is cleaned, is then given a
+terminal status, so its journals expire through the ordinary artifact
+lifecycle. It never reconciles whether a calculated
 machine resource budget is trustworthy: there is no automatic resource
 accounting, only fixed per-container limits enforced directly by Docker and the
 host-count admission in ``moonmind.omnigent.host_capacity``.
@@ -22,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from moonmind.omnigent.runtime_bindings import (
+    RuntimeBindingState,
     cleanup_failure_code,
     record_cleanup_failure,
 )
@@ -29,6 +33,7 @@ from moonmind.omnigent.runtime_bindings import (
 logger = logging.getLogger(__name__)
 
 _RUNTIME_BINDING_CONFLICT = "OMNIGENT_RUNTIME_BINDING_CONFLICT"
+_WORKSPACE_SAVE_DEFERRED = "OMNIGENT_WORKSPACE_SAVE_DEFERRED"
 
 
 async def temporal_owner_has_closed(binding):
@@ -44,6 +49,53 @@ async def temporal_owner_has_closed(binding):
     if execution.status == WorkflowExecutionStatus.CONTINUED_AS_NEW:
         return None  # The successor, rather than this stale binding, owns recovery.
     return execution.status not in (None, WorkflowExecutionStatus.RUNNING)
+
+
+# A closed owner never reported its turn's end, so its row cannot claim success.
+_BRIDGE_STATUS_FOR_CLOSURE = {
+    "canceled": "canceled",
+    "terminated": "canceled",
+    "timed_out": "timed_out",
+    "failed": "failed",
+    "completed": "failed",
+}
+
+
+def bridge_status_for_closure(closure: str) -> str:
+    """Return the terminal bridge status for a verified owner closure."""
+
+    return _BRIDGE_STATUS_FOR_CLOSURE[closure]
+
+
+async def temporal_bridge_owner_closure(session) -> str | None:
+    """Return how a bridge row's exact owner run closed, or ``None``.
+
+    The exact run and the workflow's latest execution must both be closed: a
+    continued-as-new run or an active successor may still own the row.
+    """
+    from temporalio.client import WorkflowExecutionStatus
+    from moonmind.config.settings import settings
+    from moonmind.workflows.temporal.client import get_temporal_client
+
+    workflow_id = session.moonmind_workflow_id
+    run_id = session.moonmind_run_id
+    if not (workflow_id and run_id):
+        return None
+    client = await get_temporal_client(
+        settings.temporal.address, settings.temporal.namespace
+    )
+    exact = await client.get_workflow_handle(workflow_id, run_id=run_id).describe()
+    closure = str(getattr(exact.status, "name", "")).lower()
+    if closure not in _BRIDGE_STATUS_FOR_CLOSURE:
+        return None
+    latest = await client.get_workflow_handle(workflow_id).describe()
+    if latest.status in (
+        None,
+        WorkflowExecutionStatus.RUNNING,
+        WorkflowExecutionStatus.CONTINUED_AS_NEW,
+    ):
+        return None
+    return closure
 
 
 async def list_profile_host_consumers(
@@ -83,6 +135,8 @@ class GenericOmnigentHostJanitor:
         binding_budget_seconds: float = 120,
         pass_budget_seconds: float = 150,
         failure_record_budget_seconds: float = 10,
+        bridge_sessions: Any = None,
+        bridge_owner_closure: Any = temporal_bridge_owner_closure,
     ) -> None:
         self._host_leases = host_leases
         self._runtime_bindings = runtime_bindings
@@ -92,6 +146,8 @@ class GenericOmnigentHostJanitor:
         self._binding_budget = binding_budget_seconds
         self._pass_budget = pass_budget_seconds
         self._failure_record_budget = failure_record_budget_seconds
+        self._bridge_sessions = bridge_sessions
+        self._bridge_owner_closure = bridge_owner_closure
 
     async def run(self) -> dict[str, Any]:
         deadline = asyncio.get_running_loop().time() + self._pass_budget
@@ -141,6 +197,9 @@ class GenericOmnigentHostJanitor:
                 "Generic host janitor pass deadline deferred %d bindings",
                 outcomes["deferred"],
             )
+        bridge = await self._reconcile_bridge_sessions(
+            stale_before, deadline=deadline, failures=failures
+        )
         return {
             "examined": len(bindings) + len(leases),
             "runtimeBindingsExamined": len(bindings),
@@ -148,8 +207,109 @@ class GenericOmnigentHostJanitor:
             "reconciled": outcomes["reconciled"],
             "conflicts": outcomes["conflict"],
             "deferred": outcomes["deferred"],
+            "bridgeSessionsExamined": sum(bridge.values()),
+            "bridgeSessionsReconciled": bridge["reconciled"],
+            "bridgeSessionsBlocked": bridge["blocked"],
             "failures": failures,
         }
+
+    async def _reconcile_bridge_sessions(
+        self,
+        stale_before: datetime,
+        *,
+        deadline: float,
+        failures: list[dict[str, str]],
+    ) -> Counter[str]:
+        """End stale open bridge rows whose owner closure is verified."""
+
+        outcomes: Counter[str] = Counter()
+        if self._bridge_sessions is None:
+            return outcomes
+        after = ""
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    rows = await self._bridge_sessions.list_stale_open_generic_sessions(
+                        updated_before=stale_before, after=after
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Generic host janitor could not list stale bridge sessions",
+                    exc_info=exc,
+                )
+                failures.append(
+                    {"stage": "bridgeSessions", "reason": cleanup_failure_code(exc)}
+                )
+                break
+            if not rows:
+                break
+            for row in rows:
+                outcome = await self._reconcile_bridge_session(row, deadline=deadline)
+                if isinstance(outcome, dict):
+                    failures.append(outcome)
+                    outcome = "failed"
+                outcomes[outcome] += 1
+            after = rows[-1].bridge_session_id
+        return outcomes
+
+    async def _reconcile_bridge_session(
+        self, row: Any, *, deadline: float
+    ) -> str | dict[str, str]:
+        """Close one row only on exact owner, binding and closure evidence.
+
+        Returns ``reconciled``, ``unchanged``, ``open`` (owner may still run),
+        ``pending`` (binding recovery is unfinished), ``blocked`` (ownership
+        evidence is missing or differs) or ``deferred``, or a failure entry.
+        """
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return "deferred"
+        try:
+            async with asyncio.timeout(min(self._binding_budget, remaining)):
+                closure = await self._bridge_owner_closure(row)
+                if closure is None:
+                    return "open"
+                lease = await self._host_leases.get(row.host_lease_ref)
+                binding = (
+                    await self._runtime_bindings.get(lease.runtimeBindingId)
+                    if lease is not None
+                    else None
+                )
+                owner = ((binding.phaseResults or {}) if binding else {}).get(
+                    "owner"
+                ) or {}
+                if binding is None or (
+                    owner.get("workflowId"),
+                    owner.get("runId"),
+                ) != (row.moonmind_workflow_id, row.moonmind_run_id):
+                    logger.warning(
+                        "Generic host janitor kept bridge session %s open: its "
+                        "runtime binding does not prove the same owner run",
+                        row.bridge_session_id,
+                    )
+                    return "blocked"
+                if binding.state is not RuntimeBindingState.cleaned:
+                    return "pending"
+                reconciled = await self._bridge_sessions.reconcile_closed_owner(
+                    row.bridge_session_id,
+                    status=bridge_status_for_closure(closure),
+                    owner_closure={
+                        "workflowId": row.moonmind_workflow_id,
+                        "runId": row.moonmind_run_id,
+                        "status": closure,
+                    },
+                )
+        except Exception as exc:
+            code = cleanup_failure_code(exc)
+            logger.warning(
+                "Generic host janitor could not reconcile bridge session %s (%s)",
+                row.bridge_session_id,
+                code,
+                exc_info=exc,
+            )
+            return {"bridgeSessionId": row.bridge_session_id, "reason": code}
+        return "reconciled" if reconciled else "unchanged"
 
     async def _reconcile_one(
         self,
@@ -200,7 +360,8 @@ class GenericOmnigentHostJanitor:
             if owner_closed:
                 # Only a closed owner's binding is the janitor's to write.
                 await self._record_failure(binding_id, code, deadline=deadline)
-            return {**subject, "reason": code}
+            # A blocked recovery names its original cause and retained copy.
+            return {**subject, "reason": code, **getattr(exc, "diagnostics", {})}
         return "reconciled"
 
     async def _record_failure(
@@ -256,7 +417,15 @@ class GenericOmnigentHostJanitor:
             if await self._owner_has_closed(binding) is not True:
                 open_owners.append(binding.bindingId)
                 continue
-            await self._realizer.reconcile(binding.executionPlanRef, binding.bindingId)
+            try:
+                await self._realizer.reconcile(
+                    binding.executionPlanRef, binding.bindingId
+                )
+            except Exception as exc:
+                # The host no longer mounts the credential home once only the
+                # workspace save is deferred; recovery keeps retrying it.
+                if cleanup_failure_code(exc) != _WORKSPACE_SAVE_DEFERRED:
+                    raise
             drained += 1
         if open_owners:
             raise HarnessPlatformError(
@@ -267,4 +436,9 @@ class GenericOmnigentHostJanitor:
         return {"drained": drained}
 
 
-__all__ = ["GenericOmnigentHostJanitor", "list_profile_host_consumers"]
+__all__ = [
+    "GenericOmnigentHostJanitor",
+    "bridge_status_for_closure",
+    "list_profile_host_consumers",
+    "temporal_bridge_owner_closure",
+]

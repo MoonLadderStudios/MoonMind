@@ -872,11 +872,12 @@ async def record_cleanup_failure(
     """Keep the latest cleanup failure code on a binding still awaiting cleanup.
 
     ``failureCode`` tells an operator, or a step waiting on host capacity, why
-    the binding's host is still held. ``fencing_generation`` limits the write
+    the binding's cleanup is unfinished. ``fencing_generation`` limits the write
     to the caller's own fence: a newer fence means the janitor took the
-    cleanup over. Recording is best effort and returns ``None`` when nothing
-    was recorded; a lost CAS race or store outage is logged, so recording never
-    replaces the failure it describes.
+    cleanup over. An unchanged code is not rewritten, so a repeatedly blocked
+    recovery makes no writes. Recording is best effort and returns ``None``
+    when nothing was recorded; a lost CAS race or store outage is logged, so
+    recording never replaces the failure it describes.
     """
 
     try:
@@ -884,6 +885,7 @@ async def record_cleanup_failure(
         if (
             current is None
             or current.state is RuntimeBindingState.cleaned
+            or current.failureCode == code
             or (
                 fencing_generation is not None
                 and current.fencingGeneration != fencing_generation
