@@ -446,3 +446,66 @@ async def test_publication_checks_committed_relative_dependency_url(
         "--checkout",
     )
     assert (fresh / "dependency" / "SKILL.md").read_text() == "Requested Skill fix\n"
+
+
+@pytest.mark.asyncio
+async def test_octopus_merge_checks_dependency_with_pairwise_diffs(dependency_candidate):
+    candidate = dependency_candidate
+    parent_tree = _git(
+        candidate.parent, "rev-parse", f"{candidate.base}^{{tree}}"
+    ).stdout.strip()
+    merge_tree = _git(
+        candidate.parent, "rev-parse", f"{candidate.head}^{{tree}}"
+    ).stdout.strip()
+    parents = [
+        _git(
+            candidate.parent, "commit-tree", parent_tree, "-p", candidate.base,
+            "-m", f"Parent {i}",
+        ).stdout.strip()
+        for i in range(3)
+    ]
+    merge = _git(
+        candidate.parent, "commit-tree", merge_tree,
+        *(arg for parent in parents for arg in ("-p", parent)),
+        "-m", "Merge with a dependency update",
+    ).stdout.strip()
+
+    async def run_git(*args, cwd, network=False):
+        if args[0] == "diff-tree" and "-m" in args and args[-1] == merge:
+            # Exercise the nine-field record the dispatcher reported, using
+            # Git's actual combined output rather than a hand-built fixture.
+            args = tuple("--cc" if arg == "-m" else arg for arg in args)
+            result = _git(cwd, *args)
+            assert len(result.stdout.split("\0", 1)[0].split()) == 9
+            return result
+        return _git(cwd, *args, check=False)
+
+    async def verify():
+        await verify_submodule_publication(
+            repo_dir=candidate.parent,
+            candidate_ref=merge,
+            base_ref=candidate.base,
+            remote_url=str(candidate.remote),
+            run_git=run_git,
+        )
+
+    with pytest.raises(SubmodulePublicationError, match="could not be found"):
+        await verify()
+    _git(candidate.parent / "dependency", "push", "origin", "HEAD:main")
+    await verify()
+
+
+@pytest.mark.asyncio
+async def test_verifier_refuses_incomplete_diff_instead_of_skipping_gitlink(tmp_path):
+    async def run_git(*args, cwd, network=False):
+        assert not network
+        stdout = "candidate\n" if args[0] == "rev-list" else ":100644 160000 old new M\0"
+        return SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+
+    with pytest.raises(SubmodulePublicationError, match="incomplete Git raw diff"):
+        await verify_submodule_publication(
+            repo_dir=tmp_path,
+            candidate_ref="candidate",
+            base_ref=None,
+            run_git=run_git,
+        )
