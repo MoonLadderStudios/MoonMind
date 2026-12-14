@@ -103,3 +103,65 @@ def test_fanout_marker_requires_execution_scoped_bearer() -> None:
 
     assert exc.value.status_code == 401
     assert exc.value.detail["code"] == "invalid_execution_fanout_capability"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [None, "connection", "repository", "template", "steps"])
+async def test_instance_batch_resolver_child_uses_only_the_frozen_repository(change):
+    from api_service.api.routers.executions import _execution_principal
+    from api_service.auth_providers import instance_operator_principal
+
+    target = {
+        "provider": "git",
+        "connectionRef": "moonmind",
+        "repository": {"name": "MoonLadderStudios/MoonMind"},
+        "branch": {"name": "main"},
+    }
+    parent = SimpleNamespace(
+        owner_id="system",
+        owner_type="system",
+        parameters={
+            "repository": target,
+            "workflow": {"steps": [{"id": "step-1", "skill": {"name": "batch-pr-resolver"}}]},
+        },
+    )
+    request = {
+        "type": "task",
+        "payload": {
+            "repository": {**target, "branch": {"name": "fix/pr"}},
+            "runtimeInheritance": "caller",
+            "idempotencyKey": "batch/pr1",
+            "requiredCapabilities": ["gh"],
+            "task": {
+                "title": "fix/pr",
+                "taskTemplate": {"slug": "pr-review-resolve"},
+                "inputs": {"repository": "MoonLadderStudios/MoonMind", "pull_request": "1"},
+            },
+        },
+    }
+    if change == "connection":
+        request["payload"]["repository"]["connectionRef"] = "different"
+    elif change == "repository":
+        request["payload"]["repository"]["repository"] = {"name": "other/repo"}
+    elif change == "template":
+        request["payload"]["task"]["taskTemplate"]["slug"] = "arbitrary"
+    elif change == "steps":
+        request["payload"]["task"]["steps"] = [{"instructions": "arbitrary"}]
+    kwargs = dict(
+        user=None,
+        service=_Service({"mm:parent": parent}),
+        capability=resolve_execution_fanout_capability(
+            marker="v1", authorization=f"Bearer {_token()}"
+        ),
+        create_request=request,
+    )
+    if change is not None:
+        with pytest.raises(HTTPException) as denied:
+            await resolve_execution_request_authority(**kwargs)
+        assert denied.value.status_code == 403
+        return
+    authority = await resolve_execution_request_authority(**kwargs)
+    assert authority.user.id == "system"
+    assert not authority.user.is_superuser
+    assert _execution_principal(authority.user) == instance_operator_principal()
+    assert authority.principal.workflow_id == "mm:parent"

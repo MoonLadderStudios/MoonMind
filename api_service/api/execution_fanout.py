@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException, status
 
+from api_service.auth_providers import instance_operator_principal
 from moonmind.config.settings import settings
 from moonmind.security.execution_fanout_capabilities import (
     ExecutionFanoutCapability,
@@ -85,11 +87,88 @@ def _owner_type(record: Any) -> str:
     return str(value or "").strip().lower()
 
 
+class BatchResolverAdmission(SimpleNamespace):
+    """Machine owner for a verified, repository-pinned resolver submission."""
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _admit_batch_resolver_child(
+    parent: Any, request: Mapping[str, Any], capability: ExecutionFanoutCapability
+) -> bool:
+    parameters = _as_mapping(getattr(parent, "parameters", None))
+    if parameters.get("executionPrincipal") or parameters.get("parentWorkflowId"):
+        return False
+    workflow = _as_mapping(parameters.get("workflow"))
+    steps = workflow.get("steps")
+    if not isinstance(steps, list) or len(steps) != 1:
+        return False
+    step = _as_mapping(steps[0])
+    if _as_mapping(step.get("skill")).get("name") != "batch-pr-resolver":
+        return False
+    # Hosted agents can carry a physical step execution ID instead of the logical
+    # ID. The signed capability already binds to the parent and its sole step.
+    if not capability.step_id:
+        return False
+
+    payload = _as_mapping(request.get("payload"))
+    task = _as_mapping(payload.get("task"))
+    inputs = _as_mapping(task.get("inputs"))
+    parent_target = _as_mapping(parameters.get("repository"))
+    child_target = _as_mapping(payload.get("repository"))
+    parent_repo = _as_mapping(parent_target.get("repository")).get("name")
+    child_repo = _as_mapping(child_target.get("repository")).get("name")
+    parent_connection = parent_target.get("connectionRef")
+    input_repo = inputs.get("repository")
+    capabilities = payload.get("requiredCapabilities", [])
+    if (
+        request.get("type") != "task"
+        or set(payload) - {
+            "repository", "runtimeInheritance", "parentWorkflowId", "idempotencyKey",
+            "requiredCapabilities", "task", "targetRuntime",
+        }
+        or set(task) - {"title", "instructions", "taskTemplate", "inputs", "runtime"}
+        or _as_mapping(task.get("taskTemplate")) != {"slug": "pr-review-resolve"}
+        or not isinstance(capabilities, list)
+        or any(cap not in ("git", "gh") for cap in capabilities)
+        or parent_target.get("provider") != "git"
+        or child_target.get("provider") != "git"
+        or not isinstance(parent_connection, str)
+        or not parent_connection.strip()
+        or parent_connection != child_target.get("connectionRef")
+        or not isinstance(parent_repo, str)
+        or not parent_repo.strip()
+        or not isinstance(child_repo, str)
+        or not isinstance(input_repo, str)
+        or child_repo.casefold() != parent_repo.casefold()
+        or input_repo.casefold() != parent_repo.casefold()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "execution_fanout_repository_scope_denied",
+                "message": (
+                    "The batch resolver child must use the existing-PR preset, "
+                    "repository and connection selected by its parent."
+                ),
+            },
+        )
+    return True
+
+
+def scoped_batch_repository_principal(user: Any) -> str | None:
+    # This is an internal, checked submission identity, not an operator login.
+    return instance_operator_principal() if isinstance(user, BatchResolverAdmission) else None
+
+
 async def resolve_execution_request_authority(
     *,
     user: Any | None,
     service: Any,
     capability: ExecutionFanoutCapability | None,
+    create_request: Mapping[str, Any] | None = None,
 ) -> ExecutionRequestAuthority:
     """Bind a verified capability to its authoritative parent owner."""
 
@@ -130,7 +209,15 @@ async def resolve_execution_request_authority(
                 "message": "The capability parent has no supported execution owner.",
             },
         )
-    scoped_user = SimpleNamespace(
+    admission_type = (
+        BatchResolverAdmission
+        if parent_owner_type == "system"
+        and owner_id == "system"
+        and create_request is not None
+        and _admit_batch_resolver_child(parent, create_request, capability)
+        else SimpleNamespace
+    )
+    scoped_user = admission_type(
         id=owner_id,
         email=None,
         is_active=True,
