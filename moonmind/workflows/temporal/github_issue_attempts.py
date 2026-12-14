@@ -1362,23 +1362,21 @@ def compute_effective_retry(
     remaining = max(0, allowance - len(charged))
     latest_cooldown = ""
     dispatched_lapses = 0
-    last_reset_index = honored[-1][0] if honored else -1
-    post_reset_lapses = 0
+    resets_for_backoff = iter(index for index, _ in honored)
+    next_reset = next(resets_for_backoff, None)
     for (index, handoff), lapsed in zip(window, lapses):
-        after_reset = index > last_reset_index
+        while next_reset is not None and next_reset < index:
+            # Reset the streak at each boundary without rewriting deadlines
+            # from older, unnamed attempts.
+            dispatched_lapses = 0
+            next_reset = next(resets_for_backoff, None)
         if lapsed and handoff.activity != ATTEMPT_ACTIVITY_PREPARING:
-            # An audited reset starts a new escalation streak. Preserve any
-            # still-effective deadline from older, unnamed attempts.
-            if after_reset:
-                post_reset_lapses += 1
-            else:
-                dispatched_lapses += 1
-        lapse_count = post_reset_lapses if after_reset else dispatched_lapses
+            dispatched_lapses += 1
         recorded = [
             handoff.cooldown_until,
             _lapsed_attempt_backoff_until(
                 lapsed,
-                lapse_count
+                dispatched_lapses
                 if handoff.activity != ATTEMPT_ACTIVITY_PREPARING
                 else 0,
             )
