@@ -46,30 +46,54 @@ async def verify_submodule_publication(
         return _text(result.stdout)
 
     revisions = await checked(
-        "rev-list", "--reverse", candidate_ref, *([f"^{base_ref}"] if base_ref else [])
+        "rev-list",
+        "--reverse",
+        "--parents",
+        candidate_ref,
+        *([f"^{base_ref}"] if base_ref else []),
     )
     changes: list[tuple[str, dict[str, str]]] = []
-    for revision in revisions.splitlines():
-        raw = await checked(
-            "diff-tree",
-            "--root",
-            "-r",
-            "-m",
-            "--no-commit-id",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "-z",
-            revision,
-        )
-        entries = raw.rstrip("\0").split("\0") if raw else []
+    for lineage in revisions.splitlines():
+        revision, *parents = lineage.split()
         links: dict[str, str] = {}
         modules_changed = False
-        for metadata, path in zip(entries[::2], entries[1::2]):
-            _old_mode, new_mode, _old_sha, new_sha, _status = metadata.split()
-            if new_mode == "160000":
-                links[path] = new_sha
-            modules_changed |= path == ".gitmodules"
+        # Explicit tree pairs keep merge diffs in the ordinary raw format,
+        # while still checking changes against every parent.
+        for previous in parents or [None]:
+            raw = await checked(
+                "diff-tree",
+                "--root",
+                "-r",
+                "--no-commit-id",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "-z",
+                *([previous] if previous else []),
+                revision,
+            )
+            if not raw:
+                continue
+            entries = raw.split("\0")
+            if entries[-1] or len(entries) % 2 != 1:
+                raise SubmodulePublicationError(
+                    "submodule publication verification failed: incomplete Git raw diff"
+                )
+            for metadata, path in zip(entries[::2], entries[1::2]):
+                fields = metadata.split()
+                if (
+                    len(fields) != 5
+                    or not metadata.startswith(":")
+                    or metadata.startswith("::")
+                    or not path
+                ):
+                    raise SubmodulePublicationError(
+                        "submodule publication verification failed: unexpected Git raw diff format"
+                    )
+                _, new_mode, _, new_sha, _ = fields
+                if new_mode == "160000":
+                    links[path] = new_sha
+                modules_changed |= path == ".gitmodules"
         if modules_changed:
             # A URL change can invalidate an otherwise unchanged dependency SHA.
             tree = await checked("ls-tree", "-r", "-z", revision)
