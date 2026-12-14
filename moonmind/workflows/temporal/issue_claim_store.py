@@ -480,35 +480,36 @@ async def read_claim_comments(
     service, repository: str, issue_number: int
 ) -> list[dict[str, Any]]:
     """Only complete comment history can prove ownership. Retry reads only."""
-    for delay in (1, 2, None):
-        listed = await service.list_issue_comments(repo=repository, issue_number=issue_number)
+    for attempt in range(3):
+        listed = await service.list_issue_comments(
+            repo=repository, issue_number=issue_number
+        )
         if listed.get("ok") and isinstance(listed.get("comments"), list):
             return listed["comments"]
         code = listed.get("reasonCode")
         status = listed.get("httpStatus")
         retry_after = listed.get("retryAfterSeconds")
-        if (
-            delay is not None and retry_after is None
-            and (code == "outcome_unknown" or status in (408, 500, 502, 503, 504))
-        ):
-            await asyncio.sleep(delay)
-            continue
-        # Provider summaries can contain private text. Retain the adapter's
-        # classification and cooldown without copying the response body.
-        if code not in (
-            "auth_unavailable", "denied", "incomplete_evidence",
-            "list_failed", "outcome_unknown", "rate_limited",
-        ):
-            code = "invalid_response"
-        details = [code]
-        if type(status) is int:
-            details.append(f"HTTP {status}")
-        if type(retry_after) is int:
-            details.append(f"retry after {retry_after} seconds")
-        raise ValueError(
-            f"read_failure: complete claim comment evidence is unavailable for "
-            f"{repository}#{issue_number} ({', '.join(details)})"
-        )
+        transient = code == "outcome_unknown" or status in (408, 500, 502, 503, 504)
+        if not transient or retry_after is not None or attempt == 2:
+            break
+        await asyncio.sleep(attempt + 1)
+
+    # Provider summaries can contain private text. Retain the adapter's
+    # classification and cooldown without copying the response body.
+    if code not in (
+        "auth_unavailable", "denied", "incomplete_evidence",
+        "list_failed", "outcome_unknown", "rate_limited",
+    ):
+        code = "invalid_response"
+    details = [code]
+    if type(status) is int:
+        details.append(f"HTTP {status}")
+    if type(retry_after) is int:
+        details.append(f"retry after {retry_after} seconds")
+    raise ValueError(
+        f"read_failure: complete claim comment evidence is unavailable for "
+        f"{repository}#{issue_number} ({', '.join(details)})"
+    )
 
 
 async def verify_claim(receipt: ClaimReceipt, service) -> bool:
