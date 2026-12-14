@@ -148,7 +148,7 @@ historical planning payloads without changing their serialized contract.
 
 ### 7.5 execution.fanout
 
-Fan-out is bounded child creation and child-only inspection under the current parent, not general MoonMind API access.
+Fan-out is bounded child creation and child-only inspection under the current parent, not general MoonMind API access. The instance-owned batch PR resolver can submit the existing-PR preset against its own selected repository connection. The child keeps the machine owner, and ordinary connection policy still applies.
 
 Trusted normalization derives the requirement from resolved sideEffect.kind enqueue_children metadata. Built-in/deployment-managed provenance and normal policy produce the immutable allow/deny attestation required before bearer minting. An authored top-level token does not grant authority; repository/local metadata remains untrusted. Missing historical attestation is allowed only under the recorded replay contract, not a new-write bypass.
 

@@ -71,6 +71,7 @@ from api_service.api.execution_fanout import (
     enforce_fanout_child_visibility,
     resolve_execution_fanout_capability,
     resolve_execution_request_authority,
+    scoped_batch_repository_principal,
 )
 from api_service.api.execution_principal import (
     execution_principal_dependency,
@@ -2486,7 +2487,7 @@ def _execution_principal(user: OperatorAdmission | None) -> str:
     """
     if isinstance(user, OperatorAdmission):
         return instance_operator_principal()
-    return _owner_id(user) or "system"
+    return scoped_batch_repository_principal(user) or _owner_id(user) or "system"
 
 
 def _effective_execution_owner_scope(
@@ -15174,6 +15175,7 @@ async def create_execution(
         user=user,
         service=service,
         capability=capability,
+        create_request=payload,
     )
     user = authority.user
     if authority.principal is not None:
