@@ -19,6 +19,7 @@ from moonmind.workflows.temporal.github_issue_admission import (
 )
 from moonmind.workflows.temporal.github_issue_claim_lease import (
     UNREADABLE_RESERVATION_GRACE,
+    parse_time,
 )
 from moonmind.workflows.temporal.github_issue_lifecycle import (
     ELIGIBLE_SETTLED_STATES,
@@ -640,6 +641,19 @@ def _record_rejection(
     """Retain bounded diagnostic samples without changing admission authority."""
     reasons = counts.setdefault("rejectionCounts", {})
     reasons[reason] = reasons.get(reason, 0) + 1
+    if reason == "cooling_down":
+        claim = details.get("claimEvidence") or {}
+        retry = claim.get("retry") or {}
+        deadline = parse_time(retry.get("cooldownUntil") or claim.get("cooldownUntil"))
+        if deadline is not None:
+            # Track the earliest deadline even if the rejection sample is full.
+            next_retry = counts.get("nextRetryWindow") or {}
+            previous = parse_time(next_retry.get("retryAt"))
+            if previous is None or deadline < previous:
+                counts["nextRetryWindow"] = {
+                    "issueNumber": issue_number,
+                    "retryAt": deadline.isoformat(),
+                }
     samples = counts.setdefault("rejectedCandidates", [])
     # Keep owner and retry diagnostics visible behind a full page of label rejects.
     if len(samples) >= 20:
@@ -747,6 +761,13 @@ def _exclusion_summary(counts: Mapping[str, Any]) -> str:
     if not reasons:
         return ""
     summary = " " + _exclusion_breakdown(counts)
+    next_retry = counts.get("nextRetryWindow")
+    if next_retry:
+        deadline = parse_time(next_retry["retryAt"])
+        summary += (
+            f" Next retry window: #{next_retry['issueNumber']} at "
+            f"{deadline:%Y-%m-%d %H:%M:%S} UTC."
+        )
     if reasons.get("budget_exhausted"):
         summary += (
             " Historical attempt limits charge each issue's recorded attempts "

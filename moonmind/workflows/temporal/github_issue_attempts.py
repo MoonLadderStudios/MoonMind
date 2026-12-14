@@ -1338,8 +1338,8 @@ def compute_effective_retry(
     reset_authorization = honored[-1][1].reset_authorization if honored else ""
     unauthorized_resets = len(resets) - len(honored)
     window = [
-        handoff
-        for handoff in ordered
+        (index, handoff)
+        for index, handoff in enumerate(ordered)
         if handoff.attempt_id not in cleared and not is_retry_reset(handoff)
     ]
     # An attempt whose deployment never started a runtime says nothing about
@@ -1347,7 +1347,7 @@ def compute_effective_retry(
     # allowance. Charging it lets one broken deployment exhaust every issue.
     # An attempt whose lease lapsed without recording an outcome is likewise
     # retained and uncharged; its back-off below bounds how often it recurs.
-    lapses = [_lapsed_attempt_at(handoff, now_epoch) for handoff in window]
+    lapses = [_lapsed_attempt_at(handoff, now_epoch) for _, handoff in window]
     charged = tuple(
         {
             "attemptId": handoff.attempt_id,
@@ -1355,21 +1355,30 @@ def compute_effective_retry(
             "activity": handoff.activity,
             "unresolved": _unfinished_accounting(handoff, now_epoch),
         }
-        for handoff, lapsed in zip(window, lapses)
+        for (_, handoff), lapsed in zip(window, lapses)
         if handoff.outcome in CHARGED_OUTCOMES and not lapsed
     )
     unresolved = sum(1 for item in charged if item["unresolved"])
     remaining = max(0, allowance - len(charged))
     latest_cooldown = ""
     dispatched_lapses = 0
-    for handoff, lapsed in zip(window, lapses):
+    last_reset_index = honored[-1][0] if honored else -1
+    post_reset_lapses = 0
+    for (index, handoff), lapsed in zip(window, lapses):
+        after_reset = index > last_reset_index
         if lapsed and handoff.activity != ATTEMPT_ACTIVITY_PREPARING:
-            dispatched_lapses += 1
+            # An audited reset starts a new escalation streak. Preserve any
+            # still-effective deadline from older, unnamed attempts.
+            if after_reset:
+                post_reset_lapses += 1
+            else:
+                dispatched_lapses += 1
+        lapse_count = post_reset_lapses if after_reset else dispatched_lapses
         recorded = [
             handoff.cooldown_until,
             _lapsed_attempt_backoff_until(
                 lapsed,
-                dispatched_lapses
+                lapse_count
                 if handoff.activity != ATTEMPT_ACTIVITY_PREPARING
                 else 0,
             )
