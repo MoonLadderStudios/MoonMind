@@ -821,14 +821,20 @@ class OmnigentWorkspacePublicationService:
         *args: str,
         env: Mapping[str, str] | None = None,
         check: bool = True,
+        machine_stdout: bool = False,
     ) -> tuple[int, str, str]:
         code, stdout, stderr = await run_runtime_command(
             args,
             env=env,
             timeout_seconds=600,
             output_limit_bytes=4096,
+            # Structured local Git evidence is parsed privately, never logged.
+            # Over-limit evidence raises instead of yielding a truncated prefix.
+            binary_stdout_limit_bytes=(8 * 1024 * 1024 if machine_stdout else None),
         )
-        output = stdout.decode("utf-8", errors="replace")
+        output = stdout.decode(
+            "utf-8", errors="surrogateescape" if machine_stdout else "replace"
+        )
         error = stderr.decode("utf-8", errors="replace")
         if check and code != 0:
             detail = redact_sensitive_text(error or output or "git failed")
@@ -983,6 +989,7 @@ class OmnigentWorkspacePublicationService:
             cwd: Path | None = None,
             check: bool = True,
             env: Mapping[str, str] | None = None,
+            machine_stdout: bool = False,
             **_kwargs: Any,
         ) -> SimpleNamespace:
             authored = [str(part) for part in command]
@@ -1004,11 +1011,18 @@ class OmnigentWorkspacePublicationService:
             # Retry the read in place, never the agent turn or publication as a
             # whole. Pushes and local mutations retain their existing authority.
             for attempt in range(1, _REMOTE_READ_ATTEMPTS + 1):
-                code, stdout, stderr = await self._run(
-                    *authored,
-                    env=selected_env,
-                    check=False,
-                )
+                try:
+                    code, stdout, stderr = await self._run(
+                        *authored,
+                        env=selected_env,
+                        check=False,
+                        **({"machine_stdout": True} if machine_stdout else {}),
+                    )
+                except RuntimeError as exc:
+                    if not machine_stdout or str(exc) != "binary stdout exceeds its byte bound":
+                        raise
+                    # Match the verifier's ordinary fail-closed Git error path.
+                    code, stdout, stderr = 1, "", "Git evidence exceeds its byte bound"
                 if (
                     code != 128
                     or not remote_read

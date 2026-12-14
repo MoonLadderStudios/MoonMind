@@ -478,6 +478,9 @@ class PublishService:
                 check=False,
                 env=push_env if network else {**os.environ, "GIT_TERMINAL_PROMPT": "0"},
                 redaction_values=(token,) if token else (),
+                # The Omnigent adapter must not turn these Git records into
+                # redacted diagnostic text before the verifier parses them.
+                machine_stdout=not network,
             )
 
         await verify_submodule_publication(

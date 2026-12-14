@@ -7138,10 +7138,15 @@ async def test_generic_omnigent_publication_materializes_resolved_github_auth(
         *args: str,
         env: dict[str, str] | None = None,
         check: bool = True,
+        machine_stdout: bool = False,
     ) -> tuple[int, str, str]:
         nonlocal ls_remote_calls
         del check
         command = list(args)
+        if machine_stdout:
+            assert not {"fetch", "ls-remote", "push"}.intersection(command)
+            if "rev-list" in command:
+                return 0, f"{remote_head}\n", ""
         if "status" in command:
             return 0, " M feature.py\n", ""
         if "rev-list" in command:
@@ -7524,7 +7529,7 @@ async def test_publication_transport_recovery_preserves_workspace_authority(
     original_run = publisher._run
     attempts = []
 
-    async def transport(*args, env=None, check=True):
+    async def transport(*args, env=None, check=True, machine_stdout=False):
         if operation in args:
             attempts.append((args, dict(env)))
             if failure != "recovered" or len(attempts) <= 2:
@@ -7532,7 +7537,9 @@ async def test_publication_transport_recovery_preserves_workspace_authority(
                 if failure == "authentication":
                     error = "fatal: Authentication failed for 'https://github.com/example/repo.git/'\n"
                 return 128, "", error
-        return await original_run(*args, env=env, check=check)
+        return await original_run(
+            *args, env=env, check=check, machine_stdout=machine_stdout
+        )
 
     monkeypatch.setattr(
         OmnigentWorkspacePublicationService, "_run", staticmethod(transport)
