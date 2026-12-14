@@ -137,7 +137,9 @@ async def verify_submodule_publication(
             # source as a second Git repository under a different identity.
             # Only committed declarations and gitlinks influence this check.
             (consumer / ".gitmodules").write_text(
-                await checked("show", f"{revision}:.gitmodules"), encoding="utf-8"
+                await checked("show", f"{revision}:.gitmodules"),
+                encoding="utf-8",
+                errors="surrogateescape",
             )
             await checked("read-tree", "--empty", cwd=consumer)
             for path, sha in links.items():

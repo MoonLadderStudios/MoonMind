@@ -171,6 +171,21 @@ async def test_omnigent_publication_keeps_dependency_git_out_of_source(
     workspace = tmp_path / "temporal_sandbox" / workspace_id / "repo"
     workspace.parent.mkdir(parents=True)
     candidate.parent.rename(workspace)
+    # The production failure's adjacent NUL-framed fields look like a secret
+    # assignment to the diagnostic redactor (version.json followed by :mode).
+    # The real Omnigent publisher must use unmodified Git evidence here.
+    version_file = workspace / ".codex" / "version.json"
+    version_file.parent.mkdir()
+    _commit(workspace, ".codex/version.json", '{"version":"fixture"}\n')
+    version_file.unlink()
+    # Also exceed the 4 KiB diagnostic limit, independently of redaction.
+    wide = workspace / "wide-diff"
+    wide.mkdir()
+    for index in range(45):
+        (wide / f"file-{index:02}.txt").write_text("fixture\n")
+    expected_head = _commit(
+        workspace, "README.md", "Fixture work after deleting version state\n"
+    )
     if dependency_published:
         _git(workspace / "dependency", "push", "origin", "HEAD:main")
     SandboxWorkspaceRecordStore(tmp_path).ensure(
@@ -207,10 +222,10 @@ async def test_omnigent_publication_keeps_dependency_git_out_of_source(
         result = await publisher.publish_workspace(**args)
         assert result["push_status"] == "pushed"
         assert result["remote_verified"] is True
-        assert result["push_head_sha"] == candidate.head
+        assert result["push_head_sha"] == expected_head
         assert (
             _git(candidate.remote, "rev-parse", result["push_branch"]).stdout.strip()
-            == candidate.head
+            == expected_head
         )
     else:
         with pytest.raises(RuntimeError, match="could not be found on its declared remote"):
