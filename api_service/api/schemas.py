@@ -62,7 +62,6 @@ class QueueSystemMetadataModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     workers_paused: bool = Field(..., alias="workersPaused")
-    mode: Optional[Literal["drain", "quiesce"]] = Field(None, alias="mode")
     reason: Optional[str] = Field(None, alias="reason")
     version: int = Field(..., alias="version", ge=1)
     requested_by_user_id: Optional[uuid.UUID] = Field(None, alias="requestedByUserId")
@@ -73,51 +72,14 @@ class QueueSystemMetadataModel(BaseModel):
     def from_service_metadata(
         metadata: "QueueSystemMetadata",
     ) -> "QueueSystemMetadataModel":
-        mode_value: str | None
-        if metadata.mode is None:
-            mode_value = None
-        elif getattr(metadata.mode, "value", None) is not None:
-            mode_value = str(metadata.mode.value).strip() or None
-        else:
-            mode_value = str(metadata.mode).strip() or None
-
         return QueueSystemMetadataModel(
             workers_paused=metadata.workers_paused,
-            mode=mode_value,
             reason=metadata.reason,
             version=metadata.version,
             requested_by_user_id=metadata.requested_by_user_id,
             requested_at=metadata.requested_at,
             updated_at=metadata.updated_at,
         )
-
-class WorkerPauseMetricsModel(BaseModel):
-    """Queued/running counters returned by the worker pause API."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    queued: int = Field(..., alias="queued", ge=0)
-    running: int = Field(..., alias="running", ge=0)
-    stale_running: int = Field(..., alias="staleRunning", ge=0)
-    is_drained: bool = Field(..., alias="isDrained")
-    metrics_source: str = Field("legacy", alias="metricsSource")
-
-
-class OperationCommandDescriptorModel(BaseModel):
-    """Discoverable Settings -> Operations command metadata."""
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    id: str
-    label: str
-    target: str
-    impact: str
-    requires_confirmation: bool = Field(..., alias="requiresConfirmation")
-    required_permission: str = Field(..., alias="requiredPermission")
-    available: bool
-    unavailable_reason: Optional[str] = Field(None, alias="unavailableReason")
-    rollback_action: Optional[str] = Field(None, alias="rollbackAction")
-
 
 class WorkerPauseAuditEventModel(BaseModel):
     """Append-only audit entry surfaced by the worker pause API."""
@@ -127,7 +89,6 @@ class WorkerPauseAuditEventModel(BaseModel):
     id: uuid.UUID = Field(..., alias="id")
     action: Literal["pause", "resume"] = Field(..., alias="action")
     target: str = Field("workers", alias="target")
-    mode: Optional[Literal["drain", "quiesce"]] = Field(None, alias="mode")
     reason: Optional[str] = Field(None, alias="reason")
     actor_user_id: Optional[uuid.UUID] = Field(None, alias="actorUserId")
     result_status: Optional[str] = Field(None, alias="resultStatus")
@@ -150,10 +111,6 @@ class WorkerPauseSnapshotResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     system: QueueSystemMetadataModel = Field(..., alias="system")
-    metrics: WorkerPauseMetricsModel = Field(..., alias="metrics")
-    commands: list[OperationCommandDescriptorModel] = Field(
-        default_factory=list, alias="commands"
-    )
     audit: WorkerPauseAuditListModel = Field(
         default_factory=WorkerPauseAuditListModel, alias="audit"
     )

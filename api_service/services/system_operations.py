@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,11 +13,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_service.api.schemas import (
-    OperationCommandDescriptorModel,
     QueueSystemMetadataModel,
     WorkerPauseAuditEventModel,
     WorkerPauseAuditListModel,
-    WorkerPauseMetricsModel,
     WorkerPauseSnapshotResponse,
 )
 from api_service.db.models import SettingsAuditEvent, SettingsOverride
@@ -56,11 +54,9 @@ class WorkerOperationCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     action: str
-    mode: str | None = None
     reason: str | None = None
     confirmation: str | None = None
     idempotency_key: str = Field(..., alias="idempotencyKey")
-    force_resume: bool = Field(False, alias="forceResume")
 
 
 class _QueueSystemMetadata:
@@ -68,7 +64,6 @@ class _QueueSystemMetadata:
         self,
         *,
         workers_paused: bool,
-        mode: str | None,
         reason: str | None,
         version: int,
         requested_by_user_id: UUID | None,
@@ -76,7 +71,6 @@ class _QueueSystemMetadata:
         updated_at: datetime | None,
     ) -> None:
         self.workers_paused = workers_paused
-        self.mode = mode
         self.reason = reason
         self.version = version
         self.requested_by_user_id = requested_by_user_id
@@ -106,12 +100,9 @@ class SystemOperationsService:
     ) -> WorkerPauseSnapshotResponse:
         control = await self._reconcile_control()
         state = await self._load_state()
-        metrics = await self._load_metrics()
         audit = await self._latest_audit()
         return WorkerPauseSnapshotResponse(
             system=QueueSystemMetadataModel.from_service_metadata(state),
-            metrics=metrics,
-            commands=self._command_descriptors(state, control),
             audit=WorkerPauseAuditListModel(latest=audit),
             signalStatus=failure_reason or (control.status if control else signal_status or (audit[0].signal_status if audit else None)),
             control=control,
@@ -136,8 +127,7 @@ class SystemOperationsService:
                 if isinstance(existing_audit.new_value_json, dict)
                 else {}
             )
-            existing_fingerprint = payload.get("commandFingerprint")
-            if existing_fingerprint != self._command_fingerprint(normalized):
+            if payload.get("action") != normalized.action:
                 raise SystemOperationValidationError(
                     "worker_operation_idempotency_conflict",
                     "Worker operation idempotency key was already used for a "
@@ -151,9 +141,7 @@ class SystemOperationsService:
             normalized, current=current, actor_user_id=actor_uuid,
         )
         await self._persist_audit(
-            normalized, actor_user_id=actor_uuid,
-            status="succeeded" if normalized.mode == "drain" else "requested",
-            signal_status="succeeded" if normalized.mode == "drain" else "requested", state=state,
+            normalized, actor_user_id=actor_uuid, state=state,
             idempotency_key=idempotency_key,
         )
         # Persist intent and its retry identity before any Temporal side effect.
@@ -269,7 +257,6 @@ class SystemOperationsService:
     ) -> WorkerOperationCommand:
         action = str(command.action or "").strip().lower()
         reason = str(command.reason or "").strip()
-        mode = str(command.mode or "").strip().lower() or None
         confirmation = str(command.confirmation or "").strip()
         idempotency_key = str(command.idempotency_key or "").strip()
         if action not in {"pause", "resume"}:
@@ -287,35 +274,16 @@ class SystemOperationsService:
                 "worker_operation_reason_required",
                 "Worker operation reason is required.",
             )
-        if action == "pause":
-            if mode not in {"drain", "quiesce"}:
-                raise SystemOperationValidationError(
-                    "worker_operation_invalid",
-                    "Worker pause mode is invalid.",
-                )
-            if not confirmation:
-                raise SystemOperationValidationError(
-                    "worker_operation_confirmation_required",
-                    "Worker pause confirmation is required.",
-                )
-        if action == "resume":
-            if mode is not None:
-                raise SystemOperationValidationError(
-                    "worker_operation_invalid",
-                    "Worker resume does not accept a pause mode.",
-                )
-            if command.force_resume and not confirmation:
-                raise SystemOperationValidationError(
-                    "worker_operation_confirmation_required",
-                    "Forced worker resume confirmation is required.",
-                )
+        if action == "pause" and not confirmation:
+            raise SystemOperationValidationError(
+                "worker_operation_confirmation_required",
+                "Worker pause confirmation is required.",
+            )
         return WorkerOperationCommand(
             action=action,
-            mode=mode,
             reason=reason,
             confirmation=confirmation or None,
             idempotencyKey=idempotency_key,
-            force_resume=bool(command.force_resume),
         )
 
     async def _persist_state(
@@ -336,7 +304,6 @@ class SystemOperationsService:
         payload: dict[str, Any] = {
             "workersPaused": command.action == "pause",
             "controlRequestId": self._idempotency_key(command),
-            "mode": command.mode if command.action == "pause" else None,
             "reason": command.reason,
             "version": next_version,
             "requestedByUserId": str(actor_uuid) if actor_uuid else None,
@@ -355,8 +322,6 @@ class SystemOperationsService:
         command: WorkerOperationCommand,
         *,
         actor_user_id: UUID | str | None,
-        status: str,
-        signal_status: str,
         state: _QueueSystemMetadata,
         idempotency_key: str,
     ) -> None:
@@ -371,17 +336,16 @@ class SystemOperationsService:
                 new_value_json={
                     "action": command.action,
                     "target": "workers",
-                    "mode": command.mode,
-                    "status": status,
-                    "resultStatus": status,
-                    "signalStatus": signal_status,
+                    "status": "requested",
+                    "resultStatus": "requested",
+                    "signalStatus": "requested",
                     "requestedState": "paused" if state.workers_paused else "running",
                     "idempotencyKey": idempotency_key,
-                    "commandFingerprint": self._command_fingerprint(command),
-                    "control": (
-                        WorkflowControlBatch(requestId=idempotency_key, action="Pause" if command.action == "pause" else "Resume", generation=state.version).model_dump(by_alias=True)
-                        if command.mode == "quiesce" or command.action == "resume" else None
-                    ),
+                    "control": WorkflowControlBatch(
+                        requestId=idempotency_key,
+                        action="Pause" if command.action == "pause" else "Resume",
+                        generation=state.version,
+                    ).model_dump(by_alias=True),
                 },
                 redacted=False,
                 reason=command.reason,
@@ -405,7 +369,6 @@ class SystemOperationsService:
             now = self._timestamp()
             return _QueueSystemMetadata(
                 workers_paused=False,
-                mode=None,
                 reason="Normal operation",
                 version=1,
                 requested_by_user_id=None,
@@ -413,37 +376,6 @@ class SystemOperationsService:
                 updated_at=now,
             )
         return self._metadata_from_payload(row.value_json)
-
-    async def _load_metrics(self) -> WorkerPauseMetricsModel:
-        def unavailable() -> WorkerPauseMetricsModel:
-            return WorkerPauseMetricsModel(
-                queued=0,
-                running=0,
-                staleRunning=0,
-                isDrained=False,
-                metricsSource="unavailable",
-            )
-
-        reader = getattr(self._temporal_service, "get_drain_metrics", None)
-        if not callable(reader):
-            return unavailable()
-        try:
-            raw = await reader()
-            if not isinstance(raw, Mapping):
-                return unavailable()
-            queued = max(0, int(raw.get("queued") or 0))
-            running = max(0, int(raw.get("running") or 0))
-            stale_running = max(0, int(raw.get("stale_running") or 0))
-        except Exception:
-            _LOG.warning("Failed to load worker pause drain metrics", exc_info=True)
-            return unavailable()
-        return WorkerPauseMetricsModel(
-            queued=queued,
-            running=running,
-            staleRunning=stale_running,
-            isDrained=(queued + running + stale_running) == 0,
-            metricsSource="temporal",
-        )
 
     async def _lock_state_row(self) -> SettingsOverride:
         """Serialize command identity, including creation of its authority row."""
@@ -500,15 +432,11 @@ class SystemOperationsService:
             action = str(payload.get("action") or "").strip().lower()
             if action not in {"pause", "resume"}:
                 continue
-            mode = str(payload.get("mode") or "").strip().lower() or None
-            if mode not in {"drain", "quiesce", None}:
-                mode = None
             events.append(
                 WorkerPauseAuditEventModel(
                     id=row.id,
                     action=action,
                     target=str(payload.get("target") or "workers"),
-                    mode=mode,
                     reason=row.reason,
                     actorUserId=row.actor_user_id,
                     resultStatus=str(
@@ -522,119 +450,9 @@ class SystemOperationsService:
             )
         return events
 
-    def _command_descriptors(
-        self, state: _QueueSystemMetadata, control: WorkflowControlBatch | None = None,
-    ) -> list[OperationCommandDescriptorModel]:
-        resume_available = state.workers_paused or (
-            control is not None and control.action == "Resume" and control.status not in {"succeeded", "empty"}
-        )
-        return [
-            OperationCommandDescriptorModel(
-                id="pause-workers",
-                label="Pause Workers",
-                target="workers",
-                impact="Blocks new submissions and optionally requests workflow safe points.",
-                requiresConfirmation=True,
-                requiredPermission="operations.invoke",
-                available=not state.workers_paused,
-                unavailableReason=(
-                    "Submission admission is already paused." if state.workers_paused else None
-                ),
-                rollbackAction="resume-workers",
-            ),
-            OperationCommandDescriptorModel(
-                id="resume-workers",
-                label="Resume Workers",
-                target="workers",
-                impact="Reopens submission admission and requests workflow resumption.",
-                requiresConfirmation=False,
-                requiredPermission="operations.invoke",
-                available=resume_available,
-                unavailableReason=(
-                    None if resume_available else "Submission admission is already open."
-                ),
-                rollbackAction=None,
-            ),
-            OperationCommandDescriptorModel(
-                id="drain-queue",
-                label="Drain Queue",
-                target="queue",
-                impact="Blocks new submissions while existing work continues.",
-                requiresConfirmation=True,
-                requiredPermission="operations.invoke",
-                available=not state.workers_paused,
-                unavailableReason=(
-                    "Submission admission is already paused." if state.workers_paused else None
-                ),
-                rollbackAction="resume-workers",
-            ),
-            OperationCommandDescriptorModel(
-                id="quiesce-runtime-family",
-                label="Quiesce Runtime Family",
-                target="runtime-family",
-                impact="Blocks new submissions and requests confirmed workflow safe points.",
-                requiresConfirmation=True,
-                requiredPermission="operations.invoke",
-                available=not state.workers_paused,
-                unavailableReason=(
-                    "Submission admission is already paused." if state.workers_paused else None
-                ),
-                rollbackAction="resume-workers",
-            ),
-            OperationCommandDescriptorModel(
-                id="enable-maintenance-mode",
-                label="Enable Maintenance Mode",
-                target="scheduler",
-                impact="Prevents normal launch scheduling while maintenance is active.",
-                requiresConfirmation=True,
-                requiredPermission="operations.invoke",
-                available=False,
-                unavailableReason="Maintenance mode subsystem is not connected.",
-                rollbackAction=None,
-            ),
-            OperationCommandDescriptorModel(
-                id="disable-launch-scheduling",
-                label="Disable Launch Scheduling",
-                target="scheduler",
-                impact="Prevents new scheduled launches.",
-                requiresConfirmation=True,
-                requiredPermission="operations.invoke",
-                available=False,
-                unavailableReason=(
-                    "Launch scheduler command subsystem is not connected."
-                ),
-                rollbackAction=None,
-            ),
-            OperationCommandDescriptorModel(
-                id="update-operational-reason",
-                label="Update Operational Reason",
-                target="operations",
-                impact="Updates operator-visible reason text for the current state.",
-                requiresConfirmation=False,
-                requiredPermission="operations.invoke",
-                available=False,
-                unavailableReason=(
-                    "Operational reason command subsystem is not connected."
-                ),
-                rollbackAction=None,
-            ),
-            OperationCommandDescriptorModel(
-                id="set-operational-banner",
-                label="Set Operational Banner",
-                target="operations",
-                impact="Shows a temporary operator banner in the dashboard.",
-                requiresConfirmation=False,
-                requiredPermission="operations.invoke",
-                available=False,
-                unavailableReason="Operational banner subsystem is not connected.",
-                rollbackAction=None,
-            ),
-        ]
-
     def _metadata_from_payload(self, payload: dict[str, Any]) -> _QueueSystemMetadata:
         return _QueueSystemMetadata(
             workers_paused=bool(payload.get("workersPaused")),
-            mode=self._mode_or_none(payload.get("mode")),
             reason=str(payload.get("reason") or "").strip() or None,
             version=max(1, int(payload.get("version") or 1)),
             requested_by_user_id=self._uuid_or_none(payload.get("requestedByUserId")),
@@ -646,11 +464,6 @@ class SystemOperationsService:
 
     def _timestamp(self) -> datetime:
         return self._now or datetime.now(timezone.utc)
-
-    @staticmethod
-    def _mode_or_none(value: object) -> str | None:
-        text = str(value or "").strip().lower()
-        return text if text in {"drain", "quiesce"} else None
 
     @staticmethod
     def _uuid_or_none(value: object) -> UUID | None:
@@ -677,7 +490,3 @@ class SystemOperationsService:
     @staticmethod
     def _idempotency_key(command: WorkerOperationCommand) -> str:
         return command.idempotency_key[:128]
-
-    @staticmethod
-    def _command_fingerprint(command: WorkerOperationCommand) -> str:
-        return "|".join(["workers", command.action, command.mode or "none"])

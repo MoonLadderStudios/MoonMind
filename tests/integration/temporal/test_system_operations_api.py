@@ -20,8 +20,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.integration_ci]
 
 
 class FakeTemporalService:
-    async def get_drain_metrics(self) -> dict[str, int]:
-        return {"queued": 0, "running": 0, "stale_running": 0}
+    """No Temporal adapter: commands stay recorded as requested."""
 
 
 def _override_user() -> object:
@@ -80,7 +79,6 @@ def test_worker_pause_route_matches_settings_runtime_contract(
                 "/api/system/worker-pause",
                 json={
                     "action": "pause",
-                    "mode": "drain",
                     "reason": "Integration maintenance",
                     "confirmation": "Pause workers confirmed",
                     "idempotencyKey": "integration-pause-workers",
@@ -90,7 +88,6 @@ def test_worker_pause_route_matches_settings_runtime_contract(
                 "/api/system/worker-pause",
                 json={
                     "action": "pause",
-                    "mode": "drain",
                     "reason": "Integration maintenance",
                     "confirmation": "Pause workers confirmed",
                     "idempotencyKey": "integration-pause-workers",
@@ -104,17 +101,13 @@ def test_worker_pause_route_matches_settings_runtime_contract(
     assert settings_page.status_code == 200
     assert snapshot.status_code == 200
     assert snapshot.json()["system"]["workersPaused"] is False
-    assert {command["id"] for command in snapshot.json()["commands"]} >= {
-        "pause-workers",
-        "resume-workers",
-    }
     assert command.status_code == 200
     assert command.json()["system"]["workersPaused"] is True
     latest = command.json()["audit"]["latest"][0]
     assert latest["action"] == "pause"
     assert latest["target"] == "workers"
     assert latest["reason"] == "Integration maintenance"
-    assert latest["resultStatus"] == "succeeded"
+    assert latest["resultStatus"] == "requested"
     assert latest["idempotencyKey"] == "integration-pause-workers"
     assert duplicate.status_code == 200
     assert duplicate.json()["audit"]["latest"][0]["idempotencyKey"] == (

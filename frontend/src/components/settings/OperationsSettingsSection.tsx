@@ -19,19 +19,9 @@ const WorkerSnapshotSchema = z.object({
   system: z
     .object({
       workersPaused: z.boolean().optional(),
-      mode: z.string().nullable().optional(),
       version: z.number().optional(),
       updatedAt: z.string().optional(),
       reason: z.string().optional(),
-    })
-    .optional(),
-  metrics: z
-    .object({
-      queued: z.number().optional(),
-      running: z.number().optional(),
-      staleRunning: z.number().optional(),
-      isDrained: z.boolean().optional(),
-      metricsSource: z.string().optional(),
     })
     .optional(),
   audit: z
@@ -41,7 +31,6 @@ const WorkerSnapshotSchema = z.object({
           z.object({
             action: z.string().optional(),
             target: z.string().optional(),
-            mode: z.string().nullable().optional(),
             reason: z.string().optional(),
             actorUserId: z.string().nullable().optional(),
             resultStatus: z.string().nullable().optional(),
@@ -52,21 +41,6 @@ const WorkerSnapshotSchema = z.object({
         )
         .optional(),
     })
-    .optional(),
-  commands: z
-    .array(
-      z.object({
-        id: z.string(),
-        label: z.string(),
-        target: z.string(),
-        impact: z.string(),
-        requiresConfirmation: z.boolean(),
-        requiredPermission: z.string(),
-        available: z.boolean(),
-        unavailableReason: z.string().nullable().optional(),
-        rollbackAction: z.string().nullable().optional(),
-      }),
-    )
     .optional(),
 });
 
@@ -329,8 +303,6 @@ function ControllerOperationDetails({ action }: { action: DeploymentAction }) {
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 // Recent updates stay in view; anything older sits behind one disclosure.
 const VISIBLE_UPDATE_HISTORY = 3;
-// Pause and resume are already offered as forms in Worker controls.
-const COMMANDS_WITH_FORMS = new Set(['pause-workers', 'resume-workers']);
 const ACTIVE_UPDATE_STATUSES = new Set(['queued', 'pending', 'running', 'in_progress', 'started']);
 
 function readableTimestamp(value: string | null | undefined): string | null {
@@ -449,7 +421,6 @@ export function OperationsSettingsSection({
   // One operator intent per target. An unanswered or unconfirmed submission
   // is resubmitted under the same identity so the controller reattaches.
   const pendingUpdateIntent = useRef<{ targetImage: string; requestId: string } | null>(null);
-  const [pauseMode, setPauseMode] = useState('drain');
   const [pauseReason, setPauseReason] = useState('');
   const [resumeReason, setResumeReason] = useState('');
   const [targetReference, setTargetReference] = useState(DEFAULT_TARGET_REFERENCE);
@@ -483,20 +454,8 @@ export function OperationsSettingsSection({
   const actionMutation = useMutation({
     mutationFn: async (
       payload:
-        | {
-            action: 'pause';
-            mode: string;
-            reason: string;
-            idempotencyKey: string;
-            confirmation?: string;
-          }
-        | {
-            action: 'resume';
-            reason: string;
-            idempotencyKey: string;
-            forceResume?: boolean;
-            confirmation?: string;
-          },
+        | { action: 'pause'; reason: string; idempotencyKey: string; confirmation: string }
+        | { action: 'resume'; reason: string; idempotencyKey: string },
     ) => {
       if (!workerPauseConfig || !workerPauseConfig.post) {
         throw new Error('Worker pause controls are not configured for this deployment.');
@@ -516,19 +475,24 @@ export function OperationsSettingsSection({
       return WorkerSnapshotSchema.parse(await response.json());
     },
     onSuccess: (data, variables) => {
-      const expectedState = variables.action === 'pause' ? 'safe_point' : 'resumed';
-      const confirmed = Boolean(data.control?.enumerated)
-        && (data.control?.targets?.length ?? 0) > 0
-        && (data.control?.targets ?? []).every(
+      const pausing = variables.action === 'pause';
+      const expectedState = pausing ? 'safe_point' : 'resumed';
+      const targets = data.control?.targets ?? [];
+      const enumerated = Boolean(data.control?.enumerated) && !data.control?.enumerationError;
+      const confirmed = enumerated
+        && targets.length > 0
+        && targets.every(
           (target) => target.state === expectedState || target.state === 'already_terminal',
         );
       setNotice({
         level: ['partial', 'unknown', 'failed'].includes(data.signalStatus || '') ? 'error' : 'ok',
-        text: variables.action === 'pause' && variables.mode === 'drain'
-          ? 'New work admission paused.'
-          : confirmed
-            ? variables.action === 'pause' ? 'Workflow pause confirmed.' : 'Workflow resume confirmed.'
-            : `${variables.action === 'pause' ? 'Pause' : 'Resume'} request recorded. Check the workflow confirmations below.`,
+        text: confirmed
+          ? pausing ? 'Workflow pause confirmed.' : 'Workflow resume confirmed.'
+          : enumerated && targets.length === 0
+            ? pausing
+              ? 'New work admission paused. No running workflows were found to pause.'
+              : 'Work admission reopened. No running workflows were found to resume.'
+            : `${pausing ? 'Pause' : 'Resume'} request recorded. Check the workflow confirmations below.`,
       });
       if (variables.action === 'pause') {
         setPauseReason('');
@@ -768,27 +732,23 @@ export function OperationsSettingsSection({
 
   const handlePause = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!pauseMode || !pauseReason) {
-      setNotice({ level: 'error', text: 'Pause mode and reason are required.' });
+    if (!pauseReason) {
+      setNotice({ level: 'error', text: 'Pause reason is required.' });
       return;
     }
     const confirmation = [
       'Pause workers?',
-      `Mode: ${pauseMode === 'quiesce' ? 'Quiesce' : 'Drain'}`,
       `Reason: ${pauseReason}`,
-      pauseMode === 'quiesce'
-        ? 'New submissions are blocked. Running workflows receive pause requests and confirm when they reach a safe point.'
-        : 'New work is blocked while running jobs are allowed to finish.',
+      'New submissions are blocked. Running workflows receive pause requests and confirm when they reach a safe point.',
     ].join('\n');
     if (!window.confirm(confirmation)) {
       return;
     }
     actionMutation.mutate({
       action: 'pause',
-      mode: pauseMode,
       reason: pauseReason,
       idempotencyKey: operationIdempotencyKey('pause'),
-      confirmation: `Pause workers confirmed: ${pauseMode}`,
+      confirmation: 'Pause workers confirmed',
     });
   };
 
@@ -798,24 +758,10 @@ export function OperationsSettingsSection({
       setNotice({ level: 'error', text: 'Resume reason is required.' });
       return;
     }
-    let forceResume = false;
-    if (
-      snapshot?.metrics &&
-      Object.prototype.hasOwnProperty.call(snapshot.metrics, 'isDrained') &&
-      !snapshot.metrics.isDrained
-    ) {
-      const confirmed = window.confirm('Workers are not drained yet. Resume anyway?');
-      if (!confirmed) {
-        return;
-      }
-      forceResume = true;
-    }
     actionMutation.mutate({
       action: 'resume',
       reason: resumeReason,
       idempotencyKey: operationIdempotencyKey('resume'),
-      forceResume,
-      ...(forceResume ? { confirmation: 'Resume workers confirmed before drain complete' } : {}),
     });
   };
 
@@ -834,7 +780,6 @@ export function OperationsSettingsSection({
     : 'No previous update';
 
   const system = snapshot?.system ?? {};
-  const metrics = snapshot?.metrics ?? {};
   const updateHistory = deploymentState?.recentActions ?? [];
   const recentUpdates = updateHistory.filter(
     (action, index) => index < VISIBLE_UPDATE_HISTORY || isActiveUpdate(action),
@@ -947,62 +892,6 @@ export function OperationsSettingsSection({
       </div>
     );
 };
-  const commands = snapshot?.commands ?? [];
-  const catalogCommands = commands.filter((command) => !COMMANDS_WITH_FORMS.has(command.id));
-  const availableCatalogCommands = catalogCommands.filter((command) => command.available);
-  const unavailableCatalogCommands = catalogCommands.filter((command) => !command.available);
-  const renderCommand = (command: (typeof commands)[number]) => (
-      <div
-        key={command.id}
-        className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-white">
-              {command.label}
-            </div>
-            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Target: {command.target}
-            </div>
-          </div>
-          <span
-            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-              command.available
-                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {command.available ? 'Available' : 'Unavailable'}
-          </span>
-        </div>
-        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          {command.impact}
-        </p>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          {command.requiresConfirmation
-            ? 'Requires confirmation'
-            : 'No confirmation required'}
-        </div>
-        {command.unavailableReason ? (
-          <div className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-            {command.unavailableReason}
-          </div>
-        ) : null}
-        {command.rollbackAction ? (
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Rollback/resume: {command.rollbackAction}
-          </div>
-        ) : null}
-      </div>
-  );
-  const unavailableCommands = commands.filter((command) => !command.available);
-  const commandTargets = uniqueStrings(commands.map((command) => command.target || 'workers'));
-  const fleetHealthStatus =
-    (metrics.staleRunning && metrics.staleRunning > 0)
-      ? 'Attention required'
-      : isError
-        ? 'Unavailable'
-        : 'Healthy';
   const isPaused = Boolean(system.workersPaused);
   const controlTargets = snapshot?.control?.targets ?? [];
   const controlEnumerated = Boolean(snapshot?.control?.enumerated);
@@ -1015,14 +904,15 @@ export function OperationsSettingsSection({
   const targetTotalsLabel = Object.entries(targetTotals)
     .map(([state, count]) => `${count} ${formatStatusLabel(state)}`)
     .join(', ');
-  const allQuiesced = controlEnumerated
+  const allPaused = controlEnumerated
     && !controlBlocked
     && controlTargets.length > 0
     && controlTargets.every((target) => target.state === 'safe_point' || target.state === 'already_terminal');
+  // A pause recorded without a control batch carries no workflow confirmations.
   const stateLabel = isPaused
-    ? system.mode === 'quiesce'
-      ? allQuiesced
-        ? 'Workers quiesced'
+    ? snapshot?.control
+      ? allPaused
+        ? 'Workers paused'
         : noEligibleTargets
           ? 'No eligible runs found; admission pause still applies'
           : controlBlocked
@@ -1043,7 +933,6 @@ export function OperationsSettingsSection({
 
   return (
     <div className="space-y-6">
-      <RepositoryScannerReadiness />
       <section
         className="rounded-3xl border border-mm-border/80 bg-transparent p-6 shadow-sm"
         aria-label="MoonMind update"
@@ -1304,7 +1193,7 @@ export function OperationsSettingsSection({
               <h4 className="text-lg font-semibold text-slate-900 dark:text-white">{stateLabel}</h4>
               <p className="text-sm text-slate-600 dark:text-slate-400">{system.reason || 'Normal operation'}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Mode: {system.mode || (isPaused ? 'paused' : 'running')} | Version:{' '}
+                {isPaused ? 'Paused' : 'Running'} | Version:{' '}
                 {system.version || '-'} | Updated: <Timestamp value={system.updatedAt} />
               </p>
               {noEligibleTargets ? (
@@ -1341,77 +1230,6 @@ export function OperationsSettingsSection({
               </details>
             ) : null}
 
-            <div className="grid gap-4 md:grid-cols-4">
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-center">
-                <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Queued</div>
-                <div className="text-2xl font-bold text-slate-900 dark:text-white">{metrics.queued || 0}</div>
-              </div>
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-center">
-                <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Running</div>
-                <div className="text-2xl font-bold text-slate-900 dark:text-white">{metrics.running || 0}</div>
-              </div>
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-center">
-                <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Stale</div>
-                <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                  {metrics.staleRunning || 0}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-center">
-                <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Drained</div>
-                <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                  {metrics.isDrained ? 'Yes' : 'No'}
-                </div>
-              </div>
-            </div>
-
-            <section className="rounded-3xl border border-slate-200 dark:border-slate-800 p-5">
-              <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                <div>
-                  <h4 className="text-base font-semibold text-slate-900 dark:text-white">
-                    Worker Fleet Health
-                  </h4>
-                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                    Snapshot combines worker pause state, Temporal-backed queue counters, stale-running detection, and operation command availability.
-                  </p>
-                </div>
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                    fleetHealthStatus === 'Healthy'
-                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
-                  }`}
-                >
-                  {fleetHealthStatus}
-                </span>
-              </div>
-              <div className="mt-4 grid gap-4 md:grid-cols-3">
-                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4">
-                  <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-                    Metrics source
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                    {metrics.metricsSource || 'temporal'}
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4">
-                  <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-                    Command targets
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                    {commandTargets.length > 0 ? commandTargets.join(', ') : 'workers'}
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4">
-                  <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-                    Unavailable commands
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
-                    {String(unavailableCommands.length)}
-                  </div>
-                </div>
-              </div>
-            </section>
-
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
               <section
                 className="rounded-3xl border border-slate-200 p-5 dark:border-slate-800"
@@ -1419,8 +1237,9 @@ export function OperationsSettingsSection({
               >
                 <h4 className="mt-2 text-base font-semibold text-slate-900 dark:text-white">Worker controls</h4>
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                  Both modes block new submissions. Drain allows active work to finish.
-                  Quiesce also requests a pause and reports each workflow's confirmation.
+                  Pausing blocks new submissions and asks running workflows to pause at
+                  their next safe point, reporting each workflow's confirmation. Resuming
+                  reopens submissions and asks them to continue.
                 </p>
 
                 <form className="mt-5 space-y-4" onSubmit={handlePause}>
@@ -1428,17 +1247,6 @@ export function OperationsSettingsSection({
                     <legend className="text-sm font-medium text-slate-700 dark:text-300">
                       Pause workers
                     </legend>
-                    <label className="block space-y-2 text-sm font-medium text-slate-700 dark:text-slate-300">
-                      <span>Mode</span>
-                      <select
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white shadow-sm"
-                        value={pauseMode}
-                        onChange={(event) => setPauseMode(event.target.value)}
-                      >
-                        <option value="drain">Drain</option>
-                        <option value="quiesce">Quiesce</option>
-                      </select>
-                    </label>
                     <label className="block space-y-2 text-sm font-medium text-slate-700 dark:text-slate-300">
                       <span>Reason</span>
                       <input
@@ -1488,31 +1296,6 @@ export function OperationsSettingsSection({
               </section>
 
               <section className="rounded-3xl border border-slate-200 dark:border-slate-800 p-5">
-                <h4 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Command catalog
-                </h4>
-                <div className="mt-4 space-y-3">
-                  {catalogCommands.length > 0 ? (
-                    <>
-                      {availableCatalogCommands.map(renderCommand)}
-                      {unavailableCatalogCommands.length > 0 ? (
-                        <details className="operations-unavailable-commands">
-                          <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-300">
-                            {`Unavailable commands (${unavailableCatalogCommands.length})`}
-                          </summary>
-                          <div className="mt-3 space-y-3">{unavailableCatalogCommands.map(renderCommand)}</div>
-                        </details>
-                      ) : null}
-                    </>
-                  ) : (
-                    <p className="text-sm text-slate-500 dark:text-slate-400">
-                      No operation commands are advertised by this deployment.
-                    </p>
-                  )}
-                </div>
-              </section>
-
-              <section className="rounded-3xl border border-slate-200 dark:border-slate-800 p-5">
                 <h4 className="text-base font-semibold text-slate-900 dark:text-white">Recent actions</h4>
                 <div className="mt-4 space-y-3">
                   {snapshot?.audit?.latest && snapshot.audit.latest.length > 0 ? (
@@ -1523,7 +1306,6 @@ export function OperationsSettingsSection({
                       >
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">
                           {(event.action || '-').toUpperCase()}
-                          {event.mode ? ` | ${event.mode.toUpperCase()}` : ''}
                         </div>
                         <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                           Target: {event.target || 'workers'}
@@ -1558,6 +1340,7 @@ export function OperationsSettingsSection({
         )}
       </section>
       ) : null}
+      <RepositoryScannerReadiness />
     </div>
   );
 }

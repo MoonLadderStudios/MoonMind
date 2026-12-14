@@ -352,21 +352,9 @@ const workspaceCatalog = {
 };
 
 const workerSnapshot = {
-  system: { workersPaused: false, mode: null, version: 1, updatedAt: '2026-10-01T00:00:00Z', reason: LONG_TEXT },
-  metrics: { queued: 1, running: 2, staleRunning: 0, isDrained: true, metricsSource: 'temporal' },
-  commands: [
-    {
-      id: 'pause-workers', label: 'Pause Workers', target: 'workers', impact: 'Blocks new worker claims or quiesces active workers.',
-      requiresConfirmation: true, requiredPermission: 'operations.invoke', available: true, rollbackAction: 'resume-workers',
-    },
-    {
-      id: 'enable-maintenance-mode', label: 'Enable Maintenance Mode', target: 'scheduler',
-      impact: 'Prevents normal launch scheduling while maintenance is active.', requiresConfirmation: true,
-      requiredPermission: 'operations.invoke', available: false, unavailableReason: 'Maintenance mode subsystem is not connected.',
-    },
-  ],
+  system: { workersPaused: false, version: 1, updatedAt: '2026-10-01T00:00:00Z', reason: LONG_TEXT },
   audit: { latest: [{
-    action: 'pause', target: 'workers', mode: 'drain', reason: LONG_TEXT, actorUserId: '00000000-0000-0000-0000-000000000001',
+    action: 'pause', target: 'workers', reason: LONG_TEXT, actorUserId: '00000000-0000-0000-0000-000000000001',
     resultStatus: 'succeeded', signalStatus: 'succeeded', idempotencyKey: `worker-pause-${LONG_ID}`, createdAt: '2026-10-01T00:01:00Z',
   }] },
 };

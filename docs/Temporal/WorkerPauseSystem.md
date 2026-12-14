@@ -6,13 +6,12 @@ Owners: **MoonMind Engineering**
 
 Temporal owns durable workflow execution. The settings service owns the requested
 admission state and control audit in `SettingsOverride` and `SettingsAuditEvent`.
-An admission pause prevents new submissions through the guarded API. It does not
-stop worker processes or prove that an active agent has stopped.
-
-Drain mode changes admission state. Infrastructure owners separately perform
-worker graceful shutdown when maintenance requires Activity claims to stop.
-Quiesce mode also requests `Pause` Updates on running `MoonMind.UserWorkflow`
+Pause is the only worker operation. It prevents new submissions through the
+guarded API and requests `Pause` Updates on running `MoonMind.UserWorkflow`
 runs, which implement the generation-aware Update and `control_state` protocol.
+It does not stop worker processes or prove that an active agent has stopped;
+infrastructure owners separately perform worker graceful shutdown when
+maintenance requires Activity claims to stop.
 Shared-queue operator and manifest workflows are excluded from enumeration.
 Resume requests `Resume` Updates. Targets are pinned to the actual workflow ID
 and run ID returned by Temporal Visibility; the request has one stable Update ID
@@ -35,8 +34,8 @@ failed audit write reloads committed evidence before any result is displayed. A 
 that request on a snapshot read or an idempotent resubmission. The current
 request is selected by its persisted request ID, independently of timestamp
 resolution. The state authority serializes idempotency checks, generation allocation,
-and audit insertion, including simultaneous first commands. Duplicate keys with
-different commands are rejected.
+and audit insertion, including simultaneous first commands. A key already used
+for the other action is rejected.
 
 Update acceptance only establishes `accepted`. Completion is followed by a
 `control_state` query of the same pinned run. `MoonMind.UserWorkflow` confirms a pause
@@ -106,12 +105,16 @@ of the committed intent.
 
 `check_system_paused` (`TemporalExecutionService`, owned pause-state key
 `operations.workers.pause_state`) is the API guard preventing new workflow
-submissions while a pause is active. Work enumerated for quiesce is the
+submissions while a pause is active. Work enumerated for a pause is the
 running-`UserWorkflow` point-in-time set; new concurrent work outside the
 original enumeration follows the admission policy at submission time rather
 than joining the old batch. Shared-queue operator and manifest workflows are
 excluded and stay operational where intended. Agent teardown and blocked
-enumeration surface as pending attention, not as confirmed quiescence.
+enumeration surface as pending attention, not as a confirmed pause.
+
+A pause recorded by the retired admission-only drain mode has no control batch.
+It keeps blocking submissions and shows as **New work admission paused** until
+it is resumed.
 
 System requests carry an increasing generation from the persisted state version.
 A workflow ignores an older generation and confirms the requested generation in
@@ -120,24 +123,24 @@ acceptance counts cannot be upgraded to safe-point evidence.
 
 ## API and dashboard
 
-`GET /api/system/worker-pause` returns requested state, drain metrics, audit,
-`signalStatus`, and the optional typed `control` batch. Reads also resume bounded
-control reconciliation. `POST /api/system/worker-pause` accepts `action`, `reason`,
-`idempotencyKey`, and pause `mode` (`drain` or `quiesce`). Pause requires
-`confirmation`; forced resume also requires confirmation.
+`GET /api/system/worker-pause` returns requested state, audit, `signalStatus`,
+and the optional typed `control` batch. Reads also resume bounded control
+reconciliation. `POST /api/system/worker-pause` accepts `action` (`pause` or
+`resume`), `reason`, and `idempotencyKey`; pause also requires `confirmation`.
+Other fields are rejected, so a client still sending a pause `mode` gets a
+validation error instead of a different effect.
 
-The dashboard displays **Workers quiesced** only when enumeration finished with
+The dashboard displays **Workers paused** only when enumeration finished with
 at least one target and every target confirmed `safe_point` or
 `already_terminal`. An enumerated
 request with no eligible targets displays **No eligible runs found; admission
 pause still applies** with an explicit scope note (running UserWorkflow
-executions only; not proof of host-wide quiescence). Blocked enumeration
+executions only; not proof that every host is idle). Blocked enumeration
 displays its error with confirmation pending. Pending and partial confirmations remain
 visible, with per-target state available in an expandable list. Resume admission
 and confirmed resumed workflows are separate evidence. Resume remains available
 until every target confirms resumption, so failed or partial batches can be retried
-with a fresh request and generation. Drain metrics report
-unavailable when Temporal counts cannot be obtained.
+with a fresh request and generation.
 
 These endpoints enforce `operations.read` and `operations.invoke` permissions.
 Control evidence contains compact identities and reason codes, not provider

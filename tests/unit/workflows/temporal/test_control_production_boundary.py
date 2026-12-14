@@ -212,7 +212,7 @@ async def _assert_control_progress_preserves_confirmed_evidence(tmp_path, confir
         async with sessions() as session:
             service = SystemOperationsService(session)
             await service.submit(WorkerOperationCommand(
-                action="pause", mode="quiesce", reason="persist real evidence",
+                action="pause", reason="persist real evidence",
                 confirmation="pause", idempotencyKey=confirmed.request_id,
             ), actor_user_id=None)
             audit = await service._audit_event_by_idempotency_key(confirmed.request_id)
@@ -249,7 +249,7 @@ async def _assert_durable_mixed_fanout(tmp_path, observed, adapter):
         async with sessions() as session:
             owner = SystemOperationsService(session)
             await owner.submit(WorkerOperationCommand(
-                action="pause", mode="quiesce", reason="mixed target evidence",
+                action="pause", reason="mixed target evidence",
                 confirmation="pause", idempotencyKey=observed.request_id,
             ), actor_user_id=None)
             intent = observed.model_copy(deep=True)

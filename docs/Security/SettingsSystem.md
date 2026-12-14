@@ -19,7 +19,7 @@ Rows with a subject are retained predecessor data. Instance reads, audit history
 - [Secrets System](./SecretsSystem.md): SecretRefs, encryption, root-key custody, resolution, rotation, and plaintext redaction. Settings can select references or expose specialized secret management, but never read stored plaintext back into a generic form.
 - [Provider Profiles](./ProviderProfiles.md): runtime/provider selection, credential source, materialization, concurrency, and readiness. A generic setting can reference a profile, not duplicate its execution semantics.
 - [Workflow Publishing](../Workflows/WorkflowPublishing.md): publication selection and composition defaults. Generic settings precedence is not a second publication compiler.
-- [Operations](../Steps/DockerComposeUpdateSystem.md): explicit commands and observable outcomes, rather than key/value preferences that pretend to pause, drain, or update workers.
+- [Operations](../Steps/DockerComposeUpdateSystem.md): explicit commands and observable outcomes, rather than key/value preferences that pretend to pause or update workers.
 
 Omnigent settings bootstrap the persistent [policy authority](../Omnigent/PolicyAuthority.md); environment values are not mutable per-run policy. The Codex product path is `agentKind=external`, `agentId=omnigent`, nested harness `codex-native`; see the [Create-to-host contract](../Omnigent/CodexCreateToHostContract.md).
 

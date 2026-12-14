@@ -118,8 +118,8 @@ The header shows an optional `Configuration` overline, page title, short descrip
 | Page | Status summary emphasis |
 |---|---|
 | Providers & Secrets | only what blocks or degrades a launch: blocked profiles, broken bound secrets, a new-work default that can't launch, and permissions that disable an action; renders nothing when every check passes |
-| Operations → Advanced | overrides, pending application, locked settings, validation diagnostics |
-| Operations | worker state, drain or pause status, queue and runtime health, pending commands |
+| Operations → Advanced settings | overrides, pending application, locked settings, validation diagnostics |
+| Operations | deployment update state, worker pause status and its workflow confirmations |
 
 Pages do not load unrelated datasets to build a global health summary on every route.
 
@@ -188,15 +188,15 @@ Editing uses the same form. Initial advanced-options state, the collapsed effect
 
 ### 7.2 Advanced settings and Security
 
-New-work Harness, publish mode and Provider Profile defaults belong to Providers & Secrets → New Work Defaults; Create preselects their saved values and a submission that omits one falls back to it. Remaining descriptor-driven controls belong to Operations → Advanced. Both retain the same catalog keys, validation, reset, audit and draft guards. Collapsing a disclosure retains an edited draft. Browser-local Dashboard preferences can be reset in Operations without changing server configuration.
+New-work Harness, publish mode and Provider Profile defaults belong to Providers & Secrets → New Work Defaults; Create preselects their saved values and a submission that omits one falls back to it. Remaining descriptor-driven controls, such as Aggregate Host Limit, are listed directly on Operations: the whole page is advanced, so they sit behind no disclosure, and `#advanced` stays their link target. Both retain the same catalog keys, validation, reset, audit and draft guards. Collapsing the New Work Defaults disclosure retains an edited draft. Browser-local Dashboard preferences can be reset in Operations without changing server configuration.
 
 Security is a separate workspace, reached from the System menu, with Assessments, Targets and Reports. Targets reuses the saved assessment project/environment and authorization editors. Target context does not confer access; authorization remains a separate, explicit grant with validity and scope. Assessment launches and resumptions use existing workflow admission and detail actions, not a second runner. Reports link to retained evidence rather than copying it into another store. When the preset catalog is disabled, Assessments and Reports still load direct security assessment work and state that preset-based history is unavailable. Access checks remain those of the corresponding settings resources.
 
 ### 7.3 Operations
 
-This page holds explicit administrative commands and statusful controls for worker pause and resume, drain and quiesce, queue and runtime health, maintenance mode, authorized deployment or runtime updates, recent operational audit actions, and bounded diagnostic switches.
+This page holds explicit administrative commands and statusful controls, in this order: the MoonMind update, worker pause and resume with their recent audit actions, repository scanner readiness, the remaining generated settings, and the dashboard preferences reset.
 
-Each command card shows current state, expected impact, permitted actions, disabled reasons, confirmation and reason requirements, pending transitions, last actor and time, failure state, and recovery or resume action. Commands are not modeled as boolean preferences.
+Pause is the only worker command: it blocks new submissions and asks running workflows to pause at a safe point ([System Pause](../Temporal/WorkerPauseSystem.md)). Each command shows current state, expected impact, confirmation and reason requirements, pending transitions, last actor and time, failure state, and its resume action. Commands are not modeled as boolean preferences.
 
 The MoonMind update card submits to the standalone deployment controller with one request identity per update intent, as described in [Docker Compose Deployment Update System](../Steps/DockerComposeUpdateSystem.md). History shows each operation's identity, requested and installed image, status (`UNKNOWN` when unreadable), original error, attempt log, and verification checks, with Retry for a failed operation. The card keeps polling with bounded reads while an operation is queued or running, so a reload or API restart reconnects to the same operation. When no controller is installed or it does not answer, the card says so, disables dashboard submission, and points to `./tools/update-moonmind.sh`. Updates recorded by the earlier workflow-based updater appear as read-only history with run and log links and no rollback; their shared disclaimer is shown once. History lists the latest few operations and any still running, with older entries behind a disclosure, and timestamps render in local time with the ISO value in the tooltip. The command catalog omits commands that already have their own form and keeps unavailable commands behind a disclosure.
 

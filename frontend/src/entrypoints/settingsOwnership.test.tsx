@@ -19,7 +19,7 @@ it('keeps advanced workflow defaults beside New Work Defaults, not assessment re
 });
 it('keeps all other advanced controls and local preference reset in Operations', async () => {
  renderWithClient(<BrowserRouter><OperationsSettingsPage payload={payload}/></BrowserRouter>);
- fireEvent.click(screen.getByText('Advanced'));
+ expect(screen.queryByText('Advanced')).toBeNull();
  expect((await screen.findByTestId('settings-owner')).textContent).toContain('excludeKeys');
  fireEvent.click(screen.getByRole('button', {name:'Reset dashboard preferences'}));
  expect(screen.getByText('Dashboard preferences reset.')).toBeTruthy();

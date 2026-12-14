@@ -179,9 +179,10 @@ describe('MoonLadderStudios/MoonMind#3818 route-owned Settings pages', () => {
 
     expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
     await waitFor(() => expect(requestedUrls).toContain('/api/system/worker-pause'));
+    // Operations shows its settings without a disclosure, so their catalog is primary data.
+    await waitFor(() => expect(requestedUrls.some((url) => url.startsWith('/api/v1/settings/catalog'))).toBe(true));
     expect(requestedUrls).not.toContain('/api/v1/provider-profiles');
     expect(requestedUrls).not.toContain('/api/v1/secrets');
-    expect(requestedUrls.some((url) => url.startsWith('/api/v1/settings/catalog'))).toBe(false);
     expect(screen.queryByRole('heading', { name: 'Provider Profiles' })).toBeNull();
     expect(screen.queryByLabelText('Generated user and workspace settings')).toBeNull();
   });

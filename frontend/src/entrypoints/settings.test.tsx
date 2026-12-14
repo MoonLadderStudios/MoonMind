@@ -617,6 +617,18 @@ describe('Operations Advanced and Dashboard preferences layout (MoonLadderStudio
     window.localStorage.clear();
   });
 
+  it('shows Aggregate Host Limit on Operations without an Advanced toggle', async () => {
+    window.history.replaceState({}, 'Settings', '/settings/operations');
+    renderOperationsPage(payload);
+
+    const row = (await screen.findByText('Aggregate Host Limit')).closest<HTMLElement>('[data-setting-key]')!;
+    expect(within(row).getByRole('spinbutton', { name: 'Aggregate Host Limit' })).toBeTruthy();
+    // No disclosure sits between the page and its settings; #advanced stays a link target.
+    expect(row.closest('details:not(.setting-details)')).toBeNull();
+    expect(screen.queryByText('Advanced')).toBeNull();
+    expect(document.getElementById('advanced')?.contains(row)).toBe(true);
+  });
+
   it('keeps search, filters, controls, Details, audit and reset usable without cards inside cards', async () => {
     renderOperationsPage(payload);
     const row = (await screen.findByText('Aggregate Host Limit')).closest<HTMLElement>('[data-setting-key]')!;

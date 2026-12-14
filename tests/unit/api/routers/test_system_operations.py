@@ -23,7 +23,6 @@ class FakeTemporalService:
     def __init__(self) -> None:
         self.pause_calls = 0
         self.resume_calls = 0
-        self.metrics = {"queued": 0, "running": 0, "stale_running": 0}
 
     async def send_quiesce_pause_signal(self, *, request_id, batch, on_progress):
         self.pause_calls += 1
@@ -38,9 +37,6 @@ class FakeTemporalService:
         batch.targets = [WorkflowControlTarget(workflowId="fixture-workflow", runId="fixture-run", updateId=request_id, state="resumed")]
         await on_progress(batch)
         return batch
-
-    async def get_drain_metrics(self) -> dict[str, int]:
-        return dict(self.metrics)
 
 
 @pytest.fixture
@@ -85,7 +81,7 @@ def _override_user(
     app.dependency_overrides[get_instance_access] = lambda user=user: user
 
 
-def test_get_worker_pause_snapshot_returns_system_metrics_and_audit(
+def test_get_worker_pause_snapshot_returns_pause_state_and_audit(
     system_operations_client: tuple[TestClient, FakeTemporalService],
 ) -> None:
     client, _temporal = system_operations_client
@@ -96,15 +92,9 @@ def test_get_worker_pause_snapshot_returns_system_metrics_and_audit(
     assert response.status_code == 200
     body = response.json()
     assert body["system"]["workersPaused"] is False
-    assert body["metrics"]["queued"] == 0
-    assert body["metrics"]["isDrained"] is True
     assert body["audit"]["latest"] == []
-    assert "signalStatus" in body
-    assert {command["id"] for command in body["commands"]} >= {
-        "pause-workers",
-        "resume-workers",
-        "drain-queue",
-    }
+    assert set(body) == {"system", "audit", "signalStatus", "control"}
+    assert "mode" not in body["system"]
 
 
 def test_post_pause_and_resume_return_snapshots_and_call_subsystem(
@@ -117,7 +107,6 @@ def test_post_pause_and_resume_return_snapshots_and_call_subsystem(
         "/api/system/worker-pause",
         json={
             "action": "pause",
-            "mode": "quiesce",
             "reason": "Maintenance",
             "confirmation": "Pause workers confirmed",
             "idempotencyKey": "router-pause",
@@ -134,7 +123,7 @@ def test_post_pause_and_resume_return_snapshots_and_call_subsystem(
 
     assert pause.status_code == 200
     assert pause.json()["system"]["workersPaused"] is True
-    assert pause.json()["system"]["mode"] == "quiesce"
+    assert pause.json()["control"]["action"] == "Pause"
     assert pause.json()["signalStatus"] == "succeeded"
     assert resume.status_code == 200
     assert resume.json()["system"]["workersPaused"] is False
@@ -160,7 +149,6 @@ def test_non_superuser_with_operations_permissions_can_read_and_invoke(
         "/api/system/worker-pause",
         json={
             "action": "pause",
-            "mode": "quiesce",
             "reason": "Maintenance",
             "confirmation": "Pause workers confirmed",
             "idempotencyKey": "router-permitted",
@@ -182,9 +170,18 @@ def test_missing_confirmation_and_invalid_values_are_rejected(
         "/api/system/worker-pause",
         json={
             "action": "pause",
-            "mode": "drain",
             "reason": "Maintenance",
             "idempotencyKey": "missing-confirmation",
+        },
+    )
+    retired_drain_mode = client.post(
+        "/api/system/worker-pause",
+        json={
+            "action": "pause",
+            "mode": "drain",
+            "reason": "Maintenance",
+            "confirmation": "Pause workers confirmed",
+            "idempotencyKey": "retired-drain",
         },
     )
     invalid_action = client.post(
@@ -195,23 +192,14 @@ def test_missing_confirmation_and_invalid_values_are_rejected(
             "idempotencyKey": "invalid-action",
         },
     )
-    forced_recovery_without_confirmation = client.post(
-        "/api/system/worker-pause",
-        json={
-            "action": "resume",
-            "reason": "Maintenance complete",
-            "forceResume": True,
-            "idempotencyKey": "force-resume",
-        },
-    )
 
     assert missing_confirmation.status_code == 422
     assert missing_confirmation.json()["detail"]["code"] == (
         "worker_operation_confirmation_required"
     )
     assert invalid_action.status_code == 422
-    assert forced_recovery_without_confirmation.status_code == 422
-    assert forced_recovery_without_confirmation.json()["detail"]["code"] == (
-        "worker_operation_confirmation_required"
-    )
+    # A dashboard tab from before drain mode was removed is refused, not
+    # silently turned into a pause of running workflows.
+    assert retired_drain_mode.status_code == 422
+    assert client.get("/api/system/worker-pause").json()["system"]["workersPaused"] is False
     assert temporal.pause_calls == 0

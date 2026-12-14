@@ -266,7 +266,7 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
 
       expect(await screen.findByRole('heading', { name: 'Operations' }, { timeout: 10000 })).toBeTruthy();
       await waitFor(() => expect(requestedUrls).toContain('/api/system/worker-pause'));
-      expect(requestedUrls.some((url) => url.startsWith('/api/v1/settings/catalog'))).toBe(false);
+      await waitFor(() => expect(requestedUrls.some((url) => url.startsWith('/api/v1/settings/catalog'))).toBe(true));
       expect(requestedUrls).not.toContain('/me');
     });
   });
