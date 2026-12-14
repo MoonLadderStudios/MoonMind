@@ -7138,10 +7138,15 @@ async def test_generic_omnigent_publication_materializes_resolved_github_auth(
         *args: str,
         env: dict[str, str] | None = None,
         check: bool = True,
+        machine_stdout: bool = False,
     ) -> tuple[int, str, str]:
         nonlocal ls_remote_calls
         del check
         command = list(args)
+        if machine_stdout:
+            assert not {"fetch", "ls-remote", "push"}.intersection(command)
+            if "rev-list" in command:
+                return 0, f"{remote_head}\n", ""
         if "status" in command:
             return 0, " M feature.py\n", ""
         if "rev-list" in command:
