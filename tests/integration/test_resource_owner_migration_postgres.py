@@ -228,9 +228,9 @@ async def test_existing_credentials_and_schedules_stay_usable(migrated, session)
         )
         assert frozen is not None and frozen.id == CONNECTION
 
-    listed = await RecurringWorkflowsService(session).list_definitions(
-        owner_id=OPERATOR_OWNER_ID
-    )
+    listed = await RecurringWorkflowsService(
+        session, owner_id=OPERATOR_OWNER_ID
+    ).list_definitions()
     assert {row.id for row in listed} == set(schedules.values())
 
 

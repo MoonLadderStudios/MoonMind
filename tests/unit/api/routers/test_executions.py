@@ -116,6 +116,7 @@ from moonmind.security.execution_fanout_capabilities import (
     mint_execution_fanout_capability,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.temporal import (
     TemporalExecutionCancelUndeliverableError,
     TemporalExecutionNotFoundError,
@@ -1807,7 +1808,12 @@ def settings_overrides(monkeypatch):
 
 
 @pytest.fixture
-def client() -> Iterator[tuple[TestClient, AsyncMock, SimpleNamespace]]:
+def client(monkeypatch) -> Iterator[tuple[TestClient, AsyncMock, SimpleNamespace]]:
+    # These suites fake the database, where a parent run's owner is recorded.
+    monkeypatch.setattr(
+        "moonmind.security.acting_owner.workflow_owner_id",
+        AsyncMock(return_value=OPERATOR_OWNER_ID),
+    )
     app = FastAPI()
     app.include_router(router)
     service = AsyncMock()

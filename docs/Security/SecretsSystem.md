@@ -446,14 +446,7 @@ The system must enforce explicit authorization for:
 - binding secret refs to provider profiles,
 - invoking secret resolution paths.
 
-Operators should be able to grant visibility into metadata and usage without granting plaintext access.
-
-The system should distinguish:
-
-- permission to manage a secret,
-- permission to bind a secret reference,
-- permission to launch with a bound secret,
-- permission to inspect audit events.
+Every managed secret has one owner, and a `db://` reference means that owner's secret of that name. Names are unique per owner. Another owner's secret answers like one that does not exist, for managing, binding, launching and audit alike. With login off everything belongs to the single operator. See the [ownership model](./OmnigentMultiUserAuthDesign.md#ownership-model).
 
 ---
 

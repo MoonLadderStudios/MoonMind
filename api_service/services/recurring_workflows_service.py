@@ -554,8 +554,12 @@ class RecurringWorkflowsService:
         *,
         temporal_client_adapter: TemporalClientAdapter | None = None,
         artifact_service: Any | None = None,
+        owner_id: str | None = None,
     ) -> None:
+        """Reach one owner's schedules, or every one for deployment upkeep."""
+
         self._session = session
+        self._owner_id = owner_id
         self._adapter = temporal_client_adapter or TemporalClientAdapter()
         self._artifact_service = artifact_service
         self._default_artifacts: Any | None = None
@@ -837,16 +841,14 @@ class RecurringWorkflowsService:
     async def list_definitions(
         self,
         *,
-        owner_id: str | None = None,
         include_disabled: bool = True,
         limit: int = 200,
         offset: int = 0,
     ) -> list[RecurringWorkflowDefinition]:
-        # ``owner_id`` is the one visibility predicate; deployment maintenance
-        # omits it. ``owner_user_id`` and scope are account-era provenance.
+        # ``owner_user_id`` and scope are account-era provenance.
         stmt: Select[tuple[RecurringWorkflowDefinition]] = select(RecurringWorkflowDefinition)
-        if owner_id is not None:
-            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == owner_id)
+        if self._owner_id is not None:
+            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == self._owner_id)
         if not include_disabled:
             stmt = stmt.where(RecurringWorkflowDefinition.enabled.is_(True))
         stmt = stmt.order_by(
@@ -859,21 +861,18 @@ class RecurringWorkflowsService:
     async def count_definitions(
         self,
         *,
-        owner_id: str | None = None,
         include_disabled: bool = True,
     ) -> int:
         stmt = select(func.count()).select_from(RecurringWorkflowDefinition)
-        if owner_id is not None:
-            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == owner_id)
+        if self._owner_id is not None:
+            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == self._owner_id)
         if not include_disabled:
             stmt = stmt.where(RecurringWorkflowDefinition.enabled.is_(True))
         result = await self._session.execute(stmt)
         return int(result.scalar_one() or 0)
 
-    async def get_definition(
-        self, definition_id: UUID, *, owner_id: str | None = None
-    ) -> RecurringWorkflowDefinition:
-        """Load a schedule; with ``owner_id``, another owner's is not found."""
+    async def get_definition(self, definition_id: UUID) -> RecurringWorkflowDefinition:
+        """Load a schedule; another owner's is not found, like a missing one."""
 
         stmt: Select[tuple[RecurringWorkflowDefinition]] = (
             select(RecurringWorkflowDefinition)
@@ -882,7 +881,7 @@ class RecurringWorkflowsService:
         )
         result = await self._session.execute(stmt)
         definition = result.scalars().first()
-        if definition is None or owner_id not in (None, definition.owner_id):
+        if definition is None or self._owner_id not in (None, definition.owner_id):
             raise RecurringWorkflowNotFoundError(
                 f"Recurring workflow definition '{definition_id}' was not found"
             )

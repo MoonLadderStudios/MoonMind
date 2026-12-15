@@ -203,9 +203,12 @@ class UpdateRecurringWorkflowRequest(BaseModel):
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
     temporal_client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
+    user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowsService:
     return RecurringWorkflowsService(
-        session, temporal_client_adapter=temporal_client_adapter
+        session,
+        temporal_client_adapter=temporal_client_adapter,
+        owner_id=admitted_owner_id(user),
     )
 
 def _serialize_definition(
@@ -478,14 +481,13 @@ def _matches_recurring_filters(
     )
 
 async def _list_all_definitions(
-    service: RecurringWorkflowsService, owner_id: str
+    service: RecurringWorkflowsService,
 ) -> list[RecurringWorkflowDefinition]:
     definitions: list[RecurringWorkflowDefinition] = []
     offset = 0
     page_size = 500
     while True:
         page = await service.list_definitions(
-            owner_id=owner_id,
             limit=page_size,
             offset=offset,
         )
@@ -623,10 +625,10 @@ async def list_recurring_workflows(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionListResponse:
-    # The owner is the only visibility boundary. The deprecated ``scope`` value
-    # is accepted for frontend compat (?scope=personal) and ignored.
-    _ = scope
-    owner_id = admitted_owner_id(user)
+    # The service holds only the admitted owner's schedules. The deprecated
+    # ``scope`` value is accepted for frontend compat (?scope=personal) and
+    # ignored.
+    _ = (scope, user)
 
     offset = _offset_from_cursor(cursor)
     page_size = max(1, min(int(limit), 500))
@@ -646,7 +648,7 @@ async def list_recurring_workflows(
     ) or sort != "updatedAt"
 
     if requires_derived_list:
-        definitions = await _list_all_definitions(service, owner_id)
+        definitions = await _list_all_definitions(service)
         runtime_summaries = await service.runtime_summaries_for_definitions(definitions)
         filtered_definitions = [
             item
@@ -680,13 +682,12 @@ async def list_recurring_workflows(
         )
     else:
         page_items = await service.list_definitions(
-            owner_id=owner_id,
             limit=page_size,
             offset=offset,
         )
         runtime_summaries = await service.runtime_summaries_for_definitions(page_items)
-        count = await service.count_definitions(owner_id=owner_id)
-        metric_definitions = await _list_all_definitions(service, owner_id)
+        count = await service.count_definitions()
+        metric_definitions = await _list_all_definitions(service)
         active_count, next_24h_count, attention_count = _recurring_metrics(
             metric_definitions,
             {},
@@ -844,9 +845,7 @@ async def get_recurring_workflow(
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionModel:
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         runtime_summary = await service.runtime_summary_for_definition(definition)
     except Exception as exc:  # pragma: no cover - thin mapping layer
         _log_route_exception(
@@ -938,9 +937,7 @@ async def review_recurring_assessment_proposal(
     can show the operator the proposal that edit will be held to.
     """
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         target = await _edited_target(
             definition, payload.target, payload.runtime, session=session, user=user
         )
@@ -970,9 +967,7 @@ async def update_recurring_workflow(
     user_id = getattr(user, "id", None)
     user_uuid = user_id if isinstance(user_id, UUID) else None
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         target = await _edited_target(
             definition, payload.target, payload.runtime, session=session, user=user
         )
@@ -1030,9 +1025,7 @@ async def run_recurring_workflow_now(
 ) -> RecurringWorkflowRunModel:
     user_id = getattr(user, "id", None)
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         run = await service.create_manual_run(definition, request_id=idempotency_key)
     except Exception as exc:  # pragma: no cover - thin mapping layer
         _log_route_exception(
@@ -1066,9 +1059,7 @@ async def delete_recurring_workflow(
 ) -> Response:
     user_id = getattr(user, "id", None)
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         await service.delete_definition(definition)
     except Exception as exc:  # pragma: no cover - thin mapping layer
         _log_route_exception(
@@ -1104,9 +1095,7 @@ async def list_recurring_workflow_runs(
 ) -> RecurringWorkflowRunListResponse:
     user_id = getattr(user, "id", None)
     try:
-        definition = await service.get_definition(
-            definition_id, owner_id=admitted_owner_id(user)
-        )
+        definition = await service.get_definition(definition_id)
         runs = await service.list_runs(definition_id=definition.id, limit=limit)
         executions = await service.run_executions_by_workflow_id(
             item.temporal_workflow_id for item in runs if item.temporal_workflow_id

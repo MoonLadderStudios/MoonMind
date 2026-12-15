@@ -3083,7 +3083,7 @@ def _can_view_profile(row: ManagedAgentProviderProfile, user: Any) -> bool:
     ``owner_user_id`` is account-era provenance, never an access predicate.
     """
 
-    return recorded_owner_id(row.owner_id) == admitted_owner_id(user)
+    return recorded_owner_id(getattr(row, "owner_id", None)) == admitted_owner_id(user)
 
 
 async def _require_owned_volume(
@@ -3641,7 +3641,8 @@ async def _managed_secret_statuses_for_rows(
     result = await session.execute(
         select(ManagedSecret).where(
             # One caller's rows, so one owner's secrets.
-            ManagedSecret.owner_id == recorded_owner_id(rows[0].owner_id),
+            ManagedSecret.owner_id
+            == recorded_owner_id(getattr(rows[0], "owner_id", None)),
             ManagedSecret.slug.in_(slugs),
         )
     )
