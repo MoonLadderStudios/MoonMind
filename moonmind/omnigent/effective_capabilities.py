@@ -62,6 +62,11 @@ _PROVIDER_PRESENTATION_CAPABILITIES = frozenset(
     {"viewTranscript", "readResources", "viewTerminal", "viewSubagents"}
 )
 
+#: What someone else's session may be used for: its record, never its terminal.
+_VIEW_ONLY_CAPABILITIES = frozenset(
+    {"viewTranscript", "readResources", "viewSubagents"}
+)
+
 _OWNER_CAPABILITIES = frozenset(CAPABILITY_NAMES) - frozenset(
     {"resolveElicitation", "harvestEvidence", "cleanupSession"}
 )
@@ -370,14 +375,25 @@ def resolve_bridge_row_capabilities(
     return result
 
 
+def view_only_capabilities(capabilities: Mapping[str, bool]) -> dict[str, bool]:
+    """The same capabilities without any that could act on the session."""
+
+    return {
+        name: allowed is True and name in _VIEW_ONLY_CAPABILITIES
+        for name, allowed in capabilities.items()
+    }
+
+
 def caller_capabilities_for_bridge(
     row: Any,
     caller: Any,
     *,
     retained_operator_principal: str | None = None,
+    view_only: bool = False,
 ) -> dict[str, bool]:
     """Resolve caller grants without widening retained binding restrictions.
 
+    ``view_only`` is for an administrator looking at another person's session.
     The transport supplies the canonical retained operator key as provenance,
     not a User identity. Matching legacy and account-free grants intersect.
     Unrecognized historical authority fails closed until explicitly migrated.
@@ -386,6 +402,8 @@ def caller_capabilities_for_bridge(
     metadata = dict(getattr(row, "metadata_", None) or {})
     authorities = metadata.get("callerAuthorities")
     if isinstance(caller, OperatorAdmission):
+        if view_only:
+            return view_only_capabilities(dict.fromkeys(CAPABILITY_NAMES, True))
         if "callerAuthorities" not in metadata or authorities == {}:
             return {name: True for name in CAPABILITY_NAMES}
         if not isinstance(authorities, Mapping):

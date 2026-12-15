@@ -13,8 +13,12 @@ from moonmind.mcp.tool_registry import (
     ToolNotFoundError,
     _ToolDefinition,
 )
+from moonmind.security.run_access import RunAccess, may_access_run
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
-from moonmind.workflows.temporal.remediation_tools import RemediationEvidenceToolService
+from moonmind.workflows.temporal.remediation_tools import (
+    RemediationEvidenceToolError,
+    RemediationEvidenceToolService,
+)
 
 
 class RemediationEvidencePageRequest(BaseModel):
@@ -144,6 +148,20 @@ class RemediationToolRegistry:
             parsed = definition.argument_model.model_validate(dict(arguments or {}))
         except ValidationError as exc:
             raise ToolArgumentsValidationError(tool, detail=str(exc)) from exc
+        admission = context.access.admission
+        if admission is not None and not await may_access_run(
+            admission,
+            parsed.remediation_workflow_id,
+            (
+                RunAccess.CONTROL
+                if tool == "remediation.execute_action"
+                else RunAccess.READ
+            ),
+            what="remediation evidence",
+        ):
+            raise RemediationEvidenceToolError(
+                f"No remediation link found for {parsed.remediation_workflow_id}."
+            )
         return await definition.handler(parsed, (tool, context))
 
     def _register(self, name: str, description: str, model: type[BaseModel], handler: Any) -> None:

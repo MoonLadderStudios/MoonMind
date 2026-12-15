@@ -85,7 +85,11 @@ from moonmind.workflows.temporal.storage_io import (
 )
 from moonmind.provider_profiles.ownership import REQUESTER_OWNER_KEY
 from moonmind.security.acting_owner import current_owner_id
-from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
+from moonmind.security.resource_owner import (
+    OPERATOR_OWNER_ID,
+    names_owner,
+    recorded_owner_id,
+)
 from moonmind.utils.logging import (
     EVIDENCE_TRANSFORMATION_LIMITATIONS,
     EVIDENCE_TRANSFORMATION_VERSION,
@@ -207,12 +211,13 @@ class ArtifactAccessContext:
     principal: str
     execution_principal: str | None
     is_operator: bool
+    admission: Any  # The admitted HTTP caller, or None for a machine.
     operator_recovery: bool
     admitted_inputs: frozenset[str]
     _recorded_publication_inputs: frozenset[str]
 
     @classmethod
-    def _issue(cls, principal, execution=None, *, operator=False, recovery=False):
+    def _issue(cls, principal, execution=None, *, admission=None, recovery=False):
         principal = str(principal or "").strip()
         if not principal:
             raise TemporalArtifactAuthorizationError(
@@ -222,7 +227,8 @@ class ArtifactAccessContext:
         for name, value in (
             ("principal", principal),
             ("execution_principal", execution),
-            ("is_operator", operator),
+            ("is_operator", admission is not None),
+            ("admission", admission),
             ("operator_recovery", recovery),
             ("admitted_inputs", frozenset()),
             ("_recorded_publication_inputs", frozenset()),
@@ -242,7 +248,7 @@ class ArtifactAccessContext:
         context = self._issue(
             self.principal,
             self.execution_principal,
-            operator=self.is_operator,
+            admission=self.admission,
             recovery=self.operator_recovery,
         )
         object.__setattr__(
@@ -330,7 +336,7 @@ class ArtifactAccessContext:
             raise TemporalArtifactAuthorizationError(
                 "artifact read requires operator admission"
             )
-        return cls._issue(admission.owner_id, operator=True, recovery=recovery)
+        return cls._issue(admission.owner_id, admission=admission, recovery=recovery)
 
     @staticmethod
     def require(context: "ArtifactAccessContext") -> "ArtifactAccessContext":
@@ -2182,12 +2188,14 @@ class TemporalArtifactRepository:
         query: str | None,
         offset: int,
         limit: int,
+        owner_id: str | None = None,
     ) -> list[db_models.TemporalArtifact]:
         """Return one newest-first page of undeleted artifacts in a category.
 
         Category and search are ``EXISTS`` tests over links, so an artifact
-        with several matching links appears once. Authorization is applied
-        by the service.
+        with several matching links appears once. ``owner_id`` keeps the
+        artifacts one person made or their runs produced; any other
+        authorization is applied by the service.
         """
         artifact = db_models.TemporalArtifact
         link = db_models.TemporalArtifactLink
@@ -2214,6 +2222,31 @@ class TemporalArtifactRepository:
         stmt: Select[tuple[db_models.TemporalArtifact]] = select(artifact).where(
             artifact.deleted_at.is_(None), category_filter
         )
+        if owner_id is not None:
+
+            def produced_by(run: Any) -> Any:
+                # A step's own workflow id starts with the id of its run.
+                return has_link(
+                    exists().where(
+                        run.owner_id == owner_id,
+                        run.owner_type == db_models.TemporalExecutionOwnerType.USER,
+                        or_(
+                            run.workflow_id == link.workflow_id,
+                            func.substr(
+                                link.workflow_id, 1, func.length(run.workflow_id) + 1
+                            )
+                            == run.workflow_id + ":",
+                        ),
+                    )
+                )
+
+            stmt = stmt.where(
+                or_(
+                    artifact.created_by_principal == owner_id,
+                    produced_by(db_models.TemporalExecutionCanonicalRecord),
+                    produced_by(db_models.TemporalExecutionRecord),
+                )
+            )
         text = (query or "").strip()
         if text:
             stmt = stmt.where(
@@ -3549,19 +3582,13 @@ class TemporalArtifactService:
 
     @staticmethod
     def _is_instance_operator_principal(principal: str | None) -> bool:
-        """Single-user (#4351): admitted-operator instance visibility.
+        """Whether a principal is a person the HTTP API admitted.
 
-        The operator is the HTTP operator identity: the stable ``operator``
-        principal (local single-user admission without a persisted account
-        row) and legacy human-owner UUID strings (persisted operator
-        accounts). ``system`` is a machine owner value, never an operator
-        identity: workflow executions run with an execution-scoped
-        ``workflow:<id>`` principal and remain execution-bound.
-        ``workflow:``/``service:`` machine principals are never instance
-        operators. Raw restricted bytes, quarantine, and mutation of
-        execution-owned links keep their owning checks; this predicate only
-        widens metadata/collection visibility and operator control, never
-        raw secrets or agent policy permissions.
+        That is the stable ``operator`` principal or a person's owner UUID.
+        ``system`` and the ``workflow:``/``service:`` principals are machines,
+        which stay bound to their own execution. A person reaches only what
+        their admission may read or drive, never raw restricted bytes or
+        quarantined content, which keep their owning checks.
         """
         text = str(principal or "").strip()
         if not text:
@@ -3582,9 +3609,44 @@ class TemporalArtifactService:
         except Exception:
             return False
 
-    @staticmethod
-    def _reads_all_instance_artifacts(access: ArtifactAccessContext) -> bool:
-        return ArtifactAccessContext.require(access).is_operator
+    async def _admitted_caller_reads(
+        self, artifact: db_models.TemporalArtifact, admission: Any
+    ) -> bool:
+        """Whether an admitted person may read an artifact.
+
+        Their own and their runs' are readable. Anything else needs an
+        administrator, whose read is recorded. Shared content, such as a system
+        skill, reaches a launch as a verified input of its own catalog.
+        """
+        from moonmind.security.run_access import (
+            owns_run,
+            reaches_every_run,
+            record_administrator_read,
+            run_owner_id,
+        )
+
+        creator = self._owner_principal(artifact)
+        if reaches_every_run(admission) or creator == admission.owner_id:
+            return True
+        links = await self._repository.list_links(artifact.artifact_id)
+        runs = {link.workflow_id for link in links if link.workflow_id}
+        if producer := self._workflow_id_for_principal(creator):
+            runs.add(producer)
+        for run in sorted(runs):
+            if await owns_run(admission, run):
+                return True
+        if not admission.is_admin:
+            return False
+        # Recorded for the run that made it, so that its owner sees the read.
+        run = min(self._producing_runs(artifact, links) or runs, default=None)
+        owner = creator if names_owner(creator) else None
+        await record_administrator_read(
+            admission,
+            run or artifact.artifact_id,
+            owner_id=await run_owner_id(run) if run else owner,
+            what=f"artifact {artifact.artifact_id}",
+        )
+        return True
 
     @staticmethod
     def _workflow_id_for_principal(principal: str | None) -> str | None:
@@ -3647,11 +3709,13 @@ class TemporalArtifactService:
             await self._assert_artifact_read_access(source, access=access)
             await self._validate_retained_availability(source)
             return
-        if (
-            artifact.artifact_id in access.admitted_inputs
-            or self._reads_all_instance_artifacts(access)
-        ):
+        if artifact.artifact_id in access.admitted_inputs:
             return
+        if access.admission is not None:
+            if await self._admitted_caller_reads(artifact, access.admission):
+                return
+            # Another person's artifact answers as a missing one.
+            raise _missing_artifact_error(artifact.artifact_id)
         # Execution-scoped workflow principals may read artifacts linked to
         # their own execution without an operator bypass.
         for candidate in access.candidates:
@@ -3709,21 +3773,71 @@ class TemporalArtifactService:
             raise TemporalArtifactStateError("Artifact preview relationship is invalid")
         return source
 
-    def _assert_mutation_access(
+    async def _assert_mutation_access(
         self,
         artifact: db_models.TemporalArtifact,
         *,
         principal: str,
     ) -> None:
-        # Single-user (#4351): the admitted operator controls instance
-        # artifacts; machine (workflow:/service:) mutation stays owner-bound.
-        if self._is_instance_operator_principal(principal):
-            return
+        # The single operator controls every artifact; machine
+        # (workflow:/service:) mutation stays owner-bound.
         owner = self._owner_principal(artifact)
+        if self._is_instance_operator_principal(principal):
+            if owner == principal or await self._person_controls(artifact, principal):
+                return
+            raise _missing_artifact_error(artifact.artifact_id)
         if owner and owner != principal and not self._is_service_principal(principal):
             raise TemporalArtifactAuthorizationError(
                 f"principal '{principal}' cannot mutate artifact {artifact.artifact_id}"
             )
+
+    async def _person_controls(
+        self, artifact: db_models.TemporalArtifact, principal: str
+    ) -> bool:
+        """Whether a person may change an artifact their principal did not make.
+
+        That is one a service made for a run of theirs, never another person's.
+        """
+        from moonmind.security.run_access import principal_owner_id, run_owner_id
+
+        person = await principal_owner_id(principal)
+        if person == OPERATOR_OWNER_ID:
+            return True
+        if names_owner(self._owner_principal(artifact)):
+            return False
+        runs = self._producing_runs(
+            artifact, await self._repository.list_links(artifact.artifact_id)
+        )
+        for run in sorted(runs):
+            if await run_owner_id(run) != person:
+                return False
+        return bool(runs)
+
+    def _producing_runs(
+        self,
+        artifact: db_models.TemporalArtifact,
+        links: Iterable[db_models.TemporalArtifactLink],
+    ) -> set[str]:
+        """Runs that made an artifact, leaving out those that only used it.
+
+        A run that uses another's output is linked to it as well, under any link
+        type, but later than the run that made it. An ``input.`` link made after
+        the artifact is a use even when it is the first: shared content, such as
+        a catalog Skill, has no producing run.
+        """
+        if producer := self._workflow_id_for_principal(self._owner_principal(artifact)):
+            return {producer}
+        made = [
+            link
+            for link in links
+            if link.workflow_id
+            and (
+                not link.link_type.startswith("input.")
+                or link.created_at <= artifact.created_at
+            )
+        ]
+        first = min((link.created_at for link in made), default=None)
+        return {link.workflow_id for link in made if link.created_at == first}
 
     @staticmethod
     def _is_quarantined(artifact: db_models.TemporalArtifact) -> bool:
@@ -5245,7 +5359,7 @@ class TemporalArtifactService:
                 storage_key=artifact.storage_key,
             )
             artifact = await self._repository.get_artifact_for_update(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
 
         if artifact.status is db_models.TemporalArtifactStatus.DELETED:
             raise TemporalArtifactStateError("artifact is deleted")
@@ -5375,7 +5489,7 @@ class TemporalArtifactService:
         """
 
         artifact = await self._repository.get_artifact(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         if artifact.upload_mode is not db_models.TemporalArtifactUploadMode.MULTIPART:
             return await self.write_complete(
                 artifact_id=artifact_id,
@@ -5459,7 +5573,7 @@ class TemporalArtifactService:
         expected_size_bytes: int | None = None,
     ) -> db_models.TemporalArtifact:
         artifact = await self._repository.get_artifact(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
 
         if artifact.status is db_models.TemporalArtifactStatus.COMPLETE:
             # Idempotent completion without new bytes reuses the stored
@@ -6374,16 +6488,27 @@ class TemporalArtifactService:
     ]:
         """Return one authorized collection page and whether another follows.
 
-        Category, search, ordering and paging run in SQL, so an operator page
-        costs one bounded query plus one link lookup. Other readers keep the
-        per-artifact read check and scan filtered candidates until the page
-        fills; there is no exact total because counting every match is the
+        Category, search, ordering and paging run in SQL, so a page for an
+        admitted caller costs one bounded query plus one link lookup; a person
+        sees their own artifacts and an administrator everyone's. Other readers
+        keep the per-artifact read check and scan filtered candidates until the
+        page fills; there is no exact total because counting every match is the
         unbounded part.
         """
         access = ArtifactAccessContext.require(access)
-        if self._reads_all_instance_artifacts(access):
+        if access.admission is not None:
+            from moonmind.security.run_access import reads_every_run
+
             page = await self._repository.list_collection_page(
-                category=category, query=query, offset=offset, limit=limit + 1
+                category=category,
+                query=query,
+                offset=offset,
+                limit=limit + 1,
+                owner_id=(
+                    None
+                    if reads_every_run(access.admission)
+                    else access.admission.owner_id
+                ),
             )
         else:
             page = []
@@ -6839,7 +6964,7 @@ class TemporalArtifactService:
         ):
             pass
         else:
-            self._assert_mutation_access(artifact, principal=principal)
+            await self._assert_mutation_access(artifact, principal=principal)
         from moonmind.workflows.temporal.report_artifacts import (
             validate_report_artifact_contract,
         )
@@ -6905,7 +7030,10 @@ class TemporalArtifactService:
                     artifact,
                     access=access,
                 )
-            except TemporalArtifactAuthorizationError:
+            except (
+                TemporalArtifactAuthorizationError,
+                TemporalArtifactNotFoundError,
+            ):
                 continue
             visible.append(artifact)
         return visible
@@ -6919,7 +7047,7 @@ class TemporalArtifactService:
     ) -> db_models.TemporalArtifactPin:
         # Locked for the same reason as link_artifact.
         artifact = await self._repository.get_artifact_for_update(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         pin = await self._repository.pin_artifact(
             artifact_id=artifact_id,
             principal=principal,
@@ -6937,7 +7065,7 @@ class TemporalArtifactService:
         principal: str,
     ) -> None:
         artifact = await self._repository.get_artifact(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         await self._repository.unpin_artifact(artifact_id)
         if artifact.retention_class is db_models.TemporalArtifactRetentionClass.PINNED:
             links = await self._repository.list_links(artifact_id)
@@ -6962,7 +7090,7 @@ class TemporalArtifactService:
         # impl-04): a soft delete either observes no live protection or is an
         # explicit administrator deletion with a stated reason.
         artifact = await self._repository.get_artifact_for_update(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         if await self._repository.has_saved_definition_reference(artifact_id):
             raise TemporalArtifactStateError(
                 f"SAVED_WORK_DELETE_BLOCKED: artifact {artifact_id} is retained by a saved schedule or Skill definition"
@@ -7216,7 +7344,7 @@ class TemporalArtifactService:
     ) -> db_models.TemporalArtifact:
         self._require_standalone_use()
         artifact = await self._repository.get_artifact(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         # Storage identities are immutable. Lock the whole group before its
         # target row so another owner taking artifact IDs in order cannot
         # hold an earlier alias while this operation holds only the target.
@@ -7225,7 +7353,7 @@ class TemporalArtifactService:
             storage_key=artifact.storage_key,
         )
         artifact = await self._repository.get_artifact_for_update(artifact_id)
-        self._assert_mutation_access(artifact, principal=principal)
+        await self._assert_mutation_access(artifact, principal=principal)
         if await self._repository.has_saved_definition_reference(artifact_id):
             raise TemporalArtifactStateError(
                 f"SAVED_WORK_DELETE_BLOCKED: artifact {artifact_id} is retained by a saved schedule or Skill definition"

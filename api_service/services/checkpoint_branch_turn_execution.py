@@ -61,6 +61,7 @@ from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.schemas.checkpoint_branch_models import CheckpointBranchTurnLaunchRequest
 from moonmind.schemas.temporal_models import StepExecutionCheckpointModel
+from moonmind.security.run_access import owner_search_attributes
 from moonmind.workflows import (
     get_temporal_artifact_repository,
     get_temporal_artifact_service,
@@ -1916,6 +1917,7 @@ class CheckpointBranchTurnExecutionOwner:
                     ],
                     "baseCommit": binding.base_commit,
                 },
+                search_attributes=owner_search_attributes(source),
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
             )
         except Exception as exc:

@@ -71,6 +71,11 @@ from moonmind.security.container_job_capabilities import (
     container_job_matches_capability,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import (
+    RunAccess,
+    may_access_run,
+    reaches_every_run,
+)
 from moonmind.security.workload_credentials import (
     authorize_workload_credentials,
     owner_principal,
@@ -180,7 +185,7 @@ class ContainerJobRepository:
             ContainerJobRecord.owner_id == owner.principal_id,
             ContainerJobRecord.owner_type == owner.principal_type,
         )
-        if self._operator is None:
+        if self._operator is None or not reaches_every_run(self._operator):
             return exact
         return or_(
             exact,
@@ -265,14 +270,29 @@ class ContainerJobRepository:
             )
         return existing
 
-    async def get_for_owner(self, *, owner: OwnerIdentity, job_id: str) -> ContainerJobRecord | None:
-        result = await self._session.execute(
-            select(ContainerJobRecord).where(
-                ContainerJobRecord.job_id == job_id,
-                self._owner_scope(owner),
+    async def get_for_owner(
+        self,
+        *,
+        owner: OwnerIdentity,
+        job_id: str,
+        access: RunAccess = RunAccess.CONTROL,
+        what: str = "",
+    ) -> ContainerJobRecord | None:
+        person = self._operator is not None and not reaches_every_run(self._operator)
+        query = select(ContainerJobRecord).where(ContainerJobRecord.job_id == job_id)
+        if not person:
+            # A person's access is decided below through the job's run, because an
+            # agent submits its jobs as a service, not as the run's owner.
+            query = query.where(self._owner_scope(owner))
+        record = (await self._session.execute(query)).scalar_one_or_none()
+        if (
+            person
+            and record is not None
+            and not await may_access_run(
+                self._operator, container_job_workflow_id(job_id), access, what=what
             )
-        )
-        record = result.scalar_one_or_none()
+        ):
+            return None
         if record is not None and self._capability is not None:
             if owner != self._capability.owner:
                 return None
@@ -399,6 +419,7 @@ class ContainerJobService:
             except (PermissionError, ValueError) as exc:
                 raise ContainerJobScopeDeniedError(str(exc)) from exc
 
+        await self._authorize_workspace(request.spec)
         await self._authorize_input_attachments(owner=owner, spec=request.spec)
         # Authorize private-image execution and credential use before creating
         # durable identity. Fails closed: a denied request never starts a
@@ -632,6 +653,22 @@ class ContainerJobService:
         created_at = record.created_at or datetime.now(timezone.utc)
         return ContainerJobAccepted(jobId=record.job_id, replayed=replayed, createdAt=created_at)
 
+    async def _authorize_workspace(self, spec: ContainerJobSpec) -> None:
+        """Let a person's job mount only the workspace of a run of their own.
+
+        A workspace holds a run's output. A locator that names no run cannot be
+        shown to be the caller's, so it is refused like a missing one.
+        """
+
+        locator = spec.workspace_ref
+        admission = getattr(self._artifact_access, "admission", None)
+        if admission is None or locator is None:
+            return
+        if not await may_access_run(
+            admission, getattr(locator, "agent_run_id", None), RunAccess.CONTROL
+        ):
+            raise ValueError("workspace is not available to the job owner")
+
     async def _authorize_input_attachments(
         self, *, owner: OwnerIdentity, spec: ContainerJobSpec
     ) -> None:
@@ -666,7 +703,12 @@ class ContainerJobService:
                 raise ValueError("input attachment artifact exceeds its bound")
 
     async def status(self, *, owner: OwnerIdentity, job_id: str) -> ContainerJobStatus:
-        record = await self.repository.get_for_owner(owner=owner, job_id=job_id)
+        record = await self.repository.get_for_owner(
+            owner=owner,
+            job_id=job_id,
+            access=RunAccess.READ,
+            what="container job status",
+        )
         if record is None:
             raise ContainerJobNotFoundError(job_id)
         return ContainerJobStatus(
@@ -680,7 +722,9 @@ class ContainerJobService:
         )
 
     async def cancel(self, *, owner: OwnerIdentity, job_id: str, request: ContainerJobCancelRequest) -> ContainerJobCancelResult:
-        record = await self.repository.get_for_owner(owner=owner, job_id=job_id)
+        record = await self.repository.get_for_owner(
+            owner=owner, job_id=job_id, access=RunAccess.CANCEL
+        )
         if record is None:
             raise ContainerJobNotFoundError(job_id)
         replayed = record.cancel_idempotency_key == request.idempotency_key
@@ -749,7 +793,9 @@ class ContainerJobService:
         """Return one bounded log page over the job's durable log reference."""
 
         query = query or ContainerJobLogQuery()
-        record = await self.repository.get_for_owner(owner=owner, job_id=job_id)
+        record = await self.repository.get_for_owner(
+            owner=owner, job_id=job_id, access=RunAccess.READ, what="container job log"
+        )
         if record is None:
             raise ContainerJobNotFoundError(job_id)
         if not record.logs_ref:
@@ -793,7 +839,12 @@ class ContainerJobService:
     ) -> ContainerJobArtifactPage:
         """Return authorized output references plus publication diagnostics."""
 
-        record = await self.repository.get_for_owner(owner=owner, job_id=job_id)
+        record = await self.repository.get_for_owner(
+            owner=owner,
+            job_id=job_id,
+            access=RunAccess.READ,
+            what="container job output",
+        )
         if record is None:
             raise ContainerJobNotFoundError(job_id)
         publication = AuxiliaryOutcome.model_validate(

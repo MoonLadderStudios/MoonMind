@@ -102,13 +102,20 @@ async def current_owner_id() -> str:
     return await workflow_owner_id(str(activity.info().workflow_id or ""))
 
 
-async def workflow_owner_id(workflow_id: str) -> str:
+async def workflow_owner_id(
+    workflow_id: str,
+    *,
+    describe: Callable[[str], Awaitable[Any]] | None = None,
+) -> str:
     """The owner recorded for a run, or for the nearest recorded run above it.
 
     An agent step, merge gate or other child has no record of its own. A run no
     launch recorded is the deployment's own work. A record or a parent that
     cannot be read raises: guessing would lend one owner's credentials to
     another.
+
+    An Activity asks Temporal about an unrecorded run. Other code does so only
+    when it passes ``describe``.
     """
 
     from temporalio import activity
@@ -120,29 +127,37 @@ async def workflow_owner_id(workflow_id: str) -> str:
     )
 
     current = workflow_id.strip()
+    in_activity = activity.in_activity()
+    if describe is None and in_activity:
+
+        async def describe(run: str) -> Any:
+            return await activity.client().get_workflow_handle(run).describe()
+
     try:
         for _ in range(_MAX_PARENT_DEPTH):
             if not current:
                 return OPERATOR_OWNER_ID
             async with async_session_maker() as session:
                 record = await session.get(TemporalExecutionCanonicalRecord, current)
-                if record is None and not activity.in_activity():
-                    # Only an Activity can ask Temporal; the API reads what the
-                    # projection of a schedule's run recorded.
+                if record is None and not in_activity:
+                    # The API also has the projection of a schedule's run. That
+                    # of a child Temporal started names no owner.
                     record = await session.get(TemporalExecutionRecord, current)
-                    if record is None:
+                    if record is not None and record.owner_id is None:
+                        record = None
+                    if record is None and describe is None:
                         return OPERATOR_OWNER_ID
                 if record is not None:
-                    return await _recorded_owner(
+                    return await recorded_execution_owner(
                         session, record.owner_type, record.owner_id
                     )
-            described = await activity.client().get_workflow_handle(current).describe()
+            described = await describe(current)
             current = str(getattr(described, "parent_id", "") or "").strip()
             if not current:
                 # A schedule starts its runs without an API record.
                 attributes = getattr(described, "search_attributes", None) or {}
                 async with async_session_maker() as session:
-                    return await _recorded_owner(
+                    return await recorded_execution_owner(
                         session,
                         _first(attributes.get("mm_owner_type")),
                         _first(attributes.get("mm_owner_id")),
@@ -204,7 +219,7 @@ def _first(value: Any) -> Any:
     return value[0] if isinstance(value, (list, tuple)) and value else value
 
 
-async def _recorded_owner(session: Any, owner_type: Any, owner_id: Any) -> str:
+async def recorded_execution_owner(session: Any, owner_type: Any, owner_id: Any) -> str:
     """Map a recorded execution owner to the owner of its credentials.
 
     Only an admitted person owns credentials: system and service work is the
@@ -233,5 +248,6 @@ __all__ = [
     "current_owner_id",
     "for_deployment",
     "for_workflow_owner",
+    "recorded_execution_owner",
     "workflow_owner_id",
 ]

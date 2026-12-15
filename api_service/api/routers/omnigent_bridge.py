@@ -194,6 +194,7 @@ from moonmind.omnigent.workflow_chat_facade import (
     required_capability_for_event,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import RunAccess, may_access_run, owns_run
 from moonmind.workflows.adapters.omnigent_agent_adapter import OmnigentAgentSelection
 
 logger = logging.getLogger(__name__)
@@ -837,6 +838,20 @@ def _http_error_from_bridge(exc: OmnigentBridgeError) -> HTTPException:
     )
 
 
+def _session_unknown() -> HTTPException:
+    """The one answer for a missing session and for another person's."""
+
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "code": "omnigent_bridge_session_unknown",
+            "message": (
+                "No Omnigent bridge session is bound to the requested session id."
+            ),
+        },
+    )
+
+
 async def _resolve_bridge_binding(
     *,
     user: OperatorAdmission,
@@ -1018,62 +1033,30 @@ async def get_omnigent_session(
             )
         retained_owner = await store.get_session_owner(session_id)
         if retained_owner is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail={
-                    "code": "omnigent_bridge_session_unknown",
-                    "message": (
-                        "No Omnigent bridge session is bound to the requested session id."
-                    ),
-                },
-            )
+            raise _session_unknown()
         retained_principal = await resolve_execution_principal(
             user=user,
             service=service,
             workflow_id_header=retained_owner.workflow_id,
+            reading="session",
         )
         if not retained_principal.workflow_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "code": "workflow_ownership_denied",
-                    "message": (
-                        "The authenticated principal does not own the workflow "
-                        "that owns this Omnigent session."
-                    ),
-                },
-            )
+            raise _session_unknown()
         return retained
     owner = await facade.get_session_owner(session_id)
     if owner is None:
         # The bridge only exposes sessions it created/attached; an id it does
         # not own is not proxied upstream (avoids leaking arbitrary sessions).
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "omnigent_bridge_session_unknown",
-                "message": (
-                    "No Omnigent bridge session is bound to the requested session id."
-                ),
-            },
-        )
+        raise _session_unknown()
 
     principal = await resolve_execution_principal(
         user=user,
         service=service,
         workflow_id_header=owner.workflow_id,
+        reading="session",
     )
     if not principal.workflow_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "workflow_ownership_denied",
-                "message": (
-                    "The authenticated principal does not own the workflow "
-                    "that owns this Omnigent session."
-                ),
-            },
-        )
+        raise _session_unknown()
 
     try:
         return await facade.get_session(session_id)
@@ -1160,7 +1143,10 @@ async def _authorize_session_control(
     user: OperatorAdmission,
     service: Any,
     proxy: Any,
+    reading: str | None = None,
 ) -> None:
+    """Authorize a session's owner, or whoever may read it when only reading."""
+
     if proxy is None:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -1171,32 +1157,16 @@ async def _authorize_session_control(
         )
     owner = await proxy.get_session_owner(session_id)
     if owner is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "omnigent_bridge_session_unknown",
-                "message": (
-                    "No Omnigent bridge session is bound to the requested session id."
-                ),
-            },
-        )
+        raise _session_unknown()
     principal = await resolve_execution_principal(
         user=user,
         service=service,
         workflow_id_header=owner.workflow_id,
         agent_run_id_header=owner.agent_run_id,
+        reading=reading,
     )
     if not principal.workflow_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "workflow_ownership_denied",
-                "message": (
-                    "The authenticated principal does not own the workflow "
-                    "that owns this Omnigent session."
-                ),
-            },
-        )
+        raise _session_unknown()
 
 
 def _retrieval_lifecycle_scope(row: Any) -> dict[str, str]:
@@ -1315,6 +1285,7 @@ async def _authorize_bridge_session_projection(
         service=service,
         workflow_id_header=owner.workflow_id,
         agent_run_id_header=owner.agent_run_id,
+        reading="session events",
     )
     if not principal.workflow_id:
         raise HTTPException(
@@ -1493,16 +1464,26 @@ def _projection_capabilities(row: Any) -> dict[str, bool]:
     }
 
 
-def _effective_capabilities(
+async def _caller_capabilities(row: Any, user: OperatorAdmission) -> dict[str, bool]:
+    """Grants of the caller; someone else's session can only be looked at."""
+
+    return caller_capabilities_for_bridge(
+        row,
+        user,
+        retained_operator_principal=instance_operator_principal(),
+        view_only=not await owns_run(
+            user, str(getattr(row, "moonmind_workflow_id", "") or "")
+        ),
+    )
+
+
+async def _effective_capabilities(
     row: Any, user: OperatorAdmission
 ) -> EffectiveCapabilitySet:
     """Return the canonical decision filtered by actual caller authority."""
 
     return resolve_bridge_row_capabilities(
-        row,
-        caller_capabilities=caller_capabilities_for_bridge(
-            row, user, retained_operator_principal=instance_operator_principal()
-        ),
+        row, caller_capabilities=await _caller_capabilities(row, user)
     )
 
 
@@ -1998,9 +1979,7 @@ async def post_omnigent_session_event(
         )
 
     required = required_capability_for_event(payload.type)
-    caller_grants = caller_capabilities_for_bridge(
-        row, user, retained_operator_principal=instance_operator_principal()
-    )
+    caller_grants = await _caller_capabilities(row, user)
     capability_set = resolve_bridge_row_capabilities(
         row, caller_capabilities=caller_grants
     )
@@ -2458,7 +2437,11 @@ async def stream_upstream_omnigent_events(
         )
     else:
         await _authorize_session_control(
-            session_id=session_id, user=user, service=service, proxy=facade
+            session_id=session_id,
+            user=user,
+            service=service,
+            proxy=facade,
+            reading="session events",
         )
     event_after = 0
     if last_event_id:
@@ -2561,7 +2544,11 @@ async def _owned_resource(
         store=store,
     )
     await _authorize_session_control(
-        session_id=session_id, user=user, service=service, proxy=resolved
+        session_id=session_id,
+        user=user,
+        service=service,
+        proxy=resolved,
+        reading=operation.replace("_", " "),
     )
     try:
         return await resolved.get_resource(operation, session_id, value)
@@ -2899,11 +2886,20 @@ async def _resolve_and_authorize_chat_binding(
             reason="binding_unknown",
         )
         raise _binding_unknown_error()
-    # The converted instance operator discovers retained bindings without
-    # resolving their historical human owner. Runtime/session/operation
-    # authority is still checked independently at every handoff.
+    workflow_id = str(getattr(row, "moonmind_workflow_id", "") or "").strip()
+    # Whoever may read the run finds its binding. What they may do with it is
+    # decided from their capabilities at every handoff.
     if isinstance(user, OperatorAdmission):
-        return row
+        if await may_access_run(user, workflow_id, RunAccess.READ, what="chat history"):
+            return row
+        _audit_facade(
+            outcome="denied",
+            operation=operation,
+            chat_binding_id=chat_binding_id,
+            user=user,
+            reason="caller_unauthorized",
+        )
+        raise _binding_unknown_error()
     metadata = dict(getattr(row, "metadata_", None) or {})
     caller_authorities = metadata.get("callerAuthorities")
     caller_id = str(getattr(user, "id", "") or "")
@@ -2916,7 +2912,6 @@ async def _resolve_and_authorize_chat_binding(
         and any(value is True for value in caller_authorities[caller_id].values())
     ):
         return row
-    workflow_id = str(getattr(row, "moonmind_workflow_id", "") or "").strip()
     agent_run_id = str(getattr(row, "moonmind_agent_run_id", "") or "").strip() or None
     principal = await resolve_execution_principal(
         user=user,
@@ -3417,9 +3412,7 @@ async def _revalidate_binding_before_mutation(
             status_code=status.HTTP_409_CONFLICT,
             code=CODE_SESSION_NOT_READY,
         )
-    caller_grants = caller_capabilities_for_bridge(
-        fresh, user, retained_operator_principal=instance_operator_principal()
-    )
+    caller_grants = await _caller_capabilities(fresh, user)
     current_capabilities = resolve_bridge_row_capabilities(
         fresh, caller_capabilities=caller_grants
     )
@@ -4044,9 +4037,9 @@ async def _stream_workflow_chat_events(
                     store=store,
                 )
                 if (
-                    not _effective_capabilities(refreshed, user).capabilities.get(
-                        "viewTranscript", False
-                    )
+                    not (
+                        await _effective_capabilities(refreshed, user)
+                    ).capabilities.get("viewTranscript", False)
                     or str(getattr(refreshed, "bridge_session_id", "") or "")
                     != bridge_session_id
                     or str(getattr(refreshed, "omnigent_session_id", "") or "")
@@ -4450,7 +4443,7 @@ async def _dispatch_native_ui_http(
             code="omnigent_bridge_mode_unsupported",
         )
 
-    capability_set = _effective_capabilities(row, user)
+    capability_set = await _effective_capabilities(row, user)
     capabilities = capability_set.capabilities
     if route.capability and not capabilities.get(route.capability, False):
         raise WorkflowChatFacadeError(
@@ -4900,7 +4893,7 @@ async def _dispatch_workflow_chat_facade(
     # Capabilities are recomputed from trusted status *and* intersected with the
     # binding's stored policy so a disabled operation is never re-advertised or
     # re-authorized from status alone.
-    capability_set = _effective_capabilities(row, user)
+    capability_set = await _effective_capabilities(row, user)
     capabilities = capability_set.capabilities
 
     # 3. Read a bounded JSON body for mutations before the substitution guard.
@@ -6104,7 +6097,7 @@ async def workflow_chat_binding_facade_ws(
     #    Terminal create/attach/input/resize/close and browser-pane control
     #    require capabilities the facade never grants, so a read-only viewer or a
     #    nonowner is denied here before the transport is opened (criteria 4, 5).
-    capabilities = _effective_capabilities(row, user).capabilities
+    capabilities = (await _effective_capabilities(row, user)).capabilities
     terminal_read_only = (
         operation == "terminal_attach"
         and str(websocket.query_params.get("read_only") or "").lower() == "true"
@@ -6229,7 +6222,9 @@ async def workflow_chat_binding_facade_ws(
             != provider_session_id
         ):
             return False
-        refreshed_capabilities = _effective_capabilities(refreshed, user).capabilities
+        refreshed_capabilities = (
+            await _effective_capabilities(refreshed, user)
+        ).capabilities
         return all(
             refreshed_capabilities.get(capability, False)
             for capability in required_capabilities
@@ -6250,8 +6245,8 @@ async def workflow_chat_binding_facade_ws(
                 service=service,
                 store=store,
             )
-            refreshed_capabilities = _effective_capabilities(
-                refreshed, user
+            refreshed_capabilities = (
+                await _effective_capabilities(refreshed, user)
             ).capabilities
             if (
                 is_read_only(str(getattr(refreshed, "status", "") or ""))
@@ -6394,7 +6389,9 @@ async def _stream_workflow_chat_events_websocket(
     bridge_session_id = str(getattr(row, "bridge_session_id", "") or "")
     provider_session_id = str(getattr(row, "omnigent_session_id", "") or "")
     response_provider_session_id = _durable_provider_session_id(row)
-    if not _effective_capabilities(row, user).capabilities.get("viewTranscript", False):
+    if not (await _effective_capabilities(row, user)).capabilities.get(
+        "viewTranscript", False
+    ):
         await websocket.close(
             code=WS_CLOSE_CAPABILITY_DENIED, reason=CODE_OPERATION_DENIED
         )
@@ -6426,9 +6423,9 @@ async def _stream_workflow_chat_events_websocket(
                     store=store,
                 )
                 if (
-                    not _effective_capabilities(refreshed, user).capabilities.get(
-                        "viewTranscript", False
-                    )
+                    not (
+                        await _effective_capabilities(refreshed, user)
+                    ).capabilities.get("viewTranscript", False)
                     or str(getattr(refreshed, "bridge_session_id", "") or "")
                     != bridge_session_id
                     or str(getattr(refreshed, "omnigent_session_id", "") or "")

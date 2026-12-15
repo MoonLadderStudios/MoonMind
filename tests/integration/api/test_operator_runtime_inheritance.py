@@ -195,7 +195,7 @@ async def test_operator_creates_child_from_parent_without_identity_headers(
             )
             principal = authority.principal
             assert principal is not None
-            assert principal.is_instance_operator is False
+            assert principal.admission is None
             inherited = await resolve_child_runtime_inheritance(
                 request_payload={"runtimeInheritance": "caller"},
                 task_payload={},

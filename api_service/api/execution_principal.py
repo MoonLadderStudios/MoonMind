@@ -3,10 +3,10 @@
 Task-spawning callers identify themselves with trusted transport headers
 (``X-MoonMind-Task-Workflow-Id`` / ``X-MoonMind-Agent-Run-Id`` /
 ``X-MoonMind-Agent-Run-Identifier``).  We refuse to honour those headers
-unless the caller is an admitted instance operator and the executions service
-can load the referenced workflow. Machines use the separately verified fan-out
+unless the admitted caller may access the referenced workflow and the executions
+service can load it. Machines use the separately verified fan-out
 capability principal; task identity headers never grant machine authority.
-When the operator's check passes the principal is granted the
+When the check passes the principal is granted the
 ``executions:create-child`` and ``executions:inherit-runtime`` scopes that
 the runtime inheritance contract requires.
 """
@@ -18,7 +18,8 @@ from typing import Any, Optional
 
 from fastapi import Header, Request
 
-from api_service.api.instance_access import is_instance_operator
+from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import RunAccess, may_access_run
 from moonmind.workflows.executions.runtime_inheritance import (
     SCOPE_CREATE_CHILD,
     SCOPE_INHERIT_RUNTIME,
@@ -44,10 +45,14 @@ async def _verify_operator_workflow(
     service: Any,
     workflow_id: str,
     user: Any,
+    access: RunAccess,
+    what: str,
 ) -> bool:
-    """Verify operator admission and existence before trusting task headers."""
+    """Verify the caller's access and existence before trusting task headers."""
 
-    if not is_instance_operator(user):
+    if not isinstance(user, OperatorAdmission) or not await may_access_run(
+        user, workflow_id, access, what=what
+    ):
         return False
     try:
         await service.describe_execution(workflow_id)
@@ -70,8 +75,12 @@ async def resolve_execution_principal(
     workflow_id_header: Optional[str] = None,
     run_id_header: Optional[str] = None,
     agent_run_id_header: Optional[str] = None,
+    reading: Optional[str] = None,
 ) -> ExecutionPrincipal:
     """Build an ``ExecutionPrincipal`` for a request.
+
+    The caller must be able to drive the named workflow. ``reading`` names what
+    a request only reads, which an administrator may also do.
 
     ``request`` is used to read the task identity headers when explicit
     values are not provided (the executions router can supply the FastAPI
@@ -101,15 +110,18 @@ async def resolve_execution_principal(
             service=service,
             workflow_id=workflow_id,
             user=user,
+            access=RunAccess.READ if reading else RunAccess.CONTROL,
+            what=reading or "",
         )
         if workflow_verified:
             verified_workflow_id = workflow_id
             verified_run_id = run_id
             verified_agent_run_id = agent_run_id
-            scopes.update({SCOPE_CREATE_CHILD, SCOPE_INHERIT_RUNTIME})
+            if not reading:
+                scopes.update({SCOPE_CREATE_CHILD, SCOPE_INHERIT_RUNTIME})
 
     return ExecutionPrincipal(
-        is_instance_operator=is_instance_operator(user),
+        admission=user if isinstance(user, OperatorAdmission) else None,
         workflow_id=verified_workflow_id,
         run_id=verified_run_id,
         agent_run_id=verified_agent_run_id,

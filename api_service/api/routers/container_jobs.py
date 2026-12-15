@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api_service.auth_providers import get_instance_access, instance_operator_principal
+from api_service.auth_providers import get_instance_access
 from api_service.db.base import get_async_session
 from api_service.services.container_jobs import ContainerJobService
 from api_service.temporal_client import get_temporal_client_adapter
@@ -110,12 +110,10 @@ def _require_ready() -> None:
 
 
 def container_job_owner(access: OperatorAdmission) -> OwnerIdentity:
-    """Preserve durable job ownership/idempotency without resolving a person."""
+    """A job belongs to whoever submits it, the single operator with login off."""
     if not isinstance(access, OperatorAdmission):
         raise HTTPException(status_code=401, detail={"code": "auth_required"})
-    return OwnerIdentity(
-        principalId=instance_operator_principal(), principalType="user"
-    )
+    return OwnerIdentity(principalId=access.owner_id, principalType="user")
 
 
 def _build_service(

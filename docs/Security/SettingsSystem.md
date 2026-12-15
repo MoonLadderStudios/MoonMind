@@ -62,7 +62,7 @@ The new contract requires a coordinated cutover of the backend descriptor/config
 
 ## Persistence, APIs, and concurrent changes
 
-The `settings_overrides` and `settings_audit_events` models are the source for exact schema. Overrides hold small non-secret JSON values or references, schema/value versions, provenance, and an `is_reset` marker for inherited values; a partial unique index allows one instance row per key. Audit holds event identity, key, reason, request id, and redacted before/after values.
+The `settings_overrides` and `settings_audit_events` models are the source for exact schema. Overrides hold small non-secret JSON values or references, schema/value versions, provenance, and an `is_reset` marker for inherited values; a partial unique index allows one instance row per key. Audit holds event identity, key, reason, request id, and redacted before/after values. It also records each administrator read of another owner's workflow, keyed by workflow id and visible to that owner.
 
 The router provides `GET /api/v1/settings/catalog`, `/effective` and `/audit`, `POST /validate`, `PATCH /api/v1/settings` for updates, and `DELETE /api/v1/settings/{key}` for reset. Writes use server validation and expected-version protection, so a stale version cannot overwrite another client's accepted change. The first accepted override advances inherited version 1 to 2. Reset advances the retained generation; resetting an already inherited value is a no-op. Preconditions can include unchanged, read-only companion keys without writing those values. Missing companions retain an inherited generation row, preventing concurrent first inserts from bypassing a multi-key precondition. Reset honors the same lock and authorization boundary as update.
 

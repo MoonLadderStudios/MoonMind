@@ -687,7 +687,9 @@ async def test_continue_conflicts_on_reused_key_with_changed_request(
 
 @pytest.mark.asyncio
 async def test_captured_evidence_projects_authorized_refs(monkeypatch) -> None:
-    async def _owned(*, service, workflow_id, user, allow_historical=False):  # noqa: ANN001
+    async def _owned(  # noqa: ANN001
+        *, service, workflow_id, user, reading, allow_historical=False
+    ):
         return SimpleNamespace(workflow_id="mm:source", run_id="run-1")
 
     async def _resolve(*, workflow_id, run_id):  # noqa: ANN001

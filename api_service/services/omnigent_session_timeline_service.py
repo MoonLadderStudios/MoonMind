@@ -45,6 +45,11 @@ class OmnigentSessionTimelineService:
             raise OmnigentSessionProjectionNotFound(session_id)
         return session
 
+    async def workflow_id(self, session_id: str) -> str:
+        """The workflow the session runs for, which decides who may read it."""
+
+        return (await self._session(session_id)).moonmind_workflow_id
+
     async def timeline(self, session_id: str) -> dict:
         session = await self._session(session_id)
         active_turn = (

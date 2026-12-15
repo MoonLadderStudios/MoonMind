@@ -35,7 +35,7 @@ async def test_resolve_principal_without_task_headers_has_no_task_identity() -> 
         user=_user(),
         service=_FakeService({}),
     )
-    assert principal.is_instance_operator is False
+    assert principal.admission is None
     assert principal.workflow_id is None
     assert principal.scopes == frozenset()
 
@@ -101,7 +101,7 @@ async def test_retired_superuser_flag_does_not_grant_workflow_authority() -> Non
     )
 
     assert principal.workflow_id is None
-    assert principal.is_instance_operator is False
+    assert principal.admission is None
     assert not principal.scopes
 
 
@@ -112,7 +112,7 @@ async def test_operator_without_task_headers_retains_instance_admission() -> Non
         service=_FakeService({}),
     )
 
-    assert principal.is_instance_operator is True
+    assert principal.admission is not None
     assert principal.workflow_id is None
     assert not principal.scopes
 
@@ -130,7 +130,7 @@ async def test_instance_operator_can_act_on_existing_workflow(owner_id) -> None:
     assert principal.workflow_id == "mm:parent"
     assert principal.run_id == "run-1"
     assert principal.scopes == {SCOPE_CREATE_CHILD, SCOPE_INHERIT_RUNTIME}
-    assert principal.is_instance_operator is True
+    assert principal.admission is not None
 
 
 @pytest.mark.asyncio

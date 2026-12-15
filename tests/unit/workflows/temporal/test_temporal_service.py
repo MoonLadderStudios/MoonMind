@@ -54,11 +54,13 @@ from moonmind.schemas.temporal_models import (
     has_user_workflow_plan_source,
 )
 from moonmind.security.acting_owner import acting_owner
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.statuses.compat import (
     canonicalize_finish_outcome_code_alias,
     canonicalize_workflow_state_alias,
     normalize_no_commit_finish_summary,
 )
+from moonmind.workflows.temporal import service as service_module
 from moonmind.workflows.temporal import worker_runtime
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
@@ -372,6 +374,74 @@ async def test_a_run_is_recorded_for_whoever_launches_it(
             )
         record = await service.describe_execution(child["workflowId"])
         assert record.owner_id == alice
+
+
+@pytest.mark.asyncio
+async def test_where_people_sign_in_a_launch_needs_a_person(
+    tmp_path, mock_client_adapter, monkeypatch
+):
+    """Nobody's run could only use somebody else's credentials."""
+    alice, bob = str(uuid4()), str(uuid4())
+
+    async def launch(service, **values):
+        return await service.create_execution(
+            **{
+                "workflow_type": "MoonMind.UserWorkflow",
+                "owner_id": None,
+                "title": None,
+                "input_artifact_ref": None,
+                "plan_artifact_ref": None,
+                "manifest_artifact_ref": None,
+                "failure_policy": None,
+                "initial_parameters": {"workflow": {"instructions": "Check it."}},
+                "idempotency_key": None,
+                **values,
+            }
+        )
+
+    monkeypatch.setattr(service_module, "login_mode_enabled", lambda: True)
+    async with temporal_db(tmp_path) as session:
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
+        for stated in (
+            {},
+            {"owner_id": "system", "owner_type": "system"},
+            {"owner_id": "service:github-events", "owner_type": "service"},
+            {"owner_id": OPERATOR_OWNER_ID, "owner_type": "user"},
+        ):
+            with pytest.raises(
+                TemporalExecutionValidationError, match="names no person"
+            ):
+                await launch(service, **stated)
+        assert not list(await session.scalars(select(TemporalExecutionCanonicalRecord)))
+        mock_client_adapter.start_workflow.assert_not_awaited()
+
+        with acting_owner(alice):
+            hers = await launch(service)
+        # A schedule starts its runs outside any request and states its owner.
+        his = await launch(service, owner_id=bob, owner_type="user")
+        assert (hers.owner_id, his.owner_id) == (alice, bob)
+
+        # Waiting on a run, or repairing one, would show what it does.
+        for parameters, message in (
+            ({"dependsOn": ["{id}"]}, "Dependency not found: {id}"),
+            (
+                {"remediation": {"target": {"workflowId": "{id}"}}},
+                "Remediation target not found: {id}",
+            ),
+        ):
+            for identifier in (hers.workflow_id, "mm:nobodys"):
+                named = json.loads(json.dumps(parameters).replace("{id}", identifier))
+                with (
+                    acting_owner(bob),
+                    pytest.raises(TemporalExecutionValidationError) as refused,
+                ):
+                    await launch(
+                        service,
+                        initial_parameters={
+                            "workflow": {"instructions": "Check it.", **named}
+                        },
+                    )
+                assert message.format(id=identifier) in str(refused.value)
 
 
 @pytest.mark.asyncio

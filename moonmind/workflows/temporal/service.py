@@ -127,7 +127,8 @@ UNSUPPORTED_CONTROL_REASONS: dict[str, str] = {
 
 from moonmind.schemas.managed_session_models import canonical_managed_session_runtime_id
 from moonmind.security.acting_owner import current_owner_id
-from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+from moonmind.security.operator_admission import login_mode_enabled
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
 from moonmind.statuses.integration import (
     INTEGRATION_STATUS_VALUES,
     TERMINAL_INTEGRATION_STATUS_VALUES,
@@ -1045,9 +1046,16 @@ class TemporalExecutionService:
 
         dependency_records = await self._load_dependency_targets(normalized)
         record_by_id = {record.workflow_id: record for record in dependency_records}
+        person = await current_owner_id() != OPERATOR_OWNER_ID
         for dependency_id in normalized:
             record = record_by_id.get(dependency_id)
-            if record is None:
+            # A person is not told that another owner's run exists.
+            if record is None or (
+                person
+                and not self._can_reference_dependency_target(
+                    record, owner_id=owner_id, owner_type=owner_type
+                )
+            ):
                 raise TemporalExecutionValidationError(
                     f"Dependency not found: {dependency_id}"
                 )
@@ -1106,6 +1114,7 @@ class TemporalExecutionService:
         owner_id: str | None,
         owner_type: TemporalExecutionOwnerType,
         authority_mode: str,
+        person: bool = False,
     ) -> bool:
         if self._can_reference_dependency_target(
             record,
@@ -1113,8 +1122,11 @@ class TemporalExecutionService:
             owner_type=owner_type,
         ):
             return True
+        # The single operator's account-era remediations may observe the runs
+        # it records as ``system`` today. A person may observe only their own.
         return (
-            record.owner_type is TemporalExecutionOwnerType.SYSTEM
+            not person
+            and record.owner_type is TemporalExecutionOwnerType.SYSTEM
             and authority_mode == "observe_only"
         )
 
@@ -1270,7 +1282,17 @@ class TemporalExecutionService:
         target_record = await load_remediation_target(
             self._session, target_workflow_id
         )
-        if target_record is None:
+        person = await current_owner_id() != OPERATOR_OWNER_ID
+        if target_record is None or (
+            person
+            and not self._can_reference_remediation_target(
+                target_record,
+                owner_id=owner_id,
+                owner_type=owner_type,
+                authority_mode=authority_mode,
+                person=person,
+            )
+        ):
             raise TemporalExecutionValidationError(
                 f"Remediation target not found: {target_workflow_id}"
             )
@@ -6200,17 +6222,33 @@ class TemporalExecutionService:
         owner_id: UUID | str | None,
         owner_type: str | None,
     ) -> tuple[TemporalExecutionOwnerType, str]:
-        """Owner recorded for a run: the one stated, or whoever launches it.
+        """Owner recorded for a run: the person stated, or whoever launches it.
 
         The operator's runs stay ``system``-owned. Another owner is recorded as
-        a user, which is what later finds their credentials for the run.
+        a user, which is what later finds their credentials for the run. Where
+        people sign in, a launch that names nobody is refused: recording it as
+        ``system`` would be a way to borrow credentials.
         """
 
-        if owner_id is None and owner_type is None:
-            acting = await current_owner_id()
-            if acting != OPERATOR_OWNER_ID:
-                return TemporalExecutionOwnerType.USER, acting
-        return self._resolve_owner_metadata(owner_id=owner_id, owner_type=owner_type)
+        resolved = self._resolve_owner_metadata(
+            owner_id=owner_id, owner_type=owner_type
+        )
+        stated_type, stated_id = resolved
+        if (
+            stated_type is TemporalExecutionOwnerType.USER
+            and recorded_owner_id(stated_id) != OPERATOR_OWNER_ID
+        ):
+            return resolved
+        acting = await current_owner_id()
+        if acting != OPERATOR_OWNER_ID:
+            return TemporalExecutionOwnerType.USER, acting
+        if login_mode_enabled():
+            raise TemporalExecutionValidationError(
+                "This launch names no person, so it has no owner whose "
+                "credentials it could use. Sign in and start it yourself, or "
+                "start it from a schedule you own."
+            )
+        return resolved
 
     def _resolve_owner_metadata(
         self,

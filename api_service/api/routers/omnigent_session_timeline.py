@@ -9,15 +9,13 @@ cleanup authority). The endpoint is a **projection, not a second lifecycle
 authority**: it only reads durable records, so it keeps explaining a session
 after its live provider/host/workspace resources are cleaned up.
 
-Access requires the ``operations.read`` operator permission. Every emitted field
+The run's owner and an administrator may read it. Every emitted field
 is bounded and secret-free (see
 :mod:`moonmind.omnigent.control_plane.timeline`): no provider credential,
 internal token, raw host path, or unbounded payload is ever surfaced.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
@@ -30,14 +28,39 @@ from api_service.services.omnigent_session_timeline_service import (
     OmnigentSessionProjectionNotFound,
     OmnigentSessionTimelineService,
 )
+from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import (
+    RunAccess,
+    may_access_run,
+    reaches_every_run,
+)
 
 router = APIRouter(prefix="/api/omnigent/sessions", tags=["Omnigent Session Timeline"])
 
 
+async def _readable_session(
+    session_id: str,
+    user: OperatorAdmission = Depends(get_instance_access),
+    db: AsyncSession = Depends(get_async_session),
+) -> str:
+    """The requested session, or the answer for a missing one."""
+
+    if reaches_every_run(user):
+        return session_id
+    try:
+        workflow_id = await OmnigentSessionTimelineService(db).workflow_id(session_id)
+    except OmnigentSessionProjectionNotFound:
+        raise HTTPException(404, "Session not found")
+    if not await may_access_run(
+        user, workflow_id, RunAccess.READ, what="session timeline"
+    ):
+        raise HTTPException(404, "Session not found")
+    return session_id
+
+
 @router.get("/{session_id}/timeline")
 async def get_session_timeline(
-    session_id: str,
-    user: Any = Depends(get_instance_access),
+    session_id: str = Depends(_readable_session),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict:
     """Return the machine-readable operator timeline for one canonical session."""
@@ -49,7 +72,7 @@ async def get_session_timeline(
 
 
 async def _diagnostic_redirect(
-    *, session_id: str, kind: str, user: Any, db: AsyncSession
+    *, session_id: str, kind: str, db: AsyncSession
 ) -> RedirectResponse:
     try:
         target = await OmnigentSessionTimelineService(db).diagnostic_target(
@@ -64,30 +87,23 @@ async def _diagnostic_redirect(
 
 @router.get("/{session_id}/trace")
 async def get_session_trace_link(
-    session_id: str,
-    user: Any = Depends(get_instance_access),
+    session_id: str = Depends(_readable_session),
     db: AsyncSession = Depends(get_async_session),
 ) -> RedirectResponse:
-    return await _diagnostic_redirect(
-        session_id=session_id, kind="trace", user=user, db=db
-    )
+    return await _diagnostic_redirect(session_id=session_id, kind="trace", db=db)
 
 
 @router.get("/{session_id}/logs")
 async def get_session_log_link(
-    session_id: str,
-    user: Any = Depends(get_instance_access),
+    session_id: str = Depends(_readable_session),
     db: AsyncSession = Depends(get_async_session),
 ) -> RedirectResponse:
-    return await _diagnostic_redirect(
-        session_id=session_id, kind="logs", user=user, db=db
-    )
+    return await _diagnostic_redirect(session_id=session_id, kind="logs", db=db)
 
 
 @router.get("/{session_id}/stuck-state")
 async def get_session_stuck_state(
-    session_id: str,
-    user: Any = Depends(get_instance_access),
+    session_id: str = Depends(_readable_session),
     db: AsyncSession = Depends(get_async_session),
 ) -> dict:
     """Return bounded stuck-state findings and the safe automated response.

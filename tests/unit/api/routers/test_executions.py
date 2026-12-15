@@ -19620,6 +19620,11 @@ def test_retry_publication_starts_stable_linked_workflow_and_deduplicates(
     for call_args in adapter.start_workflow.await_args_list:
         assert call_args.kwargs["workflow_id"] == destination_id
         assert call_args.kwargs["workflow_type"] == "MoonMind.PublicationRecoveryV1"
+        # The recovery uses the source owner's credentials, not the operator's.
+        assert call_args.kwargs["search_attributes"] == {
+            "mm_owner_type": record.owner_type,
+            "mm_owner_id": record.owner_id,
+        }
         expected = PublicationRecoveryContract.model_validate(
             contract_payload
         ).model_dump(by_alias=True, mode="json")
@@ -19952,6 +19957,10 @@ def test_saved_work_publication_freezes_one_decision_without_credentials(
     assert first_call.kwargs == second_call.kwargs
     contract = first_call.kwargs["input_args"]
     assert first_call.kwargs["workflow_type"] == "MoonMind.PublicationRecoveryV1"
+    assert first_call.kwargs["search_attributes"] == {
+        "mm_owner_type": record.owner_type,
+        "mm_owner_id": record.owner_id,
+    }
     assert first_call.kwargs["workflow_id"].startswith(
         "mm:wf-1:saved-work-publication:"
     )

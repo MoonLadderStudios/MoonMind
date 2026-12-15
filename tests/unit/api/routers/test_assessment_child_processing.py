@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from api_service.api.routers.executions import _inherit_assessment_processing_for_child
+from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.executions.runtime_inheritance import ExecutionPrincipal
 from moonmind.workflows.temporal.client import TemporalClientAdapter
 from tests.unit.services.test_assessment_model_delivery import source
@@ -96,7 +97,7 @@ async def test_independent_operator_create_does_not_inherit_an_authored_parent()
     payload = {"parentWorkflowId": "untrusted-hint"}
     await _inherit_assessment_processing_for_child(
         payload,
-        principal=ExecutionPrincipal(is_instance_operator=True),
+        principal=ExecutionPrincipal(admission=OperatorAdmission(via="loopback")),
         service=None,
         session=None,
     )

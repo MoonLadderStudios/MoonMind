@@ -67,6 +67,7 @@ from moonmind.omnigent.harness_platform.harness_registry import harness_registra
 from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.resource_owner import admitted_owner_id
+from moonmind.security.run_access import owns_run
 from moonmind.workflows.executions.execution_contract import (
     WorkflowContractError,
     reject_retired_vector_fields,
@@ -1535,6 +1536,19 @@ async def audit_history(
     ]
 
 
+#: Consumers of a profile that are a run or a branch of one.
+_RUN_CONSUMER_TYPES = frozenset({"workflow", "remediation", "checkpoint"})
+
+
+async def _consumer_run(session: AsyncSession, consumer: Any) -> str | None:
+    """The run a profile consumer belongs to."""
+
+    if consumer.consumer_type != "checkpoint":
+        return consumer.consumer_id
+    branch = await session.get(WorkflowCheckpointBranch, consumer.consumer_id)
+    return branch.workflow_id if branch is not None else None
+
+
 @router.get("/{profile_id}/usage")
 async def profile_usage(
     profile_id: str,
@@ -1553,7 +1567,8 @@ async def profile_usage(
             )
         ).scalars()
     )
-    # Agent profiles are shared; the schedules using one are their owners' own.
+    # Agent profiles are shared; the schedules and runs using one are their
+    # owners' own.
     own_schedules = {
         str(schedule_id)
         for schedule_id in await session.scalars(
@@ -1562,6 +1577,14 @@ async def profile_usage(
             )
         )
     }
+
+    async def visible(row: OmnigentAgentProfileUsage) -> bool:
+        if row.consumer_type == "schedule":
+            return row.consumer_id in own_schedules
+        return row.consumer_type not in _RUN_CONSUMER_TYPES or await owns_run(
+            current_user, await _consumer_run(session, row)
+        )
+
     return [
         {
             "consumerType": row.consumer_type,
@@ -1571,7 +1594,7 @@ async def profile_usage(
             "createdAt": row.created_at,
         }
         for row in rows
-        if row.consumer_type != "schedule" or row.consumer_id in own_schedules
+        if await visible(row)
     ]
 
 
@@ -1599,6 +1622,13 @@ async def resolve_snapshot(
             schedule = None
         if schedule is None or schedule.owner_id != admitted_owner_id(current_user):
             raise HTTPException(403, "consumer ownership could not be verified")
+    # A run's snapshot pins its owner's provider profile in the same way.
+    if (
+        body.consumer_type in _RUN_CONSUMER_TYPES
+        and isinstance(current_user, OperatorAdmission)
+        and not await owns_run(current_user, await _consumer_run(session, body))
+    ):
+        raise HTTPException(403, "consumer ownership could not be verified")
     if not is_instance_operator(current_user):
         authorized = body.consumer_type == "schedule"
         if body.consumer_type in {"workflow", "remediation"}:

@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from api_service.auth_providers import get_artifact_access
-from moonmind.core.artifacts import canonical_artifact_ref
+from moonmind.core.artifacts import canonical_artifact_ref, temporal_artifact_id
 from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 from moonmind.workflows.skills.optional_quality_review import (
@@ -100,6 +100,7 @@ from api_service.db.models import (
     TemporalArtifactStatus,
     TemporalExecutionCanonicalRecord,
     TemporalExecutionCloseStatus,
+    TemporalExecutionOwnerType,
     TemporalExecutionRecord,
     WorkflowCheckpointBranch,
     WorkflowCheckpointBranchArtifact,
@@ -165,6 +166,7 @@ from moonmind.omnigent.bridge_store import (
     OmnigentBridgeSessionStore,
     _chat_binding_logical_step_id,
 )
+from moonmind.omnigent.effective_capabilities import view_only_capabilities
 from moonmind.omnigent.native_ui import native_ui_unavailable_reason
 from moonmind.omnigent.settings import resolved_native_ui_serving_enabled
 from moonmind.omnigent.workspace_sources import (
@@ -238,6 +240,14 @@ from moonmind.schemas.temporal_models import (
 )
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.acting_owner import connection_principal, current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+from moonmind.security.run_access import (
+    RunAccess,
+    may_access_run,
+    owner_search_attributes,
+    owns_run,
+    reads_every_run,
+)
 from moonmind.security.workload_profiles import AdmittedAssessmentScope
 from moonmind.services.skill_step_inputs import validate_skill_step_inputs
 from moonmind.statuses.compat import (
@@ -2498,13 +2508,13 @@ def _effective_execution_owner_scope(
     owner_type: str | None,
     owner_id: str | None,
 ) -> tuple[str | None, str | None]:
-    # Single-user (#4351): executions are instance resources. The admitted
-    # operator lists any execution without a human-owner lookup; requested
-    # owner filters pass through as provenance selectors, never 403 gates.
-    # State, source, and approval validation stay at their owning
-    # boundaries. ``user`` remains accepted as the shared admission
-    # boundary (get_instance_access).
-    return owner_type, owner_id
+    """Owner a list is limited to: a person's own runs, whatever they ask for.
+
+    For the single operator and an administrator the request only filters.
+    """
+    if reads_every_run(user):
+        return owner_type, owner_id
+    return TemporalExecutionOwnerType.USER.value, user.owner_id
 
 
 def _normalize_temporal_list_scope(
@@ -5764,15 +5774,16 @@ def _execution_recurrence_provenance(
     }
 
 
-def _execution_record_visible_to_user(
-    record: TemporalExecutionRecord,
-    user: OperatorAdmission,
+async def _related_run_visible(
+    workflow_id: str, user: OperatorAdmission | None
 ) -> bool:
-    # Single-user (#4351): every instance execution is visible to the
-    # admitted operator without a human-owner lookup. Record owner fields
-    # persist as non-authoritative provenance. Retained for call-site
-    # compatibility.
-    return True
+    """Whether another run may be shown beside the one the caller is reading."""
+
+    return (
+        not isinstance(user, OperatorAdmission)
+        or reads_every_run(user)
+        or await owns_run(user, workflow_id)
+    )
 
 
 async def _append_linked_continuations(
@@ -5818,10 +5829,8 @@ async def _append_linked_continuations(
             destination = await session.get(TemporalExecutionRecord, destination_id)
         except Exception:  # noqa: BLE001 - one bounded hydration failure surface
             destination = None
-        if destination is None:
+        if destination is None or not await _related_run_visible(destination_id, user):
             continue
-        # Single-user (#4351): instance visibility; related runs are no
-        # longer filtered by human ownership.
         metadata = _execution_related_run_metadata(destination)
         hydrated.append(
             ExecutionRelatedRunModel(
@@ -5854,6 +5863,8 @@ async def _hydrate_related_run_metadata(
         return execution.model_copy(update={"related_runs": hydrated})
     hydrated = []
     for related_run in execution.related_runs:
+        if not await _related_run_visible(related_run.workflow_id, user):
+            continue
         try:
             record = await session.get(TemporalExecutionRecord, related_run.workflow_id)
         except Exception as exc:
@@ -5869,8 +5880,6 @@ async def _hydrate_related_run_metadata(
         if record is None:
             hydrated.append(related_run)
             continue
-        # Single-user (#4351): instance visibility; related-run metadata is
-        # hydrated without a human-owner lookup.
         metadata = _execution_related_run_metadata(record)
         hydrated.append(
             related_run.model_copy(
@@ -7918,6 +7927,37 @@ def _invalid_workflow_request(message: str) -> HTTPException:
     )
 
 
+async def _require_readable_inputs(
+    session: Any, access: ArtifactAccessContext, **refs: str | None
+) -> None:
+    """Answer an input another person owns like one that does not exist.
+
+    A run may read whatever is linked to it, so a launch naming another
+    person's artifact would hand it over. The single operator owns them all.
+    """
+
+    named = {
+        field_name: artifact_id
+        for field_name, ref in refs.items()
+        if (artifact_id := temporal_artifact_id(str(ref or ""))) is not None
+    }
+    if not named or session is None or await current_owner_id() == OPERATOR_OWNER_ID:
+        return
+    artifacts = get_temporal_artifact_service(
+        session, transaction_ownership=ArtifactTransactionOwnership.CALLER
+    )
+    for field_name, artifact_id in named.items():
+        try:
+            await artifacts.get_metadata(artifact_id=artifact_id, access=access)
+        except (
+            TemporalArtifactAuthorizationError,
+            TemporalArtifactNotFoundError,
+        ) as exc:
+            raise _invalid_workflow_request(
+                f"{field_name} was not found: {artifact_id}"
+            ) from exc
+
+
 def _admitted_assessment_scope_parameter(
     value: Any,
     *,
@@ -8560,6 +8600,7 @@ async def _validate_and_collect_task_input_attachments(
     task_payload: Mapping[str, Any],
     session: AsyncSession | None,
     principal: str,
+    access: ArtifactAccessContext | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]], list[dict[str, Any]]]:
     objective_refs = _normalize_attachment_ref_list(
         task_payload.get("inputAttachments") or task_payload.get("input_attachments"),
@@ -8632,6 +8673,11 @@ async def _validate_and_collect_task_input_attachments(
         )
 
     if session is not None:
+        if access is not None:
+            for artifact_id in unique:
+                await _require_readable_inputs(
+                    session, access, **{"input attachment artifact": artifact_id}
+                )
         artifact_ids = list(unique)
         artifact_result = await session.execute(
             select(TemporalArtifact).where(
@@ -11977,6 +12023,7 @@ async def _create_execution_from_workflow_request(
         task_payload=task_payload,
         session=session,
         principal=_execution_principal(user),
+        access=access,
     )
     step_count = _coerce_step_count(task_payload.get("steps"))
     normalized_steps = _normalize_task_steps(task_payload)
@@ -12001,6 +12048,13 @@ async def _create_execution_from_workflow_request(
     )
     manifest_artifact_ref = _coerce_artifact_ref(
         task_payload.get("manifestArtifactRef") or payload.get("manifestArtifactRef")
+    )
+    await _require_readable_inputs(
+        session,
+        access,
+        inputArtifactRef=input_artifact_ref,
+        planArtifactRef=plan_artifact_ref,
+        manifestArtifactRef=manifest_artifact_ref,
     )
     runtime_from_task = task_payload.get("runtime")
     runtime_payload = (
@@ -12881,16 +12935,58 @@ async def _create_execution_from_workflow_request(
     return execution
 
 
+def _execution_not_found(workflow_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={
+            "code": "execution_not_found",
+            "message": f"Workflow execution {workflow_id} was not found",
+        },
+    )
+
+
+async def _require_run_access(
+    user: Any,
+    workflow_id: str,
+    access: RunAccess,
+    *,
+    what: str = "",
+) -> None:
+    """Answer a run the caller may not access as a missing one.
+
+    A fan-out capability is not a person; its own check already bound it to
+    the children of its run.
+    """
+
+    if isinstance(user, OperatorAdmission) and not await may_access_run(
+        user, workflow_id, access, what=what
+    ):
+        raise _execution_not_found(workflow_id)
+
+
 async def _get_owned_execution(
     *,
     service: TemporalExecutionService,
     workflow_id: str,
     user: OperatorAdmission,
+    reading: str | None = None,
     include_orphaned_projection: bool = False,
     use_cancel_target_fallback: bool = False,
     allow_historical: bool = False,
 ):
-    """Load an execution for a route; only read routes admit retired history."""
+    """Load an execution for a route that may access it.
+
+    ``reading`` names what a read-only route shows; those routes also admit
+    retired history. Every other route drives the run, apart from the one that
+    cancels it. A run the caller may not access answers as a missing one.
+    """
+    access = RunAccess.CONTROL
+    if reading is not None:
+        access = RunAccess.READ
+        allow_historical = True
+    elif use_cancel_target_fallback:
+        access = RunAccess.CANCEL
+    await _require_run_access(user, workflow_id, access, what=reading or "")
     try:
         if use_cancel_target_fallback:
             record = await service.describe_cancel_target_execution(workflow_id)
@@ -12900,24 +12996,11 @@ async def _get_owned_execution(
                 include_orphaned=include_orphaned_projection,
             )
     except WorkflowProjectionExcluded as exc:
-        # MoonLadderStudios/MoonMind#3947 (R4): authorization before disclosure.
-        # A known operator/excluded/unknown type is not permission to read
-        # another owner's run. The service enforces projection scope before the
-        # router can compare ownership, so disclosing exc.code/message here
-        # would teach an unauthorized caller that the ID exists and its
-        # internal type. Preserve the reason code only for callers already
-        # authorized to see diagnostics (admins); everyone else receives the
-        # same generic not-found shape as a failed ownership check, without
-        # raw provider state.
+        # The caller may access this run, so the reason code discloses nothing
+        # about anyone else's.
         if _is_execution_admin(user):
             raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from exc
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "execution_not_found",
-                "message": f"Workflow execution {workflow_id} was not found",
-            },
-        ) from exc
+        raise _execution_not_found(workflow_id) from exc
     except TemporalExecutionNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -12927,10 +13010,6 @@ async def _get_owned_execution(
             },
         ) from exc
 
-    # Single-user (#4351): instance visibility. The admitted operator reads
-    # any execution without a human-owner lookup; record owner fields
-    # persist as non-authoritative provenance. State, source, and approval
-    # validation stay at their owning boundaries.
     if not allow_historical:
         # MoonLadderStudios/MoonMind#4189: a retired historical run stays
         # readable, but every mutating route is denied before its first side
@@ -13792,7 +13871,10 @@ async def preview_security_remediation_findings(
 ) -> dict[str, Any]:
     """Preview exact retained findings without launching or granting repair work."""
     await _get_owned_execution(
-        service=service, workflow_id=workflow_id, user=user, allow_historical=True,
+        service=service,
+        workflow_id=workflow_id,
+        user=user,
+        reading="remediation security findings",
     )
     try:
         return await read_security_remediation_findings(
@@ -13828,6 +13910,8 @@ async def create_remediation_execution(
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ExecutionModel | ScheduleCreatedResponse:
+    # Repairing a run reads and acts on it, with the credentials of its owner.
+    await _require_run_access(user, workflow_id, RunAccess.CONTROL)
     body = payload if isinstance(payload, dict) else {}
     from moonmind.runtime_intent import validate_model_selection_authoring
 
@@ -14578,7 +14662,7 @@ async def list_execution_remediations(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="remediations",
     )
     if direction == "inbound":
         links = await service.list_remediations_for_target(workflow_id)
@@ -15197,6 +15281,18 @@ async def create_execution(
             )
 
         request = CreateExecutionRequest.model_validate(payload)
+        parent_id = str(
+            request.initial_parameters.get("parentWorkflowId") or ""
+        ).strip()
+        if parent_id:
+            await _require_run_access(user, parent_id, RunAccess.CONTROL)
+        await _require_readable_inputs(
+            session,
+            access,
+            inputArtifactRef=request.input_artifact_ref,
+            planArtifactRef=request.plan_artifact_ref,
+            manifestArtifactRef=request.manifest_artifact_ref,
+        )
         # Rejected before a recurring definition or execution can store it.
         _refuse_authored_repository_tool_admissions(request.initial_parameters)
         _admitted_assessment_scope_parameter(
@@ -15969,10 +16065,11 @@ async def list_execution_facets(
                 "message": "facets currently support source=temporal only.",
             },
         )
-    # Single-user (#4351): instance visibility; owner filters pass through
-    # as provenance selectors without a human-owner 403 gate.
-    effective_owner_type = owner_type
-    effective_owner = owner_id
+    effective_owner_type, effective_owner = _effective_execution_owner_scope(
+        user=user,
+        owner_type=owner_type,
+        owner_id=owner_id,
+    )
 
     try:
         facet_attr = _EXECUTION_FACET_ATTRS.get(facet)
@@ -16189,7 +16286,7 @@ async def describe_execution_step_executions(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="step attempts",
     )
     workflow_type_value = _enum_value(getattr(record, "workflow_type", None)) or ""
     if workflow_type_value != "MoonMind.UserWorkflow":
@@ -16290,7 +16387,7 @@ async def describe_execution_step_execution(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="step attempt",
     )
     workflow_type_value = _enum_value(getattr(record, "workflow_type", None)) or ""
     if workflow_type_value != "MoonMind.UserWorkflow":
@@ -16402,7 +16499,7 @@ async def describe_execution_steps(
         workflow_id=workflow_id,
         user=user,
         include_orphaned_projection=True,
-        allow_historical=True,
+        reading="steps",
     )
     workflow_type_value = _enum_value(getattr(record, "workflow_type", None)) or ""
     if workflow_type_value != "MoonMind.UserWorkflow":
@@ -16441,7 +16538,7 @@ async def list_checkpoint_branches(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="checkpoint branches",
     )
     conditions = [WorkflowCheckpointBranch.workflow_id == workflow_id]
     if active:
@@ -16678,7 +16775,7 @@ async def describe_checkpoint_branch(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="checkpoint branch",
     )
     return _branch_to_model(
         await _load_checkpoint_branch(
@@ -16747,7 +16844,7 @@ async def list_checkpoint_branch_turns(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="checkpoint branch turns",
     )
     await _load_checkpoint_branch(session, workflow_id=workflow_id, branch_id=branch_id)
     result = await session.execute(
@@ -17258,7 +17355,7 @@ async def compare_checkpoint_branches(
         service=service,
         workflow_id=workflow_id,
         user=user,
-        allow_historical=True,
+        reading="checkpoint branch comparison",
     )
     branch = await _load_checkpoint_branch(
         session, workflow_id=workflow_id, branch_id=branch_id
@@ -17800,6 +17897,8 @@ async def describe_execution(
             workflow_id, principal="service:execution-fanout"
         )
 
+    # Before the sync below, which would otherwise tell a missing run apart.
+    await _require_run_access(user, workflow_id, RunAccess.READ, what="workflow detail")
     canonical_workflow_id, alias_used = _canonicalize_execution_identifier(workflow_id)
 
     source_is_temporal = source == "temporal"
@@ -17818,20 +17917,11 @@ async def describe_execution(
         use_projection_read = True
     except WorkflowProjectionExcluded as exc:
         await session.rollback()
-        # MoonLadderStudios/MoonMind#3947 (R4): same authorization-before-
-        # disclosure rule as _get_owned_execution — reason codes only for
-        # admins, generic not-found for everyone else.
         if _is_execution_admin(user):
             raise HTTPException(
                 status_code=404, detail={"code": exc.code, "message": str(exc)}
             ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "execution_not_found",
-                "message": f"Workflow execution {workflow_id} was not found",
-            },
-        ) from exc
+        raise _execution_not_found(workflow_id) from exc
     except RPCError as exc:
         temporal_sync_unavailable = True
         await session.rollback()
@@ -17856,7 +17946,7 @@ async def describe_execution(
             workflow_id=workflow_id,
             user=user,
             include_orphaned_projection=use_projection_read,
-            allow_historical=True,
+            reading="workflow detail",
         )
     except HTTPException as exc:
         if (
@@ -17972,7 +18062,7 @@ async def resolve_workflow_chat_binding(
         service=service,
         workflow_id=canonical_workflow_id,
         user=user,
-        allow_historical=True,
+        reading="chat binding",
     )
     if alias_used:
         _mark_execution_alias_usage(
@@ -18034,6 +18124,8 @@ async def resolve_workflow_chat_binding(
         state = "unavailable"
         unavailable_reason = serving_unavailable_reason
 
+    # Someone who may only read the run may look at its chat, not use it.
+    own = await owns_run(user, canonical_workflow_id)
     return WorkflowChatBinding(
         chat_binding_id=resolution.chat_binding_id or "",
         workflow_id=canonical_workflow_id,
@@ -18043,8 +18135,12 @@ async def resolve_workflow_chat_binding(
         chat_url=chat_url,
         api_base=api_base,
         state=state,
-        read_only=resolution.read_only,
-        capabilities=resolution.capabilities,
+        read_only=resolution.read_only or not own,
+        capabilities=(
+            resolution.capabilities
+            if own
+            else view_only_capabilities(resolution.capabilities)
+        ),
         unavailable_reason=unavailable_reason,
     )
 
@@ -18301,7 +18397,7 @@ async def get_workflow_captured_evidence(
     """
 
     execution = await _get_owned_execution(
-        service=service, workflow_id=workflow_id, user=user, allow_historical=True
+        service=service, workflow_id=workflow_id, user=user, reading="captured evidence"
     )
     run_id = str(getattr(execution, "run_id", "") or "").strip() or None
     evidence = await _resolve_source_captured_evidence(
@@ -18345,7 +18441,10 @@ async def download_workflow_captured_evidence(
     """
 
     execution = await _get_owned_execution(
-        service=service, workflow_id=workflow_id, user=user, allow_historical=True
+        service=service,
+        workflow_id=workflow_id,
+        user=user,
+        reading="captured evidence download",
     )
     run_id = str(getattr(execution, "run_id", "") or "").strip() or None
     evidence = await _resolve_source_captured_evidence(
@@ -19122,6 +19221,12 @@ async def update_execution(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"code": "invalid_update_request", "message": str(exc)},
         ) from exc
+    await _require_readable_inputs(
+        session,
+        access,
+        inputArtifactRef=payload.input_artifact_ref,
+        planArtifactRef=payload.plan_artifact_ref,
+    )
     request_digest = compute_request_digest(
         payload.model_dump(mode="json", by_alias=True, exclude={"idempotency_key"})
     )
@@ -20190,6 +20295,7 @@ async def _start_saved_work_publication(
     )
     started = await adapter.start_workflow(
         workflow_type="MoonMind.PublicationRecoveryV1",
+        search_attributes=owner_search_attributes(canonical),
         workflow_id=saved_work_publication_workflow_id(contract),
         input_args=contract.model_dump(mode="json", by_alias=True),
         memo={
@@ -20298,6 +20404,7 @@ async def retry_execution_publication(
     contract = contract.model_copy(update={"pull_request_body": body})
     started = await adapter.start_workflow(
         workflow_type="MoonMind.PublicationRecoveryV1",
+        search_attributes=owner_search_attributes(canonical),
         workflow_id=destination_id,
         input_args=contract.model_dump(mode="json", by_alias=True),
         memo={

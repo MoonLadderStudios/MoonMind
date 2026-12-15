@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -8,7 +10,10 @@ from moonmind.mcp.remediation_tool_registry import (
     RemediationToolExecutionContext,
     RemediationToolRegistry,
 )
+from moonmind.security import run_access
+from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
+from moonmind.workflows.temporal.remediation_tools import RemediationEvidenceToolError
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,3 +85,44 @@ async def test_registry_exposes_and_dispatches_authenticated_bounded_read() -> N
             ),
         }
     ]
+
+
+async def test_remediation_tools_reach_only_the_callers_own_remediation(monkeypatch):
+    alice, bob, administrator = (str(uuid4()) for _ in range(3))
+    recorded = AsyncMock()
+    monkeypatch.setattr(run_access, "run_owner_id", AsyncMock(return_value=alice))
+    monkeypatch.setattr(run_access, "record_administrator_read", recorded)
+    registry = RemediationToolRegistry()
+
+    async def call(owner_id, tool, **arguments):
+        service = _Service()
+        admission = OperatorAdmission(
+            via="loopback", owner_id=owner_id, is_admin=owner_id == administrator
+        )
+        await registry.call_tool(
+            tool=tool,
+            arguments={"remediationWorkflowId": "remediation-1", **arguments},
+            context=RemediationToolExecutionContext(
+                service=service,  # type: ignore[arg-type]
+                principal=owner_id,
+                access=ArtifactAccessContext.for_operator(admission),
+            ),
+        )
+        return service.calls
+
+    read = "remediation.read_execution_steps"
+    assert await call(alice, read)
+    recorded.assert_not_awaited()
+    assert await call(administrator, read)
+    recorded.assert_awaited_once()
+
+    act = {"actionKind": "workflow.force_terminate", "idempotencyKey": "act-1"}
+    for owner_id, tool, arguments in (
+        (bob, read, {}),
+        (bob, "remediation.execute_action", act),
+        (administrator, "remediation.execute_action", act),
+    ):
+        with pytest.raises(
+            RemediationEvidenceToolError, match="No remediation link found"
+        ):
+            await call(owner_id, tool, **arguments)
