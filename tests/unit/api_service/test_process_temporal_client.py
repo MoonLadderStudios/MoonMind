@@ -128,16 +128,27 @@ async def test_startup_and_requests_open_exactly_one_temporal_connection(
             used_at_startup = len(adapters_used)
             requests = [
                 # Executions router dependency (formerly its own cached adapter).
-                ("GET", "/api/executions"),
-                # A per-request TemporalExecutionService.
-                ("GET", "/api/system/worker-pause"),
+                ("GET", "/api/executions", None),
+                # A per-request TemporalExecutionService. Pausing asks running
+                # workflows to pause; reading the pause state stays in the
+                # database.
+                (
+                    "POST",
+                    "/api/system/worker-pause",
+                    {
+                        "action": "pause",
+                        "reason": "Count Temporal connections",
+                        "confirmation": "Pause workers",
+                        "idempotencyKey": "connect-count-pause",
+                    },
+                ),
                 # A service function that built its own adapter on each call.
-                ("POST", "/api/v1/oauth-sessions/oas_connect_count/cancel"),
+                ("POST", "/api/v1/oauth-sessions/oas_connect_count/cancel", None),
             ]
             requests_reaching_temporal = 0
-            for method, path in requests:
+            for method, path, body in requests:
                 before = len(adapters_used)
-                client.request(method, path)
+                client.request(method, path, json=body)
                 requests_reaching_temporal += len(adapters_used) > before
     finally:
         api_main.app.dependency_overrides.pop(get_instance_access, None)

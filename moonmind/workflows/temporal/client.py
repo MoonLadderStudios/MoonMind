@@ -902,42 +902,6 @@ class TemporalClientAdapter:
             raise ValueError("Scheduled input authority does not match the original start")
         return admitted
 
-    # --- Worker Pause: Temporal Visibility drain metrics (DOC-REQ-002) ---
-
-    async def get_drain_metrics(
-        self,
-        *,
-        task_queues: Sequence[str] | None = None,
-    ) -> dict[str, int]:
-        """Query Temporal Visibility for running workflow counts.
-
-        Returns a dict with ``running``, ``queued`` (pending), and ``stale_running``
-        counts derived from ``ListWorkflowExecutions`` with
-        ``ExecutionStatus="Running"``.
-
-        ``task_queues``: optional list of task queues to filter.  When omitted the
-        ``task_queues``: optional list of task queues to filter.  Defaults to
-        ``_MOONMIND_TASK_QUEUES`` so queries are scoped to MoonMind workflows.
-        """
-        client = await self.get_client()
-
-        if task_queues is None:
-            task_queues = _workflow_control_task_queues()
-
-        visibility_filter = 'ExecutionStatus="Running"'
-        if task_queues:
-            quoted = ", ".join(f'"{tq}"' for tq in task_queues)
-            visibility_filter += f" AND TaskQueue IN ({quoted})"
-
-        count_result = await client.count_workflows(query=visibility_filter)
-        running_count = count_result.count
-
-        return {
-            "running": running_count,
-            "queued": 0,  # Temporal doesn't distinguish "queued" from "running"
-            "stale_running": 0,
-        }
-
     # --- Checkpoint compat drain observation (MoonLadderStudios/MoonMind#3949) ---
 
     async def observe_checkpoint_compat_drain(
@@ -1076,7 +1040,7 @@ class TemporalClientAdapter:
             return None
         return consumers, outstanding
 
-    # --- Worker Pause/Resume: Batch Updates for Quiesce mode (DOC-REQ-003) ---
+    # --- Worker Pause/Resume: Batch Updates (DOC-REQ-003) ---
 
     async def send_batch_pause_update(self, *, task_queues=None, request_id=None, batch=None, on_progress=None):
         return await self._send_update_to_running_workflows(

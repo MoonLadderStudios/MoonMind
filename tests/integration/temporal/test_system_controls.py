@@ -61,7 +61,7 @@ async def test_control_intent_survives_service_restart_and_confirms_real_safe_po
                         assert projection.run_id == desc.run_id
                         assert projection.parameters["targetRuntime"] == "codex_cli"
 
-                    command = WorkerOperationCommand(action="pause", mode="quiesce", reason="boundary", confirmation="pause", idempotencyKey=str(uuid4()))
+                    command = WorkerOperationCommand(action="pause", reason="boundary", confirmation="pause", idempotencyKey=str(uuid4()))
                     # No transport available: the actual DB persists intent before fan-out.
                     async with sessions() as session:
                         pending = await SystemOperationsService(session).submit(command, actor_user_id=None)

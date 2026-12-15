@@ -271,8 +271,7 @@ production registries and resolved settings produce.
   terminal-evidence evaluation (`agent_runtime.evaluate_terminal_evidence`)
   stays schedulable while fan-out launches occupy the long-lived execution
   queue. It is **not** in `client.py::_MOONMIND_TASK_QUEUES`, which scopes
-  only drain metrics and batch Pause/Resume fan-out, not the full worker
-  topology.
+  only batch Pause/Resume fan-out, not the full worker topology.
 
 The workflow poll topology (`get_workflow_poll_task_queues()` in
 `activity_catalog.py`: default start queue, the replay queue, and the
@@ -283,7 +282,7 @@ the corresponding queues in their existing fleets. Old unversioned pollers
 cannot consume this work; absent capable pollers, it waits under its existing
 timeout instead of falling back. Current workers retain the original queues
 for pre-contract histories until they drain. Merge queues retain their existing
-slot budgets, and default drain/Pause/Resume enumeration includes both contracts.
+slot budgets, and default Pause/Resume enumeration includes both contracts.
 The lists above follow `client.py`, `config/settings.py`, and `workflow_registry.py`.
 
 ## 4.2 Queue policy

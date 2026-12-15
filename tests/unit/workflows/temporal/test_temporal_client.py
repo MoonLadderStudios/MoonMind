@@ -93,55 +93,6 @@ async def test_explicit_task_queue_override_wins_over_default_topology():
         workflow_type="MoonMind.UserWorkflow"
     ) == resolve_user_workflow_start_contract(settings.temporal).task_queue
 
-# ---- get_drain_metrics ----
-
-async def test_get_drain_metrics_counts_running_workflows(adapter):
-    """get_drain_metrics should use count_workflows and return the count."""
-
-    adapter._client.count_workflows = AsyncMock(
-        return_value=SimpleNamespace(count=5)
-    )
-
-    result = await adapter.get_drain_metrics()
-
-    assert result["running"] == 5
-    assert result["queued"] == 0
-    assert result["stale_running"] == 0
-    adapter._client.count_workflows.assert_awaited_once()
-
-async def test_default_drain_metrics_include_admitted_workflow_lanes(adapter):
-    adapter._client.count_workflows = AsyncMock(return_value=SimpleNamespace(count=1))
-    await adapter.get_drain_metrics()
-    query = adapter._client.count_workflows.await_args.kwargs["query"]
-    for queue in (
-        settings.temporal.user_workflow_v2_task_queue,
-        settings.temporal.merge_automation_workflow_task_queue,
-    ):
-        assert '"' + queue + '.publication-v1"' in query
-
-async def test_get_drain_metrics_with_task_queue_filter(adapter):
-    """get_drain_metrics should include TaskQueue filter in Visibility query."""
-
-    adapter._client.count_workflows = AsyncMock(
-        return_value=SimpleNamespace(count=0)
-    )
-
-    await adapter.get_drain_metrics(task_queues=["mm.workflow", "mm.activity"])
-
-    called_query = adapter._client.count_workflows.await_args.kwargs["query"]
-    assert 'TaskQueue IN ("mm.workflow", "mm.activity")' in called_query
-
-async def test_get_drain_metrics_empty_namespace(adapter):
-    """With no running workflows, counts should all be zero."""
-
-    adapter._client.count_workflows = AsyncMock(
-        return_value=SimpleNamespace(count=0)
-    )
-
-    result = await adapter.get_drain_metrics()
-
-    assert result == {"running": 0, "queued": 0, "stale_running": 0}
-
 # ---- send_batch_pause_update / send_batch_resume_update ----
 
 async def test_send_batch_pause_update_starts_all_with_canonical_pause(adapter):
@@ -267,6 +218,23 @@ async def test_control_enumeration_requires_complete_protocol(adapter, action, t
         assert "TaskQueue" not in queries[0]
     else:
         assert 'TaskQueue IN ("custom-workflow-queue")' in queries[0]
+
+
+async def test_default_control_enumeration_includes_admitted_workflow_lanes(adapter):
+    queries = []
+
+    async def list_workflows(query):
+        queries.append(query)
+        return
+        yield
+
+    adapter._client.list_workflows = list_workflows
+    await adapter.send_batch_pause_update()
+    for queue in (
+        settings.temporal.user_workflow_v2_task_queue,
+        settings.temporal.merge_automation_workflow_task_queue,
+    ):
+        assert '"' + queue + '.publication-v1"' in queries[0]
 
 
 async def test_control_dispatch_is_bounded_parallel_and_persistence_serialized(adapter, monkeypatch):

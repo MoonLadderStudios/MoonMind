@@ -322,12 +322,12 @@ Per-workflow-type control surface (verified against handler definitions):
 | Workflow type | `Pause` Update | `Resume` Update | `control_state` Query | Ack / completion semantics |
 |---|---|---|---|---|
 | `MoonMind.UserWorkflow` (`workflows/run.py`) | `@workflow.update(name="Pause")`, optional payload `{controlGeneration?: int}`; validator rejects invalid generation, in-progress transition, already-paused (no-generation path), or terminal state; forwards to the active `MoonMind.AgentRun` child and rolls back on forward failure | `@workflow.update(name="Resume")`, same payload shape; validator rejects invalid generation, in-progress transition, a message payload, not-paused (no-generation path), or terminal state; forwards to the active child | Yes: returns `{runId, paused, controlGeneration, safePoint, resumed}`; `safePoint` is true only while paused at the safe boundary with no active agent child and no transition in progress | Accepted ≠ paused. Safe-point completion requires a follow-up `control_state` Query on the same run observing `safePoint: true` (see `WorkerPauseSystem.md`) |
-| `MoonMind.AgentRun` (`workflows/agent_run.py`) | `@workflow.update(name="Pause")`, no payload; handler sets the local `_paused` flag; validator rejects already-paused or terminal runs | `@workflow.update(name="Resume")`, no payload; handler clears the flag; validator rejects not-paused or terminal runs | No | Temporal `ACCEPTED` only means the validator admitted the Update; the flag flips on handler completion (returned result). Reached only via parent forwarding or a direct Update; the system quiesce fan-out (`client.py`) does not enumerate this type |
+| `MoonMind.AgentRun` (`workflows/agent_run.py`) | `@workflow.update(name="Pause")`, no payload; handler sets the local `_paused` flag; validator rejects already-paused or terminal runs | `@workflow.update(name="Resume")`, no payload; handler clears the flag; validator rejects not-paused or terminal runs | No | Temporal `ACCEPTED` only means the validator admitted the Update; the flag flips on handler completion (returned result). Reached only via parent forwarding or a direct Update; the system pause fan-out (`client.py`) does not enumerate this type |
 
 `MoonMind.ManifestIngest` is intentionally absent from the table above: the
 current release never registers, starts, or updates that type.
 
-System quiesce (`client.py::_send_update_to_running_workflows`) enumerates
+System pause (`client.py::_send_update_to_running_workflows`) enumerates
 only `WorkflowType="MoonMind.UserWorkflow"` executions over Visibility, so a
 system pause never assumes every registered workflow type accepts the same
 control. Only `MoonMind.UserWorkflow` executions are enumerated; every other

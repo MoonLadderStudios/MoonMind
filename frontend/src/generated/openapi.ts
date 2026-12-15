@@ -9336,30 +9336,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * OperationCommandDescriptorModel
-         * @description Discoverable Settings -> Operations command metadata.
-         */
-        OperationCommandDescriptorModel: {
-            /** Id */
-            id: string;
-            /** Label */
-            label: string;
-            /** Target */
-            target: string;
-            /** Impact */
-            impact: string;
-            /** Requiresconfirmation */
-            requiresConfirmation: boolean;
-            /** Requiredpermission */
-            requiredPermission: string;
-            /** Available */
-            available: boolean;
-            /** Unavailablereason */
-            unavailableReason?: string | null;
-            /** Rollbackaction */
-            rollbackAction?: string | null;
-        };
         /** OperatorActionRequest */
         OperatorActionRequest: {
             /**
@@ -10889,8 +10865,6 @@ export interface components {
         QueueSystemMetadataModel: {
             /** Workerspaused */
             workersPaused: boolean;
-            /** Mode */
-            mode?: ("drain" | "quiesce") | null;
             /** Reason */
             reason?: string | null;
             /** Version */
@@ -13331,19 +13305,12 @@ export interface components {
         WorkerOperationCommand: {
             /** Action */
             action: string;
-            /** Mode */
-            mode?: string | null;
             /** Reason */
             reason?: string | null;
             /** Confirmation */
             confirmation?: string | null;
             /** Idempotencykey */
             idempotencyKey: string;
-            /**
-             * Forceresume
-             * @default false
-             */
-            forceResume: boolean;
         };
         /**
          * WorkerPauseAuditEventModel
@@ -13365,8 +13332,6 @@ export interface components {
              * @default workers
              */
             target: string;
-            /** Mode */
-            mode?: ("drain" | "quiesce") | null;
             /** Reason */
             reason?: string | null;
             /** Actoruserid */
@@ -13392,33 +13357,11 @@ export interface components {
             latest?: components["schemas"]["WorkerPauseAuditEventModel"][];
         };
         /**
-         * WorkerPauseMetricsModel
-         * @description Queued/running counters returned by the worker pause API.
-         */
-        WorkerPauseMetricsModel: {
-            /** Queued */
-            queued: number;
-            /** Running */
-            running: number;
-            /** Stalerunning */
-            staleRunning: number;
-            /** Isdrained */
-            isDrained: boolean;
-            /**
-             * Metricssource
-             * @default legacy
-             */
-            metricsSource: string;
-        };
-        /**
          * WorkerPauseSnapshotResponse
          * @description Response envelope for GET/POST /api/system/worker-pause.
          */
         WorkerPauseSnapshotResponse: {
             system: components["schemas"]["QueueSystemMetadataModel"];
-            metrics: components["schemas"]["WorkerPauseMetricsModel"];
-            /** Commands */
-            commands?: components["schemas"]["OperationCommandDescriptorModel"][];
             audit?: components["schemas"]["WorkerPauseAuditListModel"];
             /** Signalstatus */
             signalStatus?: string | null;

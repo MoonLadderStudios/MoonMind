@@ -39,7 +39,6 @@ class FakeTemporalService:
     def __init__(self) -> None:
         self.pause_calls = 0
         self.resume_calls = 0
-        self.metrics = {"queued": 0, "running": 0, "stale_running": 0}
 
     async def send_quiesce_pause_signal(self, *, request_id, batch, on_progress):
         self.pause_calls += 1
@@ -54,19 +53,6 @@ class FakeTemporalService:
         batch.targets = [WorkflowControlTarget(workflowId="fixture-workflow", runId="fixture-run", updateId=request_id, state="resumed")]
         await on_progress(batch)
         return batch
-
-    async def get_drain_metrics(self) -> dict[str, int]:
-        return dict(self.metrics)
-
-
-class FailingMetricsTemporalService(FakeTemporalService):
-    async def get_drain_metrics(self) -> dict[str, int]:
-        raise RuntimeError("visibility unavailable")
-
-
-class MalformedMetricsTemporalService(FakeTemporalService):
-    async def get_drain_metrics(self) -> list[int]:
-        return [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -97,16 +83,19 @@ async def test_worker_snapshot_defaults_and_projects_sanitized_audit(
         ).snapshot()
 
     assert snapshot.system.workers_paused is False
-    assert snapshot.metrics.queued == 0
-    assert snapshot.metrics.is_drained is True
-    assert snapshot.metrics.metrics_source == "temporal"
     assert snapshot.audit.latest[0].action == "pause"
     assert snapshot.audit.latest[0].actor_user_id == actor_id
+    dumped = snapshot.model_dump(by_alias=True)
     assert "should-not-render" not in snapshot.model_dump_json()
+    # Pause is the only worker operation: no drain mode, drain metrics or
+    # command catalog is reported.
+    assert set(dumped) == {"system", "audit", "signalStatus", "control"}
+    assert "mode" not in dumped["system"]
+    assert "mode" not in dumped["audit"]["latest"][0]
 
 
 @pytest.mark.asyncio
-async def test_pause_requires_mode_reason_confirmation_and_has_idempotency_key(
+async def test_pause_requires_reason_confirmation_and_has_idempotency_key(
     system_operations_session_maker,
 ) -> None:
     async with system_operations_session_maker() as session:
@@ -116,9 +105,17 @@ async def test_pause_requires_mode_reason_confirmation_and_has_idempotency_key(
             await service.submit(
                 WorkerOperationCommand(
                     action="pause",
-                    mode="drain",
                     reason="Maint",
                     idempotencyKey=_idempotency_key("missing-confirmation"),
+                ),
+                actor_user_id=uuid4(),
+            )
+        with pytest.raises(SystemOperationValidationError, match="reason"):
+            await service.submit(
+                WorkerOperationCommand(
+                    action="pause",
+                    confirmation="Pause workers confirmed",
+                    idempotencyKey=_idempotency_key("missing-reason"),
                 ),
                 actor_user_id=uuid4(),
             )
@@ -126,21 +123,36 @@ async def test_pause_requires_mode_reason_confirmation_and_has_idempotency_key(
         snapshot = await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="drain",
                 reason="Maint",
                 confirmation="Pause workers confirmed",
-                idempotencyKey=_idempotency_key("pause-drain"),
+                idempotencyKey=_idempotency_key("pause"),
             ),
             actor_user_id=uuid4(),
         )
 
     assert snapshot.system.workers_paused is True
-    assert snapshot.system.mode == "drain"
     assert snapshot.signal_status == "succeeded"
 
 
+@pytest.mark.parametrize(
+    "retired", [{"mode": "drain"}, {"mode": "quiesce"}, {"forceResume": True}]
+)
+def test_retired_drain_inputs_are_rejected(retired) -> None:
+    """A stale client cannot ask for an admission-only drain or a forced resume."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        WorkerOperationCommand(
+            action="pause",
+            reason="Maint",
+            confirmation="confirmed",
+            idempotencyKey=_idempotency_key("retired"),
+            **retired,
+        )
+
+
 @pytest.mark.asyncio
-async def test_quiesce_and_resume_delegate_to_temporal_signal_methods(
+async def test_pause_and_resume_delegate_to_temporal_signal_methods(
     system_operations_session_maker,
 ) -> None:
     temporal = FakeTemporalService()
@@ -150,19 +162,6 @@ async def test_quiesce_and_resume_delegate_to_temporal_signal_methods(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="drain",
-                reason="Drain only",
-                confirmation="Pause workers confirmed",
-                idempotencyKey=_idempotency_key("drain-only"),
-            ),
-            actor_user_id=uuid4(),
-        )
-        assert temporal.pause_calls == 0
-
-        await service.submit(
-            WorkerOperationCommand(
-                action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("quiesce"),
@@ -192,7 +191,6 @@ async def test_submit_returns_actual_subsystem_signal_status(
         snapshot = await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("signal-status"),
@@ -204,49 +202,7 @@ async def test_submit_returns_actual_subsystem_signal_status(
 
 
 @pytest.mark.asyncio
-async def test_snapshot_derives_drained_status_from_temporal_metrics(
-    system_operations_session_maker,
-) -> None:
-    """MM-978: worker-pause metrics must not hardcode drained status."""
-    temporal = FakeTemporalService()
-    temporal.metrics = {"queued": 0, "running": 2, "stale_running": 0}
-    async with system_operations_session_maker() as session:
-        snapshot = await SystemOperationsService(
-            session, temporal_service=temporal
-        ).snapshot()
-
-    assert snapshot.metrics.running == 2
-    assert snapshot.metrics.is_drained is False
-    assert snapshot.metrics.metrics_source == "temporal"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "temporal_service",
-    [
-        FailingMetricsTemporalService(),
-        MalformedMetricsTemporalService(),
-        object(),
-    ],
-)
-async def test_snapshot_degrades_when_temporal_metrics_are_unavailable(
-    system_operations_session_maker,
-    temporal_service,
-) -> None:
-    async with system_operations_session_maker() as session:
-        snapshot = await SystemOperationsService(
-            session, temporal_service=temporal_service
-        ).snapshot()
-
-    assert snapshot.metrics.queued == 0
-    assert snapshot.metrics.running == 0
-    assert snapshot.metrics.stale_running == 0
-    assert snapshot.metrics.is_drained is False
-    assert snapshot.metrics.metrics_source == "unavailable"
-
-
-@pytest.mark.asyncio
-async def test_quiesce_and_resume_retain_requested_state_when_signal_handler_is_missing(
+async def test_pause_and_resume_retain_requested_state_when_signal_handler_is_missing(
     system_operations_session_maker,
 ) -> None:
     async with system_operations_session_maker() as session:
@@ -255,7 +211,6 @@ async def test_quiesce_and_resume_retain_requested_state_when_signal_handler_is_
         snapshot = await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("missing-pause-handler"),
@@ -288,7 +243,6 @@ async def test_duplicate_idempotency_key_reuses_existing_operation_without_side_
         service = SystemOperationsService(session, temporal_service=temporal)
         command = WorkerOperationCommand(
             action="pause",
-            mode="quiesce",
             reason="Stop claims",
             confirmation="Pause workers confirmed",
             idempotencyKey=_idempotency_key("explicit-duplicate"),
@@ -314,7 +268,6 @@ async def test_reusing_idempotency_key_for_different_command_is_rejected(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="drain",
                 reason="Maint",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("conflict"),
@@ -334,30 +287,85 @@ async def test_reusing_idempotency_key_for_different_command_is_rejected(
 
 
 @pytest.mark.asyncio
-async def test_snapshot_includes_operations_command_catalog(
+async def test_pause_recorded_by_the_retired_drain_mode_stays_paused_until_resumed(
     system_operations_session_maker,
 ) -> None:
-    async with system_operations_session_maker() as session:
-        snapshot = await SystemOperationsService(
-            session, temporal_service=FakeTemporalService()
-        ).snapshot()
+    """An admission pause from before drain mode was removed survives the upgrade."""
+    from api_service.db.models import SettingsOverride
+    from moonmind.workflows.temporal.service import TemporalExecutionService
 
-    command_ids = {command.id for command in snapshot.commands}
-    assert {
-        "pause-workers",
-        "resume-workers",
-        "drain-queue",
-        "quiesce-runtime-family",
-        "enable-maintenance-mode",
-        "disable-launch-scheduling",
-        "update-operational-reason",
-        "set-operational-banner",
-    }.issubset(command_ids)
-    pause_command = next(
-        command for command in snapshot.commands if command.id == "pause-workers"
-    )
-    assert pause_command.requires_confirmation is True
-    assert pause_command.required_permission == "operations.invoke"
+    temporal = FakeTemporalService()
+    async with system_operations_session_maker() as session:
+        session.add(
+            SettingsOverride(
+                key="operations.workers.pause_state",
+                schema_version=1,
+                value_version=4,
+                value_json={
+                    "workersPaused": True,
+                    "controlRequestId": "legacy-drain",
+                    "mode": "drain",
+                    "reason": "Host maintenance",
+                    "version": 4,
+                    "updatedAt": "2026-12-01T00:00:00+00:00",
+                },
+            )
+        )
+        session.add(
+            SettingsAuditEvent(
+                event_type="operation_invoked",
+                key="operations.workers",
+                scope="system",
+                reason="Host maintenance",
+                new_value_json={
+                    "action": "pause",
+                    "target": "workers",
+                    "mode": "drain",
+                    "status": "succeeded",
+                    "resultStatus": "succeeded",
+                    "signalStatus": "succeeded",
+                    "requestedState": "paused",
+                    "idempotencyKey": "legacy-drain",
+                    "commandFingerprint": "workers|pause|drain",
+                    "control": None,
+                },
+            )
+        )
+        await session.commit()
+        service = SystemOperationsService(session, temporal_service=temporal)
+
+        paused = await service.snapshot()
+        assert paused.system.workers_paused is True
+        assert paused.system.reason == "Host maintenance"
+        assert paused.control is None
+        assert paused.audit.latest[0].result_status == "succeeded"
+        assert await TemporalExecutionService(session).check_system_paused() is True
+        assert temporal.pause_calls == 0
+
+        # The recorded request is still an idempotent pause.
+        replay = await service.submit(
+            WorkerOperationCommand(
+                action="pause",
+                reason="Host maintenance",
+                confirmation="confirmed",
+                idempotencyKey="legacy-drain",
+            ),
+            actor_user_id=None,
+        )
+        assert replay.system.version == 4
+
+        resumed = await service.submit(
+            WorkerOperationCommand(
+                action="resume",
+                reason="Maintenance complete",
+                idempotencyKey="after-upgrade",
+            ),
+            actor_user_id=None,
+        )
+        assert resumed.system.workers_paused is False
+        assert resumed.system.version == 5
+        assert await TemporalExecutionService(session).check_system_paused() is False
+    assert temporal.resume_calls == 1
 
 
 @pytest.mark.asyncio
@@ -370,7 +378,6 @@ async def test_operation_audit_persists_non_secret_command_metadata(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="drain",
                 reason="Maint",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("audit"),
@@ -387,6 +394,7 @@ async def test_operation_audit_persists_non_secret_command_metadata(
     assert audit.reason == "Maint"
     assert audit.new_value_json["action"] == "pause"
     assert audit.new_value_json["target"] == "workers"
+    assert "mode" not in audit.new_value_json
     assert audit.new_value_json["status"] == "succeeded"
     assert audit.new_value_json["resultStatus"] == "succeeded"
     assert audit.new_value_json["idempotencyKey"] == _idempotency_key("audit")
@@ -403,7 +411,6 @@ async def test_snapshot_projects_audit_target_result_and_idempotency_key(
         snapshot = await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="drain",
                 reason="Maint",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("projected-audit"),
@@ -431,7 +438,7 @@ async def test_concurrent_command_identity_has_one_durable_owner(
     if existing_state:
         async with system_operations_session_maker() as session:
             await SystemOperationsService(session).submit(WorkerOperationCommand(
-                action="pause", mode="drain", reason="Existing state",
+                action="pause", reason="Existing state",
                 confirmation="pause", idempotencyKey="seed-state",
             ), actor_user_id=None)
 
@@ -445,7 +452,7 @@ async def test_concurrent_command_identity_has_one_durable_owner(
     async def submit(action):
         async with system_operations_session_maker() as session:
             return await InterleavedService(session).submit(WorkerOperationCommand(
-                action=action, mode="drain" if action == "pause" else None,
+                action=action,
                 reason="Concurrent command", confirmation="confirmed",
                 idempotencyKey="concurrent-identity",
             ), actor_user_id=None)
@@ -496,10 +503,7 @@ async def test_resume_command_remains_actionable_until_every_target_confirms(
             ) for i, state in enumerate(states)]
             await service._persist_control_progress(audit.id, batch)
         snapshot = await service.snapshot()
-        resume = next(command for command in snapshot.commands if command.id == "resume-workers")
-        assert resume.available is (states != ["resumed"])
         if states != ["resumed"]:
-            assert resume.unavailable_reason is None
             retried = await service.submit(command.model_copy(update={
                 "idempotency_key": "resume-evidence-retry",
             }), actor_user_id=None)
@@ -514,7 +518,7 @@ async def test_command_refreshes_state_loaded_before_another_session_commits(
     async with system_operations_session_maker() as session:
         service = SystemOperationsService(session)
         pause = WorkerOperationCommand(
-            action="pause", mode="drain", reason="Maintain admission", confirmation="pause",
+            action="pause", reason="Maintain admission", confirmation="pause",
             idempotencyKey="initial-state",
         )
         await service.submit(pause, actor_user_id=None)
@@ -558,7 +562,6 @@ async def test_empty_enumeration_is_terminal_without_fanout(
         snapshot = await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("empty-enumeration"),
@@ -594,7 +597,6 @@ async def test_new_terminal_dispositions_survive_stale_observers(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("terminal-evidence"),
@@ -654,7 +656,6 @@ async def test_replayed_progress_cannot_change_request_authority(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("authority-scope"),
@@ -704,7 +705,6 @@ async def test_historical_operation_results_stay_separate_from_current(
         await service.submit(
             WorkerOperationCommand(
                 action="pause",
-                mode="quiesce",
                 reason="Stop claims",
                 confirmation="Pause workers confirmed",
                 idempotencyKey=_idempotency_key("history-pause"),

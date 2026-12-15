@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
 
 import type { BootPayload } from '../boot/parseBootPayload';
@@ -48,7 +48,9 @@ describe('Operations settings page (account-free)', () => {
     expect(document.querySelectorAll('h1')).toHaveLength(1);
     expect(document.title).toBe('Operations | MoonMind');
     expect(document.body.textContent).not.toMatch(/MoonMind#\d+/);
-    expect(screen.getByText('Advanced')).toBeTruthy();
+    // Operations is advanced throughout: its settings sit behind no disclosure.
+    expect(screen.queryByText('Advanced')).toBeNull();
+    expect(document.querySelector('#advanced')?.tagName).toBe('DIV');
   });
 
   it('sends no account, session, or profile bootstrap request', async () => {
@@ -57,7 +59,6 @@ describe('Operations settings page (account-free)', () => {
     );
 
     await screen.findByRole('heading', { name: 'Operations' });
-    fireEvent.click(screen.getByText('Advanced'));
     await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) =>
       String(url).startsWith('/api/v1/settings/catalog'),
     )).toBe(true));

@@ -283,7 +283,7 @@ generic `execution_not_found` shape as a failed ownership check, with no raw
 provider state. Product visibility never implies control capability: Pause,
 rerun, edit, and continuation support are governed by the existing
 action-capability owners (remediation capability matrix, per-workflow Update
-validators, system quiesce enumeration in `WorkerPauseSystem.md`), not by
+validators, system pause enumeration in `WorkerPauseSystem.md`), not by
 projection scope.
 
 Operator children (`MoonMind.AgentRun`, sessions, container jobs,

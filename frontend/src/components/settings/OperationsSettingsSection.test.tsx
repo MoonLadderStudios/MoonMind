@@ -6,55 +6,15 @@ import { OperationsSettingsSection } from './OperationsSettingsSection';
 const workerSnapshot = {
   system: {
     workersPaused: false,
-    mode: null,
     version: 1,
     updatedAt: '2026-04-26T00:00:00Z',
     reason: 'Normal operation',
   },
-  metrics: {
-    queued: 1,
-    running: 2,
-    staleRunning: 0,
-    isDrained: true,
-    metricsSource: 'temporal',
-  },
-  commands: [
-    {
-      id: 'pause-workers',
-      label: 'Pause Workers',
-      target: 'workers',
-      impact: 'Blocks new worker claims or quiesces active workers.',
-      requiresConfirmation: true,
-      requiredPermission: 'operations.invoke',
-      available: true,
-      rollbackAction: 'resume-workers',
-    },
-    {
-      id: 'resume-workers',
-      label: 'Resume Workers',
-      target: 'workers',
-      impact: 'Allows workers to claim queued work again.',
-      requiresConfirmation: false,
-      requiredPermission: 'operations.invoke',
-      available: true,
-    },
-    {
-      id: 'enable-maintenance-mode',
-      label: 'Enable Maintenance Mode',
-      target: 'scheduler',
-      impact: 'Prevents normal launch scheduling while maintenance is active.',
-      requiresConfirmation: true,
-      requiredPermission: 'operations.invoke',
-      available: false,
-      unavailableReason: 'Maintenance mode subsystem is not connected.',
-    },
-  ],
   audit: {
     latest: [
       {
         action: 'pause',
         target: 'workers',
-        mode: 'drain',
         reason: 'Previous maintenance',
         actorUserId: '00000000-0000-0000-0000-000000000001',
         resultStatus: 'succeeded',
@@ -219,9 +179,20 @@ describe('OperationsSettingsSection deployment update card', () => {
     );
   }
 
+  it('lists MoonMind update first, then worker operations and repository scanners', async () => {
+    renderOperations();
+
+    const update = await screen.findByRole('region', { name: /moonmind update/i });
+    const workers = await screen.findByRole('region', { name: /worker operations/i });
+    const scanners = screen.getByText('Repository scanners · Unverified');
+    const follows = (earlier: Node, later: Node) =>
+      Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(update, workers)).toBe(true);
+    expect(follows(workers, scanners)).toBe(true);
+  });
+
   it('confirms worker pause and submits operation command metadata', async () => {
     renderOperations();
-    expect(screen.getByText('Repository scanners · Unverified')).toBeTruthy();
 
     const workerCard = await screen.findByRole('region', { name: /worker operations/i });
     await within(workerCard).findByRole('button', { name: /pause workers/i });
@@ -240,55 +211,56 @@ describe('OperationsSettingsSection deployment update card', () => {
         ([url]) => String(url) === '/api/worker-action',
       );
       expect(workerCall).toBeDefined();
-      expect(JSON.parse(String(workerCall?.[1]?.body))).toMatchObject({
+      expect(JSON.parse(String(workerCall?.[1]?.body))).toEqual({
         action: 'pause',
-        mode: 'drain',
         reason: 'Maintenance window',
         confirmation: expect.stringContaining('Pause workers confirmed'),
         idempotencyKey: expect.stringMatching(/^worker-pause-/),
       });
     });
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('reach a safe point'));
   });
 
-  it('renders command semantics, confirmation requirements, and audit result details', async () => {
+  it('resumes workers without a drain check', async () => {
     renderOperations();
 
     const workerCard = await screen.findByRole('region', { name: /worker operations/i });
-    expect(await within(workerCard).findByRole('heading', { name: /worker fleet health/i })).toBeTruthy();
-    expect(within(workerCard).getByText('Healthy')).toBeTruthy();
-    expect(within(workerCard).getByText('temporal')).toBeTruthy();
-    expect(within(workerCard).getByText(/workers, scheduler/i)).toBeTruthy();
-    expect(within(workerCard).getAllByText('1').length).toBeGreaterThan(0);
-    expect(await within(workerCard).findByText('Enable Maintenance Mode')).toBeTruthy();
-    expect(within(workerCard).getAllByText(/requires confirmation/i).length).toBeGreaterThan(0);
-    expect(within(workerCard).getByText(/maintenance mode subsystem is not connected/i)).toBeTruthy();
-    expect(within(workerCard).getAllByText(/target: workers/i).length).toBeGreaterThan(0);
+    await within(workerCard).findByRole('button', { name: /resume workers/i });
+    fireEvent.change(within(workerCard).getAllByLabelText(/^reason$/i)[1]!, {
+      target: { value: 'Maintenance complete' },
+    });
+    fireEvent.click(within(workerCard).getByRole('button', { name: /resume workers/i }));
+
+    await waitFor(() => {
+      const workerCall = fetchSpy.mock.calls.find(
+        ([url]) => String(url) === '/api/worker-action',
+      );
+      expect(workerCall).toBeDefined();
+      expect(JSON.parse(String(workerCall?.[1]?.body))).toEqual({
+        action: 'resume',
+        reason: 'Maintenance complete',
+        idempotencyKey: expect.stringMatching(/^worker-resume-/),
+      });
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders audit result details for recent pause actions', async () => {
+    renderOperations();
+
+    const workerCard = await screen.findByRole('region', { name: /worker operations/i });
+    expect(await within(workerCard).findByText('PAUSE')).toBeTruthy();
+    expect(within(workerCard).getByText(/target: workers/i)).toBeTruthy();
     expect(within(workerCard).getByText(/result: succeeded/i)).toBeTruthy();
     expect(within(workerCard).getByText(/actor: 00000000-0000-0000-0000-000000000001/i)).toBeTruthy();
     expect(within(workerCard).getByText(/idempotency: previous-key/i)).toBeTruthy();
-  });
-
-  it('keeps stale-running attention based on live worker metrics', async () => {
-    const original = fetchSpy.getMockImplementation()!;
-    fetchSpy.mockImplementation((input, init) => {
-      if (String(input) === '/api/workers') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ ...workerSnapshot, metrics: { ...workerSnapshot.metrics, staleRunning: 1 } }),
-        } as Response);
-      }
-      return original(input, init);
-    });
-    renderOperations();
-    const workers = await screen.findByRole('region', { name: /worker operations/i });
-    expect(await within(workers).findByText('Attention required')).toBeTruthy();
   });
 
   it('does not show or fetch retired shard health', async () => {
     renderOperations();
 
     const workerCard = await screen.findByRole('region', { name: /worker operations/i });
-    expect(await within(workerCard).findByRole('heading', { name: /worker fleet health/i })).toBeTruthy();
+    await within(workerCard).findByRole('button', { name: 'Pause workers' });
     expect(within(workerCard).queryByRole('heading', { name: /per-worker health/i })).toBeNull();
     expect(within(workerCard).queryByText(/no worker shards registered/i)).toBeNull();
     expect(
@@ -522,24 +494,44 @@ describe('OperationsSettingsSection deployment update card', () => {
     expect(within(card).queryByText(/2026-04-25T18:04:00Z/)).toBeNull();
   });
 
-  it('keeps worker forms and drain state visible while the catalog hides duplicates and unavailable commands', async () => {
+  it('offers pause and resume only: no drain mode, drain metrics, fleet health or command catalog', async () => {
     renderOperations();
 
     const workerCard = await screen.findByRole('region', { name: /worker operations/i });
-    await within(workerCard).findByRole('heading', { name: /command catalog/i });
-    expect(within(workerCard).getByText('Drained')).toBeTruthy();
-    expect(within(workerCard).getByRole('button', { name: 'Pause workers' })).toBeTruthy();
+    expect(await within(workerCard).findByRole('button', { name: 'Pause workers' })).toBeTruthy();
     expect(within(workerCard).getByRole('button', { name: 'Resume workers' })).toBeTruthy();
+    expect(within(workerCard).getByRole('heading', { name: 'Work admission open' })).toBeTruthy();
+    expect(within(workerCard).getByRole('heading', { name: 'Recent actions' })).toBeTruthy();
 
-    const catalog = within(workerCard).getByRole('heading', { name: /command catalog/i }).closest('section')!;
-    // Pause and resume already have forms above; the catalog does not repeat them.
-    expect(within(catalog).queryByText('Pause Workers')).toBeNull();
-    expect(within(catalog).queryByText('Resume Workers')).toBeNull();
-    const unavailable = catalog.querySelector<HTMLDetailsElement>('details.operations-unavailable-commands');
-    expect(unavailable?.open).toBe(false);
-    expect(unavailable?.querySelector('summary')?.textContent).toBe('Unavailable commands (1)');
-    expect(unavailable?.contains(within(catalog).getByText('Enable Maintenance Mode'))).toBe(true);
-    expect(within(catalog).queryByText(/Permission:/)).toBeNull();
+    expect(within(workerCard).queryByLabelText('Mode')).toBeNull();
+    expect(within(workerCard).queryByText(/drain|quiesce/i)).toBeNull();
+    for (const retired of ['Queued', 'Running', 'Stale', 'Drained']) {
+      expect(within(workerCard).queryByText(retired)).toBeNull();
+    }
+    expect(within(workerCard).queryByRole('heading', { name: /worker fleet health/i })).toBeNull();
+    expect(within(workerCard).queryByRole('heading', { name: /command catalog/i })).toBeNull();
+  });
+
+  it('keeps a pause recorded without workflow confirmations paused and resumable', async () => {
+    // A deployment paused by the retired drain mode has no control batch.
+    const original = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation((input, init) => {
+      if (String(input) === '/api/workers') {
+        return Promise.resolve({ ok: true, json: async () => ({
+          ...workerSnapshot,
+          system: { ...workerSnapshot.system, workersPaused: true, reason: 'Host maintenance' },
+          signalStatus: 'succeeded',
+          control: null,
+        }) } as Response);
+      }
+      return original(input, init);
+    });
+    renderOperations();
+
+    const workerCard = await screen.findByRole('region', { name: /worker operations/i });
+    expect(await within(workerCard).findByRole('heading', { name: 'New work admission paused' })).toBeTruthy();
+    expect(within(workerCard).getByText('Host maintenance')).toBeTruthy();
+    expect(within(workerCard).getByRole('button', { name: 'Resume workers' })).toBeTruthy();
   });
 
   it('keeps workflow-backed history readable with rollback unavailable', async () => {
@@ -875,14 +867,14 @@ describe('OperationsSettingsSection deployment update card', () => {
     ['accepted', 'pending', 'Pause requested; confirmation pending'],
     ['unknown', 'unknown', 'Pause partially confirmed'],
     ['failed', 'failed', 'Pause failed'],
-    ['safe_point', 'succeeded', 'Workers quiesced'],
+    ['safe_point', 'succeeded', 'Workers paused'],
   ])('renders %s control evidence without promoting acceptance', async (state, signalStatus, label) => {
     const originalFetch = fetchSpy.getMockImplementation()!;
     fetchSpy.mockImplementation((input, init) => {
       if (String(input) === '/api/workers') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus,
           control: { enumerated: true, targets: [{ workflowId: 'visible-target', runId: 'visible-run', state }] },
         }) } as Response);
@@ -892,16 +884,16 @@ describe('OperationsSettingsSection deployment update card', () => {
     renderOperations();
     expect(await screen.findByRole('heading', { name: label })).toBeTruthy();
     expect(await screen.findByText(/Control confirmations \(/)).toBeTruthy();
-    if (state !== 'safe_point') expect(screen.queryByRole('heading', { name: 'Workers quiesced' })).toBeNull();
+    if (state !== 'safe_point') expect(screen.queryByRole('heading', { name: 'Workers paused' })).toBeNull();
   });
 
-  it('explains an empty enumeration instead of claiming quiescence', async () => {
+  it('explains an empty enumeration instead of claiming a confirmed pause', async () => {
     const originalFetch = fetchSpy.getMockImplementation()!;
     fetchSpy.mockImplementation((input, init) => {
       if (String(input) === '/api/workers') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus: 'empty',
           control: { enumerated: true, targets: [] },
         }) } as Response);
@@ -911,7 +903,7 @@ describe('OperationsSettingsSection deployment update card', () => {
     renderOperations();
     expect(await screen.findByRole('heading', { name: 'No eligible runs found; admission pause still applies' })).toBeTruthy();
     expect(await screen.findByText(/not prove every worker process/i)).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Workers quiesced' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Workers paused' })).toBeNull();
   });
 
   it('surfaces blocked enumeration with confirmation pending', async () => {
@@ -920,7 +912,7 @@ describe('OperationsSettingsSection deployment update card', () => {
       if (String(input) === '/api/workers') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus: 'unknown',
           control: { enumerated: false, enumerationError: 'control_visibility_unavailable', targets: [] },
         }) } as Response);
@@ -929,19 +921,19 @@ describe('OperationsSettingsSection deployment update card', () => {
     });
     renderOperations();
     expect(await screen.findByRole('heading', { name: 'Target enumeration blocked; confirmation pending' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Workers quiesced' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Workers paused' })).toBeNull();
   });
 
-  it('treats already-terminal targets as confirmed quiescence', async () => {
+  it('treats already-terminal targets as a confirmed pause', async () => {
     const originalFetch = fetchSpy.getMockImplementation()!;
     fetchSpy.mockImplementation((input, init) => {
       if (String(input) === '/api/workers') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus: 'succeeded',
           control: { enumerated: true, targets: [
-            { workflowId: 'quiesced-target', runId: 'run-1', state: 'safe_point' },
+            { workflowId: 'paused-target', runId: 'run-1', state: 'safe_point' },
             { workflowId: 'vanished-target', runId: 'run-2', state: 'already_terminal' },
           ] },
         }) } as Response);
@@ -949,16 +941,16 @@ describe('OperationsSettingsSection deployment update card', () => {
       return originalFetch(input, init);
     });
     renderOperations();
-    expect(await screen.findByRole('heading', { name: 'Workers quiesced' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Workers paused' })).toBeTruthy();
   });
 
-  it('does not claim quiescence when enumeration is truncated', async () => {
+  it('does not claim a confirmed pause when enumeration is truncated', async () => {
     const originalFetch = fetchSpy.getMockImplementation()!;
     fetchSpy.mockImplementation((input, init) => {
       if (String(input) === '/api/workers') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus: 'partial',
           control: { enumerated: false, enumerationError: 'control_enumeration_truncated', targets: [
             { workflowId: 'confirmed-target', runId: 'run-1', state: 'safe_point' },
@@ -969,7 +961,7 @@ describe('OperationsSettingsSection deployment update card', () => {
     });
     renderOperations();
     expect(await screen.findByRole('heading', { name: 'Target enumeration blocked; confirmation pending' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Workers quiesced' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Workers paused' })).toBeNull();
   });
 
   it('acknowledges an accepted pause without a success toast', async () => {
@@ -978,7 +970,7 @@ describe('OperationsSettingsSection deployment update card', () => {
       if (String(input) === '/api/worker-action') {
         return Promise.resolve({ ok: true, json: async () => ({
           ...workerSnapshot,
-          system: { ...workerSnapshot.system, workersPaused: true, mode: 'quiesce' },
+          system: { ...workerSnapshot.system, workersPaused: true },
           signalStatus: 'pending',
           control: { enumerated: true, targets: [{ workflowId: 'visible-target', runId: 'visible-run', state: 'accepted' }] },
         }) } as Response);
@@ -987,11 +979,33 @@ describe('OperationsSettingsSection deployment update card', () => {
     });
     renderOperations();
     const card = await screen.findByRole('region', { name: /worker operations/i });
-    fireEvent.change(await within(card).findByLabelText('Mode'), { target: { value: 'quiesce' } });
+    await within(card).findByRole('button', { name: /pause workers/i });
     fireEvent.change(within(card).getAllByLabelText(/^reason$/i)[0]!, { target: { value: 'Maintenance' } });
     fireEvent.click(within(card).getByRole('button', { name: /pause workers/i }));
     expect(await within(card).findByText('Pause request recorded. Check the workflow confirmations below.')).toBeTruthy();
     expect(within(card).queryByText(/paused successfully/i)).toBeNull();
+  });
+
+  it('says so when a pause finds no running workflows to confirm', async () => {
+    const originalFetch = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation((input, init) => {
+      if (String(input) === '/api/worker-action') {
+        return Promise.resolve({ ok: true, json: async () => ({
+          ...workerSnapshot,
+          system: { ...workerSnapshot.system, workersPaused: true },
+          signalStatus: 'empty',
+          control: { enumerated: true, targets: [] },
+        }) } as Response);
+      }
+      return originalFetch(input, init);
+    });
+    renderOperations();
+    const card = await screen.findByRole('region', { name: /worker operations/i });
+    await within(card).findByRole('button', { name: /pause workers/i });
+    fireEvent.change(within(card).getAllByLabelText(/^reason$/i)[0]!, { target: { value: 'Maintenance' } });
+    fireEvent.click(within(card).getByRole('button', { name: /pause workers/i }));
+    expect(await within(card).findByText('New work admission paused. No running workflows were found to pause.')).toBeTruthy();
+    expect(within(card).queryByText(/check the workflow confirmations/i)).toBeNull();
   });
 
 });

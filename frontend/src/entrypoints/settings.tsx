@@ -306,12 +306,14 @@ export function OperationsSettingsPage({ payload }: { payload: BootPayload }) {
     <SettingsDraftGuardProvider>
       <SettingsPageFrame
         title="Operations"
-        description="Inspect worker, queue, runtime, deployment, and maintenance state and run operational commands."
+        description="Update MoonMind, pause or resume workers, and adjust advanced settings."
       >
         <OperationsSettingsSection workerPauseConfig={workerPauseConfig} />
-        <AdvancedSettings id="advanced" label="Advanced">
-          <GeneratedSettingsSection excludeKeys={NEW_WORK_DEFAULT_KEYS} title="Advanced settings" description="Descriptor-driven advanced controls. Each control retains its diagnostics, reset and audit history." />
-        </AdvancedSettings>
+        {/* Operations is an advanced page throughout, so these settings need no
+            disclosure. Redirects and setting links still target #advanced. */}
+        <div id="advanced" className="border-t border-mm-border/80 pt-6">
+          <GeneratedSettingsSection excludeKeys={NEW_WORK_DEFAULT_KEYS} title="Advanced settings" />
+        </div>
         <DashboardPreferencesSettings />
       </SettingsPageFrame>
     </SettingsDraftGuardProvider>
