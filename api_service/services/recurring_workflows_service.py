@@ -735,17 +735,17 @@ class RecurringWorkflowsService:
             artifacts._transaction_ownership = ArtifactTransactionOwnership.CALLER
         return artifacts
 
-    async def _keep_saved_inputs(self, definition: RecurringWorkflowDefinition) -> None:
+    async def _keep_saved_inputs(self, definition: RecurringWorkflowDefinition) -> bool:
         """Copy the saved revision's inputs beside the definition.
 
         Artifact storage can be emptied while the database is kept. The copy
         commits with the revision it belongs to, and a lost input is put back
         from it before the schedule next reads its inputs. A schedule that
-        saved no inputs has nothing to keep.
+        saved no inputs has nothing to keep. Returns whether copies changed.
         """
         if definition.input_artifact_root_id is None:
-            return
-        await self._caller_owned_artifacts().keep_schedule_input_copies(
+            return False
+        return await self._caller_owned_artifacts().keep_schedule_input_copies(
             definition_id=definition.id,
             root_artifact_id=definition.input_artifact_root_id,
         )
@@ -1887,7 +1887,11 @@ class RecurringWorkflowsService:
                     await self._session.commit()
                     definition = await self._lock_definition_for_update(definition_id)
                 # Before the refresh reads them: put back inputs storage lost.
-                await self._keep_saved_inputs(definition)
+                if await self._keep_saved_inputs(definition):
+                    # Copies of the revision already saved must survive a
+                    # refresh that cannot re-plan the schedule today.
+                    await self._session.commit()
+                    definition = await self._lock_definition_for_update(definition_id)
                 changed = await self._refresh_managed_bootstrap_target(definition)
                 if changed:
                     await self._keep_saved_inputs(definition)

@@ -6490,14 +6490,15 @@ class TemporalArtifactService:
 
     async def keep_schedule_input_copies(
         self, *, definition_id: UUID, root_artifact_id: str
-    ) -> None:
+    ) -> bool:
         """Hold a schedule's current saved inputs in the database as well.
 
         Storage would otherwise hold the only copy of what a schedule runs,
         including its authored instructions: once those objects are lost, the
         schedule can neither start nor be rebuilt. Copies follow the saved
         revision, so an input that left it is dropped. The bytes stay inside
-        this service; a copy is not another way to read an artifact.
+        this service; a copy is not another way to read an artifact. Returns
+        whether the held copies changed, for the caller to commit.
         """
         await self.restore_schedule_inputs(definition_id=definition_id)
         try:
@@ -6508,11 +6509,12 @@ class TemporalArtifactService:
             logger.warning(
                 "Schedule %s saved inputs were not copied: %s", definition_id, exc
             )
-            return
+            return False
         held = await self._repository.schedule_input_copy_ids(definition_id)
         await self._repository.drop_schedule_input_copies(
             definition_id, held - saved.keys()
         )
+        changed = bool(held - saved.keys())
         for artifact_id in sorted(saved.keys() - held):
             artifact = saved[artifact_id]
             try:
@@ -6542,6 +6544,8 @@ class TemporalArtifactService:
             await self._repository.add_schedule_input_copy(
                 definition_id, artifact_id, body
             )
+            changed = True
+        return changed
 
     async def _schedule_revision_inputs(
         self, root_artifact_id: str
@@ -6572,15 +6576,20 @@ class TemporalArtifactService:
                 continue
             if not _schedule_input_can_be_copied(artifact):
                 continue
-            if await self._schedule_input_storage(
-                artifact_id,
-                functools.partial(
-                    self._store.object_matches,
-                    artifact.storage_key,
-                    sha256=artifact.sha256,
-                    size_bytes=artifact.size_bytes,
-                ),
-            ):
+            try:
+                intact = await _settled_storage_call(
+                    functools.partial(
+                        self._store.object_matches,
+                        artifact.storage_key,
+                        sha256=artifact.sha256,
+                        size_bytes=artifact.size_bytes,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - preserve unknown storage errors
+                _raise_storage_error(
+                    exc, artifact_id=artifact_id, operation="restore_schedule_input"
+                )
+            if intact:
                 continue
             body = await self._repository.schedule_input_copy(
                 definition_id, artifact_id
@@ -6593,28 +6602,24 @@ class TemporalArtifactService:
                     artifact_id,
                 )
                 continue
-            await self._schedule_input_storage(
-                artifact_id,
-                functools.partial(
-                    self._store.write_bytes,
-                    artifact.storage_key,
-                    body,
-                    content_type=artifact.content_type,
-                ),
-            )
+            try:
+                await _settled_storage_call(
+                    functools.partial(
+                        self._store.write_bytes,
+                        artifact.storage_key,
+                        body,
+                        content_type=artifact.content_type,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - preserve unknown storage errors
+                _raise_storage_error(
+                    exc, artifact_id=artifact_id, operation="restore_schedule_input"
+                )
             logger.warning(
                 "Restored schedule %s input %s to artifact storage from its "
                 "database copy",
                 definition_id,
                 artifact_id,
-            )
-
-    async def _schedule_input_storage(self, artifact_id: str, operation):
-        try:
-            return await _settled_storage_call(operation)
-        except Exception as exc:  # noqa: BLE001 - preserve unknown storage errors
-            _raise_storage_error(
-                exc, artifact_id=artifact_id, operation="restore_schedule_input"
             )
 
     async def readmit_scheduled_inputs(

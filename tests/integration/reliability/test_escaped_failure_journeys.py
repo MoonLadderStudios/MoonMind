@@ -1226,7 +1226,9 @@ async def test_recurring_managed_bootstrap_policy_cutover_refreshes_temporal_act
                 service, "_retain_target_artifacts", retain_target_boundary
             )
             # The substituted publication has no bytes for the schedule to copy.
-            monkeypatch.setattr(service, "_keep_saved_inputs", AsyncMock())
+            monkeypatch.setattr(
+                service, "_keep_saved_inputs", AsyncMock(return_value=False)
+            )
             old_workflow_type, old_workflow_input = (
                 service._workflow_bundle_for_definition(definition)
             )

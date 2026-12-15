@@ -61,6 +61,7 @@ async def context(tmp_path):
             models.OmnigentBridgeSession,
             models.TemporalExecutionRemediationLink,
             models.RecurringWorkflowDefinition,
+            models.RecurringWorkflowInputCopy,
             models.RecurringWorkflowRun,
             models.AgentSkillDefinition,
         )

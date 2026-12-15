@@ -175,7 +175,8 @@ def _mock_compiler_dependency_owner(monkeypatch):
 
         # Only a real artifact service published bytes that can be copied.
         if isinstance(self._artifact_service, TemporalArtifactService):
-            await keep_current(self, definition)
+            return await keep_current(self, definition)
+        return False
 
     monkeypatch.setattr(RecurringWorkflowsService, "_keep_saved_inputs", keep)
 

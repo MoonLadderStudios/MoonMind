@@ -446,6 +446,35 @@ async def test_revision_published_by_a_refresh_pass_is_kept_too(tmp_path, monkey
         assert await _read(artifacts, second.artifact_id) == replanned
 
 
+async def test_copy_of_an_existing_schedule_survives_a_refresh_that_fails(
+    tmp_path, monkeypatch
+):
+    """A schedule that cannot be re-planned today must still keep its inputs."""
+    from sqlalchemy import delete
+
+    from api_service.db.models import RecurringWorkflowInputCopy
+
+    async with temporal_db(tmp_path) as maker, maker() as session:
+        artifacts, schedules, _definition, source = await _saved_schedule(
+            session, tmp_path, monkeypatch
+        )
+        # As saved before schedules kept copies.
+        await session.execute(delete(RecurringWorkflowInputCopy))
+        await session.commit()
+        monkeypatch.setattr(
+            schedules,
+            "_refresh_managed_bootstrap_target",
+            AsyncMock(side_effect=RuntimeError("launch authority is not ready")),
+        )
+        failed = await schedules.refresh_managed_bootstrap_schedules()
+        assert "launch authority is not ready" in failed.failures[0]
+        _empty_artifact_storage(tmp_path)
+
+        await _refresh(schedules, monkeypatch)
+
+        assert await _read(artifacts, source.artifact_id) == _AUTHORED
+
+
 async def test_copy_that_differs_from_the_recorded_digest_is_not_put_back(
     tmp_path, monkeypatch
 ):
