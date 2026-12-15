@@ -359,6 +359,14 @@ def test_ensure_refreshes_old_controller_from_installed_source_before_rollback(
     bootstrap.ensure_secret(state)
     bootstrap.ensure_identity(state, repo, 8472, target_project="installed")
     compose = bootstrap.render_compose_file(state_dir=state, repo=repo)
+    # An older install names no process: it runs as its image's default user.
+    compose.write_text(
+        "".join(
+            line
+            for line in compose.read_text().splitlines(keepends=True)
+            if not line.startswith(("    entrypoint:", "    user:"))
+        )
+    )
     original_mounts = compose.read_text().split("    volumes:", 1)[1]
     source_image = "sha256:" + "a" * 64
     target_image = "sha256:" + "b" * 64
@@ -1276,8 +1284,7 @@ def test_no_service_outside_the_controller_link_can_see_controller_state(
 def test_install_from_the_application_image_runs_its_shipped_controller(
     controller_path, tmp_path
 ):
-    """The standalone controller image is unpublished, so the default install
-    uses the MoonMind release image, which ships deploy/controller."""
+    """The MoonMind release image ships deploy/controller and runs it."""
     bootstrap = load("bootstrap")
     image = "ghcr.io/moonladderstudios/moonmind@sha256:" + "a" * 64
     assert (
@@ -1291,23 +1298,48 @@ def test_install_from_the_application_image_runs_its_shipped_controller(
     assert (
         '    entrypoint: ["python", "/app/deploy/controller/server.py"]\n' in rendered
     )
-    # The same Docker-socket authority as the root standalone image.
+    # Root keeps the controller's Docker-socket and state authority.
     assert '    user: "0:0"\n' in rendered
     # Already digest-pinned: verified without a registry round trip.
     assert bootstrap.load_controller_image(tmp_path)["verified"] is True
 
 
-def test_standalone_controller_image_keeps_its_own_entrypoint(
-    controller_path, tmp_path
+@pytest.mark.parametrize(
+    ("configured", "requested"),
+    [
+        (None, "ghcr.io/moonladderstudios/moonmind:latest"),
+        ("ghcr.io/org/moonmind:custom", "ghcr.io/org/moonmind:custom"),
+    ],
+)
+def test_bare_install_pins_a_published_application_image(
+    controller_path, tmp_path, monkeypatch, configured, requested
 ):
+    """With no --image and nothing recorded, install resolves the published
+    application image (or the configured override) and runs its controller,
+    so a later start is not refused for an image no registry serves."""
+    if configured is None:
+        monkeypatch.delenv("MOONMIND_CONTROLLER_IMAGE", raising=False)
+    else:
+        monkeypatch.setenv("MOONMIND_CONTROLLER_IMAGE", configured)
     bootstrap = load("bootstrap")
-    rendered = bootstrap.render_compose_file(
-        state_dir=tmp_path,
-        repo=tmp_path,
-        image="ghcr.io/moonladderstudios/moonmind-controller@sha256:" + "b" * 64,
-    ).read_text()
-    assert "entrypoint:" not in rendered
-    assert "    user:" not in rendered
+    digest = "sha256:" + "d" * 64
+    resolved = []
+
+    def resolve(image):
+        resolved.append(image)
+        return digest
+
+    monkeypatch.setattr(bootstrap, "resolve_image_digest", resolve)
+    assert bootstrap.main(["install", "--state-dir", str(tmp_path)], env={}) == 0
+    assert resolved == [requested]
+    pinned = requested.rsplit(":", 1)[0] + "@" + digest
+    rendered = (tmp_path / "controller-compose.yaml").read_text()
+    assert f"    image: {pinned}\n" in rendered
+    assert (
+        '    entrypoint: ["python", "/app/deploy/controller/server.py"]\n' in rendered
+    )
+    assert '    user: "0:0"\n' in rendered
+    assert bootstrap.require_verified_image(tmp_path, requested) == pinned
 
 
 def test_ensure_keeps_the_application_image_process_identity(

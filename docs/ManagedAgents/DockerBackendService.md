@@ -529,8 +529,9 @@ thresholds and `MOONMIND_DOCKER_STORAGE_*` tuning.
 
 `tools/cleanup-docker-space.sh` is the operator recovery path and works when the
 Docker data root is full: inspection launches no diagnostic container, and
-`--dry-run` only reads. It also prunes images that nested daemons in sidecars
-labeled `moonmind.kind=session-docker-sidecar` report as unused.
+`--dry-run` only reads. Container and volume prunes select only MoonMind labels
+no deployment service or volume carries, so stopped stacks keep their data. It
+also prunes unused images inside `moonmind.kind=session-docker-sidecar` sidecars.
 
 ---
 
