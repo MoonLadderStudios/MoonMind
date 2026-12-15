@@ -82,12 +82,17 @@ cannot authorize artifact recovery or mint operator permission. Parent/child,
 workflow/session, tool, job-owner, expiry, and action restrictions remain at the
 owning endpoint. A bare service principal is not a generic artifact-read grant.
 
-An admitted operator can inherit runtime selections from any existing instance
-workflow by naming its parent, without task identity headers. A machine needs
-the matching verified parent and both child-create and runtime-inheritance
-scopes. Recorded person ownership and retired administrator flags grant neither
-permission; missing parents remain unavailable. Headerless inheritance records
-the selected parent as lineage without granting workflow-scoped machine authority.
+`moonmind/security/run_access.py` decides who may read, cancel or drive a
+workflow and what belongs to it, such as its sessions, artifacts and logs. With
+login off the single operator may do all of it to every existing workflow,
+whoever an older release recorded. Any other refusal answers as if the workflow
+did not exist.
+
+An admitted caller can inherit runtime selections by naming a parent workflow
+they own, without task identity headers. A machine needs the matching verified
+parent and both child-create and runtime-inheritance scopes. Headerless
+inheritance records the selected parent as lineage without granting
+workflow-scoped machine authority.
 
 Historical execution and job owner values retain their provenance and idempotency
 namespaces. The guarded converter grants operator access per eligible retained

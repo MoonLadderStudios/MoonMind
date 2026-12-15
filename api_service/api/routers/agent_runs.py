@@ -41,6 +41,8 @@ from moonmind.schemas.temporal_artifact_models import (
     SessionResourceListResponse,
     SessionResourceModel,
 )
+from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import RunAccess, may_access_run, reaches_every_run
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
     TemporalArtifactAuthorizationError,
@@ -98,101 +100,38 @@ async def _load_managed_run_record(
             detail="Invalid agent run id",
         ) from exc
 
-def _enum_value(value: object) -> object:
-    return getattr(value, "value", value)
 
-def _coerce_owner_id(value: object) -> str | None:
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            candidate = _coerce_owner_id(item)
-            if candidate:
-                return candidate
-        return None
-    candidate = str(value or "").strip()
-    return candidate or None
+async def _require_observability_access(
+    record: object,
+    user: OperatorAdmission,
+    *,
+    what: str,
+    missing: str = "Observability record not found for this agent run",
+) -> None:
+    """Answer the observability of a run the caller may not read as missing."""
 
-async def _load_execution_owner_binding(
-    workflow_id: str,
-) -> tuple[str | None, str | None]:
-    for candidate_workflow_id in _execution_owner_binding_candidates(workflow_id):
-        owner_type, owner_id = await _load_exact_execution_owner_binding(
-            candidate_workflow_id
-        )
-        if owner_id or (owner_type and owner_type != "user"):
-            return owner_type, owner_id
-    return None, None
-
-def _execution_owner_binding_candidates(workflow_id: str) -> tuple[str, ...]:
-    normalized_workflow_id = str(workflow_id or "").strip()
-    if not normalized_workflow_id:
-        return ()
-
-    candidates: list[str] = [normalized_workflow_id]
-    parent_workflow_id: str | None = None
-    if ":agent:" in normalized_workflow_id:
-        parent_workflow_id = normalized_workflow_id.partition(":agent:")[0]
-    elif ":session:" in normalized_workflow_id:
-        parent_workflow_id = normalized_workflow_id.partition(":session:")[0]
-    else:
-        parts = normalized_workflow_id.split(":")
-        if normalized_workflow_id.startswith("mm:") and len(parts) >= 2:
-            parent_workflow_id = f"{parts[0]}:{parts[1]}"
-        elif len(parts) > 1:
-            parent_workflow_id = parts[0]
-
-    if parent_workflow_id:
-        parent_workflow_id = parent_workflow_id.strip()
-        if parent_workflow_id and parent_workflow_id != normalized_workflow_id:
-            candidates.append(parent_workflow_id)
-
-    return tuple(dict.fromkeys(candidates))
-
-async def _load_exact_execution_owner_binding(
-    workflow_id: str,
-) -> tuple[str | None, str | None]:
-    from api_service.db.base import get_async_session_context
-    from api_service.db.models import TemporalExecutionCanonicalRecord
-
-    normalized_workflow_id = str(workflow_id or "").strip()
-    if not normalized_workflow_id:
-        return None, None
-
-    async with get_async_session_context() as db:
-        record = await db.get(TemporalExecutionCanonicalRecord, normalized_workflow_id)
-        if record is None:
-            return None, None
-
-        search_attributes = dict(getattr(record, "search_attributes", None) or {})
-        owner_type = str(_enum_value(getattr(record, "owner_type", None)) or "").strip().lower()
-        owner_id = str(getattr(record, "owner_id", "") or "").strip()
-        if not owner_id:
-            owner_id = _coerce_owner_id(search_attributes.get("mm_owner_id")) or ""
-        if not owner_type:
-            owner_type = "system" if owner_id.lower() == "system" or not owner_id else "user"
-        return owner_type or None, owner_id or None
-
-async def _require_observability_access(record: object, user: Any) -> None:
-    # Single-user (#4351): agent-run observability is instance-visible to
-    # the admitted operator. The shared admission boundary (get_instance_access)
-    # owns access; retained owner bindings persist as provenance and never
-    # gate reads. State/source/approval validation stays at owning bounds.
     workflow_id = str(getattr(record, "workflow_id", "") or "").strip()
-    if not workflow_id:
+    if not workflow_id and reaches_every_run(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to access observability for this run.",
         )
-    return None
+    if not await may_access_run(user, workflow_id, RunAccess.READ, what=what):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing)
 
-async def _require_agent_run_access(agent_run_id: str, user: Any) -> None:
-    # Single-user (#4351): agent-run and session projections are
-    # instance-visible to the admitted operator. See above.
-    if not str(agent_run_id or "").strip():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to access this agent run or its session projection.",
-        )
-    return None
+
+async def _require_session_access(
+    agent_run_id: str, user: OperatorAdmission, *, reading: bool = False
+) -> None:
+    """Answer the session of a run the caller may not access as missing.
+
+    A managed session records the id of the workflow it runs for.
+    """
+
+    access = RunAccess.READ if reading else RunAccess.CONTROL
+    if not await may_access_run(user, agent_run_id, access, what="session output"):
+        _session_projection_not_found()
+
 
 def _session_projection_not_found() -> None:
     raise HTTPException(
@@ -342,7 +281,7 @@ async def _load_session_projection_for_alias(
     if record is None:
         return None
 
-    await _require_agent_run_access(record.agent_run_id, user)
+    await _require_session_access(record.agent_run_id, user, reading=True)
     return await _build_agent_run_artifact_session_projection(
         agent_run_id=record.agent_run_id,
         session_id=record.session_id,
@@ -1429,7 +1368,7 @@ async def get_observability_summary(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Observability record not found for this agent run",
         )
-    await _require_observability_access(record, _user)
+    await _require_observability_access(record, _user, what="run summary")
 
     run_status = getattr(record, "status", None)
     is_terminal = run_status in _OBSERVABILITY_TERMINAL_STATUSES
@@ -1477,7 +1416,7 @@ async def get_agent_run_artifact_session(
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ArtifactSessionProjectionModel:
-    await _require_agent_run_access(agent_run_id, _user)
+    await _require_session_access(agent_run_id, _user, reading=True)
     projection = await _build_agent_run_artifact_session_projection(
         principal=access_principal(_user),
         agent_run_id=agent_run_id,
@@ -1616,7 +1555,7 @@ async def control_agent_run_artifact_session(
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ArtifactSessionControlResponse:
-    await _require_agent_run_access(agent_run_id, _user)
+    await _require_session_access(agent_run_id, _user)
     store = ManagedSessionStore(_get_managed_session_store_root())
     try:
         record = await asyncio.to_thread(store.load, session_id)
@@ -1760,7 +1699,7 @@ async def get_agent_run_observability_events(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Observability record not found for this agent run",
         )
-    await _require_observability_access(record, _user)
+    await _require_observability_access(record, _user, what="run events")
     stream_filters = set(stream or [])
     kind_filters = {item for item in (kind or []) if item}
     session_epoch_filters = set(session_epoch or [])
@@ -1826,7 +1765,7 @@ async def stream_agent_run_live_logs(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Observability record not found for this agent run",
         )
-    await _require_observability_access(record, _user)
+    await _require_observability_access(record, _user, what="live log")
 
     # Check if run ended => artifact fallback
     if getattr(record, "status", None) in _OBSERVABILITY_TERMINAL_STATUSES:
@@ -1913,7 +1852,7 @@ async def stream_agent_run_log(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Observability record not found for this agent run",
         )
-    await _require_observability_access(record, _user)
+    await _require_observability_access(record, _user, what="log")
 
     if stream_name == "merged":
         artifacts_root = Path(_get_agent_runtime_artifacts_root()).resolve()
@@ -2050,12 +1989,12 @@ async def get_agent_run_diagnostics(
     store = ManagedRunStore(_get_agent_runtime_store_root())
     record = await _load_managed_run_record(store, id)
     
+    missing = "Diagnostics artifact not found"
     if not record or not record.diagnostics_ref:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Diagnostics artifact not found",
-        )
-    await _require_observability_access(record, _user)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing)
+    await _require_observability_access(
+        record, _user, what="diagnostics", missing=missing
+    )
         
     artifacts_root = Path(_get_agent_runtime_artifacts_root()).resolve()
     artifact_path = (artifacts_root / record.diagnostics_ref).resolve()

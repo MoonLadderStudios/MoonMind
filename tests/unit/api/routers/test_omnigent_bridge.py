@@ -717,11 +717,12 @@ def test_get_session_unknown_session_is_not_found() -> None:
 
 
 def test_get_session_denies_unadmitted_caller() -> None:
-    # Retained person ownership does not admit a caller to the operator surface.
+    # Retained person ownership does not admit a caller to the operator surface,
+    # and the refusal does not say that the session exists.
     client, _, _ = _build(caller=SimpleNamespace(id=_USER_ID, is_superuser=False))
     resp = client.get(f"{OMNIGENT_BRIDGE_MOUNT_PATH}/v1/sessions/sess-77")
-    assert resp.status_code == 403
-    assert resp.json()["detail"]["code"] == "workflow_ownership_denied"
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "omnigent_bridge_session_unknown"
 
 
 def test_list_agents_returns_catalog() -> None:
@@ -1756,17 +1757,17 @@ def test_proxy_stream_passes_through_untyped_upstream_frames() -> None:
     assert "event: error" not in response.text
 
 
-def test_proxy_preserves_unknown_and_unadmitted_error_contracts() -> None:
+def test_proxy_answers_unadmitted_callers_as_an_unknown_session() -> None:
     owner = SimpleNamespace(workflow_id="mm:w1", agent_run_id="ar-1")
-    for binding, caller, expected_status in (
-        (None, OperatorAdmission(via="loopback"), 404),
-        (owner, SimpleNamespace(id=_USER_ID, is_superuser=False), 403),
+    errors = []
+    for binding, caller in (
+        (None, OperatorAdmission(via="loopback")),
+        (owner, SimpleNamespace(id=_USER_ID, is_superuser=False)),
     ):
         proxy = _FakeProxy(session_owner=binding)
         store = _FakeStore()
         store.get_session_by_provider_session_id = AsyncMock(return_value=None)
         client, _, _ = _build(proxy=proxy, store=store, caller=caller)
-        errors = []
         for suffix, method, body in (
             ("", "get", None),
             ("", "delete", None),
@@ -1776,9 +1777,9 @@ def test_proxy_preserves_unknown_and_unadmitted_error_contracts() -> None:
             response = client.request(
                 method, f"{_CREATE_PATH}/sess-77{suffix}", json=body
             )
-            assert response.status_code == expected_status
+            assert response.status_code == 404
             errors.append(response.json())
-        assert all(error == errors[0] for error in errors)
+    assert all(error == errors[0] for error in errors)
 
 
 @pytest.mark.parametrize(

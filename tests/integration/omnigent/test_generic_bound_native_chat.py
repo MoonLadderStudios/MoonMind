@@ -850,9 +850,8 @@ async def test_generic_native_stream_rechecks_runtime_cleanup(
         try:
             initial = await store.get_session_by_chat_binding_id(row.chat_binding_id)
             user = OperatorAdmission(via="loopback")
-            assert bridge._effective_capabilities(initial, user).capabilities[
-                "viewTranscript"
-            ]
+            resolution = await bridge._effective_capabilities(initial, user)
+            assert resolution.capabilities["viewTranscript"]
             await _invalidate_authority(store, row, "runtime_cleanup")
             monkeypatch.setattr(bridge, "_FACADE_STREAM_REAUTH_EVERY_POLLS", 1)
 
@@ -918,9 +917,8 @@ async def test_generic_native_scan_scope_and_canonical_command(
             row.omnigent_session_id
         )
         user = OperatorAdmission(via="loopback")
-        assert bridge._effective_capabilities(provider_row, user).capabilities[
-            "sendMessage"
-        ], "provider lookup never refreshed"
+        resolution = await bridge._effective_capabilities(provider_row, user)
+        assert resolution.capabilities["sendMessage"], "provider lookup never refreshed"
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(
                 app=_application(store, os.environ["OMNIGENT_SERVER_URL"])

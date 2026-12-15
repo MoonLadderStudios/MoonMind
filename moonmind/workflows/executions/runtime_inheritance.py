@@ -18,6 +18,8 @@ from moonmind.runtime_intent import (
     model_selection_fields,
     provider_profile_ref_from_mapping,
 )
+from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import RunAccess, may_access_run
 from moonmind.workflows.executions.runtime_defaults import normalize_runtime_id
 
 # Inheritance directive values accepted on the wire.
@@ -45,15 +47,15 @@ class RuntimeInheritanceError(Exception):
 class ExecutionPrincipal:
     """Caller identity used to gate child-agent runtime inheritance.
 
-    ``is_instance_operator`` carries the existing transport/ingress admission
-    without a person or role. ``workflow_id`` / ``run_id`` / ``agent_run_id`` are
+    ``admission`` is the admitted caller, or None for a machine.
+    ``workflow_id`` / ``run_id`` / ``agent_run_id`` are
     populated when the caller asserts a workflow identity through trusted
     transport headers, *and* that identity has been verified (the executions
     router verifies the workflow via ``TemporalExecutionService.describe_execution``).
     ``scopes`` carries the capabilities granted to the principal.
     """
 
-    is_instance_operator: bool = False
+    admission: Optional[OperatorAdmission] = None
     workflow_id: Optional[str] = None
     run_id: Optional[str] = None
     agent_run_id: Optional[str] = None
@@ -337,22 +339,26 @@ async def _load_authorised_parent(
 ) -> Any:
     """Load *parent_workflow_id* and verify the principal may inherit from it.
 
-    An admitted operator may select any existing instance workflow. Machines
-    need the matching verified workflow identity and both child/runtime scopes;
-    recorded ownership is provenance, not authority to select another parent.
-    Raises ``RuntimeInheritanceError`` when the parent cannot be loaded or the
-    caller lacks authority.
+    An admitted person may name only a run they own; another owner's answers as
+    a missing one. Machines need the matching verified workflow identity and
+    both child/runtime scopes. Raises ``RuntimeInheritanceError`` when the
+    parent cannot be loaded or the caller lacks authority.
     """
 
+    missing = RuntimeInheritanceError(
+        f"Parent execution {parent_workflow_id!r} was not found.",
+        code="parent_execution_not_found",
+    )
+    if principal.admission is not None and not await may_access_run(
+        principal.admission, parent_workflow_id, RunAccess.CONTROL
+    ):
+        raise missing
     try:
         record = await service.describe_execution(parent_workflow_id)
     except Exception as exc:
-        raise RuntimeInheritanceError(
-            f"Parent execution {parent_workflow_id!r} was not found.",
-            code="parent_execution_not_found",
-        ) from exc
+        raise missing from exc
 
-    if principal.is_instance_operator:
+    if principal.admission is not None:
         return record
 
     if (

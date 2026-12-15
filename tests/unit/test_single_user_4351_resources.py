@@ -175,7 +175,8 @@ def test_policy_instance_visibility_preserves_versions_and_permissions():
     assert policy_router._can_read_policy(private_policy, None) is True
 
 
-def test_artifact_operator_visibility_and_machine_isolation():
+@pytest.mark.asyncio
+async def test_artifact_operator_visibility_and_machine_isolation():
     """R1/R5: operator sees instance artifacts; another execution is denied."""
     service = TemporalArtifactService.__new__(TemporalArtifactService)
     assert service._is_instance_operator_principal("operator") is True
@@ -189,10 +190,10 @@ def test_artifact_operator_visibility_and_machine_isolation():
         artifact_id="a1", created_by_principal="workflow:mm:other-run"
     )
     # Operator control is allowed without human-owner lookup.
-    service._assert_mutation_access(artifact, principal="operator")
+    await service._assert_mutation_access(artifact, principal="operator")
     # Another execution's mutation attempt stays denied.
     with pytest.raises(TemporalArtifactAuthorizationError):
-        service._assert_mutation_access(artifact, principal="workflow:mm:my-run")
+        await service._assert_mutation_access(artifact, principal="workflow:mm:my-run")
 
 
 @pytest.mark.asyncio
@@ -494,17 +495,19 @@ async def test_machine_binding_success_and_cross_execution_deny():
         artifact_id="a-own", created_by_principal="workflow:mm:my-run", metadata_json={}
     )
     # Owning-execution binding succeeds.
-    service._assert_mutation_access(owned, principal="workflow:mm:my-run")
+    await service._assert_mutation_access(owned, principal="workflow:mm:my-run")
     # Cross-execution mutation stays denied.
     with pytest.raises(TemporalArtifactAuthorizationError):
-        service._assert_mutation_access(
+        await service._assert_mutation_access(
             SimpleNamespace(
-                artifact_id="a-own", created_by_principal="workflow:mm:other-run", metadata_json={}
+                artifact_id="a-own",
+                created_by_principal="workflow:mm:other-run",
+                metadata_json={},
             ),
             principal="workflow:mm:my-run",
         )
     # Operator control stays allowed without a human-owner lookup.
-    service._assert_mutation_access(owned, principal="operator")
+    await service._assert_mutation_access(owned, principal="operator")
 
     # Saved-work reads: operator bypass succeeds; cross-execution denied.
     service._repository = SimpleNamespace(
@@ -894,15 +897,6 @@ def test_r1c_execution_instance_visibility_and_principal():
         user=operator, owner_type=None, owner_id=None
     )
     assert (owner_type, owner_id) == (None, None)
-
-    # Every record is visible to the admitted operator.
-    foreign_record = SimpleNamespace(owner_type="user", owner_id=str(uuid4()))
-    assert (
-        executions_router._execution_record_visible_to_user(
-            foreign_record, operator
-        )
-        is True
-    )
 
     # Control-path principals fall back to the stable instance principal
     # when the operator has no persisted account row.

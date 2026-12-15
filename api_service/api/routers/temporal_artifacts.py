@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_service.auth_providers import (
     get_artifact_access,
     get_instance_access_optional,
-    instance_operator_principal,
 )
 from api_service.db.base import get_async_session
 from moonmind.schemas.temporal_artifact_models import (
@@ -29,6 +28,7 @@ from moonmind.schemas.temporal_artifact_models import (
     LinkArtifactRequest,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.run_access import RunAccess, may_access_run
 from moonmind.workflows.temporal.storage_io import attribute_storage_io
 from moonmind.workflows.temporal.artifacts import (
     ArtifactTransactionOwnership,
@@ -243,7 +243,24 @@ async def _resolve_principal(
     # mode. Ordinary account-free admission carries no person identity.
     if not isinstance(user, OperatorAdmission):
         raise HTTPException(status_code=401, detail={"code": "auth_required"})
-    return instance_operator_principal()
+    return user.owner_id
+
+
+async def _require_own_run(
+    admission: OperatorAdmission, workflow_id: str | None
+) -> None:
+    """Attach an artifact only to a run the caller may drive."""
+
+    if workflow_id and not await may_access_run(
+        admission, workflow_id, RunAccess.CONTROL
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "execution_not_found",
+                "message": f"Workflow execution {workflow_id} was not found",
+            },
+        )
 
 
 @router.post(
@@ -256,7 +273,11 @@ async def create_artifact(
     payload: CreateArtifactRequest,
     principal: str = Depends(_resolve_principal),
     service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
+    *,
+    access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> CreateArtifactResponse:
+    if payload.link is not None:
+        await _require_own_run(access.admission, payload.link.workflow_id)
     try:
         artifact, upload = await service.create(
             principal=principal,
@@ -294,6 +315,7 @@ async def create_artifact(
             metadata=payload.metadata,
         ),
     )
+
 
 @router.put("/api/artifacts/{artifact_id}/content", response_model=ArtifactRefModel)
 async def upload_artifact_content(
@@ -518,6 +540,7 @@ async def link_artifact(
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ArtifactMetadataModel:
+    await _require_own_run(access.admission, payload.workflow_id)
     try:
         await service.link_artifact(
             artifact_id=artifact_id,

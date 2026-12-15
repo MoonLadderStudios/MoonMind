@@ -12,6 +12,7 @@ from moonmind.omnigent.effective_capabilities import (
     resolve_bridge_row_capabilities,
     resolve_effective_capabilities,
 )
+from moonmind.security.operator_admission import OperatorAdmission
 
 
 def test_provider_capabilities_are_adapted_to_complete_canonical_namespace():
@@ -226,6 +227,25 @@ def test_retired_admin_flag_cannot_grant_approval_or_cleanup(is_superuser):
     assert grants["cleanupSession"] is False
 
 
+def test_an_administrator_may_look_at_another_persons_session_only():
+    # Whatever the session's owner was granted, recorded or not, is not theirs.
+    for metadata in (
+        {},
+        {"callerAuthorities": {"operator": dict.fromkeys(CAPABILITY_NAMES, True)}},
+    ):
+        grants = caller_capabilities_for_bridge(
+            SimpleNamespace(metadata_=metadata),
+            OperatorAdmission(via="loopback", is_admin=True),
+            view_only=True,
+        )
+        assert set(grants) == set(CAPABILITY_NAMES)
+        assert {name for name, granted in grants.items() if granted} == {
+            "viewTranscript",
+            "readResources",
+            "viewSubagents",
+        }
+
+
 def test_provider_control_adapter_preserves_reads_and_distinct_cleanup_authority():
     adapted = adapt_provider_capabilities(
         {"sendFollowUp": True, "clearSession": True, "terminalCleanup": False}
@@ -245,8 +265,6 @@ def test_provider_control_adapter_preserves_reads_and_distinct_cleanup_authority
 
 
 def test_operator_preserves_retained_uuid_grants_without_resolving_a_user():
-    from moonmind.security.operator_admission import OperatorAdmission
-
     principal = "00000000-0000-0000-0000-000000000123"
     operator = OperatorAdmission(via="loopback")
     row = SimpleNamespace(
@@ -289,8 +307,6 @@ def test_operator_preserves_retained_uuid_grants_without_resolving_a_user():
 
 
 def test_operator_historical_authority_never_falls_back_to_unrestricted():
-    from moonmind.security.operator_admission import OperatorAdmission
-
     operator = OperatorAdmission(via="loopback")
     for authorities in (
         {"foreign-owner": _all()},

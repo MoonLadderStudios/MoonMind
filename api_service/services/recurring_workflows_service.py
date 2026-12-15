@@ -2001,7 +2001,6 @@ class RecurringWorkflowsService:
         """
         from fastapi import HTTPException
 
-        from api_service.auth_providers import instance_operator_principal
         from moonmind.workflows.executions.execution_contract import (
             merge_workflow_input,
             snapshot_workflow_from_artifact_payload,
@@ -2072,7 +2071,7 @@ class RecurringWorkflowsService:
             parameters,
             session=self._session,
             access=access,
-            principal=instance_operator_principal() if actor is not None else "system",
+            principal=actor.owner_id if actor is not None else "system",
         )
         input_artifacts = await self._validate_model_selection_submission(
             target,

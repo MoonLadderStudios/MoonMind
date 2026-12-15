@@ -161,7 +161,11 @@ async def test_restore_admission_delegates_verified_checkpoint_closure(tmp_path,
 async def test_claimed_turn_admits_only_its_recorded_launch_inputs(
     instruction_authority,
 ):
-    from api_service.db.models import WorkflowCheckpointBranchTurn
+    from api_service.db.models import (
+        TemporalExecutionCanonicalRecord,
+        TemporalExecutionOwnerType,
+        WorkflowCheckpointBranchTurn,
+    )
 
     fixture = instruction_authority
     context = await fixture.put(b'{"kind":"context"}', linked=True)
@@ -185,9 +189,17 @@ async def test_claimed_turn_admits_only_its_recorded_launch_inputs(
         turn.context_bundle_ref = context
         turn.source_checkpoint_ref = checkpoint
         turn.step_execution_manifest_ref = manifest
+        source = await session.get(TemporalExecutionCanonicalRecord, "source")
+        source.owner_type = TemporalExecutionOwnerType.USER
+        source.owner_id = owner_id = str(uuid4())
         await session.commit()
     client = await branch_fixtures._dispatch_claimed(fixture)
     client.start_workflow.assert_awaited_once()
+    # The branch runs as the source run's owner, so on their credentials.
+    assert client.start_workflow.await_args.kwargs["search_attributes"] == {
+        "mm_owner_type": "user",
+        "mm_owner_id": owner_id,
+    }
     destination = ArtifactAccessContext.for_execution(fixture.identity.workflow_id)
     async with fixture.sessions() as session:
         service = fixture.artifacts(session)

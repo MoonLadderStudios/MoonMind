@@ -113,9 +113,9 @@ MoonMind:
 
 | Area | State |
 | --- | --- |
-| Admission | Network-only: loopback, an approved publication, or a trusted proxy header. Every admitted request acts for one owner, the single operator. |
+| Admission | Network-only: loopback, an approved publication, or a trusted proxy header. Every admitted request acts for one owner, the single operator. Until sign-in exists, login mode stays off whatever `OMNIGENT_AUTH_ENABLED` says. |
 | Connections, secrets, provider profiles, schedules | Each has one owner, checked on every use as described under [ownership model](#ownership-model). With login off they are all the operator's. |
-| Workflows | Owner type and owner id are recorded and decide whose credentials a run uses. The operator's record `system`. Nothing reads them for access yet. |
+| Workflows | The recorded owner decides whose credentials a run uses and who may drive, cancel or read it, as described under [execution boundary](#execution-boundary). The operator's record `system`, and with login off the operator reaches every run. |
 | Calls to Omnigent | A static `OMNIGENT_API_TOKEN` or, in test stacks, the machine token below. Omnigent auth off needs none. |
 | Hosts | Each host container receives an Omnigent bearer in its environment and mounts one workspace path. |
 | Account tables | Retired by a one-way conversion. Downgrade is refused. |
@@ -292,7 +292,7 @@ start a child that inherits its runtime.
 | Moment | Rule |
 | --- | --- |
 | Launch | The owner is the admitted person. Every profile, connection and secret is resolved in that owner's scope. |
-| Launch with no person | Refused. Today such a launch is recorded as `system`, which would become a way to borrow credentials. |
+| Launch with no person | Refused in login mode, repository events included. Recording it as `system` would be a way to borrow credentials. |
 | Activities | Credential resolution receives the recorded owner, never the caller of the moment. |
 | Retries, Continue-As-New, interrupted-step restarts, recovery | Keep the recorded owner. |
 | Child workflows and runtime inheritance | A child inherits its parent's owner. A person may name only a parent they own. |
@@ -300,7 +300,7 @@ start a child that inherits its runtime.
 | Issue automation | It is a schedule or workflow like any other, so it uses its owner's GitHub connection. |
 | Chat, terminal attach, steering, approvals, resume | Owner only. These can make an agent reveal its credentials. |
 | Cancel and terminate | Owner or administrator. |
-| Run output: logs, artifacts, diffs, chat history | Owner or administrator. |
+| Run output: logs, artifacts, diffs, chat history | Owner or administrator, whose read is recorded where the owner can see it. |
 | Removed owner | Their schedules pause and their work stops, each with a visible reason. |
 
 Nothing ever falls back to another person's credentials.

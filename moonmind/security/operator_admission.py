@@ -133,18 +133,39 @@ class OperatorAdmissionError(Exception):
         return 503
 
 
+#: MoonMind cannot sign a person in yet. The change that lets it turns this on.
+SIGN_IN_AVAILABLE = False
+
+
+def login_mode_enabled(environ: Mapping | None = None) -> bool:
+    """Whether every request and every launch must come from a signed-in person.
+
+    ``OMNIGENT_AUTH_ENABLED`` alone does not mean that: it already turns on
+    Omnigent's own accounts for installations whose MoonMind admits its single
+    operator by network, and their automated launches name no person.
+    """
+
+    if not SIGN_IN_AVAILABLE:
+        return False
+    source = environ if environ is not None else os.environ
+    value = str(source.get("OMNIGENT_AUTH_ENABLED", "") or "")
+    return value.strip().lower() in {"1", "true", "yes"}
+
+
 @dataclass(frozen=True)
 class OperatorAdmission:
     """Permission to use the operator interface (no person identity).
 
     ``owner_id`` is the one owner whose connections, secrets, provider
-    profiles and schedules this caller reaches. With login off that is the
-    single operator.
+    profiles, schedules and runs this caller reaches. With login off that is
+    the single operator. ``is_admin`` also lets the caller read and cancel
+    other people's runs (``moonmind.security.run_access``).
     """
 
     via: str  # "loopback" | "host_publish" | "approved_publication" | "trusted_ingress"
     subject: None = None  # Always None: no persisted person is resolved.
     owner_id: str = OPERATOR_OWNER_ID
+    is_admin: bool = False
 
     def __post_init__(self) -> None:
         if str(UUID(self.owner_id)) != self.owner_id:

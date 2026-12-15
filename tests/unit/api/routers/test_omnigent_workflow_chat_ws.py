@@ -16,6 +16,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -44,6 +45,8 @@ from api_service.api.routers.omnigent_bridge import (
 from api_service.api.workflow_chat_access import get_workflow_chat_access
 from moonmind.omnigent.bridge_config import HOST_PROTOCOL_MODE_PROXY
 from moonmind.omnigent.effective_capabilities import CAPABILITY_NAMES
+from moonmind.security import run_access
+from moonmind.security.operator_admission import OperatorAdmission
 
 _USER_ID = uuid4()
 _UNSET = object()
@@ -420,6 +423,36 @@ def test_non_owner_ws_is_non_enumerating() -> None:
     disconnect = _connect_expect_close(client, _ws_path("v1/sessions/updates"))
     assert disconnect.code == WS_CLOSE_BINDING_UNKNOWN
     assert disconnect.reason == "omnigent_chat_binding_unknown"
+
+
+def test_another_owners_chat_ws_is_refused_or_view_only(monkeypatch) -> None:
+    """Neither another owner nor an administrator can drive a session."""
+    alice, bob, administrator = (str(uuid4()) for _ in range(3))
+    recorded = AsyncMock()
+    monkeypatch.setattr(run_access, "run_owner_id", AsyncMock(return_value=alice))
+    monkeypatch.setattr(run_access, "record_administrator_read", recorded)
+    row = _row(metadata_={**_row().metadata_, "callerAuthorities": {}})
+
+    def connect(owner_id, suffix):
+        client = _build(store=_FakeStore(row=row))
+        client.app.dependency_overrides[get_workflow_chat_access] = lambda: (
+            OperatorAdmission(
+                via="loopback", owner_id=owner_id, is_admin=owner_id == administrator
+            )
+        )
+        return _connect_expect_close(client, _ws_path(suffix))
+
+    updates = "v1/sessions/updates"
+    assert connect(alice, updates).code == 1000
+    refused = connect(bob, updates)
+    assert refused.code == WS_CLOSE_BINDING_UNKNOWN
+    assert refused.reason == "omnigent_chat_binding_unknown"
+    recorded.assert_not_awaited()
+
+    assert connect(administrator, updates).code == 1000
+    recorded.assert_awaited()
+    attach = f"v1/sessions/{_CHAT_BINDING_ID}/resources/terminals/term-1/attach"
+    assert connect(administrator, attach).code == WS_CLOSE_CAPABILITY_DENIED
 
 
 def test_unknown_binding_ws_is_non_enumerating() -> None:

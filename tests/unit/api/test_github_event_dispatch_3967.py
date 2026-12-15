@@ -45,6 +45,7 @@ from api_service.services.github_event_dispatch import (
     build_dispatch_parameters,
     enforce_event_publication_intent,
 )
+from moonmind.workflows.temporal.service import TemporalExecutionValidationError
 
 _SECRET = b"dispatch-binding-test-secret-3967"
 _INSTALLATION = "12345"
@@ -167,6 +168,44 @@ def test_dispatcher_parameters_pass_real_admission_gates(
     assert len(rows) == 1
     assert rows[0].workflow_id == ref
     assert rows[0].create_idempotency_key == identity_key
+
+
+def test_an_event_has_no_owner_where_people_sign_in(
+    service_session_factory, mock_client_adapter, monkeypatch
+):
+    """A repository event comes from no person, so it may use nobody's access."""
+    import asyncio
+
+    monkeypatch.setattr(
+        "moonmind.workflows.temporal.service.login_mode_enabled", lambda: True
+    )
+
+    async def _run() -> None:
+        async with service_session_factory() as session:
+            await TemporalEventExecutionDispatcher(
+                session, temporal_client_adapter=mock_client_adapter
+            ).dispatch(
+                preset_slug="github-issue-search-and-implement",
+                identity_key="github-event:unowned",
+                repository=_REPO,
+                issue_number=7,
+                title="GitHub event",
+                parameters=build_dispatch_parameters(
+                    preset_slug="github-issue-search-and-implement",
+                    repository=_REPO,
+                    issue_number=7,
+                    delivery_key="github-delivery:unowned",
+                    identity_key="github-event:unowned",
+                    execution_limits={},
+                ),
+            )
+
+    with pytest.raises(TemporalExecutionValidationError, match="names no person"):
+        asyncio.run(_run())
+    mock_client_adapter.start_workflow.assert_not_awaited()
+    assert not asyncio.run(
+        _canonical_by_idempotency(service_session_factory, "github-event:unowned")
+    )
 
 
 def test_dispatcher_expands_preset_steps_not_prose(

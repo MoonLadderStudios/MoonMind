@@ -551,8 +551,8 @@ def test_get_observability_summary_allows_owner_access() -> None:
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     f"/api/agent-runs/{uuid4()}/observability-summary"
@@ -581,16 +581,7 @@ def test_observability_summary_allows_parent_workflow_owner() -> None:
     mock_record.live_stream_capable = True
     mock_record.workflow_id = child_workflow_id
 
-    async def load_exact_owner_binding(
-        workflow_id: str,
-    ) -> tuple[str | None, str | None]:
-        if workflow_id == child_workflow_id:
-            return None, None
-        if workflow_id == agent_run_id:
-            return "user", str(owner_id)
-        return None, None
-
-    exact_lookup = AsyncMock(side_effect=load_exact_owner_binding)
+    owner_lookup = AsyncMock(return_value=str(owner_id))
 
     with TestClient(app) as test_client:
         with patch(
@@ -598,8 +589,8 @@ def test_observability_summary_allows_parent_workflow_owner() -> None:
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_exact_execution_owner_binding",
-                new=exact_lookup,
+                "moonmind.security.run_access.run_owner_id",
+                new=owner_lookup,
             ):
                 response = test_client.get(
                     f"{_agent_run_api_path(agent_run_id)}/observability-summary"
@@ -607,9 +598,9 @@ def test_observability_summary_allows_parent_workflow_owner() -> None:
 
     assert response.status_code == 200
     assert response.json()["summary"]["supportsLiveStreaming"] is True
-    # Single-user (#4351): instance visibility; owner bindings are
-    # provenance and are no longer consulted for the admitted operator.
-    assert exact_lookup.await_args_list == []
+    # With login off the single operator reaches every run, so its owner is
+    # never looked up.
+    owner_lookup.assert_not_awaited()
 
 def test_observability_summary_allows_operator_despite_owner_mismatch() -> None:
     # Single-user (#4351): the admitted operator reads every instance
@@ -634,16 +625,7 @@ def test_observability_summary_allows_operator_despite_owner_mismatch() -> None:
     mock_record.live_stream_capable = True
     mock_record.workflow_id = child_workflow_id
 
-    async def load_exact_owner_binding(
-        workflow_id: str,
-    ) -> tuple[str | None, str | None]:
-        if workflow_id == child_workflow_id:
-            return "user", str(child_owner_id)
-        if workflow_id == agent_run_id:
-            return "user", str(owner_id)
-        return None, None
-
-    exact_lookup = AsyncMock(side_effect=load_exact_owner_binding)
+    owner_lookup = AsyncMock(return_value=str(child_owner_id))
 
     with TestClient(app) as test_client:
         with patch(
@@ -651,8 +633,8 @@ def test_observability_summary_allows_operator_despite_owner_mismatch() -> None:
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_exact_execution_owner_binding",
-                new=exact_lookup,
+                "moonmind.security.run_access.run_owner_id",
+                new=owner_lookup,
             ):
                 response = test_client.get(
                     f"{_agent_run_api_path(agent_run_id)}/observability-summary"
@@ -686,8 +668,8 @@ def test_get_observability_summary_allows_operator_cross_owner_access() -> None:
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     f"/api/agent-runs/{uuid4()}/observability-summary"
@@ -2544,8 +2526,8 @@ def test_get_agent_run_observability_events_allows_owner_access() -> None:
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 with patch(
                     "api_service.api.routers.agent_runs._load_agent_run_session_record",
@@ -2586,8 +2568,8 @@ def test_get_agent_run_observability_events_allows_operator_cross_owner_access()
             return_value=mock_record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     f"/api/agent-runs/{uuid4()}/observability/events"
@@ -3032,7 +3014,7 @@ def test_list_session_resources_preserves_artifact_outage(dependency):
     app = _app_with_agent_and_session_routers(user, artifact_service)
     with TestClient(app, raise_server_exceptions=False) as client:
         with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=_build_session_record()):
-            with patch("api_service.api.routers.agent_runs._load_execution_owner_binding", new=AsyncMock(return_value=("user", str(user_id)))):
+            with patch("moonmind.security.run_access.run_owner_id", new=AsyncMock(return_value=str(user_id))):
                 response = client.get("/api/sessions/sess:wf-task-1:codex_cli/resources")
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == f"artifact_{dependency}_unavailable"
@@ -3067,8 +3049,8 @@ def test_list_session_resources_returns_authorized_redacted_artifact_projection(
     with TestClient(app) as test_client:
         with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources"
@@ -3115,8 +3097,8 @@ def test_list_session_resources_encodes_advertised_resource_urls() -> None:
             return_value=record,
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     f"/api/sessions/{quote('sess?foo#bar', safe='')}/resources"
@@ -3148,8 +3130,8 @@ def test_list_session_resource_files_alias_reads_durable_degraded_session() -> N
     with TestClient(app) as test_client:
         with patch("api_service.api.routers.agent_runs.ManagedSessionStore.load", return_value=record):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources/files"
@@ -3188,8 +3170,8 @@ def test_list_session_resources_allows_operator_cross_owner_access() -> None:
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources"
@@ -3215,8 +3197,8 @@ def test_session_resource_content_requires_artifact_in_session_projection() -> N
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources/art_outside/content"
@@ -3276,8 +3258,8 @@ def test_session_resource_content_reads_authorized_artifact_with_principal(tmp_p
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources/art_summary/content"
@@ -3323,8 +3305,8 @@ def test_session_resource_download_returns_attachment(tmp_path) -> None:
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(user_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(user_id)),
             ):
                 response = test_client.get(
                     "/api/sessions/sess:wf-task-1:codex_cli/resources/art_summary/download"
@@ -3414,8 +3396,8 @@ def test_get_agent_run_artifact_session_projection_allows_owner_access() -> None
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli"
@@ -3462,8 +3444,8 @@ def test_get_agent_run_artifact_session_projection_allows_operator_cross_owner_a
             return_value=_build_session_record(),
         ):
             with patch(
-                "api_service.api.routers.agent_runs._load_execution_owner_binding",
-                new=AsyncMock(return_value=("user", str(owner_id))),
+                "moonmind.security.run_access.run_owner_id",
+                new=AsyncMock(return_value=str(owner_id)),
             ):
                 response = test_client.get(
                     "/api/agent-runs/wf-task-1/artifact-sessions/sess:wf-task-1:codex_cli"

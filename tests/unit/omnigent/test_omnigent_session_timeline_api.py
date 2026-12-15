@@ -9,7 +9,6 @@ repositories faked so the test stays hermetic (no database).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import pytest
@@ -20,6 +19,7 @@ import api_service.api.routers.omnigent_session_timeline as timeline_api
 import api_service.services.omnigent_session_timeline_service as timeline_service
 from api_service.auth_providers import get_instance_access
 from api_service.db.base import get_async_session
+from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.omnigent.control_plane.records import (
     DecisionRecord,
     ObservationRecord,
@@ -28,13 +28,6 @@ from moonmind.omnigent.control_plane.records import (
 )
 
 NOW = datetime(2026, 8, 18, 12, 0, 0, tzinfo=timezone.utc)
-
-
-@dataclass
-class _FakeUser:
-    id: str = "op-1"
-    is_superuser: bool = True
-    settings_permissions: set = field(default_factory=set)
 
 
 class _FakeSessions:
@@ -162,7 +155,7 @@ async def test_timeline_endpoint_returns_projection(monkeypatch, session_record)
         "bind",
         classmethod(lambda cls, db: _FakeRepos(session_record)),
     )
-    app = _build_app(session_record, _FakeUser())
+    app = _build_app(session_record, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/api/omnigent/sessions/sess-1/timeline")
@@ -180,7 +173,7 @@ async def test_timeline_endpoint_404_for_unknown_session(monkeypatch, session_re
         "bind",
         classmethod(lambda cls, db: _FakeRepos(session_record)),
     )
-    app = _build_app(session_record, _FakeUser())
+    app = _build_app(session_record, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/api/omnigent/sessions/does-not-exist/timeline")
@@ -218,7 +211,7 @@ async def test_timeline_links_redirect_through_authorized_server_routes(
         "MOONMIND_LOGS_URL_TEMPLATE",
         "https://telemetry.example/logs/{workflow_id}/{run_id}",
     )
-    app = _build_app(session_record, _FakeUser())
+    app = _build_app(session_record, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
     async with AsyncClient(
         transport=transport, base_url="http://test", follow_redirects=False
@@ -267,7 +260,7 @@ async def test_stuck_state_endpoint_returns_findings_and_response(monkeypatch):
         "bind",
         classmethod(lambda cls, db: repos),
     )
-    app = _build_app(active, _FakeUser())
+    app = _build_app(active, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/api/omnigent/sessions/sess-1/stuck-state")
@@ -299,7 +292,7 @@ async def test_stuck_state_endpoint_skips_agent_run_owned_session(monkeypatch):
         "bind",
         classmethod(lambda cls, db: repos),
     )
-    app = _build_app(active, _FakeUser())
+    app = _build_app(active, OperatorAdmission(via="loopback"))
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -336,7 +329,7 @@ async def test_stuck_state_endpoint_escalates_with_durable_detection_count(monke
         "bind",
         classmethod(lambda cls, db: repos),
     )
-    app = _build_app(active, _FakeUser())
+    app = _build_app(active, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/api/omnigent/sessions/sess-1/stuck-state")
@@ -377,7 +370,7 @@ async def test_stuck_state_endpoint_projects_provider_and_lease_divergence(monke
         "bind",
         classmethod(lambda cls, db: repos),
     )
-    app = _build_app(active, _FakeUser())
+    app = _build_app(active, OperatorAdmission(via="loopback"))
     transport = ASGITransport(app=app)
 
     async with AsyncClient(transport=transport, base_url="http://test") as client:

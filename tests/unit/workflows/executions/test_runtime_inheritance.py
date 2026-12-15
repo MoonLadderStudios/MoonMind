@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.executions.runtime_inheritance import (
     SCOPE_CREATE_CHILD,
     SCOPE_INHERIT_RUNTIME,
@@ -210,7 +211,7 @@ async def test_directive_runs_inheritance_alongside_explicit_runtime_fields() ->
 @pytest.mark.asyncio
 async def test_caller_inheritance_rejected_for_non_task_principal() -> None:
     service = _FakeService({})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {"runtimeInheritance": "caller", "task": {}}
 
     with pytest.raises(RuntimeInheritanceError) as excinfo:
@@ -254,7 +255,7 @@ async def test_workflow_inheritance_requires_both_scopes(directive, scopes) -> N
 @pytest.mark.asyncio
 async def test_parent_inheritance_requires_parent_workflow_id() -> None:
     service = _FakeService({})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {"runtimeInheritance": "parent", "task": {}}
 
     with pytest.raises(RuntimeInheritanceError) as excinfo:
@@ -303,7 +304,7 @@ async def test_parent_inheritance_succeeds_for_instance_operator(owner_id) -> No
         execution_profile_ref="claude_profile",
     )
     service = _FakeService({"mm:parent": parent})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {
         "runtimeInheritance": "parent",
         "parentWorkflowId": "mm:parent",
@@ -352,7 +353,7 @@ async def test_scoped_machine_can_inherit_from_its_verified_parent() -> None:
 @pytest.mark.asyncio
 async def test_no_directive_returns_none() -> None:
     service = _FakeService({})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {"task": {}}
 
     inherited = await resolve_child_runtime_inheritance(
@@ -369,7 +370,7 @@ async def test_no_directive_returns_none() -> None:
 async def test_parent_inheritance_normalizes_alias_runtime_id() -> None:
     parent = _parent_record(target_runtime="codex")  # legacy alias
     service = _FakeService({"mm:parent": parent})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {
         "runtimeInheritance": "parent",
         "parentWorkflowId": "mm:parent",
@@ -390,7 +391,7 @@ async def test_parent_inheritance_normalizes_alias_runtime_id() -> None:
 @pytest.mark.asyncio
 async def test_parent_inheritance_returns_404_style_error_when_parent_missing() -> None:
     service = _FakeService({})
-    principal = ExecutionPrincipal(is_instance_operator=True)
+    principal = ExecutionPrincipal(admission=OperatorAdmission(via="loopback"))
     payload = {
         "runtimeInheritance": "parent",
         "parentWorkflowId": "mm:missing",
