@@ -168,6 +168,17 @@ def _mock_compiler_dependency_owner(monkeypatch):
 
     retain._synthetic_schedule_owner = True
     monkeypatch.setattr(RecurringWorkflowsService, "_retain_target_artifacts", retain)
+    keep_current = RecurringWorkflowsService._keep_saved_inputs
+
+    async def keep(self, definition):
+        from moonmind.workflows.temporal.artifacts import TemporalArtifactService
+
+        # Only a real artifact service published bytes that can be copied.
+        if isinstance(self._artifact_service, TemporalArtifactService):
+            return await keep_current(self, definition)
+        return False
+
+    monkeypatch.setattr(RecurringWorkflowsService, "_keep_saved_inputs", keep)
 
 
 @pytest.fixture(autouse=True)

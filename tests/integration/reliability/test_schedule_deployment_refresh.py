@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import delete
 
 from api_service.services.omnigent_execution_plan_service import (
     PersistedOmnigentExecutionPlan,
@@ -14,6 +15,7 @@ from api_service.services.omnigent_execution_plan_service import (
 from api_service.db.models import (
     OmnigentExecutionPlanRecord,
     OmnigentPolicyVersion,
+    RecurringWorkflowInputCopy,
     TemporalArtifact,
     TemporalArtifactDependency,
 )
@@ -372,8 +374,7 @@ async def test_routed_repository_refresh_converges(repository_schedule, enabled)
     await schedule.check_replacement("recovered")
     await schedule.check_unchanged("after recovery")
 
-    # Re-enable uses the retained binding. A missing blob cannot be treated
-    # as a healthy refresh, even after a successful authority check.
+    # Re-enable uses the retained binding.
     async with schedule.sessions() as session:
         row = await schedule.definition(session)
         if not enabled:
@@ -387,6 +388,19 @@ async def test_routed_repository_refresh_converges(repository_schedule, enabled)
         )
     await schedule.check_unchanged("enabled")
     original = root.read_bytes()
+    root.unlink()
+    # The schedule's database copy puts a lost blob back. Nothing is recompiled
+    # and the saved revision does not change.
+    plans, keys, size, versions, updates = await schedule.sample("lost blob")
+    assert (plans, keys, versions, updates) == (0, 0, 0, 0)
+    assert size == len(original)
+    assert root.read_bytes() == original
+
+    # Without a copy, a missing blob cannot be treated as a healthy refresh,
+    # even after a successful authority check.
+    async with schedule.sessions() as session:
+        await session.execute(delete(RecurringWorkflowInputCopy))
+        await session.commit()
     root.unlink()
     before = await schedule.counters()
     failed = await schedule.refresh()

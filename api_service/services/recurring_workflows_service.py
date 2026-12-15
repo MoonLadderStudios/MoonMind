@@ -542,6 +542,7 @@ class RecurringWorkflowsService:
         self._session = session
         self._adapter = temporal_client_adapter or TemporalClientAdapter()
         self._artifact_service = artifact_service
+        self._default_artifacts: Any | None = None
 
     async def _retain_target_artifacts(
         self,
@@ -561,10 +562,8 @@ class RecurringWorkflowsService:
         from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
         from moonmind.workflows.temporal.artifacts import (
             ArtifactDependency,
-            ArtifactTransactionOwnership,
             TemporalArtifactError,
             TemporalArtifactRepository,
-            TemporalArtifactService,
             schedule_input_artifact_ids,
         )
 
@@ -575,19 +574,7 @@ class RecurringWorkflowsService:
         if not isinstance(binding_payload, Mapping) and not ids:
             return None
         repository = TemporalArtifactRepository(self._session)
-        artifacts = self._artifact_service or TemporalArtifactService(
-            repository,
-            transaction_ownership=ArtifactTransactionOwnership.CALLER,
-        )
-        if isinstance(artifacts, TemporalArtifactService):
-            if artifacts._repository._session is not self._session:
-                raise RecurringWorkflowValidationError(
-                    "schedule artifacts must share the definition transaction"
-                )
-            # Preserve the injected storage/configuration without allowing its
-            # standalone convenience methods to commit the schedule owner.
-            artifacts = copy.copy(artifacts)
-            artifacts._transaction_ownership = ArtifactTransactionOwnership.CALLER
+        artifacts = self._caller_owned_artifacts()
         try:
             if isinstance(binding_payload, Mapping):
                 binding = OmnigentExecutionPlanBinding.model_validate(binding_payload)
@@ -720,6 +707,48 @@ class RecurringWorkflowsService:
             raise RecurringWorkflowValidationError(
                 f"Cannot retain schedule input: {exc}"
             ) from exc
+
+    def _caller_owned_artifacts(self) -> Any:
+        """The artifact service, staging its rows in the definition's transaction."""
+        from moonmind.workflows.temporal.artifacts import (
+            ArtifactTransactionOwnership,
+            TemporalArtifactRepository,
+            TemporalArtifactService,
+        )
+
+        artifacts = self._artifact_service or self._default_artifacts
+        if artifacts is None:
+            # Built once: each one opens a storage client, and a refresh pass
+            # asks for it for every schedule.
+            artifacts = self._default_artifacts = TemporalArtifactService(
+                TemporalArtifactRepository(self._session),
+                transaction_ownership=ArtifactTransactionOwnership.CALLER,
+            )
+        if isinstance(artifacts, TemporalArtifactService):
+            if artifacts._repository._session is not self._session:
+                raise RecurringWorkflowValidationError(
+                    "schedule artifacts must share the definition transaction"
+                )
+            # Preserve the injected storage/configuration without allowing its
+            # standalone convenience methods to commit the schedule owner.
+            artifacts = copy.copy(artifacts)
+            artifacts._transaction_ownership = ArtifactTransactionOwnership.CALLER
+        return artifacts
+
+    async def _keep_saved_inputs(self, definition: RecurringWorkflowDefinition) -> bool:
+        """Copy the saved revision's inputs beside the definition.
+
+        Artifact storage can be emptied while the database is kept. The copy
+        commits with the revision it belongs to, and a lost input is put back
+        from it before the schedule next reads its inputs. A schedule that
+        saved no inputs has nothing to keep. Returns whether copies changed.
+        """
+        if definition.input_artifact_root_id is None:
+            return False
+        return await self._caller_owned_artifacts().keep_schedule_input_copies(
+            definition_id=definition.id,
+            root_artifact_id=definition.input_artifact_root_id,
+        )
 
     async def _lock_definition_for_update(
         self,
@@ -1565,16 +1594,17 @@ class RecurringWorkflowsService:
                 "scheduled input authority is unavailable"
             ) from None
         except TemporalArtifactBytesMissingError as exc:
-            # Storage confirmed the object is gone while its row says it is
-            # kept, so no retry and no recorded plan can start this occurrence.
-            # The run's failure must name the input and the way out.
+            # Storage confirmed the object is gone and the schedule's database
+            # copy could not put it back, so no retry and no recorded plan can
+            # start this occurrence. The failure names the input and the way out.
             raise TemporalArtifactBytesMissingError(
                 exc.artifact_id,
                 operation=exc.operation,
                 message=(
                     f"scheduled input {exc.artifact_id} is missing from artifact "
-                    "storage, so this schedule cannot start runs; recreate the "
-                    "schedule to save new inputs"
+                    "storage and the schedule holds no copy of it, so this "
+                    "schedule cannot start runs; recreate the schedule to save "
+                    "new inputs"
                 ),
             ) from exc.__cause__
         except TemporalArtifactAuthorizationError as exc:
@@ -1856,7 +1886,15 @@ class RecurringWorkflowsService:
                     # of present-day launch authority, including disabled work.
                     await self._session.commit()
                     definition = await self._lock_definition_for_update(definition_id)
+                # Before the refresh reads them: put back inputs storage lost.
+                if await self._keep_saved_inputs(definition):
+                    # Copies of the revision already saved must survive a
+                    # refresh that cannot re-plan the schedule today.
+                    await self._session.commit()
+                    definition = await self._lock_definition_for_update(definition_id)
                 changed = await self._refresh_managed_bootstrap_target(definition)
+                if changed:
+                    await self._keep_saved_inputs(definition)
                 # Release the definition and verified artifact locks before the
                 # next schedule, even when there is no new revision to dispatch.
                 await self._session.commit()
@@ -2478,6 +2516,7 @@ class RecurringWorkflowsService:
             if saved is None:
                 raise
             return saved
+        await self._keep_saved_inputs(definition)
 
         workflow_type, workflow_input = self._workflow_bundle_for_target(
             definition_id=definition_id,
@@ -2721,6 +2760,7 @@ class RecurringWorkflowsService:
                 ),
             )
             definition.target = normalized_target
+            await self._keep_saved_inputs(definition)
 
         policy_obj = None
         if policy is not None:

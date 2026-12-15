@@ -164,6 +164,13 @@ grant or missing comparison requires fresh admission. If validation fails, the
 last saved inputs remain available for recovery. Strict admission rechecks
 time-limited evidence.
 
+A schedule also keeps its current revision's saved inputs in the database.
+Artifact storage otherwise holds the only copy of its authored instructions and
+can be emptied while the database survives. The refresh pass and each occurrence
+put a lost input back from that copy before reading it. Inputs over 1 MiB are not
+copied: if storage loses one, the occurrence fails naming it and the schedule
+must be recreated.
+
 Each occurrence compiles its frozen inputs against the installed server and host.
 An explicit Host Class stays exact. If compilation fails, the occurrence logs why
 and can use the recorded plan only under normal launch checks, including current
