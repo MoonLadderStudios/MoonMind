@@ -2,11 +2,11 @@
 
 > Optional multi-user sign-in is the adopted product direction. This design
 > describes the target, not a feature shipped in the current release. The
-> detailed decisions in [#5686](https://github.com/MoonLadderStudios/MoonMind/issues/5686)
-> remain subject to operator confirmation. Until implementation is verified,
-> the [existing operator access contract](AuthenticationContracts.md) stays in
-> force. This document does not enable login, authorize a migration, or weaken
-> an access boundary.
+> access decisions below resolve [#5686](https://github.com/MoonLadderStudios/MoonMind/issues/5686).
+> Until implementation is verified, the
+> [existing operator access contract](AuthenticationContracts.md) stays in force.
+> This document does not enable login, authorize a migration, or weaken an
+> access boundary.
 
 ## Summary
 
@@ -499,7 +499,15 @@ Not yet verified:
 
 ## Decisions and alternatives
 
-| Decision | Proposed | Reason | Alternative |
+Use Omnigent's existing accounts and administrator flag. MoonMind does not
+add user administration, teams, custom roles, or credential sharing. Enabling
+login is opt-in. At adoption, the explicitly designated first administrator
+takes ownership of the existing installation's credentials and schedules so
+they continue to work without re-entry. Other users start with their own
+resources. Use the existing audit mechanism for administrator reads rather than
+a separate audit product. The default installation path does not change.
+
+| Decision | Adopted | Reason | Alternative |
 | --- | --- | --- | --- |
 | Run output | Private to its owner and administrators. | Otherwise private-repository code leaks through artifacts and diffs. | Gate only credentials and live sessions. |
 | Existing credentials and schedules | Assigned to a pre-seeded first administrator. | Keeps a single ownership class, keeps schedules running, and closes the open setup form. | An admin-only instance pool, which adds a second ownership class. |
