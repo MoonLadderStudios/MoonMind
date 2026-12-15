@@ -200,6 +200,7 @@ MoonMind stores no administrator credential.
 | Piece | Design |
 | --- | --- |
 | Principal | A dedicated non-admin name, for example `moonmind-service`. Omnigent refuses the grant for an admin, because an admin is owner of every session. |
+| Principal's account | An ordinary account of the same name. Omnigent starts a runner only for a session whose owner has one, and creating it takes an administrator's invitation. Whoever signs in to it owns every MoonMind session, so its password is random and discarded. |
 | Secret | Generated once into the API and worker secrets volume. Omnigent receives only its digest. Nobody types either value. |
 | Cookie secret | The digest is keyed by Omnigent's cookie secret, so the stack fixes that secret instead of letting Omnigent generate one. |
 | Token | One component requests a 1-hour token and requests another before expiry and on a 401. `resolved_api_token()` reads from it instead of the environment. |
@@ -261,9 +262,9 @@ or use it.
   connections by endpoint and GitHub owner, managed secrets by name, and the
   default profile by runtime. Otherwise two people could not each connect the
   same organization or name a secret the same way.
-- **Background paths:** several GitHub paths authorize as the connection's own
-  owner or as a fixed system principal. Each carries the workflow's owner
-  instead.
+- **Background paths:** the GitHub paths under
+  [check results](#check-results) carry the workflow's owner instead. Until
+  they do, a connection that admits only its owner refuses them.
 - **Selection by id:** naming another person's profile, connection or secret
   returns "not found", the same answer as an id that does not exist.
 - **Automatic selection:** profile fallback and auto-routing choose only among
@@ -309,17 +310,16 @@ histories.
 ## Isolation between steps
 
 Agents read repositories, issues and web pages that nobody has vetted, so a
-step can be turned against its neighbors without any person intending it. Each
-channel below is a requirement, not an assumption.
+step can be turned against its neighbors without any person intending it.
 
-| Channel | Requirement |
-| --- | --- |
-| Omnigent credential | A host's token works for that host only. |
-| Credential volumes | A host mounts only its owner's profile volumes. |
-| Workspace | A host mounts only its own workspace path, never the volume root or a path another owner's step uses. |
-| Repository and dependency caches | A cache that can hold repository content or private packages is per owner. A shared cache is read-only and holds public content only. |
-| Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. |
-| Other hosts | Hosts cannot reach each other over the network. |
+| Channel | Requirement | Today |
+| --- | --- | --- |
+| Omnigent credential | A host's token works for that host only. | One bearer for the deployment, or none. |
+| Credential volumes | A host mounts only its owner's profile volumes. | Every step on an OAuth profile shares its one writable home, which also holds transcripts, skills and settings. |
+| Workspace | A host mounts only its own workspace path, never the volume root or a path another owner's step uses. | Its own path. |
+| Repository and dependency caches | A cache that can hold repository content or private packages is per owner. A shared cache is read-only and holds public content only. | Hosts mount none. Their container jobs share writable Unreal and scanner caches with every caller. |
+| Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. | None is on the hosts' network. The egress proxy passes three API routes. Omnigent is direct. |
+| Other hosts | Hosts cannot reach each other over the network. | All hosts share one open network. |
 
 ## Administrators
 
@@ -397,9 +397,16 @@ Steps in flight at the switch lose their host, because the Omnigent identity
 that owns hosts changes. They restart under the existing interrupted-step rule.
 
 Omnigent sessions created before the switch belong to its reserved `local`
-user and must become reachable by the machine principal. Omnigent ships an
-identity remap command that rewrites session grants and host ownership, and it
-is the first candidate.
+user. Omnigent's `debug migrate-accounts-to-oidc` command moves them and their
+hosts to the machine principal, and they then accept new turns. The order
+matters:
+
+1. Create the principal's account.
+2. Stop Omnigent and clear `is_admin` on `local` in its database. The remap
+   would pass that flag on, and Omnigent refuses tokens for an admin. No
+   Omnigent command clears it.
+3. Run the remap with `--map local=<principal> --force --commit`, where
+   `--force` merges into the existing account.
 
 ### Turning login off
 
@@ -475,7 +482,7 @@ needs a human sign-off.
 | Name reuse | A re-created account inherits nothing. |
 | Mode mismatch | Login mode against a no-login Omnigent returns 503. |
 
-## Dependencies and open checks
+## Dependencies
 
 Needed from Omnigent:
 
@@ -486,15 +493,24 @@ Needed from Omnigent:
 | An immutable account id | Replaces user id plus creation time as the identity key. | Optional |
 | A host-side password reset | Recovery when the only account's password is lost. | Optional |
 
-Not yet verified:
+### Check results
 
-- Whether a machine principal with no account can own hosts and sessions in
-  accounts mode, end to end.
-- Whether Omnigent's identity remap accepts the reserved `local` user.
-- Which caches are shared across steps, and what a host can reach on the
-  Docker network.
-- Which background GitHub paths authorize as a fixed principal. Only a sample
-  was read.
+Omnigent was run at the pinned commit; the rest is read from MoonMind's code.
+
+| Assumption | Result | Affects |
+| --- | --- | --- |
+| A machine principal with no account can run a turn in accounts mode | Fails. It registers a host and owns sessions, but starting a runner returns 401. With an account of the same name, everything works. | Backend identity |
+| The identity remap accepts `local` | Holds, in the order under [steps and sessions in flight](#steps-and-sessions-in-flight). | Adoption |
+| Steps share no unsafe cache | Fails for container-job caches and, within one profile, OAuth homes. | Isolation |
+| A host reaches only what it needs | Fails as configured: hosts share one open network. Unverified from a running host, including whether published ports answer at its gateway. The fresh-install journey records both in `host-network-reach.json`. | Isolation |
+| Background GitHub paths use the workflow's owner | Fails, as listed below. | Ownership, execution boundary |
+
+| Authorizes as | Background GitHub paths |
+| --- | --- |
+| `system:managed-runtime-launch` | Agent and session launch, GHCR pulls, checkpoint publication and restore, result pushes, publication recovery, and publication without a frozen plan. Issue, project, pull request and story tools whose plan records no GitHub tool binding. The scheduled issue repository scan, which has no workflow owner to use. |
+| The connection's own owner | GitHub App reads for a workflow without a frozen snapshot. |
+| The deployment's token, with no principal | Connections that keep the deployment's declared credential, publication without repository access, and pushes whose selected connection is refused. |
+| `system` | Plan creation for schedules saved without one. |
 
 ## Decisions and alternatives
 
