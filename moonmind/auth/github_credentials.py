@@ -432,8 +432,9 @@ async def resolve_connection_github_credential(
     installation token through the shared bound acquisition, restricted to
     ``repo`` and ``operations`` (the connection's admitted operations when
     omitted) for the acting owner unless ``principal_ref`` names one; a failed
-    issuance is unresolved, never a PAT or another connection. Only historical ``github_resolver`` connections keep the
-    deployment declaration (:func:`resolve_deployment_github_credential`).
+    issuance is unresolved, never a PAT or another connection. Only historical
+    ``github_resolver`` connections keep the deployment declaration
+    (:func:`resolve_deployment_github_credential`).
     """
 
     connection_id = str(getattr(connection, "id", "") or "").strip() or "connection"

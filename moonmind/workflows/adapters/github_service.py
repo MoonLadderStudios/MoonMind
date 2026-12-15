@@ -1405,8 +1405,8 @@ class GitHubService:
         scope/expiry validation, then shaped through the shared bound-header
         wire (see :meth:`headers_from_bound_credential`). The read acts as the
         owner the work belongs to; a connection of another owner, or without
-        ownership, fails closed. Suspension, key changes, and disablement surface through
-        the acquirer's existing invalidation/revocation checks.
+        ownership, fails closed. Suspension, key changes, and disablement
+        surface through the acquirer's existing invalidation/revocation checks.
         ``revision_reader`` optionally supplies the service-backed
         ACTIVE-revision read so post-load connection changes still revoke.
         """
