@@ -30,6 +30,7 @@ from api_service.db.models import (
     RepositoryConnectionRecord,
     RepositoryRouteDefault,
 )
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.resource_owner import names_owner
 from moonmind.workflows.executions.repository_contract import (
     DEFAULT_GIT_CONNECTION_REF,
@@ -338,6 +339,7 @@ class RepositoryConnectionService:
     ) -> None:
         self._session.add(
             RepositoryConnectionAuditEvent(
+                owner_id=await current_owner_id(),
                 request_id=request_id.strip(),
                 actor_ref=actor_ref.strip(),
                 action=action,
@@ -361,6 +363,8 @@ class RepositoryConnectionService:
         existing = (
             await self._session.execute(
                 select(RepositoryConnectionAuditEvent).where(
+                    RepositoryConnectionAuditEvent.owner_id
+                    == await current_owner_id(),
                     RepositoryConnectionAuditEvent.request_id == request_id.strip(),
                     RepositoryConnectionAuditEvent.action == action,
                 )

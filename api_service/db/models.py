@@ -5561,12 +5561,15 @@ class RepositoryConnectionAuditEvent(Base):
 
     __tablename__ = "repository_connection_audit_events"
     __table_args__ = (
-        UniqueConstraint("request_id", "action", name="uq_repo_audit_request_action"),
+        UniqueConstraint(
+            "owner_id", "request_id", "action", name="uq_repo_audit_request_action"
+        ),
         Index("ix_repo_audit_connection", "connection_id"),
         Index("ix_repo_audit_created", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    owner_id: Mapped[str] = _owner_id_column()
     request_id: Mapped[str] = mapped_column(String(256), nullable=False)
     actor_ref: Mapped[str] = mapped_column(String(255), nullable=False)
     action: Mapped[str] = mapped_column(String(64), nullable=False)

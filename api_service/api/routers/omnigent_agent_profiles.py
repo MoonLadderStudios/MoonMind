@@ -1553,6 +1553,15 @@ async def profile_usage(
             )
         ).scalars()
     )
+    # Agent profiles are shared; the schedules using one are their owners' own.
+    own_schedules = {
+        str(schedule_id)
+        for schedule_id in await session.scalars(
+            select(RecurringWorkflowDefinition.id).where(
+                RecurringWorkflowDefinition.owner_id == admitted_owner_id(current_user)
+            )
+        )
+    }
     return [
         {
             "consumerType": row.consumer_type,
@@ -1562,6 +1571,7 @@ async def profile_usage(
             "createdAt": row.created_at,
         }
         for row in rows
+        if row.consumer_type != "schedule" or row.consumer_id in own_schedules
     ]
 
 

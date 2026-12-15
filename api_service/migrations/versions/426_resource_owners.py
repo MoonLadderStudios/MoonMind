@@ -24,6 +24,7 @@ _OWNED_TABLES = (
     "secret_invalidation_outbox",
     "managed_agent_provider_profiles",
     "recurring_workflow_definitions",
+    "repository_connection_audit_events",
 )
 _CONNECTIONS = "repository_connection_records"
 _ROUTE_DEFAULTS = "repository_route_defaults"
@@ -86,6 +87,11 @@ def upgrade() -> None:
         batch.drop_constraint("secret_mutation_receipts_pkey", type_="primary")
         batch.create_primary_key(
             "secret_mutation_receipts_pkey", ["request_id", "owner_id"]
+        )
+    with op.batch_alter_table("repository_connection_audit_events") as batch:
+        batch.drop_constraint("uq_repo_audit_request_action", type_="unique")
+        batch.create_unique_constraint(
+            "uq_repo_audit_request_action", ["owner_id", "request_id", "action"]
         )
     op.drop_index(
         "ux_provider_profiles_runtime_default",

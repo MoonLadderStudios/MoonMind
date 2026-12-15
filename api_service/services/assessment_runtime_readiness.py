@@ -36,6 +36,7 @@ from moonmind.schemas.container_job_models import (
 from moonmind.schemas.repository_scanner_models import ImageAssessment, RepositoryScan
 from moonmind.security.assessment_preset_inputs import READINESS_ACTIONS as _ACTIONS
 from moonmind.security.assessment_preset_inputs import assessment_job_spec
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.security.workload_credentials import (
     authorize_workload_credentials,
     owner_principal,
@@ -199,7 +200,10 @@ async def credential_metadata(session, reference, *, revision=None):
     # Selecting ManagedSecret itself would decrypt ciphertext on row loading.
     result = await session.execute(
         select(ManagedSecret.status, ManagedSecret.credential_revision).where(
-            ManagedSecret.slug == parsed.locator
+            # Deployment configuration names these, and jobs resolve them, as
+            # the operator.
+            ManagedSecret.owner_id == OPERATOR_OWNER_ID,
+            ManagedSecret.slug == parsed.locator,
         )
     )
     row = result.first()

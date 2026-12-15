@@ -95,9 +95,7 @@ async def create_secret(
     # Check if exists first? Or rely on DB constraints?
     # Usually slug is unique, let's just try to get it.
     owner_id = admitted_owner_id(user)
-    existing = await SecretsService.get_secret(
-        db, request.slug, owner_id=owner_id
-    )
+    existing = await SecretsService.get_secret(db, request.slug)
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

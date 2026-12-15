@@ -185,6 +185,17 @@ def _activity_context(monkeypatch, sessions, *, start):
         ),
     )
 
+    async def top_level_run():
+        return SimpleNamespace(parent_id=None, search_attributes={})
+
+    monkeypatch.setattr(
+        omnigent_activities.activity,
+        "client",
+        lambda: SimpleNamespace(
+            get_workflow_handle=lambda _: SimpleNamespace(describe=top_level_run)
+        ),
+    )
+
     from copy import deepcopy
 
     from moonmind.workflows.temporal.client import TemporalClientAdapter
