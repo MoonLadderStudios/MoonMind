@@ -27,6 +27,7 @@ from api_service.db.models import (
     ProviderProfileAuthState,
     ProviderProfileDisabledReason,
 )
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from tests.unit.api_service.test_retire_startup_cleanups_migration import (
     CURRENT_GO_MODEL,
     RETIRED_PRESET_SLUGS,
@@ -71,6 +72,22 @@ def _alembic_upgrade(database_url: sa.URL, target: str) -> None:
     assert result.returncode == 0, result.stderr[-4000:]
 
 
+def _insert_profile(session: Session, profile: ManagedAgentProviderProfile) -> None:
+    """Write a profile through the table as this revision has it.
+
+    The current model also writes columns that later revisions add, such as the
+    owner the upgrade is expected to fill in.
+    """
+
+    table = sa.Table(
+        ManagedAgentProviderProfile.__tablename__,
+        sa.MetaData(),
+        autoload_with=session.connection(),
+    )
+    values = {name: value for name, value in vars(profile).items() if name in table.c}
+    session.execute(sa.insert(table).values(values))
+
+
 def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
     url = make_url(control_plane_postgres_url).set(drivername="postgresql+psycopg2")
     _alembic_upgrade(url, "416_retire_unused_tables")
@@ -83,8 +100,9 @@ def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
             "moonspec-orchestrate": {"seed_source": "  "},
         }
         with Session(engine) as session:
-            session.add(_codex_openrouter_seed())
-            session.add(
+            _insert_profile(session, _codex_openrouter_seed())
+            _insert_profile(
+                session,
                 _opencode_go_profile(
                     model_tiers=[
                         {
@@ -95,7 +113,7 @@ def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
                             "annotations": {},
                         }
                     ]
-                )
+                ),
             )
             for slug in RETIRED_PRESET_SLUGS:
                 session.add(_preset(slug, **operator_presets.get(slug, {})))
@@ -129,6 +147,7 @@ def test_upgrade_repairs_legacy_rows_on_postgres(control_plane_postgres_url):
             assert go.default_model == CURRENT_GO_MODEL
             assert go.model_tiers[0]["model"] == CURRENT_GO_MODEL
             assert go.command_behavior == {"auth_state": "connected"}
+            assert retired.owner_id == go.owner_id == OPERATOR_OWNER_ID
             instance = {
                 preset.slug: preset.is_active
                 for preset in session.scalars(
