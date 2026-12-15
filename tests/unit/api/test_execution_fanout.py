@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -12,13 +13,17 @@ from api_service.api.execution_fanout import (
     resolve_execution_request_authority,
 )
 from moonmind.config.settings import settings
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.execution_fanout_capabilities import (
     mint_execution_fanout_capability,
 )
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.executions.runtime_inheritance import (
     SCOPE_CREATE_CHILD,
     SCOPE_INHERIT_RUNTIME,
 )
+
+PERSON = "a11ce000-0000-4000-8000-000000000001"
 
 
 class _Service:
@@ -65,6 +70,31 @@ async def test_fanout_authority_uses_parent_owner_and_scoped_principal() -> None
     assert authority.principal.scopes == frozenset(
         {SCOPE_CREATE_CHILD, SCOPE_INHERIT_RUNTIME}
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owner_type", "expected"),
+    [("system", OPERATOR_OWNER_ID), ("user", PERSON)],
+)
+async def test_fanout_resolves_credentials_as_the_parents_owner(
+    monkeypatch, owner_type, expected
+) -> None:
+    lookup = AsyncMock(return_value=PERSON)
+    monkeypatch.setattr("moonmind.security.acting_owner.workflow_owner_id", lookup)
+    capability = resolve_execution_fanout_capability(
+        marker="v1", authorization=f"Bearer {_token()}"
+    )
+
+    await resolve_execution_request_authority(
+        user=None,
+        service=_Service(
+            {"mm:parent": SimpleNamespace(owner_id=PERSON, owner_type=owner_type)}
+        ),
+        capability=capability,
+    )
+
+    assert await current_owner_id() == expected
 
 
 @pytest.mark.asyncio

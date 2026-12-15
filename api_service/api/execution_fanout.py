@@ -11,12 +11,13 @@ from fastapi import HTTPException, status
 
 from api_service.auth_providers import instance_operator_principal
 from moonmind.config.settings import settings
-from moonmind.security.acting_owner import act_for_run
+from moonmind.security.acting_owner import act_for, act_for_run
 from moonmind.security.execution_fanout_capabilities import (
     ExecutionFanoutCapability,
     ExecutionFanoutCapabilityError,
     verify_execution_fanout_capability,
 )
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.executions.runtime_inheritance import (
     SCOPE_CREATE_CHILD,
     SCOPE_INHERIT_RUNTIME,
@@ -194,8 +195,6 @@ async def resolve_execution_request_authority(
                 "message": "The capability parent execution is unavailable.",
             },
         ) from exc
-    # The child's credentials are the parent owner's, never the operator's.
-    act_for_run(capability.parent_workflow_id)
     owner_id = getattr(parent, "owner_id", None)
     parent_owner_type = _owner_type(parent)
     # Single-user (#4351): fan-out children inherit the parent's
@@ -204,6 +203,7 @@ async def resolve_execution_request_authority(
     # unsupported so a capability can never mint an unrelated owner.
     if parent_owner_type == "system":
         owner_id = str(owner_id or "").strip() or "system"
+        act_for(OPERATOR_OWNER_ID)
     elif parent_owner_type != "user" or not str(owner_id or "").strip():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -212,6 +212,9 @@ async def resolve_execution_request_authority(
                 "message": "The capability parent has no supported execution owner.",
             },
         )
+    else:
+        # The child's credentials are the parent owner's, never the operator's.
+        act_for_run(capability.parent_workflow_id)
     admission_type = (
         BatchResolverAdmission
         if parent_owner_type == "system"

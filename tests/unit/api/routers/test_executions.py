@@ -1809,7 +1809,7 @@ def settings_overrides(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch) -> Iterator[tuple[TestClient, AsyncMock, SimpleNamespace]]:
-    # These suites fake the database, where a parent run's owner is recorded.
+    # This suite fakes the database that records the owner of a parent run.
     monkeypatch.setattr(
         "moonmind.security.acting_owner.workflow_owner_id",
         AsyncMock(return_value=OPERATOR_OWNER_ID),
