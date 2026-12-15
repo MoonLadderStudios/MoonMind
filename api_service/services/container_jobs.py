@@ -279,17 +279,12 @@ class ContainerJobRepository:
         what: str = "",
     ) -> ContainerJobRecord | None:
         person = self._operator is not None and not reaches_every_run(self._operator)
-        result = await self._session.execute(
-            select(ContainerJobRecord).where(
-                ContainerJobRecord.job_id == job_id,
-                (
-                    ContainerJobRecord.owner_type == "user"
-                    if person
-                    else self._owner_scope(owner)
-                ),
-            )
-        )
-        record = result.scalar_one_or_none()
+        query = select(ContainerJobRecord).where(ContainerJobRecord.job_id == job_id)
+        if not person:
+            # A person's access is decided below through the job's run, because an
+            # agent submits its jobs as a service, not as the run's owner.
+            query = query.where(self._owner_scope(owner))
+        record = (await self._session.execute(query)).scalar_one_or_none()
         if (
             person
             and record is not None

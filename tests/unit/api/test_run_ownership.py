@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -38,6 +38,7 @@ from api_service.db.models import (
     TemporalArtifact,
     TemporalArtifactLink,
     TemporalExecutionCanonicalRecord,
+    TemporalExecutionCloseStatus,
     TemporalExecutionOwnerType,
     TemporalExecutionRecord,
     TemporalWorkflowType,
@@ -67,6 +68,7 @@ ALICE = str(uuid4())
 BOB = str(uuid4())
 ADMIN = str(uuid4())
 RUN = "mm:11111111-1111-1111-1111-111111111111"
+CONSUMER_RUN = "mm:00000000-0000-0000-0000-000000000000"
 MISSING_RUN = "mm:99999999-9999-9999-9999-999999999999"
 AGENT_RUN = "22222222-2222-2222-2222-222222222222"
 MISSING_AGENT_RUN = "88888888-8888-8888-8888-888888888888"
@@ -872,6 +874,149 @@ async def test_a_container_job_mounts_only_the_callers_workspace(instance):
             )
         )
         assert (job.owner_type, job.owner_id) == ("user", ALICE)
+
+
+async def test_a_job_an_agent_launched_belongs_to_its_runs_owner(instance):
+    """An agent submits as its step, so only the source run names the owner."""
+
+    await _launch(instance, ALICE)
+    async with instance.maker() as session:
+        job = await session.get(ContainerJobRecord, JOB)
+        job.owner_type, job.owner_id = "service", "step-execution-1"
+        job.operator_access_granted = False
+        job.source_json = {"source": "omnigent", "workflowId": RUN}
+        await session.commit()
+    path = f"/api/v1/container-jobs/{JOB}"
+    stop = {"idempotencyKey": "stop"}
+
+    for part in ("", "/logs", "/artifacts"):
+        for owner, status in ((ALICE, 200), (ADMIN, 200), (BOB, 404)):
+            answer = await instance.request(owner, "GET", path + part)
+            assert answer.status_code == status, (owner, part, answer.text)
+    assert {row[:3] for row in await _recorded_reads(instance)} == {
+        (f"container-job-workflow:{JOB}", UUID(ALICE), UUID(ADMIN))
+    }
+
+    refused = await instance.request(BOB, "POST", f"{path}/cancel", json=stop)
+    assert refused.status_code == 404, refused.text
+    instance.temporal.signal_container_job_cancel.assert_not_awaited()
+    for owner in (ADMIN, ALICE):
+        accepted = await instance.request(owner, "POST", f"{path}/cancel", json=stop)
+        assert accepted.status_code == 200, (owner, accepted.text)
+    instance.temporal.signal_container_job_cancel.assert_awaited_with(JOB)
+
+
+async def _finish_every_run(instance) -> None:
+    """End the protection that keeps the files of a live run from deletion."""
+
+    async with instance.maker() as session:
+        for model in (TemporalExecutionCanonicalRecord, TemporalExecutionRecord):
+            await session.execute(
+                update(model).values(
+                    state=MoonMindWorkflowState.COMPLETED,
+                    close_status=TemporalExecutionCloseStatus.COMPLETED,
+                    closed_at=datetime.now(UTC),
+                )
+            )
+        await session.commit()
+
+
+@pytest.mark.parametrize("used_as", ["input.attachment", "report.evidence"])
+async def test_using_an_output_as_an_input_does_not_take_it_over(instance, used_as):
+    """An administrator's run that reads Alice's output gains no control of it."""
+
+    run = await _launch(instance, ALICE)
+    path = f"/api/artifacts/{run.artifact_id}"
+    async with instance.maker() as session:
+        for model in (TemporalExecutionCanonicalRecord, TemporalExecutionRecord):
+            session.add(
+                model(
+                    # Sorts before Alice's run, so order by name cannot decide.
+                    workflow_id=CONSUMER_RUN,
+                    run_id="run-admin",
+                    namespace="default",
+                    workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+                    owner_type=TemporalExecutionOwnerType.USER,
+                    owner_id=ADMIN,
+                    state=MoonMindWorkflowState.EXECUTING,
+                    entry="user_workflow",
+                )
+            )
+        session.add(
+            TemporalArtifactLink(
+                artifact_id=run.artifact_id,
+                namespace="default",
+                workflow_id=CONSUMER_RUN,
+                run_id="run-admin",
+                link_type=used_as,
+                created_at=datetime.now(UTC) + timedelta(minutes=1),
+            )
+        )
+        await session.commit()
+    await _finish_every_run(instance)
+    before = await _rows(instance)
+
+    keep = {
+        "namespace": "default",
+        "workflow_id": CONSUMER_RUN,
+        "run_id": "run-admin",
+        "link_type": "output.primary",
+    }
+    for method, suffix, body in (("POST", "/links", keep), ("DELETE", "", None)):
+        refused = await instance.request(ADMIN, method, path + suffix, json=body)
+        assert refused.status_code == 404, (method, suffix, refused.text)
+    assert await _rows(instance) == before
+
+    deleted = await instance.request(ALICE, "DELETE", path)
+    assert deleted.status_code == 200, deleted.text
+
+
+@pytest.mark.parametrize("made_with_it", [True, False])
+async def test_only_an_input_a_run_was_given_belongs_to_nobody(instance, made_with_it):
+    """Alice controls the input snapshot her run made, not a shared Skill it read."""
+
+    run = await _launch(instance, ALICE)
+    path = f"/api/artifacts/{run.artifact_id}"
+    async with instance.maker() as session:
+        artifact = await session.get(TemporalArtifact, run.artifact_id)
+        link = await session.scalar(
+            select(TemporalArtifactLink).where(
+                TemporalArtifactLink.artifact_id == run.artifact_id
+            )
+        )
+        link.link_type = "input.agent_skill_body"
+        link.created_at = artifact.created_at + timedelta(
+            minutes=0 if made_with_it else 1
+        )
+        await session.commit()
+    await _finish_every_run(instance)
+
+    deleted = await instance.request(ALICE, "DELETE", path)
+    assert deleted.status_code == (200 if made_with_it else 404), deleted.text
+
+
+async def test_an_administrators_read_is_recorded_for_the_producing_run(instance):
+    """A third run that used the output does not receive the record of a read."""
+
+    run = await _launch(instance, ALICE)
+    async with instance.maker() as session:
+        session.add(
+            TemporalArtifactLink(
+                artifact_id=run.artifact_id,
+                namespace="default",
+                workflow_id=CONSUMER_RUN,
+                run_id="run-other",
+                link_type="input.attachment",
+                created_at=datetime.now(UTC) + timedelta(minutes=1),
+            )
+        )
+        await session.commit()
+
+    read = await instance.request(ADMIN, "GET", f"/api/artifacts/{run.artifact_id}")
+    assert read.status_code == 200, read.text
+    assert await _recorded_reads(instance) == [
+        (RUN, UUID(ALICE), UUID(ADMIN), f"artifact {run.artifact_id}")
+    ]
 
 
 async def test_a_shared_agent_profile_shows_only_own_runs(instance):

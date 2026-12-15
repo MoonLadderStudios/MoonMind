@@ -300,7 +300,7 @@ start a child that inherits its runtime.
 | Issue automation | It is a schedule or workflow like any other, so it uses its owner's GitHub connection. |
 | Chat, terminal attach, steering, approvals, resume | Owner only. These can make an agent reveal its credentials. |
 | Cancel and terminate | Owner or administrator. |
-| Run output: logs, artifacts, diffs, chat history | Owner or administrator, whose read is recorded where the owner can see it. |
+| Run output: logs, artifacts, diffs, chat history | Owner or administrator, whose read is recorded where the owner can see it. Output stays under the control of the owner whose run made it, even when another run uses it as an input. |
 | Removed owner | Their schedules pause and their work stops, each with a visible reason. |
 
 Nothing ever falls back to another person's credentials.

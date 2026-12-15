@@ -3637,7 +3637,8 @@ class TemporalArtifactService:
                 return True
         if not admission.is_admin:
             return False
-        run = min(runs, default=None)
+        # Recorded for the run that made it, so that its owner sees the read.
+        run = min(self._producing_runs(artifact, links) or runs, default=None)
         owner = creator if names_owner(creator) else None
         await record_administrator_read(
             admission,
@@ -3804,14 +3805,39 @@ class TemporalArtifactService:
             return True
         if names_owner(self._owner_principal(artifact)):
             return False
-        links = await self._repository.list_links(artifact.artifact_id)
-        runs = {link.workflow_id for link in links if link.workflow_id}
-        if producer := self._workflow_id_for_principal(self._owner_principal(artifact)):
-            runs.add(producer)
+        runs = self._producing_runs(
+            artifact, await self._repository.list_links(artifact.artifact_id)
+        )
         for run in sorted(runs):
-            if await run_owner_id(run) == person:
-                return True
-        return False
+            if await run_owner_id(run) != person:
+                return False
+        return bool(runs)
+
+    def _producing_runs(
+        self,
+        artifact: db_models.TemporalArtifact,
+        links: Iterable[db_models.TemporalArtifactLink],
+    ) -> set[str]:
+        """Runs that made an artifact, leaving out those that only used it.
+
+        A run that uses another's output is linked to it as well, under any link
+        type, but later than the run that made it. An ``input.`` link made after
+        the artifact is a use even when it is the first: shared content, such as
+        a catalog Skill, has no producing run.
+        """
+        if producer := self._workflow_id_for_principal(self._owner_principal(artifact)):
+            return {producer}
+        made = [
+            link
+            for link in links
+            if link.workflow_id
+            and (
+                not link.link_type.startswith("input.")
+                or link.created_at <= artifact.created_at
+            )
+        ]
+        first = min((link.created_at for link in made), default=None)
+        return {link.workflow_id for link in made if link.created_at == first}
 
     @staticmethod
     def _is_quarantined(artifact: db_models.TemporalArtifact) -> bool:
