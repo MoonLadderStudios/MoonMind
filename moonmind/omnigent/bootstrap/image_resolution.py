@@ -153,10 +153,8 @@ async def _resolve_via_docker_inspect(
     return None
 
 
-async def _resolve_running_server_image(
-    image: str, env: Mapping[str, str]
-) -> str | None:
-    """Resolve the immutable image used by this deployment's live server."""
+async def running_server_container_id(env: Mapping[str, str]) -> str | None:
+    """Return this deployment's one running server container, if it has one."""
 
     project_name = (
         str(env.get("MOONMIND_DEPLOYMENT_PROJECT_NAME") or "moonmind").strip()
@@ -177,8 +175,19 @@ async def _resolve_running_server_image(
     container_ids = [line.strip() for line in out.splitlines() if line.strip()]
     if code != 0 or len(container_ids) != 1:
         return None
+    return container_ids[0]
+
+
+async def _resolve_running_server_image(
+    image: str, env: Mapping[str, str]
+) -> str | None:
+    """Resolve the immutable image used by this deployment's live server."""
+
+    container_id = await running_server_container_id(env)
+    if container_id is None:
+        return None
     code, out, _ = await _run(
-        ["docker", "inspect", "--format", "{{.Image}}", container_ids[0]]
+        ["docker", "inspect", "--format", "{{.Image}}", container_id]
     )
     image_id = out.strip()
     if code != 0 or not _SHA256_RE.fullmatch(image_id):

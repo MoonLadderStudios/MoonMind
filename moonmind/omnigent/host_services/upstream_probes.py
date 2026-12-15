@@ -1,4 +1,4 @@
-"""Retained in-host probes for behavior the Omnigent host tunnel does not serve.
+"""Retained container probes for behavior Omnigent's API does not serve MoonMind.
 
 Exact-host attestation prefers the supported tunnel endpoint
 ``GET /v1/hosts/{id}/harnesses/{harness}/model-options``. Four facts it
@@ -17,17 +17,23 @@ Each probe returns one structured result to its caller and fails typed when
 the expected helper is absent (``OMNIGENT_HARNESS_BUILD_MISMATCH``), so a
 changed upstream layout is reported as the missing behavior it is.
 
+One probe runs in the server container instead: the harness catalog, which
+Omnigent refuses to the machine token MoonMind calls it with in login mode.
+
 Removal: delete the matching probe when the host tunnel serves an
 ``opencode-native`` catalog, returns a served verdict for a requested model,
 offers runner-environment execution, or includes the configured Codex default
-independently of picker visibility. The pre-0.13 module locations in the
-layout selectors can go once no admitted host runs Omnigent older than 0.13.
+independently of picker visibility. Delete the server probe when Omnigent
+serves ``/v1/harnesses`` to a machine token. The pre-0.13 module locations in
+the layout selectors can go once no admitted host runs Omnigent older than
+0.13.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from moonmind.omnigent.codex_login import CODEX_CONFIGURATION_READ_PROBE
@@ -36,6 +42,7 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformFailure,
 )
 from moonmind.omnigent.host_services.docker_backend import DockerCommandBackend
+from moonmind.workflows.temporal.runtime.command_runner import run_runtime_command
 
 # Select the layout before importing: a broken helper or dependency in the
 # selected layout must fail attestation, never fall back to another layout.
@@ -135,6 +142,71 @@ def _catalog_unavailable(message: str) -> HarnessPlatformError:
         code=HarnessPlatformFailure.OMNIGENT_HARNESS_CATALOG_UNAVAILABLE,
         transient=True,
     )
+
+
+# The function behind ``GET /v1/harnesses``, called in the server's own
+# environment so installed plugins and configured agents match its answer.
+_SERVER_CATALOG_PROBE = (
+    "import json; from omnigent.harness_plugins import harness_catalog; "
+    "print(json.dumps({'data': harness_catalog()}))"
+)
+_SERVER_CATALOG_LIMIT_BYTES = 4 * 1024 * 1024
+
+
+async def read_server_harness_catalog(
+    *,
+    container_name: str | None,
+    run_command: Callable[..., Awaitable[tuple[int, bytes, bytes]]] = (
+        run_runtime_command
+    ),
+) -> dict[str, Any]:
+    """Read the running server's ``GET /v1/harnesses`` rows without a token.
+
+    The result is not redacted; the caller applies the same redaction it
+    applies to the HTTP response.
+    """
+
+    if not container_name:
+        raise _catalog_unavailable(
+            "the harness catalog needs exactly one running Omnigent server "
+            "container in this deployment; for an external server set "
+            "OMNIGENT_API_TOKEN"
+        )
+    try:
+        # Byte-exact stdout: the runner's text redaction could rewrite a row.
+        code, stdout, stderr = await run_command(
+            [
+                "docker",
+                "exec",
+                container_name,
+                "/opt/venv/bin/python",
+                "-c",
+                _SERVER_CATALOG_PROBE,
+            ],
+            timeout_seconds=60.0,
+            binary_stdout_limit_bytes=_SERVER_CATALOG_LIMIT_BYTES,
+        )
+    except (OSError, RuntimeError, TimeoutError) as exc:
+        raise _catalog_unavailable(
+            f"Omnigent server harness catalog read failed: {type(exc).__name__}"
+        ) from exc
+    if code != 0:
+        lines = stderr.decode("utf-8", errors="replace").strip().splitlines()
+        detail = lines[-1][:200] if lines else f"exit {code}"
+        raise _catalog_unavailable(
+            f"Omnigent server harness catalog read failed: {detail}"
+        )
+    try:
+        payload = json.loads(stdout)
+    except ValueError as exc:
+        raise _catalog_unavailable(
+            "Omnigent server harness catalog read returned invalid JSON"
+        ) from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise _catalog_unavailable(
+            "Omnigent server harness catalog read returned an invalid catalog"
+        )
+    return payload
 
 
 async def read_codex_native_default(

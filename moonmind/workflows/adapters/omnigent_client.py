@@ -8,7 +8,7 @@ import binascii
 import json
 import os
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import quote
@@ -356,6 +356,14 @@ def _preserve_public_harness_auth(
             )
 
 
+def _redact_harness_catalog(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Redact a catalog document the same way for every source of it."""
+
+    redacted = dict(redact_sensitive_payload(payload))
+    _preserve_public_harness_auth(payload, redacted)
+    return redacted
+
+
 class OmnigentHttpClient:
     """Async client for Omnigent HTTP/SSE transport.
 
@@ -377,6 +385,10 @@ class OmnigentHttpClient:
         forward_headers: Mapping[str, Any] | None = None,
         upstream_header_allowlist: Iterable[str] | None = None,
         connect_outage_grace_seconds: float = 0.0,
+        machine_principal: str = "",
+        harness_catalog_reader: (
+            Callable[[], Awaitable[Mapping[str, Any]]] | None
+        ) = None,
     ) -> None:
         """``connect_outage_grace_seconds`` lets a durable caller ride out a
         server restart: requests whose connection could not be established are
@@ -385,6 +397,12 @@ class OmnigentHttpClient:
         The grace is one window per client, so a server that stays down costs
         a single wait rather than one per call.
         The default of zero keeps interactive and health callers fail-fast.
+
+        ``machine_principal`` names the identity behind a client-credentials
+        token. Omnigent refuses such a token on the catalog and identity
+        endpoints, so the client does not call them: ``harness_catalog_reader``
+        supplies the catalog document instead, and the principal is known not
+        to be an administrator.
         """
 
         self._base = str(base_url).rstrip("/")
@@ -393,6 +411,8 @@ class OmnigentHttpClient:
         )
         self._connect_outage_deadline: float | None = None
         self._api_token = api_token
+        self._machine_principal = str(machine_principal or "").strip()
+        self._harness_catalog_reader = harness_catalog_reader
         self._timeout = httpx.Timeout(timeout_seconds)
         self._event_timeout = httpx.Timeout(event_timeout_seconds)
         self._stream_timeout = httpx.Timeout(
@@ -479,7 +499,17 @@ class OmnigentHttpClient:
 
     async def list_harnesses(self) -> list[dict[str, Any]]:
         """List harnesses from Omnigent catalog (generic, harness-neutral)."""
-        data = await self._request("GET", "/v1/harnesses")
+        if self._machine_principal:
+            if self._harness_catalog_reader is None:
+                raise OmnigentClientError(
+                    "Omnigent refuses its harness catalog to a machine token and "
+                    "no other catalog source is configured. Set "
+                    "OMNIGENT_API_TOKEN to a token that can read it.",
+                    failure_class="integration_error",
+                )
+            data = _redact_harness_catalog(await self._harness_catalog_reader())
+        else:
+            data = await self._request("GET", "/v1/harnesses")
         if isinstance(data, list):
             return [dict(item) for item in data if isinstance(item, Mapping)]
         if isinstance(data, Mapping) and isinstance(data.get("harnesses"), list):
@@ -502,6 +532,9 @@ class OmnigentHttpClient:
                 return False
             if info.get("single_user") is True:
                 return True
+            if self._machine_principal:
+                # Omnigent issues no machine token to an administrator.
+                return False
             identity = await self._request("GET", "/v1/me")
             return isinstance(identity, Mapping) and identity.get("is_admin") is True
         except (OmnigentClientError, httpx.HTTPError):
@@ -575,7 +608,7 @@ class OmnigentHttpClient:
         content_type: str = "application/octet-stream",
     ) -> dict[str, Any]:
         files = {"bundle": (filename, content, content_type)}
-        return await self._request("POST", "/api/agents", files=files)
+        return await self._request("POST", "/v1/agents", files=files)
 
     async def list_sessions(
         self, *, agent_id: str | None = None, after: str | None = None
@@ -1095,10 +1128,9 @@ class OmnigentHttpClient:
         except json.JSONDecodeError:
             return {"body": self._redact(response.text)}
         if isinstance(parsed, Mapping):
-            redacted = dict(redact_sensitive_payload(parsed))
             if path == "/v1/harnesses":
-                _preserve_public_harness_auth(parsed, redacted)
-            return redacted
+                return _redact_harness_catalog(parsed)
+            return dict(redact_sensitive_payload(parsed))
         return {"body": redact_sensitive_payload(parsed)}
 
     async def _request_bytes(self, method: str, path: str) -> bytes:

@@ -207,9 +207,10 @@ MoonMind stores no administrator credential.
 | Host owner | `MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER` is derived from the principal's name. |
 | Static token | An explicit `OMNIGENT_API_TOKEN` still wins, for external Omnigent servers and CI. |
 
-The machine token's path list covers the sessions and hosts calls. MoonMind
-also reads `/v1/harnesses` and `/v1/me`, which are outside it, so those two
-reads need a change on one side.
+Omnigent refuses machine tokens on `/v1/me` and `/v1/harnesses`, so MoonMind
+requests neither. `OMNIGENT_MACHINE_SUB` names the principal, and the server's
+catalog function, run in its container, gives the same rows without an upstream
+change.
 
 ### Host containers
 
@@ -489,7 +490,7 @@ Needed from Omnigent:
 | Change | Why | Needed |
 | --- | --- | --- |
 | A launch token for a host the machine principal registers | Per-host credentials for hosts MoonMind starts. | Required |
-| `/v1/harnesses` and `/v1/me` reachable with a machine token | MoonMind's catalog and identity reads. MoonMind dropping those reads is the alternative. | Required |
+| A process HOME for the machine principal's sessions | Only admins may set one; profiles needing it cannot launch. | Optional |
 | An immutable account id | Replaces user id plus creation time as the identity key. | Optional |
 | A host-side password reset | Recovery when the only account's password is lost. | Optional |
 

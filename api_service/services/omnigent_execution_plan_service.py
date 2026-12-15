@@ -1620,10 +1620,25 @@ async def _require_process_home_server(configurations):
     from moonmind.omnigent.harness_platform.materializers import (
         ProviderConfigurationHandoffUnavailable,
     )
-    from moonmind.omnigent.settings import resolved_api_token, resolved_server_url
+    from moonmind.omnigent.settings import (
+        resolved_api_token,
+        resolved_machine_principal,
+        resolved_server_url,
+    )
     from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
-    client = OmnigentHttpClient(base_url=resolved_server_url(), api_token=resolved_api_token())
+    machine_principal = resolved_machine_principal()
+    client = OmnigentHttpClient(
+        base_url=resolved_server_url(),
+        api_token=resolved_api_token(),
+        machine_principal=machine_principal,
+    )
     if not await client.supports_session_process_home():
+        if machine_principal:
+            raise ProviderConfigurationHandoffUnavailable(
+                "Omnigent preserves a process HOME only for an administrator, and "
+                "MoonMind calls it as the machine principal "
+                f"{machine_principal!r}. Use a Provider Profile without a process HOME."
+            )
         raise ProviderConfigurationHandoffUnavailable("The configured Omnigent server cannot preserve process HOME")
 
 

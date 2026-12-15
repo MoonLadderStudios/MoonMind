@@ -383,6 +383,20 @@ def resolved_api_token(*, env: Mapping[str, Any] | None = None) -> str:
     return _clean(source.get("OMNIGENT_API_TOKEN"))
 
 
+def resolved_machine_principal(*, env: Mapping[str, Any] | None = None) -> str:
+    """Return the Omnigent machine principal MoonMind calls as, or ``""``.
+
+    ``OMNIGENT_MACHINE_SUB`` configures the bundled server's client-credentials
+    grant. An explicit ``OMNIGENT_API_TOKEN`` wins, because that token, not the
+    grant, then decides who the caller is and what it can read.
+    """
+
+    source = env if env is not None else os.environ
+    if _clean(source.get("OMNIGENT_API_TOKEN")):
+        return ""
+    return _clean(source.get("OMNIGENT_MACHINE_SUB"))
+
+
 def resolved_default_agent_name(*, env: Mapping[str, Any] | None = None) -> str:
     """Return configured default Omnigent agent name."""
 
@@ -557,6 +571,7 @@ __all__ = [
     "resolved_api_token",
     "resolved_default_agent_name",
     "resolved_host_runner_token",
+    "resolved_machine_principal",
     "resolved_native_ui_serving_enabled",
     "resolved_opencode_api_key",
     "resolved_proxy_forward_headers",
