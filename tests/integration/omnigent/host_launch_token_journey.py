@@ -79,9 +79,9 @@ def reachable_address() -> str:
     return address
 
 
-def free_port() -> int:
+def free_port(address: str) -> int:
     with socket.socket() as listener:
-        listener.bind(("0.0.0.0", 0))
+        listener.bind((address, 0))
         return listener.getsockname()[1]
 
 
@@ -90,8 +90,8 @@ class Journey:
         self.work = work
         self.source = work / "omnigent"
         self.address = reachable_address()
-        self.url = f"http://{self.address}:{free_port()}"
-        self.model_url = f"http://127.0.0.1:{free_port()}"
+        self.url = f"http://{self.address}:{free_port(self.address)}"
+        self.model_url = f"http://127.0.0.1:{free_port('127.0.0.1')}"
         self.machine_secret = secrets.token_urlsafe(24)
         self.admin_password = secrets.token_urlsafe(16)
         self.cookie_key = secrets.token_hex(32)
@@ -160,7 +160,7 @@ class Journey:
             home,
             DATABASE_URL=f"sqlite:///{home}/omnigent.db",
             ARTIFACT_DIR=str(home / "artifacts"),
-            HOST="0.0.0.0",
+            HOST=self.address,
             PORT=self.url.rsplit(":", 1)[1],
             OMNIGENT_AUTH_ENABLED="1",
             OMNIGENT_ADMIN_CREDENTIALS_PATH=str(home / "admin"),
