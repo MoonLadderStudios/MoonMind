@@ -6,7 +6,10 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from moonmind.omnigent.machine_client import OmnigentMachineToken
 
 OMNIGENT_DISABLED_MESSAGE = (
     "agentId=omnigent requires OMNIGENT_ENABLED=true with "
@@ -376,25 +379,75 @@ def resolved_server_url(*, env: Mapping[str, Any] | None = None) -> str:
     return _clean(source.get("OMNIGENT_SERVER_URL"))
 
 
-def resolved_api_token(*, env: Mapping[str, Any] | None = None) -> str:
-    """Return configured Omnigent API token."""
+def resolved_api_token(
+    *, env: Mapping[str, Any] | None = None
+) -> str | OmnigentMachineToken:
+    """Return the credential MoonMind presents to Omnigent.
+
+    An explicit ``OMNIGENT_API_TOKEN`` is returned unchanged. A configured
+    machine principal gets this process's token source instead, because its
+    tokens expire: pass either to ``OmnigentHttpClient``, or read the value to
+    send now with ``machine_client.bearer_token``.
+    """
 
     source = env if env is not None else os.environ
-    return _clean(source.get("OMNIGENT_API_TOKEN"))
+    principal = resolved_machine_principal(env=source)
+    if not principal:
+        return _clean(source.get("OMNIGENT_API_TOKEN"))
+    from moonmind.omnigent.machine_client import (
+        machine_client_secret_file,
+        machine_token_source,
+    )
+
+    return machine_token_source(
+        resolved_server_url(env=source), principal, machine_client_secret_file()
+    )
+
+
+def configured_machine_principal(*, env: Mapping[str, Any] | None = None) -> str:
+    """Return ``OMNIGENT_MACHINE_SUB`` when Omnigent's accounts are on.
+
+    Only that mode has a client-credentials grant MoonMind can use. The checks
+    follow the server's own: its container turns accounts on unless told not to.
+    """
+
+    source = env if env is not None else os.environ
+    provider = _clean(source.get("OMNIGENT_AUTH_PROVIDER")).lower()
+    if not provider:
+        enabled = _clean(source.get("OMNIGENT_AUTH_ENABLED", "1")).lower()
+        if enabled in {"1", "true", "yes"}:
+            oidc = _clean(source.get("OMNIGENT_OIDC_ISSUER"))
+            provider = "oidc" if oidc else "accounts"
+    if provider != "accounts":
+        return ""
+    return _clean(source.get("OMNIGENT_MACHINE_SUB"))
 
 
 def resolved_machine_principal(*, env: Mapping[str, Any] | None = None) -> str:
     """Return the Omnigent machine principal MoonMind calls as, or ``""``.
 
-    ``OMNIGENT_MACHINE_SUB`` configures the bundled server's client-credentials
-    grant. An explicit ``OMNIGENT_API_TOKEN`` wins, because that token, not the
-    grant, then decides who the caller is and what it can read.
+    An explicit ``OMNIGENT_API_TOKEN`` wins, because that token, not the grant,
+    then decides who the caller is and what it can read.
     """
 
     source = env if env is not None else os.environ
     if _clean(source.get("OMNIGENT_API_TOKEN")):
         return ""
-    return _clean(source.get("OMNIGENT_MACHINE_SUB"))
+    return configured_machine_principal(env=source)
+
+
+def resolved_expected_host_owner(*, env: Mapping[str, Any] | None = None) -> str:
+    """Return the owner a MoonMind host must register as.
+
+    A machine principal owns every host its token registers, so it decides. The
+    variable is only a fallback: each ``.env`` copied from the template sets it
+    to ``local``.
+    """
+
+    source = env if env is not None else os.environ
+    return resolved_machine_principal(env=source) or _clean(
+        source.get("MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER")
+    )
 
 
 def resolved_default_agent_name(*, env: Mapping[str, Any] | None = None) -> str:
@@ -420,11 +473,21 @@ def resolved_native_ui_serving_enabled(*, env: Mapping[str, Any] | None = None) 
     return raw.lower() in _TRUE_VALUES
 
 
-def resolved_host_runner_token(*, env: Mapping[str, Any] | None = None) -> str:
-    """Return the embedded host/runner auth token configured service-side."""
+def resolved_host_runner_token(
+    *, env: Mapping[str, Any] | None = None
+) -> str | OmnigentMachineToken:
+    """Return the credential a launched host uses to reach Omnigent.
+
+    Without an explicit ``OMNIGENT_HOST_RUNNER_TOKEN``, a host gets the machine
+    principal's token, which reaches every MoonMind session. Login mode needs a
+    token per host first (see the multi-user access design).
+    """
 
     source = env if env is not None else os.environ
-    return _clean(source.get("OMNIGENT_HOST_RUNNER_TOKEN"))
+    explicit = _clean(source.get("OMNIGENT_HOST_RUNNER_TOKEN"))
+    if explicit or not resolved_machine_principal(env=source):
+        return explicit
+    return resolved_api_token(env=source)
 
 
 def resolved_proxy_forward_headers(
@@ -554,6 +617,7 @@ __all__ = [
     "OPENCODE_MODEL_CATALOG_REFRESH_LEAD_ENV",
     "OmnigentRuntimeGate",
     "build_omnigent_gate",
+    "configured_machine_principal",
     "generic_claude_qualified",
     "generic_codex_qualified",
     "generic_host_capacity",
@@ -570,6 +634,7 @@ __all__ = [
     "opencode_support_enabled",
     "resolved_api_token",
     "resolved_default_agent_name",
+    "resolved_expected_host_owner",
     "resolved_host_runner_token",
     "resolved_machine_principal",
     "resolved_native_ui_serving_enabled",

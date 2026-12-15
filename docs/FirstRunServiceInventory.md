@@ -78,6 +78,7 @@ them as always-on containers.
 | `init-db` | MoonMind database initialization |
 | `omnigent-db-init` | Omnigent database initialization |
 | `omnigent-agent-init` | Omnigent agent registration |
+| `omnigent-machine-client-init` | Machine identity hand-off to Omnigent; does nothing in the default single-user setup |
 | `agent-workspaces-init` | Agent workspace directory setup |
 | `codex-auth-init` | Codex credential-volume setup |
 | `claude-auth-init` | Claude credential-volume setup |

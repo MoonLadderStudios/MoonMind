@@ -88,6 +88,7 @@ from moonmind.omnigent.host_services.upstream_probes import (
     run_runner_command,
 )
 from moonmind.omnigent.host_services.workspace import OmnigentWorkspaceMaterializer
+from moonmind.omnigent.machine_client import OmnigentMachineToken
 from moonmind.omnigent.provider_leases import (
     AcquiredProviderLease,
     OmnigentProviderLeaseCoordinator,
@@ -1668,6 +1669,11 @@ async def test_github_projection_failed_rewrite_keeps_live_same_owner_volume(
     assert not fresh.existing
 
 
+class _CurrentMachineToken(OmnigentMachineToken):
+    async def current(self) -> str:
+        return "current-machine-token"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "capability_name,capability_file",
@@ -1693,12 +1699,21 @@ async def test_github_projection_failed_rewrite_keeps_live_same_owner_volume(
             "host-control-token",
             [b"host-control-token", b"scoped-fanout-token"],
         ),
+        # A machine token expires, so the launch reads the one valid now.
+        (
+            _CurrentMachineToken(
+                server_url="http://omnigent:8000",
+                principal="moonmind-service",
+                secret_file=Path("unused"),
+            ),
+            [b"current-machine-token", b"scoped-fanout-token"],
+        ),
         ("", [b"scoped-fanout-token"]),
     ],
 )
 async def test_host_volume_initializers_use_setup_authority(
     monkeypatch,
-    host_api_token: str,
+    host_api_token: str | OmnigentMachineToken,
     expected_secret_payloads: list[bytes],
     expected_host_id: str | None,
     capability_name: str,

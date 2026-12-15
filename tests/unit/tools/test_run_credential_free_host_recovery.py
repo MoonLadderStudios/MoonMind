@@ -17,6 +17,7 @@ import yaml
 from moonmind.omnigent.harness_platform.catalog_service import _normalize_harness
 from moonmind.omnigent.host_services.docker_backend import DockerCommandBackend
 from moonmind.omnigent.host_services.github_credentials import github_projection_script
+from moonmind.omnigent.settings import resolved_expected_host_owner
 from tools.ci import run_credential_free_host_recovery as driver
 
 SHA = "1" * 40
@@ -335,6 +336,7 @@ def test_compose_reuses_canonical_owners_with_test_only_network_and_credentials(
         "postgres",
         "omnigent-db-init",
         "omnigent-agent-init",
+        "omnigent-machine-client-init",
         "omnigent",
         "sandbox-egress-proxy",
         "temporal",
@@ -379,6 +381,60 @@ def test_compose_reuses_canonical_owners_with_test_only_network_and_credentials(
         "@postgres:5432/"
         + document["services"]["postgres"]["environment"]["POSTGRES_DB"]
     )
+
+
+def test_login_stack_provisions_the_machine_identity_and_hands_over_no_token(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    source = yaml.safe_load((root / "docker-compose.yaml").read_text())
+    document = driver.compose_document(
+        source,
+        root,
+        "test-server@" + IMAGE_ID,
+        moonmind_image=IMAGE_ID,
+        admin_password="test-admin",
+    )
+    init = document["services"]["omnigent-machine-client-init"]
+    server = document["services"]["omnigent"]
+    for name in ("omnigent-machine-client-init", "omnigent"):
+        service, canonical = document["services"][name], source["services"][name]
+        assert service["command"] == canonical["command"]
+        assert service.get("depends_on") == canonical.get("depends_on")
+        assert "network_mode" not in service
+    assert init["user"] == "0:0"
+    assert init["environment"]["OMNIGENT_MACHINE_SUB"] == driver.MACHINE_PRINCIPAL
+    assert not [name for name in server["environment"] if "MACHINE" in name]
+    assert not [name for name in server["environment"] if "HEADER" in name]
+    assert not [v for v in server["volumes"] if driver.SECRETS_VOLUME in v]
+    assert {v.split(":")[0] for v in init["volumes"]} <= set(document["volumes"])
+
+    command = driver.journey_command(
+        image=IMAGE_ID,
+        network="moonmind-test-fixture_test",
+        name="moonmind-test-fixture-driver",
+        work=tmp_path,
+        dependencies=tmp_path / "deps",
+        source_commit=SHA,
+        host_image_ref=HOST_REF,
+        server_image_digest=SERVER_DIGEST,
+        token=None,
+        project="moonmind-test-fixture",
+    )
+    assert not [arg for arg in command if "_TOKEN=" in arg]
+    assert (
+        "type=volume,src=moonmind-test-fixture_moonmind-secrets,dst=/app/var/secrets"
+    ) in command
+    environment = dict(
+        command[index + 1].split("=", 1)
+        for index, arg in enumerate(command)
+        if arg == "--env"
+    )
+    # The journey must run on this stack, not skip for want of a token.
+    from moonmind.omnigent.concurrency_qualification import (
+        unsatisfied_exact_docker_environment,
+    )
+
+    assert unsatisfied_exact_docker_environment(environment) == ()
+    assert resolved_expected_host_owner(env=environment) == driver.MACHINE_PRINCIPAL
 
 
 def test_compose_render_does_not_modify_canonical_document():
@@ -550,6 +606,9 @@ def test_raw_inspect_or_unknown_fields_are_not_accepted(tmp_path, location):
         "moonmind/omnigent/bridge_store.py",
         "moonmind/omnigent/workspace_publication.py",
         "moonmind/omnigent/host_services/launcher.py",
+        "moonmind/omnigent/machine_client.py",
+        "moonmind/omnigent/machine_client_init.py",
+        "tests/integration/omnigent/machine_client_journey.py",
         "tools/register_omnigent_agent.py",
         "services/omnigent/agents/opencode-native-ui/config.yaml",
     ],
@@ -745,8 +804,12 @@ def test_main_checks_exact_server_then_probes_before_recovery(
                 "moonmind-test-recovery-"
             )
             observed.append("readiness")
+        elif args[-1] == driver.MACHINE_PRINCIPAL:
+            assert observed[-1] == "seed-reader"
+            assert driver.PRINCIPAL_ACCOUNT_SCRIPT in args
+            observed.append("principal-account")
         elif args[-1] == driver.TEMPORAL_READINESS_SCRIPT:
-            assert observed == ["server-image", "proxy-image", "readiness"]
+            assert observed[-1] in {"readiness", "principal-account"}
             assert args[args.index("--network") + 1].startswith(
                 "moonmind-test-recovery-"
             )
@@ -784,7 +847,9 @@ def test_main_checks_exact_server_then_probes_before_recovery(
         assert (
             f"MOONMIND_CREDENTIAL_RECOVERY_SERVER_IMAGE_DIGEST={SERVER_DIGEST}" in args
         )
-        assert observed[-1] == "recovery"
+        login = observed[-2:] == ["principal-account", "temporal"]
+        assert login or observed[-1] == "recovery"
+        assert login != any(arg.startswith("OMNIGENT_API_TOKEN=") for arg in args)
         assert any(arg.endswith("::" + driver.JOURNEY_TEST_NAME) for arg in args)
         assert (root / "driver" / driver.JOURNEY_TEST_FILE).is_file()
         assert identity == {
@@ -792,7 +857,7 @@ def test_main_checks_exact_server_then_probes_before_recovery(
             "host_image_ref": HOST_REF,
             "host_image_id": IMAGE_ID,
         }
-        observed.append("journey")
+        observed.append("login-journey" if login else "journey")
         return journey_receipt()
 
     monkeypatch.setattr(driver.shutil, "which", lambda _name: "/test/docker")
@@ -832,7 +897,12 @@ def test_main_checks_exact_server_then_probes_before_recovery(
         ]
     ) == (0 if proxy_image_matches else 1)
     assert observed == ["server-image", "proxy-image"] + (
-        ["readiness", "temporal", "recovery", "journey", "seed-reader"] if proxy_image_matches else []
+        [
+            "readiness", "temporal", "recovery", "journey", "seed-reader",
+            "principal-account", "temporal", "login-journey",
+        ]
+        if proxy_image_matches
+        else []
     )
     if proxy_image_matches:
         evidence = tmp_path / "evidence"
@@ -841,6 +911,7 @@ def test_main_checks_exact_server_then_probes_before_recovery(
         for name in (driver.SEED_READER_RECEIPT, driver.SEED_READER_ENVIRONMENT):
             assert json.loads((evidence / name).read_text()) == {"validated": True}
         assert report["interruptedStep"] == journey_receipt()
+        assert report["machineIdentityStep"] == journey_receipt()
         assert json.loads((evidence / driver.JOURNEY_RECEIPT).read_text()) == (
             journey_receipt()
         )
@@ -877,17 +948,21 @@ def test_failed_recovery_row_reports_the_pytest_failure(tmp_path, monkeypatch):
     assert "concurrency.py:1031" in str(raised.value)
 
 
-def test_actions_failure_is_annotated_without_the_test_owner_token(
+def test_actions_failure_output_names_neither_the_test_owner_nor_the_admin(
     tmp_path, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
-    token = "moonmind-test-" + "f" * 32
+    admin_password = "f" * 32
+    token = "moonmind-test-" + admin_password
 
     def command(args, **_kwargs):
         if args[:2] == ["docker", "info"]:
             raise driver.RecoveryError(f"daemon refused {token}\n100% unavailable")
-        return SimpleNamespace(stdout="", stderr="", returncode=0)
+        logs = f"{token} signed in\nadmin uses {admin_password}\n"
+        return SimpleNamespace(
+            stdout=logs if "logs" in args else "", stderr="", returncode=0
+        )
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(driver.shutil, "which", lambda _name: "/test/docker")
@@ -915,12 +990,13 @@ def test_actions_failure_is_annotated_without_the_test_owner_token(
         )
         == 1
     )
-    annotations = [
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("::error")
-    ]
-    assert annotations == [
+    lines = capsys.readouterr().out.splitlines()
+    # Actions hides the token everywhere else once it reads this command.
+    lines.remove(f"::add-mask::{token}")
+    assert not [line for line in lines if admin_password in line]
+    assert "[test-owner] signed in" in lines
+    assert "admin uses [test-admin]" in lines
+    assert [line for line in lines if line.startswith("::error")] == [
         "::error title=Credential-free recovery setup failed::"
         "daemon refused [test-owner]%0A100%25 unavailable"
     ]

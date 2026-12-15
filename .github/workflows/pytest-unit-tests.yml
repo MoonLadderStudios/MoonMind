@@ -1865,6 +1865,13 @@ jobs:
         # reference patch supplies host registration until the pin has it.
         timeout-minutes: 10
         run: omnigent/.venv/bin/python tests/integration/omnigent/host_launch_token_journey.py
+      - name: Run steps on an Omnigent login with MoonMind's machine identity
+        # MoonMind's own step execution with no API token, past a shortened
+        # token lifetime. The same server, host and simulated model as above.
+        timeout-minutes: 10
+        env:
+          OMNIGENT_PYTHON: omnigent/.venv/bin/python
+        run: python tests/integration/omnigent/machine_client_journey.py
       - name: Install the browser controller's Playwright runtime
         # The hosted-UI capture runs on the job host against the container's
         # hosted origin, so Playwright belongs here and not in the deployable

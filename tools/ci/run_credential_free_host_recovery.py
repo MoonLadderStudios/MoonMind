@@ -11,6 +11,9 @@ the interrupted-step journey (MoonLadderStudios/MoonMind#4627), which replaces
 a real host mid-step under a real Temporal server and requires the step's
 successor to restore the saved workspace on a new host, followed by bounded
 read-only enrollment seed capture using the same qualified host image.
+
+The journey then runs again on a fresh stack whose Omnigent requires a login.
+MoonMind has no API token there and uses the machine identity Compose sets up.
 """
 
 from __future__ import annotations
@@ -62,6 +65,47 @@ VERIFIED_BOOTSTRAP = (
 DATABASE_URL = "postgresql://postgres:moonmind-test-db@postgres:5432/moonmind"
 TEMPORAL_ADDRESS = "temporal:7233"
 POSTGRES_IMAGE = "postgres:16@sha256:6efd0df010dc3cb40d5e33e3ef84acecc5e73161bd3df06029ee8698e5e12c60"
+MACHINE_PRINCIPAL = "moonmind-service"
+SECRETS_VOLUME = "moonmind-secrets"
+# Omnigent starts runners only for an owner with an account, and creating one
+# takes an administrator. The password is random and kept nowhere.
+PRINCIPAL_ACCOUNT_SCRIPT = """import os
+import secrets
+import sys
+import time
+
+import httpx
+
+url = 'http://omnigent:8000'
+origin = {'Origin': 'omnigent://internal'}
+
+
+def call(path, token=None, **body):
+    headers = {**origin, 'Authorization': f'Bearer {token}'} if token else origin
+    response = httpx.post(url + path, headers=headers, json=body, trust_env=False)
+    return response.raise_for_status().json()
+
+
+deadline = time.monotonic() + 180
+while True:
+    try:
+        httpx.get(url + '/health', trust_env=False).raise_for_status()
+        break
+    except httpx.HTTPError:
+        if time.monotonic() > deadline:
+            raise SystemExit('Omnigent internal service did not become ready')
+        time.sleep(2)
+admin = call(
+    '/auth/login', username='admin', password=os.environ['OMNIGENT_ADMIN_PASSWORD']
+)
+invite = call('/auth/invite', admin['token'])
+call(
+    '/auth/register',
+    invite=invite['token'],
+    username=sys.argv[1],
+    password=secrets.token_urlsafe(24),
+)
+"""
 READINESS_SCRIPT = """import json
 import os
 import time
@@ -516,10 +560,16 @@ def _annotation(text):
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def compose_document(source, repo_root, server_image, *, moonmind_image):
-    """Reuse canonical init/registration commands, replacing deployment wiring."""
+def compose_document(
+    source, repo_root, server_image, *, moonmind_image, admin_password=None
+):
+    """Reuse canonical init/registration commands, replacing deployment wiring.
+
+    ``admin_password`` selects Omnigent's accounts login and the machine identity.
+    """
     names = (
-        "postgres", "omnigent-db-init", "omnigent-agent-init", "omnigent",
+        "postgres", "omnigent-db-init", "omnigent-agent-init",
+        "omnigent-machine-client-init", "omnigent",
         "sandbox-egress-proxy", "temporal",
     )
     services = {name: copy.deepcopy(source["services"][name]) for name in names}
@@ -527,6 +577,7 @@ def compose_document(source, repo_root, server_image, *, moonmind_image):
         service.pop("env_file", None)
         service.pop("profiles", None)
         service.pop("container_name", None)
+        service.pop("network_mode", None)
         service["networks"] = ["test"]
         service["restart"] = "no"
     services["postgres"].update(
@@ -584,6 +635,31 @@ def compose_document(source, repo_root, server_image, *, moonmind_image):
             f"{repo_root}/services/omnigent/agents/opencode-native-ui:/opt/moonmind/agents/opencode-native-ui:ro",
         ],
     )
+    accounts = {
+        "OMNIGENT_AUTH_ENABLED": "1",
+        "OMNIGENT_ACCOUNTS_BASE_URL": "http://omnigent:8000",
+        "OMNIGENT_ACCOUNTS_AUTO_OPEN": "0",
+        "OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME": "admin",
+        "OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD": admin_password,
+    }
+    header = {
+        "OMNIGENT_AUTH_ENABLED": "1",
+        "OMNIGENT_AUTH_PROVIDER": "header",
+        "OMNIGENT_AUTH_HEADER": "Authorization",
+        # Upstream trims configured prefixes. End on the namespace
+        # delimiter so the authenticated identity has no leading space.
+        "OMNIGENT_AUTH_HEADER_STRIP_PREFIX": "Bearer moonmind-test-",
+    }
+    services["omnigent-machine-client-init"].update(
+        image=moonmind_image,
+        environment={
+            "ARTIFACT_DIR": "/data/artifacts",
+            "OMNIGENT_AUTH_ENABLED": "1",
+            "OMNIGENT_AUTH_PROVIDER": "" if admin_password else "header",
+            "OMNIGENT_MACHINE_SUB": MACHINE_PRINCIPAL if admin_password else "",
+        },
+        volumes=[f"{SECRETS_VOLUME}:/app/var/secrets", "omnigent-data:/data"],
+    )
     services["omnigent"].update(
         image=server_image,
         environment={
@@ -591,12 +667,7 @@ def compose_document(source, repo_root, server_image, *, moonmind_image):
             "ARTIFACT_DIR": "/data/artifacts",
             "HOST": "0.0.0.0",
             "PORT": "8000",
-            "OMNIGENT_AUTH_ENABLED": "1",
-            "OMNIGENT_AUTH_PROVIDER": "header",
-            "OMNIGENT_AUTH_HEADER": "Authorization",
-            # Upstream trims configured prefixes. End on the namespace
-            # delimiter so the authenticated identity has no leading space.
-            "OMNIGENT_AUTH_HEADER_STRIP_PREFIX": "Bearer moonmind-test-",
+            **(accounts if admin_password else header),
         },
         # Internal-only Docker networks do not publish host ports. Both the
         # readiness probe and actual recovery driver use this same network.
@@ -616,7 +687,7 @@ def compose_document(source, repo_root, server_image, *, moonmind_image):
     return {
         "services": services,
         "networks": {"test": {"internal": True}},
-        "volumes": {"postgres-data": {}, "omnigent-data": {}},
+        "volumes": {"postgres-data": {}, "omnigent-data": {}, SECRETS_VOLUME: {}},
     }
 
 
@@ -664,6 +735,30 @@ def readiness_command(*, image, network, token):
     ]
 
 
+def principal_account_command(*, image, network, admin_password):
+    """Give the machine principal its ordinary account, as an administrator."""
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--network",
+        network,
+        "--env",
+        f"OMNIGENT_ADMIN_PASSWORD={admin_password}",
+        "--entrypoint",
+        "python",
+        image,
+        "-c",
+        PRINCIPAL_ACCOUNT_SCRIPT,
+        MACHINE_PRINCIPAL,
+    ]
+
+
 def test_command(
     *,
     image,
@@ -682,6 +777,7 @@ def test_command(
     pytest_options=("--confcutdir=/test-driver",),
     bootstrap=None,
 ):
+    """Run one test in the candidate; without ``token`` it uses the machine identity."""
     command = [
         "docker",
         "run",
@@ -705,15 +801,32 @@ def test_command(
         "--mount",
         f"type=bind,src={dependencies},dst=/opt/test-dependencies,readonly",
     ]
+    if token:
+        identity = {
+            "OMNIGENT_API_TOKEN": token,
+            "OMNIGENT_HOST_RUNNER_TOKEN": token,
+            "MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER": token.removeprefix(
+                "moonmind-test-"
+            ),
+        }
+    else:
+        command += [
+            "--mount",
+            f"type=volume,src={project}_{SECRETS_VOLUME},dst=/app/var/secrets",
+        ]
+        identity = {
+            "OMNIGENT_AUTH_ENABLED": "1",
+            "OMNIGENT_MACHINE_SUB": MACHINE_PRINCIPAL,
+            # The value every .env copied from the template carries.
+            "MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER": "local",
+        }
     environment = {
         "PYTHONPATH": "/app",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
         "OMNIGENT_ENABLED": "1",
         "OMNIGENT_SERVER_URL": "http://omnigent:8000",
-        "OMNIGENT_API_TOKEN": token,
-        "OMNIGENT_HOST_RUNNER_TOKEN": token,
+        **identity,
         "MOONMIND_OMNIGENT_HOST_SERVER_URL": "http://omnigent:8000",
-        "MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER": token.removeprefix("moonmind-test-"),
         "MOONMIND_OMNIGENT_CONCURRENCY_NETWORK": network,
         "MOONMIND_OMNIGENT_CONCURRENCY_HOST_IMAGE": host_image_ref,
         "MOONMIND_OMNIGENT_CONCURRENCY_EVIDENCE_DIR": str(work),
@@ -840,8 +953,15 @@ def main(argv=None):
     project = "moonmind-test-recovery-" + uuid.uuid4().hex[:12]
     network, driver_name = project + "_test", project + "-driver"
     token = "moonmind-test-" + uuid.uuid4().hex
+    admin_password = uuid.uuid4().hex
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::add-mask::{token}", flush=True)
+
+    def redacted(text):
+        return text.replace(token, "[test-owner]").replace(
+            admin_password, "[test-admin]"
+        )
+
     compose = [
         "docker",
         "compose",
@@ -856,6 +976,7 @@ def main(argv=None):
     app = None
     row = None
     journey = None
+    machine_journey = None
     seed_receipt = None
     phase = "setup"
     try:
@@ -925,11 +1046,9 @@ def main(argv=None):
         (output / "credential-recovery-artifacts.json").write_text(
             json.dumps(identity, indent=2) + "\n"
         )
+        source_document = yaml.safe_load((root / "docker-compose.yaml").read_text())
         document = compose_document(
-            yaml.safe_load((root / "docker-compose.yaml").read_text()),
-            root,
-            args.server_image,
-            moonmind_image=app["Id"],
+            source_document, root, args.server_image, moonmind_image=app["Id"]
         )
         (work / "compose.json").write_text(json.dumps(document, indent=2) + "\n")
         (work / "driver").mkdir(exist_ok=True)
@@ -951,7 +1070,10 @@ def main(argv=None):
             target = work / "driver" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / relative, target)
-        _command([*compose, "up", "-d", "omnigent", "sandbox-egress-proxy", "temporal"])
+        start_stack = [
+            *compose, "up", "-d", "omnigent", "sandbox-egress-proxy", "temporal",
+        ]
+        _command(start_stack)
         for service, role, expected_image in (
             ("omnigent", "server", images["server"]["id"]),
             ("sandbox-egress-proxy", "proxy", app["Id"]),
@@ -1012,6 +1134,40 @@ def main(argv=None):
             token=token, project=project,
         ), work)
         seed_receipt = validate_seed_receipt(work, source)
+        # Omnigent keeps its accounts and sessions in this stack's volumes, so
+        # the login mode starts from new ones.
+        _cleanup(compose, network, driver_name)
+        document = compose_document(
+            source_document,
+            root,
+            args.server_image,
+            moonmind_image=app["Id"],
+            admin_password=admin_password,
+        )
+        (work / "compose.json").write_text(json.dumps(document, indent=2) + "\n")
+        _command(start_stack)
+        _command(principal_account_command(
+            image=app["Id"], network=network, admin_password=admin_password,
+        ))
+        _command(temporal_readiness_command(image=app["Id"], network=network))
+        machine_journey = run_journey(
+            journey_command(
+                image=app["Id"],
+                network=network,
+                name=driver_name,
+                work=work,
+                dependencies=args.dependencies.resolve(),
+                source_commit=source,
+                host_image_ref=args.host_image,
+                server_image_digest=images["server"]["ref"].split("@", 1)[1],
+                token=None,
+                project=project,
+            ),
+            work,
+            source_commit=source,
+            host_image_ref=args.host_image,
+            host_image_id=images["host"]["id"],
+        )
         (output / "credential-recovery-result.json").write_text(
             json.dumps(
                 {
@@ -1019,6 +1175,7 @@ def main(argv=None):
                     "status": "passed",
                     "recovery": row,
                     "interruptedStep": journey,
+                    "machineIdentityStep": machine_journey,
                     "codexSeedReader": seed_reader,
                 },
                 indent=2,
@@ -1027,7 +1184,7 @@ def main(argv=None):
         )
         return 0
     except (RecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        detail = str(exc).replace(token, "[test-owner]")
+        detail = redacted(str(exc))
         (output / "credential-recovery-result.json").write_text(
             json.dumps(
                 {
@@ -1055,8 +1212,8 @@ def main(argv=None):
                 logs = _command(
                     [*compose, "logs", "--no-color", "--tail", "200"], check=False
                 )
-                if journey is None:
-                    print((logs.stdout + logs.stderr).replace(token, "[test-owner]"))
+                if machine_journey is None:
+                    print(redacted(logs.stdout + logs.stderr))
                 _cleanup(compose, network, driver_name)
                 if app is not None:
                     # The driver needs root only for this job's Docker socket.

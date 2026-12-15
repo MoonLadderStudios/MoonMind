@@ -89,6 +89,7 @@ class Journey:
     def __init__(self, work: Path) -> None:
         self.work = work
         self.source = work / "omnigent"
+        self.python = sys.executable
         self.address = reachable_address()
         self.url = f"http://{self.address}:{free_port(self.address)}"
         self.model_url = f"http://127.0.0.1:{free_port('127.0.0.1')}"
@@ -117,7 +118,7 @@ class Journey:
     def start(self, name: str, command: list[str], env: dict[str, str]) -> None:
         with (self.work / f"{name}.log").open("ab") as log:
             self.processes[name] = subprocess.Popen(
-                [sys.executable, *command],
+                [self.python, *command],
                 cwd=env["HOME"],
                 env=env,
                 stdout=log,
@@ -152,11 +153,10 @@ class Journey:
             "the model", lambda: self.http.get(self.model_url + "/stats").is_success
         )
 
-    def start_server(self) -> None:
-        from omnigent.server.device_grant_store import hash_secret
-
+    def server_environment(self, **identity: str) -> dict[str, str]:
         home = self.work / "server"
-        env = self.environment(
+        (home / "artifacts").mkdir(parents=True, exist_ok=True)
+        return self.environment(
             home,
             DATABASE_URL=f"sqlite:///{home}/omnigent.db",
             ARTIFACT_DIR=str(home / "artifacts"),
@@ -166,9 +166,16 @@ class Journey:
             OMNIGENT_ADMIN_CREDENTIALS_PATH=str(home / "admin"),
             OMNIGENT_ACCOUNTS_BASE_URL=self.url,
             OMNIGENT_ACCOUNTS_AUTO_OPEN="0",
-            OMNIGENT_ACCOUNTS_COOKIE_SECRET=self.cookie_key,
             OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME="admin",
             OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD=self.admin_password,
+            **identity,
+        )
+
+    def start_server(self) -> None:
+        from omnigent.server.device_grant_store import hash_secret
+
+        env = self.server_environment(
+            OMNIGENT_ACCOUNTS_COOKIE_SECRET=self.cookie_key,
             OMNIGENT_MACHINE_CLIENT_ID="moonmind",
             OMNIGENT_MACHINE_CLIENT_SECRET_HASH=hash_secret(
                 self.machine_secret, bytes.fromhex(self.cookie_key)
@@ -176,7 +183,6 @@ class Journey:
             OMNIGENT_MACHINE_SUB=PRINCIPAL,
             OMNIGENT_HOST_TOKEN_TTL_S=str(TOKEN_TTL_S),
         )
-        (home / "artifacts").mkdir(exist_ok=True)
         self.start("server", [str(self.source / "deploy/docker/entrypoint.py")], env)
         self.wait("the server", lambda: self.http.get(self.url + "/health").is_success)
 

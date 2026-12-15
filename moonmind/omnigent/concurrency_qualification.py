@@ -42,7 +42,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 from moonmind.omnigent.conformance import assert_secret_free
-from moonmind.omnigent.settings import is_omnigent_enabled
+from moonmind.omnigent.settings import (
+    is_omnigent_enabled,
+    resolved_machine_principal,
+)
 
 #: Bumped whenever the required scenario families, their layer requirements, or
 #: the owning-test bindings below change. Evidence produced against an older
@@ -467,10 +470,12 @@ def unsatisfied_exact_docker_environment(
     """
 
     source: Mapping[str, Any] = os.environ if env is None else env
+    # A machine identity replaces the configured token.
+    supplied = {"OMNIGENT_API_TOKEN"} if resolved_machine_principal(env=source) else ()
     return tuple(
         name
         for name in EXACT_DOCKER_REQUIRED_ENV
-        if not str(source.get(name) or "").strip()
+        if name not in supplied and not str(source.get(name) or "").strip()
     )
 
 

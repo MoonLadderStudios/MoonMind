@@ -52,6 +52,7 @@ from api_service.api.routers.omnigent_bridge import (
 from api_service.api.workflow_chat_access import get_workflow_chat_access
 from moonmind.omnigent.bridge_config import OmnigentBridgeConfig
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
+from moonmind.omnigent.machine_client import OmnigentMachineToken
 from moonmind.omnigent.native_ui import (
     CODE_NATIVE_CHAT_UNAVAILABLE,
     NATIVE_UI_MOUNT_PREFIX,
@@ -135,7 +136,7 @@ class NativeUiUpstream:
         self,
         *,
         base_url: str,
-        api_token: str = "",
+        api_token: str | OmnigentMachineToken = "",
         transport: httpx.AsyncBaseTransport | None = None,
         asset_root: Path | None = None,
     ) -> None:
@@ -172,7 +173,7 @@ class NativeUiUpstream:
         # Only the server-side upstream credential is injected; no browser or
         # MoonMind header is forwarded (credential separation, issue §5).
         headers = {"Accept": "*/*"}
-        if self._api_token:
+        if self._api_token and isinstance(self._api_token, str):
             headers["Authorization"] = f"Bearer {self._api_token}"
         return headers
 
@@ -187,6 +188,7 @@ class NativeUiUpstream:
         try:
             async with httpx.AsyncClient(
                 transport=self._transport,
+                auth=None if isinstance(self._api_token, str) else self._api_token,
                 timeout=_NATIVE_UI_UPSTREAM_TIMEOUT,
                 follow_redirects=False,
             ) as client:

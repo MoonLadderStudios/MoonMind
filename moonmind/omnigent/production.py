@@ -82,6 +82,7 @@ from moonmind.omnigent.settings import (
     generic_host_enabled,
     opencode_support_enabled,
     resolved_api_token,
+    resolved_expected_host_owner,
     resolved_host_runner_token,
     resolved_machine_principal,
     resolved_proxy_forward_headers,
@@ -173,9 +174,7 @@ def build_generic_omnigent_execution_services(
         )
     server_url = resolved_server_url()
     host_server_url = str(os.getenv("MOONMIND_OMNIGENT_HOST_SERVER_URL") or "").strip()
-    expected_owner = str(
-        os.getenv("MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER") or ""
-    ).strip()
+    expected_owner = resolved_expected_host_owner()
     if not server_url or not host_server_url or not expected_owner:
         raise HarnessPlatformError(
             "generic Omnigent host endpoint and owner configuration is incomplete",
