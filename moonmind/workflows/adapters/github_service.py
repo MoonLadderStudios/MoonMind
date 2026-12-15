@@ -22,8 +22,12 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from moonmind.schemas.temporal_models import AutomatedReviewRequestReceiptModel
-from moonmind.security.acting_owner import acting_for_run, current_owner_id
-from moonmind.security.resource_owner import owner_scope
+from moonmind.security.acting_owner import (
+    acting_for_run,
+    acting_owner,
+    current_owner_id,
+)
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, owner_scope
 from moonmind.workflows.provider_failures import (
     PROVIDER_ERROR_CLASS_RATE_LIMIT,
     ProviderFailureEvent,
@@ -1161,7 +1165,9 @@ class GitHubService:
                 raise ValueError(
                     f"The admitted repository connection does not serve {expected_api_base}"
                 )
-            resolved = await resolve_deployment_github_credential(repo=repository)
+            # Selection yields it only for the operator's work.
+            with acting_owner(OPERATOR_OWNER_ID):
+                resolved = await resolve_deployment_github_credential(repo=repository)
         else:
             # Trust the destination before reading either kind of credential.
             api_base = github_api_base_for(

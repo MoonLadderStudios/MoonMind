@@ -96,7 +96,9 @@ async def load_repository_connection_for_launch(
 ) -> Any:
     """Return the acting owner's recorded connection, or ``None`` when none exists.
 
-    Another owner's connection reads exactly like one nobody recorded.
+    Another owner's connection reads exactly like one nobody recorded. Absence
+    leads to the deployment's own declaration, so it is ``None`` only for the
+    operator; anyone else is told to add a connection.
     A database failure propagates so callers can tell an unreadable record
     from an absent one, and a deleted or disabled connection raises
     ``RepositoryRouteError``: only true absence may select the deployment
@@ -114,6 +116,7 @@ async def load_repository_connection_for_launch(
     from moonmind.workflows.executions.repository_contract import (
         DEFAULT_GIT_CONNECTION_REF,
         REPOSITORY_DENIED,
+        REPOSITORY_SETUP_REQUIRED,
         RepositoryRouteError,
     )
 
@@ -141,6 +144,13 @@ async def load_repository_connection_for_launch(
         if deleted is not None and recorded_owner_id(deleted[0]) == owner_id:
             raise RepositoryRouteError(
                 REPOSITORY_DENIED, f"repository connection {connection_ref} was deleted"
+            )
+        if owner_id != OPERATOR_OWNER_ID:
+            raise RepositoryRouteError(
+                REPOSITORY_SETUP_REQUIRED,
+                f"repository connection {connection_ref} is not one of yours; add "
+                "a GitHub connection under Settings → Providers & Secrets → "
+                "Source Control",
             )
         return None
 
@@ -196,7 +206,8 @@ async def select_git_connection_for_launch(
     because the deployment owns its client and the record owns authority.
     Without a record, an explicit reference may name a deployment-owned
     connection file, and the default reference returns ``None``: it derives
-    from the deployment's declared GitHub configuration. An unreadable, deleted, disabled, or non-Git record and an
+    from the deployment's declared GitHub configuration. Both are reached only
+    by the operator's work. An unreadable, deleted, disabled, or non-Git record and an
     unrecorded explicit reference raise ``RepositoryContractError``; no other
     connection is substituted.
     """
@@ -239,13 +250,7 @@ async def select_git_connection_for_launch(
     if connection_ref == DEFAULT_GIT_CONNECTION_REF:
         return None
     directory = connections_dir or _repository_connections_dir()
-    # Connection files are deployment configuration, so they are the operator's.
-    deployment_files = (
-        sorted(directory.glob("*.json"))
-        if await current_owner_id() == OPERATOR_OWNER_ID
-        else ()
-    )
-    for path in deployment_files:
+    for path in sorted(directory.glob("*.json")):
         try:
             connection = load_repository_connection(path, connection_ref)
         except RepositoryContractError:

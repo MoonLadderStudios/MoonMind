@@ -545,13 +545,17 @@ async def journey(
                 for event in ():
                     yield event
 
+            async def top_level_run():
+                return SimpleNamespace(parent_id=None, search_attributes={})
+
             monkeypatch.setattr(
                 activity,
                 "client",
                 lambda: SimpleNamespace(
                     namespace="default",
                     get_workflow_handle=lambda *_args, **_kwargs: SimpleNamespace(
-                        fetch_history_events=no_recorded_start
+                        fetch_history_events=no_recorded_start,
+                        describe=top_level_run,
                     ),
                 ),
             )
