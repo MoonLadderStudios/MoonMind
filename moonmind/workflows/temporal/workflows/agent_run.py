@@ -35,6 +35,12 @@ with workflow.unsafe.imports_passed_through():
     from pydantic import ValidationError
     from moonmind.omnigent.runtime_bindings import stable_binding_id
     from moonmind.omnigent.workspace_sources import replace_repository_workspace_source
+    from moonmind.provider_profiles.ownership import (
+        owned_profiles,
+        owner_selector,
+        requester_owner_id,
+    )
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
     from moonmind.schemas.agent_runtime_models import (
         AUTO_RUNTIME_SENTINEL,
@@ -1338,6 +1344,7 @@ class MoonMindAgentRun:
         self._external_agent_id: str | None = None
         self._omnigent_session_workflow_id: str | None = None
         self._profile_snapshots: dict[str, dict[str, Any]] = {}
+        self._profile_owner_id: str = OPERATOR_OWNER_ID
         self._awaiting_slot_reason_override: str | None = None
         self._slot_wait_timeout_override_seconds: int | None = None
         # MoonLadderStudios/MoonMind#1130: durable provider-wait observation.
@@ -5109,6 +5116,7 @@ class MoonMindAgentRun:
                 signal_payload["lease_group_id"] = lease_group_id
         if execution_profile_ref:
             signal_payload["execution_profile_ref"] = execution_profile_ref
+        profile_selector = owner_selector(profile_selector, self._profile_owner_id)
         if profile_selector:
             signal_payload["profile_selector"] = profile_selector
         if not request_slot:
@@ -6805,10 +6813,12 @@ class MoonMindAgentRun:
                 raw_profiles = profile_snapshot.get("profiles", [])
                 if isinstance(raw_profiles, list):
                     profiles = raw_profiles
+            self._profile_owner_id = requester_owner_id(profile_snapshot)
+            own_profiles = owned_profiles(profiles, self._profile_owner_id)
             self._profile_snapshots = {
                 str(profile.get("profile_id")).strip(): profile
-                for profile in profiles
-                if isinstance(profile, dict) and str(profile.get("profile_id", "")).strip()
+                for profile in own_profiles
+                if str(profile.get("profile_id", "")).strip()
             }
             signal_payload = {"profiles": profiles}
             for attempt in range(2):
@@ -6832,7 +6842,7 @@ class MoonMindAgentRun:
                     cancellation_type=ActivityCancellationType.TRY_CANCEL,
                 )
                 manager_handle = workflow.get_external_workflow_handle(manager_id)
-            return len(profiles)
+            return len(own_profiles)
         except Exception as exc:
             if getattr(
                 self, "_execution_budget", None
@@ -8950,11 +8960,19 @@ class MoonMindAgentRun:
                         task_workflow_id = wf_id
 
                     async def _profile_fetcher(**kw):
-                        return await self._execute_routed_activity(
+                        listing = await self._execute_routed_activity(
                             "provider_profile.list",
                             {"runtime_id": kw.get("runtime_id", runtime_id)},
                             cancellation_type=ActivityCancellationType.TRY_CANCEL,
                         )
+                        if not isinstance(listing, dict):
+                            return listing
+                        return {
+                            **listing,
+                            "profiles": owned_profiles(
+                                listing.get("profiles"), requester_owner_id(listing)
+                            ),
+                        }
 
                     async def _slot_requester(**kw):
                         payload = {
@@ -8979,11 +8997,12 @@ class MoonMindAgentRun:
                         if exact_profile_id:
                             payload["execution_profile_ref"] = exact_profile_id
                         if request.profile_selector:
-                            payload["profile_selector"] = (
+                            payload["profile_selector"] = owner_selector(
                                 request.profile_selector.model_dump(
                                     by_alias=True,
                                     exclude_none=True,
-                                )
+                                ),
+                                self._profile_owner_id,
                             )
                         await manager_handle.signal("request_slot", payload)
 

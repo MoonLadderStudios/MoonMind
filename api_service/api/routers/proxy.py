@@ -15,6 +15,8 @@ from api_service.core.encryption import get_encryption_key
 from api_service.db.base import get_async_session
 from sqlalchemy.ext.asyncio import AsyncSession
 from moonmind.config.providers import PROVIDERS
+from moonmind.security.acting_owner import acting_owner
+from moonmind.security.resource_owner import recorded_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +110,9 @@ async def proxy_pass_through(
     if payload.get("provider") != provider_id:
         raise HTTPException(status_code=403, detail="Token provider mismatch")
 
-    provider_secret = await _resolve_provider_key(provider_id, payload.get("secret_refs", {}), session)
+    # The token names the run's owner, whose secrets its references mean.
+    with acting_owner(recorded_owner_id(payload.get("owner_id"))):
+        provider_secret = await _resolve_provider_key(provider_id, payload.get("secret_refs", {}), session)
 
     provider_id = provider_id.lower()
     

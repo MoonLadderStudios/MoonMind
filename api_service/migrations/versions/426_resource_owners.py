@@ -100,6 +100,18 @@ def upgrade() -> None:
         postgresql_where=sa.text("is_default = true"),
     )
 
+    # A create key replays a request of the owner who sent it.
+    op.drop_index(
+        "uq_recurring_workflow_definitions_create_idempotency_key",
+        table_name="recurring_workflow_definitions",
+    )
+    op.create_index(
+        "uq_recurring_workflow_definitions_create_idempotency_key",
+        "recurring_workflow_definitions",
+        ["owner_id", "create_idempotency_key"],
+        unique=True,
+    )
+
     op.drop_index("uq_repository_connections_github_owner", table_name=_CONNECTIONS)
     _own_connections()
     op.create_index(

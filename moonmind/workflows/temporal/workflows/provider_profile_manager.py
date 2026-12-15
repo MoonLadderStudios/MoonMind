@@ -44,6 +44,8 @@ with workflow.unsafe.imports_passed_through():
         credential_lease_mode,
         credential_source_is_credentialless,
     )
+    from moonmind.provider_profiles.ownership import SELECTOR_OWNER_KEY
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
 
 WORKFLOW_NAME = "MoonMind.ProviderProfileManager"
 ACTIVITY_TASK_QUEUE = "mm.activity.artifacts"
@@ -518,6 +520,7 @@ class ProfileSlotState:
     cooldown_after_429_seconds: int
     rate_limit_policy: str
     enabled: bool
+    owner_id: str = OPERATOR_OWNER_ID
     launch_ready: bool = True
     readiness_reason: str | None = None
     is_default: bool = False
@@ -1020,6 +1023,7 @@ class ProfileSlotState:
             "max_parallel_runs": self.max_parallel_runs,
             "cooldown_after_429_seconds": self.cooldown_after_429_seconds,
             "rate_limit_policy": self.rate_limit_policy,
+            "owner_id": self.owner_id,
             "enabled": self.enabled,
             "launch_ready": self.launch_ready,
             "readiness_reason": self.readiness_reason,
@@ -3309,9 +3313,10 @@ class MoonMindProviderProfileManagerWorkflow:
         if exact:
             return exact in profile_ids
         normalized = self._normalize_selector(selector) or {}
+        owner_id = recorded_owner_id(normalized.get(SELECTOR_OWNER_KEY))
         for profile_id in profile_ids:
             profile = self._profiles.get(profile_id)
-            if profile is None:
+            if profile is None or profile.owner_id != owner_id:
                 continue
             if normalized.get("providerId") and (
                 profile.provider_id != normalized["providerId"]
@@ -4037,6 +4042,7 @@ class MoonMindProviderProfileManagerWorkflow:
                 cooldown_after_429_seconds=p.get("cooldown_after_429_seconds", 900),
                 rate_limit_policy=p.get("rate_limit_policy", "backoff"),
                 enabled=p.get("enabled", True),
+                owner_id=recorded_owner_id(p.get("owner_id")),
                 launch_ready=p.get("launch_ready", p.get("launchReady", True)),
                 readiness_reason=p.get("readiness_reason"),
                 is_default=p.get("is_default", False),
@@ -4285,6 +4291,9 @@ class MoonMindProviderProfileManagerWorkflow:
                     "rate_limit_policy", existing.rate_limit_policy
                 )
                 existing.enabled = p.get("enabled", existing.enabled)
+                existing.owner_id = recorded_owner_id(
+                    p.get("owner_id", existing.owner_id)
+                )
                 existing.launch_ready = p.get(
                     "launch_ready",
                     p.get("launchReady", existing.launch_ready),
@@ -4381,6 +4390,7 @@ class MoonMindProviderProfileManagerWorkflow:
                     cooldown_after_429_seconds=p.get("cooldown_after_429_seconds", 900),
                     rate_limit_policy=p.get("rate_limit_policy", "backoff"),
                     enabled=p.get("enabled", True),
+                    owner_id=recorded_owner_id(p.get("owner_id")),
                     launch_ready=p.get("launch_ready", p.get("launchReady", True)),
                     readiness_reason=p.get("readiness_reason"),
                     is_default=p.get("is_default", False),
@@ -5168,8 +5178,10 @@ class MoonMindProviderProfileManagerWorkflow:
         """Find the best available profile matching the selector."""
         selector = self._normalize_selector(selector)
         allow_default_fallback = False
+        owner_id = OPERATOR_OWNER_ID
         if selector:
             allow_default_fallback = bool(selector.pop("allowDefaultFallback", False))
+            owner_id = recorded_owner_id(selector.pop(SELECTOR_OWNER_KEY, None))
             selector = selector or None
         exact_profile_id = str(execution_profile_ref or "").strip()
         normalized_group_id = self._normalize_optional_string(lease_group_id)
@@ -5215,8 +5227,15 @@ class MoonMindProviderProfileManagerWorkflow:
                 else None
             )
 
+        # Routing chooses only among the requester's own profiles. An exact
+        # reference was already checked against them before it was requested.
+        owned_profiles = [
+            profile
+            for profile in self._profiles.values()
+            if profile.owner_id == owner_id
+        ]
         eligible_profiles: list[ProfileSlotState] = []
-        for profile in self._profiles.values():
+        for profile in owned_profiles:
             if not profile.is_available():
                 continue
             if self._usage_observation_guards(profile.profile_id):
@@ -5245,7 +5264,7 @@ class MoonMindProviderProfileManagerWorkflow:
         if not selector:
             configured_default_profiles = [
                 profile
-                for profile in self._profiles.values()
+                for profile in owned_profiles
                 if profile.is_default and profile.enabled and profile.launch_ready
             ]
             default_profiles = [
@@ -6597,6 +6616,7 @@ class MoonMindProviderProfileManagerWorkflow:
                         )
                         else {}
                     ),
+                    "owner_id": state.owner_id,
                     "is_default": state.is_default,
                     "max_lease_duration_seconds": state.max_lease_duration_seconds,
                     "provider_id": state.provider_id,

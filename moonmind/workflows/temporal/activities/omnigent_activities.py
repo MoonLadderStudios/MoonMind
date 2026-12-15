@@ -11,6 +11,7 @@ from temporalio import activity
 
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.harness_platform.credential_bindings import model_bindings_of
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest, AgentRunResult
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
@@ -86,7 +87,6 @@ async def omnigent_prepare_child_execution_plan_activity(
 
     from api_service.db.base import async_session_maker
     from api_service.db.models import (
-        ManagedAgentProviderProfile,
         TemporalExecutionCanonicalRecord,
     )
     from api_service.services.omnigent_execution_plan_service import (
@@ -239,10 +239,7 @@ async def omnigent_prepare_child_execution_plan_activity(
             artifact_class="original_task_input_snapshot",
             payload=task_snapshot,
         )
-        provider_profile = await db_session.get(
-            ManagedAgentProviderProfile,
-            provider_profile_ref,
-        )
+        provider_profile = await load_own_profile(db_session, provider_profile_ref)
         if provider_profile is None:
             raise ValueError("parent execution plan Provider Profile is unavailable")
         child_plan = await compile_and_persist_execution_plan(
@@ -616,16 +613,13 @@ async def _resolve_live_recovery_authority(
     from sqlalchemy import func, select
 
     from api_service.db.models import (
-        ManagedAgentProviderProfile,
         OmnigentBridgeSessionEvent,
         ProviderProfileSlotLease,
     )
 
     now = datetime.now(UTC)
     async with session_factory() as session:
-        profile = await session.get(
-            ManagedAgentProviderProfile, checkpoint.provider_profile_id
-        )
+        profile = await load_own_profile(session, checkpoint.provider_profile_id)
         current_generation = int(profile.credential_generation) if profile else 0
         provider_row = None
         if checkpoint.provider_lease_ref:

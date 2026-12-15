@@ -84,6 +84,7 @@ from moonmind.omnigent.harness_platform.stores import (
     SessionExecutionPlanStore,
 )
 from moonmind.omnigent.host_services.mounted_tools import deployment_mounted_tool_names
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
 from moonmind.schemas.agent_skill_models import AgentSkillFormat
 from moonmind.schemas.agent_skill_models import (
@@ -3205,7 +3206,6 @@ async def readmit_frozen_execution_plan(
     checks.
     """
 
-    from api_service.db.models import ManagedAgentProviderProfile
     from api_service.services.omnigent_policies import PolicyConflict, PolicyNotFound
     from moonmind.omnigent.harness_platform.stores import SessionExecutionPlanStore
     from moonmind.workflows.temporal.artifacts import (
@@ -3265,8 +3265,8 @@ async def readmit_frozen_execution_plan(
             # The child's recorded repository authority bounds its successor,
             # as the parent's bounded the child when it was first compiled.
             parent_repository_plan = recorded_plan
-        provider_profile = await db_session.get(
-            ManagedAgentProviderProfile, provider_profile_ref.strip()
+        provider_profile = await load_own_profile(
+            db_session, provider_profile_ref.strip()
         )
         if provider_profile is None:
             return recorded("the admitted Provider Profile is unavailable")

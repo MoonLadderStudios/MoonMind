@@ -126,6 +126,8 @@ UNSUPPORTED_CONTROL_REASONS: dict[str, str] = {
 }
 
 from moonmind.schemas.managed_session_models import canonical_managed_session_runtime_id
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.statuses.integration import (
     INTEGRATION_STATUS_VALUES,
     TERMINAL_INTEGRATION_STATUS_VALUES,
@@ -2473,7 +2475,7 @@ class TemporalExecutionService:
                 "(MoonLadderStudios/MoonMind#4192): the new release does not "
                 "register or launch manifest ingest workflows."
             )
-        owner_type_enum, owner = self._resolve_owner_metadata(
+        owner_type_enum, owner = await self._launch_owner(
             owner_id=owner_id,
             owner_type=owner_type,
         )
@@ -6192,6 +6194,24 @@ class TemporalExecutionService:
         memo.pop("attention_required", None)
         record.memo = memo
 
+    async def _launch_owner(
+        self,
+        *,
+        owner_id: UUID | str | None,
+        owner_type: str | None,
+    ) -> tuple[TemporalExecutionOwnerType, str]:
+        """Owner recorded for a run: the one stated, or whoever launches it.
+
+        The operator's runs stay ``system``-owned. Another owner is recorded as
+        a user, which is what later finds their credentials for the run.
+        """
+
+        if owner_id is None and owner_type is None:
+            acting = await current_owner_id()
+            if acting != OPERATOR_OWNER_ID:
+                return TemporalExecutionOwnerType.USER, acting
+        return self._resolve_owner_metadata(owner_id=owner_id, owner_type=owner_type)
+
     def _resolve_owner_metadata(
         self,
         *,
@@ -6476,7 +6496,7 @@ class TemporalExecutionService:
         workflow_type: str,
     ) -> TemporalExecutionCanonicalRecord | None:
         """Find admitted create intent before resolving mutable submission defaults."""
-        owner_type_enum, owner = self._resolve_owner_metadata(
+        owner_type_enum, owner = await self._launch_owner(
             owner_id=owner_id, owner_type=owner_type
         )
         return await self._find_by_create_idempotency(

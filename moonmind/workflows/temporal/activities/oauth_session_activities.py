@@ -32,6 +32,7 @@ from moonmind.schemas.agent_runtime_models import validate_codex_oauth_profile_r
 from moonmind.provider_profiles.oauth_policy import (
     effective_oauth_capacity_for_finalization,
 )
+from moonmind.security.resource_owner import recorded_owner_id
 from moonmind.utils.logging import SecretRedactor, redact_sensitive_text
 from moonmind.workflows.temporal.runtime.providers.registry import (
     get_provider_bootstrap_command,
@@ -894,6 +895,7 @@ async def oauth_session_register_profile(
             # ``requested_by_user_id`` is credential/runtime provenance.
             new_profile = ManagedAgentProviderProfile(
                 profile_id=session_obj.profile_id,
+                owner_id=recorded_owner_id(metadata.get("owner_id")),
                 owner_user_id=None,
                 **profile_data,
             )

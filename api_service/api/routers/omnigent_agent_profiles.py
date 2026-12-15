@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from typing import Any, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -63,7 +64,9 @@ from moonmind.omnigent.harness_platform import (
     assert_catalog_refresh_attests,
 )
 from moonmind.omnigent.harness_platform.harness_registry import harness_registration
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.resource_owner import admitted_owner_id
 from moonmind.workflows.executions.execution_contract import (
     WorkflowContractError,
     reject_retired_vector_fields,
@@ -1575,24 +1578,25 @@ async def resolve_snapshot(
     profile, versions = await _load(session, profile_id)
     if profile.visibility == "private" and not _owns_profile(profile, current_user):
         raise HTTPException(404, "agent profile not found")
+    if body.consumer_type == "schedule":
+        # A snapshot pins the schedule's provider profile, so only its owner
+        # may read or write one. A missing schedule is refused the same way.
+        try:
+            schedule = await session.get(
+                RecurringWorkflowDefinition, UUID(str(body.consumer_id))
+            )
+        except ValueError:
+            schedule = None
+        if schedule is None or schedule.owner_id != admitted_owner_id(current_user):
+            raise HTTPException(403, "consumer ownership could not be verified")
     if not is_instance_operator(current_user):
-        authorized = False
+        authorized = body.consumer_type == "schedule"
         if body.consumer_type in {"workflow", "remediation"}:
             consumer = await session.get(
                 TemporalExecutionCanonicalRecord, body.consumer_id
             )
             authorized = consumer is not None and consumer.owner_id == str(
                 current_user.id
-            )
-        elif body.consumer_type == "schedule":
-            try:
-                consumer = await session.get(
-                    RecurringWorkflowDefinition, body.consumer_id
-                )
-            except (TypeError, ValueError):
-                consumer = None
-            authorized = (
-                consumer is not None and consumer.owner_user_id == current_user.id
             )
         elif body.consumer_type == "checkpoint":
             consumer = await session.get(WorkflowCheckpointBranch, body.consumer_id)
@@ -1681,7 +1685,13 @@ async def resolve_snapshot(
         raise HTTPException(422, f"invalid profile overrides: {exc}") from exc
     requirements = effective["providerRequirements"]
     providers = list(
-        (await session.execute(select(ManagedAgentProviderProfile))).scalars()
+        (
+            await session.execute(
+                select(ManagedAgentProviderProfile).where(
+                    ManagedAgentProviderProfile.owner_id == await current_owner_id()
+                )
+            )
+        ).scalars()
     )
     compatible_provider = any(
         row.enabled

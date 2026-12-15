@@ -342,16 +342,19 @@ class ProviderAccountUsageService:
     # -- persistence helpers -------------------------------------------------
 
     async def _profiles(
-        self, profile_ids: Iterable[str]
+        self, profile_ids: Iterable[str], *, owner_id: str | None = None
     ) -> dict[str, AccountUsageProfileRef]:
         ids = sorted(set(profile_ids))
         if not ids:
             return {}
-        result = await self._session.execute(
-            select(*_PROFILE_COLUMNS).where(
-                ManagedAgentProviderProfile.profile_id.in_(ids)
-            )
+        statement = select(*_PROFILE_COLUMNS).where(
+            ManagedAgentProviderProfile.profile_id.in_(ids)
         )
+        if owner_id is not None:
+            statement = statement.where(
+                ManagedAgentProviderProfile.owner_id == owner_id
+            )
+        result = await self._session.execute(statement)
         return {
             row.profile_id: AccountUsageProfileRef(**row._mapping)
             for row in result.all()
@@ -776,12 +779,20 @@ class ProviderAccountUsageService:
     # -- refresh coordination ------------------------------------------------
 
     async def request_refresh(
-        self, profile_ids: Sequence[str], *, trigger: RefreshTrigger
+        self,
+        profile_ids: Sequence[str],
+        *,
+        trigger: RefreshTrigger,
+        owner_id: str | None = None,
     ) -> list[RefreshResult]:
-        """Request collection for each profile; ``accepted`` means requested."""
+        """Request collection for each profile; ``accepted`` means requested.
+
+        ``owner_id`` is the person asking; another owner's profile is reported
+        missing. Collection itself asks for no one.
+        """
 
         ordered = list(dict.fromkeys(profile_ids))
-        profiles = await self._profiles(ordered)
+        profiles = await self._profiles(ordered, owner_id=owner_id)
         missing = [pid for pid in ordered if pid not in profiles]
         if missing:
             raise AccountUsageProfilesNotFound(missing)

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select, update
+from sqlalchemy import and_, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,8 @@ from moonmind.omnigent.settings import (
     OMNIGENT_GENERIC_HOST_MAX_CAPACITY,
 )
 from moonmind.runtime_identity import normalize_runtime_id
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.security.secret_shapes import (
     PROVIDER_TOKEN_PREFIX_PATTERN,
     contains_secret_material,
@@ -403,6 +405,9 @@ class SettingRegistryEntry:
     constraints: SettingConstraints | None = None
     sensitive: bool = False
     secret_role: str | None = None
+    # The value names a credential, so each owner has their own. The instance
+    # value is the single operator's, and no one else inherits it.
+    per_owner: bool = False
     read_only: bool = False
     read_only_reason: str | None = None
     operator_locked_value: Any = None
@@ -547,6 +552,7 @@ _REGISTRY: tuple[SettingRegistryEntry, ...] = (
         section="providers-secrets",
         value_type="secret_ref",
         ui="secret_ref_picker",
+        per_owner=True,
         default_value=None,
         env_aliases=("MOONMIND_GITHUB_TOKEN_REF",),
         apply_mode="next_launch",
@@ -571,6 +577,7 @@ _REGISTRY: tuple[SettingRegistryEntry, ...] = (
         section="user-workspace",
         value_type="string",
         ui="provider_profile_picker",
+        per_owner=True,
         default_value=None,
         env_aliases=("MOONMIND_DEFAULT_PROVIDER_PROFILE_REF",),
         apply_mode="next_launch",
@@ -817,6 +824,8 @@ class SettingsCatalogService:
         self._migration_diagnostics_by_key: dict[str, SettingDiagnostic] = {}
         self._redacted_invalid_secret_refs: set[str] = set()
         self._session = session
+        # Read with the stored values, before any of them is resolved.
+        self._owner_id = OPERATOR_OWNER_ID
         self._managed_secret_status_by_slug: dict[str, str | None] = {}
         self._provider_profile_enabled_by_id: dict[str, bool | None] = {}
         self._provider_profile_readiness_by_id: dict[str, SettingDiagnostic | None] = {}
@@ -1502,6 +1511,7 @@ class SettingsCatalogService:
         for key in sorted(guarded_keys):
             if key not in current_rows:
                 row = SettingsOverride(
+                    **self._subject(key),
                     key=key,
                     value_json=None,
                     value_version=versions[key],
@@ -1655,10 +1665,27 @@ class SettingsCatalogService:
         ).limit(bounded_limit)
         # Retained personal events stay out of instance history until their
         # guarded conversion; the conversion records its own instance event.
-        statement = statement.where(
+        visible = and_(
             SettingsAuditEvent.user_id.is_(None),
             SettingsAuditEvent.workspace_id.is_(None),
         )
+        self._owner_id = await current_owner_id()
+        if self._owner_id != OPERATOR_OWNER_ID:
+            # Secret and credential-choice events describe the operator's own.
+            visible = or_(
+                and_(
+                    visible,
+                    SettingsAuditEvent.key.not_like("secrets.%"),
+                    SettingsAuditEvent.key.not_in(
+                        [entry.key for entry in self._registry if entry.per_owner]
+                    ),
+                ),
+                and_(
+                    SettingsAuditEvent.scope == "owner",
+                    SettingsAuditEvent.user_id == UUID(self._owner_id),
+                ),
+            )
+        statement = statement.where(visible)
         if key:
             statement = statement.where(SettingsAuditEvent.key == key)
         result = await self._session.execute(statement)
@@ -1676,6 +1703,7 @@ class SettingsCatalogService:
     ) -> None:
         if self._session is None or not changes:
             return
+        self._owner_id = await current_owner_id()
         for key, value in changes.items():
             entry = self._entries_by_key.get(key)
             self._session.add(
@@ -1770,6 +1798,21 @@ class SettingsCatalogService:
             "affected_process_or_worker": ", ".join(entry.applies_to) or None,
             "completion_guidance": guidance_by_mode[entry.apply_mode],
         }
+
+    def _is_owners_own(self, key: str) -> bool:
+        """Whether this caller has their own value instead of the instance's."""
+        entry = self._entries_by_key.get(key)
+        return (
+            entry is not None
+            and entry.per_owner
+            and self._owner_id != OPERATOR_OWNER_ID
+        )
+
+    def _subject(self, key: str) -> dict[str, Any]:
+        """Columns that make a new row this owner's; instance rows carry none."""
+        if not self._is_owners_own(key):
+            return {}
+        return {"scope": "owner", "user_id": UUID(self._owner_id)}
 
     def _is_operator_locked(self, entry: SettingRegistryEntry) -> bool:
         return entry.operator_lock_reason is not None
@@ -1884,6 +1927,9 @@ class SettingsCatalogService:
     def _resolve_value(self, entry: SettingRegistryEntry) -> tuple[Any, str]:
         if self._is_operator_locked(entry):
             return entry.operator_locked_value, "operator_lock"
+        if self._is_owners_own(entry.key):
+            # Deployment configuration names the operator's credential.
+            return entry.default_value, "default"
         for alias in entry.env_aliases:
             if alias in self._env:
                 raw_env = self._env[alias]
@@ -1990,7 +2036,8 @@ class SettingsCatalogService:
             return
         result = await self._session.execute(
             select(ManagedSecret.slug, ManagedSecret.status).where(
-                ManagedSecret.slug.in_(missing)
+                ManagedSecret.owner_id == self._owner_id,
+                ManagedSecret.slug.in_(missing),
             )
         )
 
@@ -2019,7 +2066,8 @@ class SettingsCatalogService:
             return
         result = await self._session.execute(
             select(ManagedAgentProviderProfile).where(
-                ManagedAgentProviderProfile.profile_id.in_(missing)
+                ManagedAgentProviderProfile.owner_id == self._owner_id,
+                ManagedAgentProviderProfile.profile_id.in_(missing),
             )
         )
         rows_by_id = {row.profile_id: row for row in result.scalars().all()}
@@ -2157,20 +2205,29 @@ class SettingsCatalogService:
         key_list = list(keys)
         if not key_list:
             return {}
-        statement = select(SettingsOverride).where(
+        self._owner_id = await current_owner_id()
+        own_keys = [key for key in key_list if self._is_owners_own(key)]
+        visible = and_(
             SettingsOverride.scope.is_(None),
-            SettingsOverride.key.in_(key_list),
+            SettingsOverride.key.in_(sorted(set(key_list) - set(own_keys))),
         )
+        if own_keys:
+            visible = or_(
+                visible,
+                and_(
+                    SettingsOverride.scope == "owner",
+                    SettingsOverride.user_id == UUID(self._owner_id),
+                    SettingsOverride.key.in_(sorted(own_keys)),
+                ),
+            )
+        statement = select(SettingsOverride).where(visible)
         if for_update:
             # SQLite ignores FOR UPDATE. A no-op write acquires its writer lock
             # before the read. PostgreSQL uses ordered row locks below.
             # Preserve timestamps for unchanged concurrency preconditions.
             if self._session.get_bind().dialect.name == "sqlite":
                 await self._session.execute(
-                    update(SettingsOverride).where(
-                        SettingsOverride.scope.is_(None),
-                        SettingsOverride.key.in_(sorted(key_list)),
-                    ).values(
+                    update(SettingsOverride).where(visible).values(
                         value_version=SettingsOverride.value_version,
                         updated_at=SettingsOverride.updated_at,
                     ).execution_options(synchronize_session=False)
@@ -3287,6 +3344,7 @@ class SettingsCatalogService:
     ) -> SettingsAuditEvent:
         redacted = entry.audit.redact
         return SettingsAuditEvent(
+            **self._subject(entry.key),
             event_type=event_type,
             key=entry.key,
             old_value_json=(
@@ -3329,6 +3387,7 @@ class SettingsCatalogService:
             and not contains_unsafe_payload
         )
         return SettingsAuditEvent(
+            **self._subject(key),
             event_type="settings.override.rejected",
             key=key,
             old_value_json=None,

@@ -409,6 +409,9 @@ def _build_story_output_execution_creator():
                 initial_parameters=kwargs.get("initial_parameters"),
             )
             service = TemporalExecutionService(session)
+            # A child spends its parent's credentials. An owner written into the
+            # tool's own inputs is content, so it cannot choose someone else's.
+            kwargs["owner_id"] = kwargs["owner_type"] = None
             record = await service.create_execution(**kwargs)
             await _persist_child_run_task_input_snapshot(
                 session=session,

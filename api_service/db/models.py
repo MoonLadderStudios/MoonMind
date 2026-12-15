@@ -206,6 +206,7 @@ class RecurringWorkflowDefinition(Base):
         ),
         Index(
             "uq_recurring_workflow_definitions_create_idempotency_key",
+            "owner_id",
             "create_idempotency_key",
             unique=True,
         ),

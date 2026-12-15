@@ -128,6 +128,7 @@ from moonmind.schemas.workspace_locator_models import (
     SandboxWorkspaceLocator,
     WorkspaceLocatorResolutionError,
 )
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.outbound_scan import (
     OutboundBundleItem,
     is_binary_git_diff_marker,
@@ -7964,6 +7965,7 @@ class TemporalAgentRuntimeActivities:
                     "provider": provider,
                     "workflow_id": workflow_id,
                     "secret_refs": profile.get("secret_refs", {}),
+                    "owner_id": await current_owner_id(),
                     "exp": time.time() + _proxy_token_lifetime_seconds(profile),
                 }
             ).encode("utf-8")

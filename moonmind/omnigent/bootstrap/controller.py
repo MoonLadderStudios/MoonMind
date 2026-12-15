@@ -29,6 +29,7 @@ from moonmind.omnigent.bootstrap.store import (
 )
 from moonmind.omnigent.harness_platform.harness_registry import harness_registration
 from moonmind.omnigent.harness_platform.support import compute_support_combination_key
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,7 @@ class BootstrapController:
                 provider_profile = await session.scalar(
                     select(ManagedAgentProviderProfile)
                     .where(
+                        ManagedAgentProviderProfile.owner_id == OPERATOR_OWNER_ID,
                         ManagedAgentProviderProfile.runtime_id == "opencode",
                         ManagedAgentProviderProfile.enabled.is_(True),
                         ManagedAgentProviderProfile.is_default.is_(True),
@@ -257,6 +259,7 @@ class BootstrapController:
                 result = await session.execute(
                     select(ManagedAgentProviderProfile)
                     .where(
+                        ManagedAgentProviderProfile.owner_id == OPERATOR_OWNER_ID,
                         ManagedAgentProviderProfile.runtime_id == "opencode",
                         ManagedAgentProviderProfile.enabled.is_(True),
                     )
@@ -545,6 +548,7 @@ class BootstrapController:
             result = await session.execute(
                 select(ManagedAgentProviderProfile)
                 .where(
+                    ManagedAgentProviderProfile.owner_id == OPERATOR_OWNER_ID,
                     ManagedAgentProviderProfile.runtime_id == "opencode",
                     ManagedAgentProviderProfile.enabled.is_(True),
                 )
