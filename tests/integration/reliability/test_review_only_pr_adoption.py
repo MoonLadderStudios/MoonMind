@@ -20,6 +20,7 @@ from moonmind.workflows.temporal.activity_runtime import (
 from moonmind.workflows.temporal.story_output_tools import (
     register_story_output_tool_handlers,
 )
+from tests.helpers.repository_connections import TemporalParentClient
 from tests.integration.reliability.test_repository_access_consumers_4676 import (
     _REPOSITORY,
     _WORKFLOW,
@@ -103,7 +104,7 @@ async def test_native_target_dispatch_uses_selected_connection(
     )
     dispatcher = ToolActivityDispatcher()
     register_story_output_tool_handlers(dispatcher)
-    environment = ActivityEnvironment()
+    environment = ActivityEnvironment(client=TemporalParentClient({}))
     environment.info = replace(
         environment.info, workflow_id=_WORKFLOW, workflow_run_id="run-1"
     )

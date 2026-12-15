@@ -28,6 +28,7 @@ from api_service.services.recurring_workflows_service import (
 from moonmind.omnigent import deployment_identity
 from moonmind.omnigent.execution_profiles import compile_persisted_effective_launch
 from moonmind.omnigent.harness_platform.stores import InMemoryExecutionPlanStore
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.temporal.artifacts import (
     LocalTemporalArtifactStore,
     TemporalArtifactRepository,
@@ -174,6 +175,7 @@ async def test_scheduled_image_update_reaches_dispatch_with_matching_authority(
         id=definition_id,
         target=target,
         version=1,
+        owner_id=OPERATOR_OWNER_ID,
         owner_user_id=None,
         name="Scheduled deployment replay",
         policy={},

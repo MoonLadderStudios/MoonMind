@@ -20,6 +20,7 @@ from moonmind.workflows.temporal.merge_automation_repository_access import (
     acquire_merge_automation_repository_credential,
 )
 from tests.artifact_access import access_for_test
+from tests.helpers.repository_connections import TemporalParentClient
 from tests.integration.reliability.test_repository_access_consumers_4676 import (  # noqa: F401
     _REPOSITORY,
     _WORKFLOW,
@@ -117,7 +118,7 @@ async def test_default_codex_persisted_native_plan_acquires_only_review_authorit
     assert plan.credentialBindings["collaboration"].consumer == "native"
     assert set(plan.resolvedTools["repositoryAccess"]) == {"collaboration"}
     assert await context.plans.load(compiled.envelope.planRef) == compiled.envelope
-    environment = ActivityEnvironment()
+    environment = ActivityEnvironment(client=TemporalParentClient({}))
     environment.info = replace(
         environment.info, workflow_id=_WORKFLOW, workflow_run_id="native-run"
     )
