@@ -1,8 +1,7 @@
 # Omnigent-Based Multi-User Access Design
 
 > Optional multi-user sign-in is the adopted product direction. This design
-> describes the target, not a feature shipped in the current release. The
-> access decisions below resolve [#5686](https://github.com/MoonLadderStudios/MoonMind/issues/5686).
+> describes the target, not a feature shipped in the current release.
 > Until implementation is verified, the
 > [existing operator access contract](AuthenticationContracts.md) stays in force.
 > This document does not enable login, authorize a migration, or weaken an
