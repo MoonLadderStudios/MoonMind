@@ -72,6 +72,7 @@ INTEGRATION_LANE_EXACT = {
     "tools/single_user_journey_checks.py": JOURNEY_LANES,
     "tools/single_user_journey_browser.mjs": JOURNEY_LANES,
     "tools/single_user_journey_provider.py": ("fresh-journey", "upgrade-journey"),
+    "tools/host_network_reach.py": ("fresh-journey",),
     "tools/single_user_journey_cutover.py": ("upgrade-journey",),
     # Assessment admission across API, MCP, CLI, and security.assess: the
     # scoped-capability journeys in tests/integration/security/ are hermetic.
@@ -246,6 +247,7 @@ INTEGRATION_CI_EXACT = {
     "tools/first_run_journey_3938.sh",
     "tools/single_user_journey_checks.py",
     "tools/single_user_journey_provider.py",
+    "tools/host_network_reach.py",
     "tools/single_user_journey_cutover.py",
     "tools/single_user_journey_browser.mjs",
     "api_service/api/routers/executions.py",

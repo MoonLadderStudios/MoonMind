@@ -198,6 +198,9 @@ def journey(tmp_path: Path) -> Journey:
     (tools / "worker_runtime_activity_probe.py").write_text(
         (SCRIPT.parent / "worker_runtime_activity_probe.py").read_text()
     )
+    (tools / "host_network_reach.py").write_text(
+        (SCRIPT.parent / "host_network_reach.py").read_text()
+    )
     (tools / "single_user_journey_checks.py").write_text(API_COUNTERPART)
     (tools / "single_user_journey_cutover.py").write_text(
         f"import sys\nsys.path.insert(0, {str(SCRIPT.parents[1])!r})\n"
@@ -575,6 +578,37 @@ def test_upgrade_records_before_and_after_resource_footprint(
         if call[0] == "ps"
     )
     journey.assert_cleaned()
+
+
+def test_fresh_journey_records_what_a_test_host_can_reach(journey: Journey) -> None:
+    result = journey.run(
+        footprint={"candidate": {"run": '{"observations": []}', "inspect": "10.9.0.4"}}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    recorded = journey.logs / "fresh/host-network-reach.json"
+    assert json.loads(recorded.read_text()) == {"observations": []}
+
+    calls = [
+        json.loads(line)
+        for line in journey.docker_calls.with_suffix(".host.jsonl").read_text().splitlines()
+    ]
+    runs = [call for call in calls if call[0] == "run"]
+    network = "moonmind-test-startup-unit_omnigent-egress-network"
+    assert len(runs) == 2
+    assert all(call[call.index("--network") + 1] == network for call in runs)
+    peer = runs[0][runs[0].index("--name") + 1]
+    assert peer.startswith("moonmind-test-startup-unit-")
+    assert f"other-host={peer}:6767" in runs[1]
+    # Names that do not resolve prove nothing, so services are dialed by address.
+    assert "postgres=10.9.0.4:5432" in runs[1]
+    assert ["rm", "-f", peer] in calls
+    journey.assert_cleaned()
+
+
+def test_unavailable_host_network_probe_never_fails_the_journey(journey: Journey) -> None:
+    result = journey.run(footprint={"candidate": {"host_status": 1}})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "host network reach unavailable" in result.stderr
 
 
 def test_unavailable_resource_footprint_never_fails_the_journey(journey: Journey) -> None:

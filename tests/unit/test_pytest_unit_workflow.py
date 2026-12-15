@@ -91,11 +91,13 @@ def test_successful_journey_retains_timings_without_copying_saved_inputs(tmp_pat
     (journey / "state").mkdir(parents=True)
     (journey / "compose-startup-candidate-1.log").write_text("started\n")
     (journey / "resource-footprint-candidate.log").write_text("bounded footprint\n")
+    (journey / "host-network-reach.json").write_text('{"observations": []}')
     (journey / "state/credentials.json").write_text('{"private": "saved input"}')
     out = _run_integration_collect(tmp_path, "fresh-journey", result="success")
     saved = out / "first-run-3938/fresh"
     assert (saved / "compose-startup-candidate-1.log").read_text() == "started\n"
     assert (saved / "resource-footprint-candidate.log").is_file()
+    assert (saved / "host-network-reach.json").is_file()
     assert not (saved / "state").exists()
 
 

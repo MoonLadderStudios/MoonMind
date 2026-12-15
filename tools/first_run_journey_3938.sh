@@ -229,6 +229,7 @@ cleanup() {
     compose "$CLEANUP_TIMEOUT" ps -a 2>/dev/null > "$LOG_DIR/compose-ps.log" || true
     echo "Journey failed; bounded redacted logs are in $LOG_DIR." >&2
   fi
+  docker rm -f "$PROJECT_NAME-peer-host" >/dev/null 2>&1 || true
   compose "$CLEANUP_TIMEOUT" down --remove-orphans >/dev/null 2>&1 || true
   if [[ -n "$UPGRADE_REGISTRY" ]]; then
     docker rm -f -v "$UPGRADE_REGISTRY" >/dev/null 2>&1 || true
@@ -547,6 +548,38 @@ EOF
   grep '^footprint ' "$output" || true
 }
 
+# What a step's host can open from its own network. Evidence, not a gate: an
+# unavailable observation is reported and never fails the journey.
+record_host_network_reach() {
+  local output="$LOG_DIR/host-network-reach.json" peer="$PROJECT_NAME-peer-host"
+  local network="$MOONMIND_OMNIGENT_EGRESS_NETWORK" status=0 item service address gateway
+  # The launcher's network, capability and privilege flags for a host.
+  local -a host=(--rm --network "$network" --cap-drop ALL --security-opt no-new-privileges --entrypoint python)
+  local -a targets=()
+  for item in postgres:5432 temporal:7233 minio:9000 api:8000 omnigent:8000 docker-proxy:2375; do
+    service="${item%%:*}"
+    # Compose names do not resolve across networks, so dial every address.
+    for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+      "$(compose ps -q "$service" 2>/dev/null)" 2>/dev/null); do
+      targets+=("$service=$address:${item##*:}")
+    done
+  done
+  gateway="$(docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}' "$network" 2>/dev/null || true)"
+  for address in $gateway; do
+    targets+=("published-temporal=$address:7233" "published-minio=$address:${MINIO_API_PORT:-9000}" \
+      "published-omnigent=$address:${OMNIGENT_PORT:-8000}" "published-api=$address:${MOONMIND_API_HOST_PORT:-7000}")
+  done
+  docker run -d --name "$peer" "${host[@]}" "$MOONMIND_IMAGE" -m http.server 6767 >/dev/null 2>&1 || true
+  docker run -i "${host[@]}" "$MOONMIND_IMAGE" - ${targets[@]+"${targets[@]}"} \
+    "omnigent-by-name=omnigent:8000" "other-host=$peer:6767" \
+    --proxy omnigent-egress-proxy:3129 \
+    --via "GET http://omnigent:8000/v1/sessions" --via "GET http://api:8000/api/settings" \
+    --via "GET http://minio:9000/" --via "GET http://temporal:7233/" --via "CONNECT postgres:5432" \
+    < "$SCRIPT_DIR/host_network_reach.py" 2> >(redact >&2) | redact > "$output" || status=$?
+  docker rm -f "$peer" >/dev/null 2>&1 || true
+  return "$status"
+}
+
 checks() {
   python3 "$SCRIPT_DIR/single_user_journey_checks.py" "$1" \
     --api-base "$API_BASE" --state-file "$STATE_DIR/$2.json" --label "$2" \
@@ -812,6 +845,7 @@ if [[ "$MODE" == "fresh" ]]; then
   bring_up
   worker_measurement_phase cold_idle
   require_controller_conversion fresh fresh_init
+  record_host_network_reach || echo "Note: host network reach unavailable." >&2
   worker_measurement_phase workload
   fresh_journey fresh
   if [[ -n "$WORKER_MEASUREMENT_PID" ]]; then

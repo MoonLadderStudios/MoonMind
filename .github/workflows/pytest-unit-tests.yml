@@ -1546,7 +1546,7 @@ jobs:
           mkdir -p "$out"
           echo "suite=${{ matrix.suite }} event=${{ github.event_name }} run=${{ github.run_id }} attempt=${{ github.run_attempt }}" > "$out/collection-status.txt"
           if [[ "$JOURNEY_RESULT" == "success" ]]; then
-            for path in var/artifacts/first-run-3938/*/compose-startup-*.log var/artifacts/first-run-3938/*/resource-footprint-*.log var/artifacts/first-run-3938/*/worker-runtime-*.json; do
+            for path in var/artifacts/first-run-3938/*/compose-startup-*.log var/artifacts/first-run-3938/*/resource-footprint-*.log var/artifacts/first-run-3938/*/host-network-reach.json var/artifacts/first-run-3938/*/worker-runtime-*.json; do
               if [[ -f "$path" ]]; then
                 mode="$(basename "$(dirname "$path")")"
                 mkdir -p "$out/first-run-3938/$mode"
