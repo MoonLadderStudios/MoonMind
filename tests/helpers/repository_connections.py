@@ -239,6 +239,10 @@ async def record_repository_connections(
             )
         )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+    # Inside an Activity, even recording a connection reads the run's owner.
+    monkeypatch.setattr("api_service.db.base.async_session_maker", sessions)
+    # ``db://`` references resolve against the same database.
+    monkeypatch.setattr("moonmind.auth.resolvers.db_resolver.async_session_maker", sessions)
     for index, repository_connection in enumerate(connections):
         async with sessions() as session:
             await RepositoryConnectionService(session).create_connection(
@@ -277,9 +281,6 @@ async def record_repository_connections(
                 for index, (workflow_id, parameters) in enumerate(admitted_runs.items())
             )
             await session.commit()
-    monkeypatch.setattr("api_service.db.base.async_session_maker", sessions)
-    # ``db://`` references resolve against the same database.
-    monkeypatch.setattr("moonmind.auth.resolvers.db_resolver.async_session_maker", sessions)
     return engine
 
 
