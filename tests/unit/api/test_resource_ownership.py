@@ -585,7 +585,8 @@ async def test_credential_settings_are_each_owners_own(instance):
     assert (await read(ALICE))[key] == "db://alice-only"
 
     # Deployment-wide settings stay shared.
-    assert (await write(ALICE, {shared: "branch"}, {shared: 1})).status_code == 200
+    changed = await write(ALICE, {shared: "branch"}, {shared: 1})
+    assert changed.status_code == 200, changed.text
     assert (await read(BOB))[shared] == "branch"
 
     reset = await instance.request(ALICE, "DELETE", f"/api/v1/settings/{key}")
@@ -676,7 +677,7 @@ async def test_a_shared_agent_profile_shows_only_own_schedules(instance):
         assert [item["consumerId"] for item in usage.json()] == [schedule_id]
 
     # A snapshot names the schedule's provider profile.
-    app.dependency_overrides[_require_bridge_enabled] = lambda: SimpleNamespace()
+    app.dependency_overrides[_require_bridge_enabled] = lambda: None
     app.dependency_overrides[_get_bridge_proxy] = lambda: None
     answers = []
     for identifier in (schedules[ALICE], str(uuid4()), "not-a-schedule"):

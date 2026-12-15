@@ -140,6 +140,7 @@ class CollectionRequest:
     """
 
     profile_id: str
+    owner_id: str
     credential_generation: int
     provider_id: str
     runtime_id: str
@@ -153,6 +154,7 @@ class AccountUsageProfileRef:
     """The profile fields coordination reads, detached from any ORM session."""
 
     profile_id: str
+    owner_id: str
     credential_generation: int
     provider_id: str
     runtime_id: str
@@ -166,6 +168,7 @@ class AccountUsageProfileRef:
             return profile
         return cls(
             profile_id=profile.profile_id,
+            owner_id=profile.owner_id,
             credential_generation=profile.credential_generation,
             provider_id=profile.provider_id,
             runtime_id=profile.runtime_id,
@@ -177,6 +180,7 @@ class AccountUsageProfileRef:
 
 _PROFILE_COLUMNS = (
     ManagedAgentProviderProfile.profile_id,
+    ManagedAgentProviderProfile.owner_id,
     ManagedAgentProviderProfile.credential_generation,
     ManagedAgentProviderProfile.provider_id,
     ManagedAgentProviderProfile.runtime_id,
@@ -788,7 +792,7 @@ class ProviderAccountUsageService:
         """Request collection for each profile; ``accepted`` means requested.
 
         ``owner_id`` is the person asking; another owner's profile is reported
-        missing. Collection itself asks for no one.
+        missing. Collection itself acts for each profile's owner.
         """
 
         ordered = list(dict.fromkeys(profile_ids))
@@ -1055,6 +1059,7 @@ class ProviderAccountUsageService:
                 row["last_manual_request_at"] = now
             request = CollectionRequest(
                 profile_id=profile.profile_id,
+                owner_id=profile.owner_id,
                 credential_generation=generation,
                 provider_id=profile.provider_id,
                 runtime_id=profile.runtime_id,

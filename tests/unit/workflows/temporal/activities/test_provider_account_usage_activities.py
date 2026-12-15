@@ -12,11 +12,14 @@ import logging
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from pydantic import ValidationError
+from temporalio import activity
 
+from api_service.db import base as db_base
 from api_service.db.models import (
     Base,
     ManagedAgentProviderProfile,
@@ -24,8 +27,12 @@ from api_service.db.models import (
     ProviderProfileAuthState,
     ProviderProfileSlotLease,
     RuntimeMaterializationMode,
+    TemporalExecutionCanonicalRecord,
 )
 from api_service.services.provider_account_usage import ProviderAccountUsageService
+from api_service.services.provider_account_usage_collection import (
+    TemporalAccountUsageDispatcher,
+)
 from moonmind.provider_profiles.account_usage import (
     AccountUsageFailureCode,
     RefreshTrigger,
@@ -316,6 +323,65 @@ async def test_idle_attempt_probes_read_only_under_the_grant(env) -> None:
     assert acquire["metadata"]["credentialAliasProfileIds"] == ["alias", "alpha"]
     row = await observation_row(env.sessions, "alpha")
     assert row["refresh_state"] == "idle" and row["usage_json"]["windows"]
+
+
+async def test_a_refresh_reads_the_credential_home_of_its_profiles_owner(
+    env, monkeypatch
+) -> None:
+    await add_profiles(env.sessions, make_profile("alice", owner_id=str(uuid4())))
+    async with env.sessions() as session:
+        await (await session.connection()).run_sync(
+            TemporalExecutionCanonicalRecord.__table__.create
+        )
+        await session.commit()
+    starts: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def start_workflow(_name, payload, **options):
+        starts.append((payload, options))
+
+    async def client():
+        return SimpleNamespace(start_workflow=start_workflow)
+
+    async with env.sessions() as session:
+        await ProviderAccountUsageService(
+            session,
+            dispatcher=TemporalAccountUsageDispatcher(
+                collectors=UsageCollectorRegistry((env.adapter,)),
+                client_factory=client,
+            ),
+            clock=env.clock,
+        ).request_refresh(["alice"], trigger=RefreshTrigger.MODEL_CATALOG)
+    [(request, options)] = starts
+
+    # The run has no execution record and no parent, only what its start said.
+    async def describe():
+        return SimpleNamespace(
+            parent_id=None,
+            search_attributes={
+                pair.key.name: [pair.value]
+                for pair in options.get("search_attributes") or ()
+            },
+        )
+
+    monkeypatch.setattr(db_base, "async_session_maker", env.sessions)
+    monkeypatch.setattr(activity, "in_activity", lambda: True)
+    monkeypatch.setattr(
+        activity, "info", lambda: SimpleNamespace(workflow_id=options["id"])
+    )
+    monkeypatch.setattr(
+        activity,
+        "client",
+        lambda: SimpleNamespace(
+            get_workflow_handle=lambda _id: SimpleNamespace(describe=describe)
+        ),
+    )
+    env.adapter.parses = [ProbeResult(report=_report(clock=env.clock))]
+
+    result = await usage.run_idle_probe(await _granted(env, request))
+
+    assert result["status"] == "observed"
+    [run] = env.runner.runs
+    assert run["home"].volume_ref == "alice-volume"
 
 
 async def test_active_generic_binding_routes_to_its_owner_with_trusted_binding(

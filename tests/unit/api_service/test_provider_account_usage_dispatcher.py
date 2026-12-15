@@ -23,6 +23,7 @@ pytestmark = pytest.mark.asyncio
 
 REQUEST = CollectionRequest(
     profile_id="alpha",
+    owner_id="7d0c1f7e-6f0a-4c8e-9d3b-2f5a1b7c9e11",
     credential_generation=2,
     provider_id="openai",
     runtime_id="codex_cli",
@@ -68,6 +69,10 @@ async def test_dispatch_starts_one_bounded_collection_workflow_per_attempt() -> 
     assert name == "MoonMind.ProviderAccountUsageCollection"
     assert kwargs["id"] == "provider-account-usage:alpha:attempt-1"
     assert kwargs["execution_timeout"].total_seconds() > 0
+    assert {pair.key.name: pair.value for pair in kwargs["search_attributes"]} == {
+        "mm_owner_type": "user",
+        "mm_owner_id": REQUEST.owner_id,
+    }
     assert payload == {
         "profile_id": "alpha",
         "credential_generation": 2,

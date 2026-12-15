@@ -336,6 +336,7 @@ async def test_collection_request_is_compact_and_secret_free(env) -> None:
     [request] = env.dispatcher.requests
     assert set(dataclasses.asdict(request)) == {
         "profile_id",
+        "owner_id",
         "credential_generation",
         "provider_id",
         "runtime_id",
