@@ -1670,9 +1670,6 @@ async def test_github_projection_failed_rewrite_keeps_live_same_owner_volume(
 
 
 class _CurrentMachineToken(OmnigentMachineToken):
-    def __init__(self) -> None:
-        pass
-
     async def current(self) -> str:
         return "current-machine-token"
 
@@ -1704,7 +1701,11 @@ class _CurrentMachineToken(OmnigentMachineToken):
         ),
         # A machine token expires, so the launch reads the one valid now.
         (
-            _CurrentMachineToken(),
+            _CurrentMachineToken(
+                server_url="http://omnigent:8000",
+                principal="moonmind-service",
+                secret_file=Path("unused"),
+            ),
             [b"current-machine-token", b"scoped-fanout-token"],
         ),
         ("", [b"scoped-fanout-token"]),

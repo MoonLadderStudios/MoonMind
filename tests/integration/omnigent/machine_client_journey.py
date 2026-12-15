@@ -19,7 +19,6 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -207,7 +206,7 @@ class MachineClientJourney(Journey):
 
     # -- the journey -------------------------------------------------------
 
-    async def run(self) -> None:
+    async def run_as_machine_client(self) -> None:
         self.start_model()
         self.start_server(ttl=TOKEN_TTL_S)
         self.create_principal_account()
@@ -300,7 +299,7 @@ def main() -> None:
         os.chdir(work / "moonmind")
         logging.basicConfig(filename=work / "moonmind.log", level=logging.DEBUG)
         try:
-            asyncio.run(journey.run())
+            asyncio.run(journey.run_as_machine_client())
         except BaseException:
             for log in sorted(work.glob("*.log")):
                 print(f"--- {log.name}\n{log.read_text(errors='replace')[-6000:]}")
@@ -312,4 +311,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

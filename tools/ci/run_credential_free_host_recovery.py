@@ -955,7 +955,13 @@ def main(argv=None):
     token = "moonmind-test-" + uuid.uuid4().hex
     admin_password = uuid.uuid4().hex
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"::add-mask::{token}\n::add-mask::{admin_password}", flush=True)
+        print(f"::add-mask::{token}", flush=True)
+
+    def redacted(text):
+        return text.replace(token, "[test-owner]").replace(
+            admin_password, "[test-admin]"
+        )
+
     compose = [
         "docker",
         "compose",
@@ -1178,9 +1184,7 @@ def main(argv=None):
         )
         return 0
     except (RecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        detail = str(exc).replace(token, "[test-owner]").replace(
-            admin_password, "[test-admin]"
-        )
+        detail = redacted(str(exc))
         (output / "credential-recovery-result.json").write_text(
             json.dumps(
                 {
@@ -1209,7 +1213,7 @@ def main(argv=None):
                     [*compose, "logs", "--no-color", "--tail", "200"], check=False
                 )
                 if machine_journey is None:
-                    print((logs.stdout + logs.stderr).replace(token, "[test-owner]"))
+                    print(redacted(logs.stdout + logs.stderr))
                 _cleanup(compose, network, driver_name)
                 if app is not None:
                     # The driver needs root only for this job's Docker socket.

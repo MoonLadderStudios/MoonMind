@@ -948,17 +948,21 @@ def test_failed_recovery_row_reports_the_pytest_failure(tmp_path, monkeypatch):
     assert "concurrency.py:1031" in str(raised.value)
 
 
-def test_actions_failure_is_annotated_without_the_test_owner_token(
+def test_actions_failure_output_names_neither_the_test_owner_nor_the_admin(
     tmp_path, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
-    token = "moonmind-test-" + "f" * 32
+    admin_password = "f" * 32
+    token = "moonmind-test-" + admin_password
 
     def command(args, **_kwargs):
         if args[:2] == ["docker", "info"]:
             raise driver.RecoveryError(f"daemon refused {token}\n100% unavailable")
-        return SimpleNamespace(stdout="", stderr="", returncode=0)
+        logs = f"{token} signed in\nadmin uses {admin_password}\n"
+        return SimpleNamespace(
+            stdout=logs if "logs" in args else "", stderr="", returncode=0
+        )
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setattr(driver.shutil, "which", lambda _name: "/test/docker")
@@ -986,12 +990,13 @@ def test_actions_failure_is_annotated_without_the_test_owner_token(
         )
         == 1
     )
-    annotations = [
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("::error")
-    ]
-    assert annotations == [
+    lines = capsys.readouterr().out.splitlines()
+    # Actions hides the token everywhere else once it reads this command.
+    lines.remove(f"::add-mask::{token}")
+    assert not [line for line in lines if admin_password in line]
+    assert "[test-owner] signed in" in lines
+    assert "admin uses [test-admin]" in lines
+    assert [line for line in lines if line.startswith("::error")] == [
         "::error title=Credential-free recovery setup failed::"
         "daemon refused [test-owner]%0A100%25 unavailable"
     ]
