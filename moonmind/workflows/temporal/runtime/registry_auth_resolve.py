@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from moonmind.security.acting_owner import for_deployment
 from moonmind.workflows.temporal.runtime.managed_api_key_resolve import (
     resolve_managed_api_key_reference,
 )
@@ -99,14 +100,17 @@ def _parse_resolved_credential(resolved: str) -> RegistryCredential:
     return RegistryCredential(username=username, secret=secret)
 
 
+@for_deployment
 async def resolve_registry_pull_credentials(
     credential_ref: str,
 ) -> RegistryCredential:
     """Resolve a credential reference into registry auth material.
 
     Resolution runs at execution time only, immediately before the authorized
-    inspect/pull operation. Raises :class:`RegistryAuthResolutionError` on any
-    unresolved, empty, or malformed credential.
+    inspect/pull operation. Deployment grants and image sources name these
+    references, so they are the operator's whichever run needs the image.
+    Raises :class:`RegistryAuthResolutionError` on any unresolved, empty, or
+    malformed credential.
     """
 
     reference = str(credential_ref or "").strip()

@@ -265,9 +265,9 @@ or use it.
   anyone but the operator gets a suffix derived from its owner, so creating one
   cannot reveal that an id is taken.
 - **Background paths:** an activity resolves credentials as the recorded owner
-  of its run or the nearest recorded parent. If that cannot be read, it fails
-  instead of using anyone's. Work without an owner, such as image pulls, is the
-  operator's.
+  of its run or the nearest recorded parent, and a container job as the owner of
+  the run that launched it. If that cannot be read, it fails instead of using
+  anyone's. Work without an owner, such as image pulls, is the operator's.
 - **Selection by id:** naming another person's profile, connection, secret or
   schedule gets the same answer as an id that does not exist.
 - **Automatic selection:** profile fallback and auto-routing choose only among

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -21,9 +23,18 @@ from api_service.db.models import (
     TemporalExecutionOwnerType,
     TemporalWorkflowType,
 )
+from api_service.services import assessment_authorizations
+from api_service.services.assessment_runtime_readiness import (
+    check_assessment_runtime_readiness,
+)
 from api_service.services.repository_connections import RepositoryConnectionService
 from api_service.services.secrets import SecretsService
+from moonmind.auth.resolvers import db_resolver
 from moonmind.provider_profiles.ownership import load_own_profile
+from moonmind.schemas.container_job_models import (
+    ContainerJobBackendError,
+    ContainerJobFailureClass,
+)
 from moonmind.security.acting_owner import (
     CredentialOwnerUnavailableError,
     acting_owner,
@@ -31,11 +42,20 @@ from moonmind.security.acting_owner import (
     workflow_owner_id,
 )
 from moonmind.security.resource_owner import OPERATOR_OWNER_ID, owner_scope
+from moonmind.security.workload_profiles import AdmittedAssessmentScope
 from moonmind.workflows.executions.repository_contract import (
     RepositoryConnection,
     RepositoryRouteError,
 )
+from moonmind.workflows.temporal import worker_runtime
 from moonmind.workflows.temporal.runtime import managed_api_key_resolve
+from moonmind.workflows.temporal.runtime.registry_auth_resolve import (
+    resolve_registry_pull_credentials,
+)
+from tests.unit.services import test_assessment_runtime_readiness as readiness_cases
+from tests.unit.workflows.temporal import (
+    test_container_job_workload_credentials as container_jobs,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -241,3 +261,105 @@ async def test_a_run_reaches_only_its_owners_github_connection(runs):
             await load(connection_ref, repository="example/project")
         answers.append(str(refused.value).replace(connection_ref, "<id>"))
     assert answers[0] == answers[1]
+
+
+async def _store(runs, owner: str, **secrets: str) -> None:
+    async with runs.maker() as session:
+        for slug, value in secrets.items():
+            await SecretsService.create_secret(
+                session, slug.replace("_", "-"), value, owner_id=owner
+            )
+
+
+async def test_a_container_job_spends_only_its_launching_runs_credentials(
+    runs, tmp_path, monkeypatch
+):
+    """A run's scope names the credentials; the job's own workflow has no record."""
+
+    monkeypatch.setattr(worker_runtime, "get_async_session_context", runs.maker)
+    runs.described["container-job"] = (None, {})
+    runs.enter("container-job")
+    admitted = container_jobs.scope().model_dump(mode="json", by_alias=True)
+    admitted["grants"][0]["revision"] = 1
+
+    async def launch(workflow_id, name):
+        job = container_jobs.Fixture(
+            tmp_path / name, admitted=AdmittedAssessmentScope.model_validate(admitted)
+        )
+        job.backend._resolve_secret = worker_runtime._container_job_secret_resolver()
+        job.request.request.source.workflow_id = workflow_id
+        await job.backend.create_container(job.request)
+        return (
+            job.sts.calls[0]["source"]["accessKeyId"],
+            (job.credential_root() / "env").read_text(),
+        )
+
+    source = {"accessKeyId": "operator-key", "secretAccessKey": "fixture"}
+    await _store(
+        runs, OPERATOR_OWNER_ID, aws_audit=json.dumps(source), app_login="operator-app"
+    )
+    assert await launch("system-run", "operator") == (
+        "operator-key",
+        "APP_LOGIN=operator-app\n",
+    )
+    with pytest.raises(ContainerJobBackendError) as refused:
+        await launch("bob-run", "foreign")
+    assert refused.value.failure_class is ContainerJobFailureClass.CREDENTIAL_UNRESOLVED
+
+    source["accessKeyId"] = "bob-key"
+    await _store(runs, BOB, aws_audit=json.dumps(source), app_login="bob-app")
+    assert await launch("bob-run", "own") == ("bob-key", "APP_LOGIN=bob-app\n")
+
+
+async def test_assessment_readiness_reads_the_credentials_its_jobs_will_use(
+    runs, monkeypatch
+):
+    async def ready(parameters, settings):
+        scope = parameters.get("assessmentScope")
+        monkeypatch.setattr(
+            assessment_authorizations,
+            "canonical_assessment_scope",
+            AsyncMock(
+                return_value=scope and AdmittedAssessmentScope.model_validate(scope)
+            ),
+        )
+        async with runs.maker() as session:
+            result = await check_assessment_runtime_readiness(
+                parameters,
+                owner={"principalId": "operator", "principalType": "user"},
+                workflow_id="bob-run",
+                run_id="run",
+                backend=SimpleNamespace(
+                    _settings=settings,
+                    assessment_readiness=AsyncMock(
+                        return_value={"status": "ready", "diagnostics": [], "checks": []}
+                    ),
+                ),
+                session=session,
+            )
+        return result["status"]
+
+    cloud, cloud_settings = readiness_cases.cloud_parameters()
+    registry, registry_settings = readiness_cases.registry_parameters(
+        monkeypatch, "db://registry-login"
+    )
+    credential = cloud["assessmentScope"]["grants"][0]["ref"].removeprefix("db://")
+    cloud["assessmentScope"]["grants"][0]["revision"] = 1
+    await _store(
+        runs, OPERATOR_OWNER_ID, **{credential: "fixture", "registry-login": "u:p"}
+    )
+    runs.enter("bob-run")
+    # A deployment grant names the registry credential; Bob's scope names the other.
+    assert await ready(registry, registry_settings) == "ready"
+    assert await ready(cloud, cloud_settings) == "blocked"
+    await _store(runs, BOB, **{credential: "fixture"})
+    assert await ready(cloud, cloud_settings) == "ready"
+
+
+async def test_a_granted_registry_credential_is_the_deployments(runs, monkeypatch):
+    monkeypatch.setattr(db_resolver, "async_session_maker", runs.maker)
+    await _store(runs, OPERATOR_OWNER_ID, registry_login="robot:fixture")
+    await _store(runs, BOB, registry_login="bob:fixture")
+    runs.enter("bob-run")
+    credential = await resolve_registry_pull_credentials("db://registry-login")
+    assert credential.username == "robot"

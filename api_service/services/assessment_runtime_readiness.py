@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -34,6 +35,7 @@ from moonmind.schemas.container_job_models import (
     OwnerIdentity,
 )
 from moonmind.schemas.repository_scanner_models import ImageAssessment, RepositoryScan
+from moonmind.security.acting_owner import acting_owner, current_owner_id
 from moonmind.security.assessment_preset_inputs import READINESS_ACTIONS as _ACTIONS
 from moonmind.security.assessment_preset_inputs import assessment_job_spec
 from moonmind.security.resource_owner import OPERATOR_OWNER_ID
@@ -197,12 +199,11 @@ async def credential_metadata(session, reference, *, revision=None):
         )
     if parsed.backend != SecretBackend.DB_ENCRYPTED:
         return "unverified"
+    owner_id = await current_owner_id()
     # Selecting ManagedSecret itself would decrypt ciphertext on row loading.
     result = await session.execute(
         select(ManagedSecret.status, ManagedSecret.credential_revision).where(
-            # Deployment configuration names these, and jobs resolve them, as
-            # the operator.
-            ManagedSecret.owner_id == OPERATOR_OWNER_ID,
+            ManagedSecret.owner_id == owner_id,
             ManagedSecret.slug == parsed.locator,
         )
     )
@@ -335,9 +336,13 @@ async def check_assessment_runtime_readiness(
     checks = []
     for kind, selected, _, _, refs in admitted:
         for reference, revision in refs:
+            # Deployment grants name registry credentials, which are the
+            # operator's. The run's own scope names the others.
+            holder = acting_owner(OPERATOR_OWNER_ID)
             if kind in {"cloud-assessment", "web-assessment"} or _live_endpoint(
                 kind, selected
             ):
+                holder = nullcontext()
                 # Match the existing worker's DatabaseSecretResolver. Registry
                 # target credentials have a different, broader resolver owner.
                 try:
@@ -349,7 +354,10 @@ async def check_assessment_runtime_readiness(
                     supported = False
                 if not supported:
                     return readiness_failure("credential_backend_unavailable")
-            status = await credential_metadata(session, reference, revision=revision)
+            with holder:
+                status = await credential_metadata(
+                    session, reference, revision=revision
+                )
             if status == "blocked":
                 return readiness_failure("credential_unavailable")
             component, code = "credentialMetadata", "active_revision_present"

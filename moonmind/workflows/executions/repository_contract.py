@@ -1208,7 +1208,8 @@ def connection_caller(
     ``system`` scope predates one owner per connection. A caller recorded under
     it is the connection's own owner when the names match and the single
     operator otherwise, so plans saved before owners existed keep the
-    operator's connections and reach no one else's.
+    operator's connections and reach no one else's. An execution's own
+    principal was never the operator's admission, so it stays itself.
     """
 
     principal = principal_ref.strip()
@@ -1220,9 +1221,10 @@ def connection_caller(
         named = {ownership.owner_ref, *ownership.allowed_principal_refs}
         return (principal, scope) if principal in {n.strip() for n in named} else None
     if scope[0] == "system" and principal:
-        if owner_scope(principal) != held:
+        own = owner_scope(principal) == held
+        scope = held if own else owner_scope(OPERATOR_OWNER_ID)
+        if not own and not principal.startswith("workflow:"):
             principal = OPERATOR_OWNER_ID
-        scope = owner_scope(principal)
     return (principal, scope) if scope == held else None
 
 
