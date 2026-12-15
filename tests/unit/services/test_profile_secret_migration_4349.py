@@ -142,3 +142,39 @@ async def test_migration_rerun_and_interruption_safe(tmp_path):
         assert second["created"] == 0
         rows = (await session.execute(select(ManagedSecret))).scalars().all()
         assert len([r for r in rows if r.slug.startswith("legacy-user-profile-")]) == len(first["items"])
+
+
+@pytest.mark.asyncio
+async def test_migration_never_reuses_another_owners_secret_of_the_same_name(tmp_path):
+    from api_service.services.profile_secret_migration import (
+        legacy_secret_slug,
+        migrate_legacy_profile_secrets,
+    )
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
+    engine, factory = _factory(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(create_source_schema)
+    async with factory() as session:
+        u1 = User(id=uuid.uuid4(), email="a@example.com")
+        session.add(u1)
+        await session.flush()
+        session.add(UserProfile(user_id=u1.id, openai_api_key_encrypted="operators"))
+        slug = legacy_secret_slug(u1.id, "openai_api_key")
+        session.add(
+            ManagedSecret(owner_id=str(uuid.uuid4()), slug=slug, ciphertext="theirs")
+        )
+        await session.commit()
+
+        result = await migrate_legacy_profile_secrets(session)
+
+        assert [item["outcome"] for item in result["items"]] == ["created"]
+        own = await session.scalar(
+            select(ManagedSecret).where(
+                ManagedSecret.owner_id == OPERATOR_OWNER_ID, ManagedSecret.slug == slug
+            )
+        )
+        assert own.ciphertext == "operators"
+        # A retry finds its own row, not an ambiguous pair.
+        result = await migrate_legacy_profile_secrets(session)
+        assert [item["outcome"] for item in result["items"]] == ["reused"]

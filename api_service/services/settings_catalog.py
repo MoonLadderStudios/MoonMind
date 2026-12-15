@@ -2225,9 +2225,13 @@ class SettingsCatalogService:
             # SQLite ignores FOR UPDATE. A no-op write acquires its writer lock
             # before the read. PostgreSQL uses ordered row locks below.
             # Preserve timestamps for unchanged concurrency preconditions.
+            # The lock covers the whole database, so keys alone are enough; some
+            # SQLite versions cannot plan ``visible`` in an UPDATE.
             if self._session.get_bind().dialect.name == "sqlite":
                 await self._session.execute(
-                    update(SettingsOverride).where(visible).values(
+                    update(SettingsOverride).where(
+                        SettingsOverride.key.in_(sorted(key_list)),
+                    ).values(
                         value_version=SettingsOverride.value_version,
                         updated_at=SettingsOverride.updated_at,
                     ).execution_options(synchronize_session=False)
