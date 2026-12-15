@@ -34,9 +34,7 @@ _SETTINGS = "settings_overrides"
 def _add_owner(table: str) -> None:
     op.add_column(
         table,
-        sa.Column(
-            "owner_id", sa.String(64), nullable=False, server_default=_OPERATOR
-        ),
+        sa.Column("owner_id", sa.String(64), nullable=False, server_default=_OPERATOR),
     )
 
 

@@ -165,9 +165,7 @@ def migrated(control_plane_postgres_url, monkeypatch):
 @pytest_asyncio.fixture
 async def session(migrated):
     engine, _schedules, _config = migrated
-    async_engine = create_async_engine(
-        engine.url.set(drivername="postgresql+asyncpg")
-    )
+    async_engine = create_async_engine(engine.url.set(drivername="postgresql+asyncpg"))
     try:
         async with async_sessionmaker(async_engine, expire_on_commit=False)() as opened:
             yield opened

@@ -73,7 +73,7 @@ async def runs(tmp_path, monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         # The archive an account-era deployment keeps after its conversion.
-        await connection.execute(sa.text('CREATE TABLE retired_user (id CHAR(32))'))
+        await connection.execute(sa.text("CREATE TABLE retired_user (id CHAR(32))"))
         await connection.execute(
             sa.text("INSERT INTO retired_user VALUES (:id)"), {"id": RETIRED.hex}
         )
@@ -332,7 +332,11 @@ async def test_assessment_readiness_reads_the_credentials_its_jobs_will_use(
                 backend=SimpleNamespace(
                     _settings=settings,
                     assessment_readiness=AsyncMock(
-                        return_value={"status": "ready", "diagnostics": [], "checks": []}
+                        return_value={
+                            "status": "ready",
+                            "diagnostics": [],
+                            "checks": [],
+                        }
                     ),
                 ),
                 session=session,

@@ -150,13 +150,15 @@ async def _create_profile(instance, owner: str, **values) -> str:
         "is_default": True,
         **values,
     }
-    body["preset_version"] = provider_profiles_router.get_provider_profile_creation_preset(
-        runtime_id=body["runtime_id"],
-        provider_id=body["provider_id"],
-        authentication_method=provider_profiles_router.ProviderProfileAuthenticationMethod(
-            body["authentication_method"]
-        ),
-    ).version
+    body["preset_version"] = (
+        provider_profiles_router.get_provider_profile_creation_preset(
+            runtime_id=body["runtime_id"],
+            provider_id=body["provider_id"],
+            authentication_method=provider_profiles_router.ProviderProfileAuthenticationMethod(
+                body["authentication_method"]
+            ),
+        ).version
+    )
     response = await instance.request(
         owner, "POST", "/api/v1/provider-profiles", json=body
     )
@@ -384,9 +386,7 @@ async def test_two_owners_use_the_same_names_organization_and_default(
         }
         organizations = {
             row.owner_ref: row.github_owner
-            for row in await session.scalars(
-                select(RepositoryConnectionRecord)
-            )
+            for row in await session.scalars(select(RepositoryConnectionRecord))
         }
     assert stored == {ALICE: f"value-of-{ALICE}", BOB: f"value-of-{BOB}"}
     assert defaults == {ALICE: True, BOB: True}

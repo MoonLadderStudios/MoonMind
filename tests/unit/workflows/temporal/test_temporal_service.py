@@ -53,12 +53,12 @@ from moonmind.schemas.temporal_models import (
     CreateExecutionRequest,
     has_user_workflow_plan_source,
 )
+from moonmind.security.acting_owner import acting_owner
 from moonmind.statuses.compat import (
     canonicalize_finish_outcome_code_alias,
     canonicalize_workflow_state_alias,
     normalize_no_commit_finish_summary,
 )
-from moonmind.security.acting_owner import acting_owner
 from moonmind.workflows.temporal import worker_runtime
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,

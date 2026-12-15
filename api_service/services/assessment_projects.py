@@ -11,6 +11,7 @@ from pydantic import Field
 from api_service.services.repository_connections import RepositoryConnectionService
 from api_service.services.secrets import SecretsService
 from api_service.services.settings_catalog import SettingsCatalogService
+from moonmind.security.acting_owner import connection_principal
 from moonmind.security.assessment_projects import (
     SETTINGS_KEY,
     AssessmentProjectSnapshot,
@@ -18,7 +19,6 @@ from moonmind.security.assessment_projects import (
     resolve_assessment_project,
 )
 from moonmind.security.frameworks import FrameworkContract
-from moonmind.security.acting_owner import connection_principal
 from moonmind.workflows.executions.execution_contract import (
     snapshot_workflow_from_artifact_payload,
 )
