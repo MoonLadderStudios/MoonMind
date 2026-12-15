@@ -45,6 +45,7 @@ from api_service.services import single_user_conversion
 from moonmind.security.acting_owner import acting_owner
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+from moonmind.workflows.temporal.runtime.providers.registry import get_provider_default
 
 pytestmark = pytest.mark.asyncio
 
@@ -440,6 +441,78 @@ async def test_a_profile_cannot_name_another_owners_secret(instance):
         profile = sorted(listed.json(), key=lambda item: item["profile_id"])[number]
         statuses.append(profile["readiness"]["launch_ready"])
     assert statuses == [False, False]
+
+
+async def test_a_sign_in_writes_only_to_its_profile_owners_volume(
+    instance, monkeypatch
+):
+    monkeypatch.setattr(
+        "api_service.services.oauth_session_service.start_oauth_session_workflow",
+        AsyncMock(),
+    )
+    oauth = {"authentication_method": "oauth"}
+    profiles = {
+        owner: await _create_profile(instance, owner, **oauth) for owner in (ALICE, BOB)
+    }
+    async with instance.maker() as session:
+        volumes = dict(
+            (
+                await session.execute(
+                    select(
+                        ManagedAgentProviderProfile.owner_id,
+                        ManagedAgentProviderProfile.volume_ref,
+                    )
+                )
+            ).all()
+        )
+    assert volumes[ALICE] and volumes[BOB] and volumes[ALICE] != volumes[BOB]
+
+    async def sign_in(owner, profile_id, **values):
+        return await instance.request(
+            owner,
+            "POST",
+            "/api/v1/oauth-sessions",
+            json={
+                "runtime_id": "claude_code",
+                "profile_id": profile_id,
+                "account_label": "Work",
+                **values,
+            },
+        )
+
+    for owner in (ALICE, BOB):
+        started = await sign_in(owner, profiles[owner])
+        assert started.status_code == 201, started.text
+    async with instance.maker() as session:
+        used = {
+            row.profile_id: row.volume_ref
+            for row in await session.scalars(select(ManagedAgentOAuthSession))
+        }
+    # Without naming a volume, no one falls back to the runtime's shared default.
+    assert used == {profiles[owner]: volumes[owner] for owner in (ALICE, BOB)}
+
+    foreign = await sign_in(BOB, profiles[ALICE])
+    missing = await sign_in(BOB, "never-created")
+    assert (foreign.status_code, foreign.text) == (missing.status_code, missing.text)
+    assert foreign.status_code == 404
+
+    # Alice's volume, the deployment's own and an unknown one answer alike, both
+    # for a sign-in and for pointing an existing profile at it.
+    default = get_provider_default("claude_code", "volume_ref")
+    attempts = []
+    for volume in (volumes[ALICE], default, "never-created"):
+        signed = await sign_in(BOB, profiles[BOB], volume_ref=volume)
+        pointed = await instance.request(
+            BOB,
+            "PATCH",
+            f"/api/v1/provider-profiles/{profiles[BOB]}",
+            json={"volume_ref": volume},
+        )
+        attempts.append(
+            (signed.status_code, signed.text, pointed.status_code, pointed.text)
+        )
+    assert attempts[0] == attempts[1] == attempts[2]
+    assert attempts[0][0] == attempts[0][2] == 404
 
 
 async def test_a_launch_cannot_select_another_owners_profile(instance, monkeypatch):
