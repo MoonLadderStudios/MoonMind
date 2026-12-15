@@ -29,6 +29,11 @@ from api_service.db.base import get_async_session
 from moonmind.auth.github_app import GITHUB_REPOSITORY_NAME_PATTERN
 from moonmind.auth.github_app_setup import GitHubAppSetupService, SetupConfiguration
 from moonmind.integrations.gitlab.identity import GITLAB_PROJECT_PATH_PATTERN
+from moonmind.security.resource_owner import (
+    owned_resource_id,
+    principal_scope,
+    recorded_owner_id,
+)
 from moonmind.workflows.executions.repository_contract import (
     REPOSITORY_POLICY_CONFLICT,
     REPOSITORY_SETUP_REQUIRED,
@@ -140,7 +145,7 @@ def _route_error_to_http(exc: RepositoryRouteError) -> HTTPException:
 
 
 def _admitted_principal(user: Any) -> str:
-    """Use the existing admission result, never browser identity fields."""
+    """Use the admitted owner, never browser identity fields."""
 
     principal = access_principal(user).strip()
     if not principal:
@@ -148,6 +153,10 @@ def _admitted_principal(user: Any) -> str:
             status_code=status.HTTP_401_UNAUTHORIZED, detail="auth_required"
         )
     return principal
+
+
+def _new_connection_id(principal: str, requested: str) -> str:
+    return owned_resource_id(principal, requested, limit=63)
 
 
 @router.post(
@@ -192,9 +201,11 @@ async def begin_github_app_setup(
     try:
         pending = service.begin_setup(
             request_id=request.request_id.strip(),
-            connection_id=request.connection_id.strip(),
+            connection_id=_new_connection_id(
+                principal, request.connection_id.strip()
+            ),
             principal_ref=principal,
-            principal_scope=("system", None),
+            principal_scope=principal_scope(principal),
             expected_app_ref=request.expected_app_ref.strip(),
             configuration=SetupConfiguration(
                 app_id=request.app_id,
@@ -254,6 +265,7 @@ async def complete_github_app_setup(
         fetch_installation_record,
         make_github_app_jwt,
     )
+    from moonmind.security.acting_owner import acting_owner
 
     service = get_setup_service()
     principal = _admitted_principal(_user)
@@ -261,7 +273,7 @@ async def complete_github_app_setup(
         pending = service.admit_setup_callback(
             state=request.state,
             caller_principal=principal,
-            caller_scope=("system", None),
+            caller_scope=principal_scope(principal),
             destination_connection_id=request.connection_id,
             allow_consumed=True,
         )
@@ -277,7 +289,7 @@ async def complete_github_app_setup(
         existing = await connection_service.get_connection(
             pending.connection_id,
             principal_ref=principal,
-            principal_scope=("system", None),
+            principal_scope=principal_scope(principal),
         )
         from moonmind.auth.github_app import _numeric_key
 
@@ -287,7 +299,10 @@ async def complete_github_app_setup(
             raise HTTPException(status_code=409, detail="setup state was already used")
         return GitHubAppCallbackResponse(connectionId=existing.id)
     try:
-        key_material = await default_resolve_secret_ref(configuration.key_secret_ref)
+        with acting_owner(recorded_owner_id(principal)):
+            key_material = await default_resolve_secret_ref(
+                configuration.key_secret_ref
+            )
         jwt = make_github_app_jwt(
             (
                 key_material.encode("utf-8")
@@ -329,7 +344,7 @@ async def complete_github_app_setup(
             state=request.state,
             installation_ref=request.installation_id,
             caller_principal=principal,
-            caller_scope=("system", None),
+            caller_scope=principal_scope(principal),
             destination_connection_id=pending.connection_id,
         )
     except RepositoryRouteError as exc:
@@ -339,7 +354,6 @@ async def complete_github_app_setup(
 
 # -- Source Control connections (#4019) -------------------------------------
 
-_SYSTEM_SCOPE: tuple[str, str | None] = ("system", None)
 _CONNECTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
 _REPOSITORY_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _GITLAB_PROJECT = re.compile(GITLAB_PROJECT_PATH_PATTERN)
@@ -596,9 +610,10 @@ async def _stage_pat_secret(
     token: str,
     connection_id: str,
     request_id: str,
+    principal: str,
     user: Any,
 ) -> None:
-    """Stage the token as a Managed Secret in the caller's transaction."""
+    """Stage the token as the connection owner's Managed Secret."""
 
     from api_service.services.secrets import (
         SecretConflictError,
@@ -616,6 +631,7 @@ async def _stage_pat_secret(
             actor_user_id=_actor_uuid(user),
             reason="Source Control connection credential",
             commit=False,
+            owner_id=recorded_owner_id(principal),
         )
     except (SecretConflictError, SecretFencedError) as exc:
         await db.rollback()
@@ -623,6 +639,19 @@ async def _stage_pat_secret(
             status_code=status.HTTP_409_CONFLICT,
             detail="The connection credential could not be stored; reload the connection.",
         ) from exc
+
+
+async def _require_manageable(
+    service: Any, connection_id: str, principal: str
+) -> RepositoryConnection:
+    """The caller's connection; another owner's id answers like a missing one."""
+
+    connection = await service.get_manageable_connection(
+        connection_id, principal_ref=principal, principal_scope=principal_scope(principal)
+    )
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Repository connection not found.")
+    return connection
 
 
 @router.get(
@@ -641,7 +670,7 @@ async def list_repository_connections(
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
     connections = await service.list_manageable_connections(
-        principal_ref=principal, principal_scope=_SYSTEM_SCOPE
+        principal_ref=principal, principal_scope=principal_scope(principal)
     )
     items = [await _view_for(service, connection) for connection in connections]
     items.sort(key=lambda item: (item.display_name.lower(), item.id))
@@ -664,11 +693,7 @@ async def get_repository_connection(
 
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
-    connection = await service.get_manageable_connection(
-        connection_id, principal_ref=principal, principal_scope=_SYSTEM_SCOPE
-    )
-    if connection is None:
-        raise HTTPException(status_code=404, detail="Repository connection not found.")
+    connection = await _require_manageable(service, connection_id, principal)
     return await _view_for(service, connection)
 
 
@@ -691,13 +716,7 @@ async def get_connection_update_status(
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
     try:
-        connection = await service.get_manageable_connection(
-            connection_id, principal_ref=principal, principal_scope=_SYSTEM_SCOPE
-        )
-        if connection is None:
-            raise HTTPException(
-                status_code=404, detail="Repository connection not found."
-            )
+        await _require_manageable(service, connection_id, principal)
         committed = await service.recorded_request(
             request_id=request_id,
             action="connection.update",
@@ -730,11 +749,12 @@ async def create_pat_connection(
     token = _transient_token(request.token)
     endpoint = _pat_endpoint(request)
     service = RepositoryConnectionService(db)
-    slug = _pat_secret_slug(request.connection_id, 1)
+    connection_id = _new_connection_id(principal, request.connection_id)
+    slug = _pat_secret_slug(connection_id, 1)
     connection = RepositoryConnection.model_validate(
         {
             "schemaVersion": "moonmind.repository-connection.v1",
-            "id": request.connection_id,
+            "id": connection_id,
             "provider": "git",
             "displayName": request.display_name.strip(),
             "endpointRef": endpoint,
@@ -749,7 +769,8 @@ async def create_pat_connection(
             "credentialRevision": 1,
             "ownership": {
                 "ownerRef": principal,
-                "scopeType": "system",
+                "scopeType": principal_scope(principal)[0],
+                "scopeRef": principal_scope(principal)[1],
                 "allowedPrincipalRefs": [principal],
             },
             "hostingService": request.hosting_service,
@@ -760,15 +781,16 @@ async def create_pat_connection(
         if not await service.recorded_request(
             request_id=request.request_id,
             action="connection.create",
-            connection_id=request.connection_id,
+            connection_id=connection_id,
         ):
-            await service.require_available_connection_id(request.connection_id)
+            await service.require_available_connection_id(connection_id)
             await _stage_pat_secret(
                 db,
                 slug=slug,
                 token=token,
-                connection_id=request.connection_id,
+                connection_id=connection_id,
                 request_id=request.request_id,
+                principal=principal,
                 user=_user,
             )
         saved = await service.create_connection(
@@ -776,7 +798,7 @@ async def create_pat_connection(
             actor_ref=principal,
             request_id=request.request_id,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()
@@ -804,13 +826,7 @@ async def update_repository_connection(
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
     try:
-        current = await service.get_manageable_connection(
-            connection_id, principal_ref=principal, principal_scope=_SYSTEM_SCOPE
-        )
-        if current is None:
-            raise HTTPException(
-                status_code=404, detail="Repository connection not found."
-            )
+        current = await _require_manageable(service, connection_id, principal)
         replayed = await service.recorded_request(
             request_id=request.request_id,
             action="connection.update",
@@ -844,6 +860,7 @@ async def update_repository_connection(
                 token=token,
                 connection_id=connection_id,
                 request_id=request.request_id,
+                principal=principal,
                 user=_user,
             )
             changes["credential"] = SecretRefCredential.model_validate(
@@ -859,7 +876,7 @@ async def update_repository_connection(
             request_id=request.request_id,
             expected_policy_revision=request.expected_policy_revision,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()
@@ -885,12 +902,13 @@ async def disable_repository_connection(
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
     try:
+        await _require_manageable(service, connection_id, principal)
         saved = await service.disable_connection(
             connection_id,
             actor_ref=principal,
             request_id=request.request_id,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()
@@ -916,12 +934,13 @@ async def enable_repository_connection(
     principal = _admitted_principal(_user)
     service = RepositoryConnectionService(db)
     try:
+        await _require_manageable(service, connection_id, principal)
         saved = await service.enable_connection(
             connection_id,
             actor_ref=principal,
             request_id=request.request_id,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()
@@ -1116,7 +1135,7 @@ async def set_repository_assignment(
     service = RepositoryConnectionService(db)
     try:
         connection = await service.get_connection(
-            connection_id, principal_ref=principal, principal_scope=_SYSTEM_SCOPE
+            connection_id, principal_ref=principal, principal_scope=principal_scope(principal)
         )
         if connection is None:
             raise HTTPException(
@@ -1146,7 +1165,7 @@ async def set_repository_assignment(
                         ).get_connection(
                             selected_id,
                             principal_ref=principal,
-                            principal_scope=_SYSTEM_SCOPE,
+                            principal_scope=principal_scope(principal),
                         )
                     except RepositoryRouteError as exc:
                         raise BoundAccessError(
@@ -1182,7 +1201,7 @@ async def set_repository_assignment(
             actor_ref=principal,
             request_id=request.request_id,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()
@@ -1209,7 +1228,7 @@ async def remove_repository_assignment(
     service = RepositoryConnectionService(db)
     try:
         connection = await service.get_connection(
-            connection_id, principal_ref=principal, principal_scope=_SYSTEM_SCOPE
+            connection_id, principal_ref=principal, principal_scope=principal_scope(principal)
         )
         if connection is None:
             raise HTTPException(
@@ -1225,7 +1244,7 @@ async def remove_repository_assignment(
             actor_ref=principal,
             request_id=request.request_id,
             principal_ref=principal,
-            principal_scope=_SYSTEM_SCOPE,
+            principal_scope=principal_scope(principal),
         )
     except RepositoryRouteError as exc:
         await db.rollback()

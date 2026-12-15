@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_service.db.base import get_async_session
 from api_service.operator_admission import require_operator
+from moonmind.security.acting_owner import act_for
 from moonmind.security.operator_admission import (
     STREAM_REVALIDATION_SECONDS,
     OperatorAdmission,
 )
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,7 @@ def get_operator_recovery_principal(request: Request) -> str | None:
 
 def instance_operator_principal() -> str:
     """Retained artifact/quota scope; never a person or an admission credential."""
-    return "00000000-0000-0000-0000-000000000000"
+    return OPERATOR_OWNER_ID
 
 
 async def get_instance_access(
@@ -69,6 +71,7 @@ async def get_instance_access(
     if completed is None:
         raise HTTPException(status_code=503, detail="conversion_required")
     request.state._operator_admission = _OPERATOR_ADMISSION
+    act_for(admission.owner_id)
     return admission
 
 

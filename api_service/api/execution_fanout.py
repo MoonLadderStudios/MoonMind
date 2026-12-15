@@ -11,6 +11,7 @@ from fastapi import HTTPException, status
 
 from api_service.auth_providers import instance_operator_principal
 from moonmind.config.settings import settings
+from moonmind.security.acting_owner import act_for_run
 from moonmind.security.execution_fanout_capabilities import (
     ExecutionFanoutCapability,
     ExecutionFanoutCapabilityError,
@@ -193,6 +194,8 @@ async def resolve_execution_request_authority(
                 "message": "The capability parent execution is unavailable.",
             },
         ) from exc
+    # The child's credentials are the parent owner's, never the operator's.
+    act_for_run(capability.parent_workflow_id)
     owner_id = getattr(parent, "owner_id", None)
     parent_owner_type = _owner_type(parent)
     # Single-user (#4351): fan-out children inherit the parent's

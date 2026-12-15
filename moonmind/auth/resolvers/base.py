@@ -3,9 +3,12 @@ from typing import Mapping
 
 from moonmind.auth.secret_refs import (
     ParsedSecretRef,
+    SecretAccessDeniedError,
     SecretBackend,
     SecretUnsupportedBackendError,
 )
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = structlog.get_logger(__name__)
 
@@ -53,6 +56,17 @@ class RootSecretResolver:
         if not resolver:
             raise SecretUnsupportedBackendError(
                 f"No resolver configured for backend type: {ref.backend.value}"
+            )
+
+        # Only managed secrets have owners. The other backends read the
+        # deployment's environment, commands and vault, which are its operator's.
+        if (
+            ref.backend != SecretBackend.DB_ENCRYPTED
+            and await current_owner_id() != OPERATOR_OWNER_ID
+        ):
+            raise SecretAccessDeniedError(
+                f"{ref.backend.value} references belong to the deployment; "
+                "use a managed secret of your own"
             )
 
         logger.info("resolving_secret", backend=ref.backend.value, locator=ref.locator)

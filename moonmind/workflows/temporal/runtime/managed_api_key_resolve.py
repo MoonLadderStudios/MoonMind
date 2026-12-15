@@ -27,11 +27,18 @@ from moonmind.auth.secret_refs import (
     load_vault_token,
     parse_secret_ref,
 )
+from moonmind.security.acting_owner import (
+    current_owner_id,
+    for_deployment,
+    for_workflow_owner,
+)
+from moonmind.security.resource_owner import (
+    OPERATOR_OWNER_ID,
+    owner_scope,
+    recorded_owner_id,
+)
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
-#: Principal under which launches read the deployment's recorded repository
-#: connections. A single-user instance admits its own runtime at system scope.
-_LAUNCH_CONNECTION_PRINCIPAL = "system:managed-runtime-launch"
 #: Managed-secret slugs that declare the deployment's GitHub credential, in the
 #: precedence migration ``391_legacy_github_cred_4023`` records.
 _DEPLOYMENT_GITHUB_SECRET_SLUGS: tuple[str, ...] = ("GITHUB_TOKEN", "GITHUB_PAT")
@@ -87,8 +94,9 @@ def _normalize_secret_ref_input(
 async def load_repository_connection_for_launch(
     connection_ref: str, *, repository: str | None = None
 ) -> Any:
-    """Return the recorded repository connection, or ``None`` when none exists.
+    """Return the acting owner's recorded connection, or ``None`` when none exists.
 
+    Another owner's connection reads exactly like one nobody recorded.
     A database failure propagates so callers can tell an unreadable record
     from an absent one, and a deleted or disabled connection raises
     ``RepositoryRouteError``: only true absence may select the deployment
@@ -109,12 +117,13 @@ async def load_repository_connection_for_launch(
         RepositoryRouteError,
     )
 
+    owner_id = await current_owner_id()
     async with async_session_maker() as session:
         service = RepositoryConnectionService(session)
         connection = await service.get_connection(
             connection_ref,
-            principal_ref=_LAUNCH_CONNECTION_PRINCIPAL,
-            principal_scope=("system", None),
+            principal_ref=owner_id,
+            principal_scope=owner_scope(owner_id),
         )
         if connection is not None:
             if connection_ref == DEFAULT_GIT_CONNECTION_REF and repository is None:
@@ -123,13 +132,13 @@ async def load_repository_connection_for_launch(
             return connection
         deleted = (
             await session.execute(
-                select(RepositoryConnectionRecord.connection_id).where(
+                select(RepositoryConnectionRecord.owner_ref).where(
                     RepositoryConnectionRecord.connection_id == connection_ref,
                     RepositoryConnectionRecord.tombstone.is_(True),
                 )
             )
         ).first()
-        if deleted is not None:
+        if deleted is not None and recorded_owner_id(deleted[0]) == owner_id:
             raise RepositoryRouteError(
                 REPOSITORY_DENIED, f"repository connection {connection_ref} was deleted"
             )
@@ -137,7 +146,7 @@ async def load_repository_connection_for_launch(
 
 
 async def load_active_managed_github_secret_slug() -> str | None:
-    """Return the first active ``GITHUB_TOKEN``/``GITHUB_PAT`` managed secret.
+    """Return the operator's first active ``GITHUB_TOKEN``/``GITHUB_PAT`` secret.
 
     Reads presence only, never a value. A database failure propagates so an
     unreadable store is not mistaken for no secret.
@@ -151,6 +160,7 @@ async def load_active_managed_github_secret_slug() -> str | None:
             (
                 await session.execute(
                     select(ManagedSecret.slug).where(
+                        ManagedSecret.owner_id == OPERATOR_OWNER_ID,
                         ManagedSecret.slug.in_(_DEPLOYMENT_GITHUB_SECRET_SLUGS),
                         ManagedSecret.status == SecretStatus.ACTIVE,
                     )
@@ -229,7 +239,13 @@ async def select_git_connection_for_launch(
     if connection_ref == DEFAULT_GIT_CONNECTION_REF:
         return None
     directory = connections_dir or _repository_connections_dir()
-    for path in sorted(directory.glob("*.json")):
+    # Connection files are deployment configuration, so they are the operator's.
+    deployment_files = (
+        sorted(directory.glob("*.json"))
+        if await current_owner_id() == OPERATOR_OWNER_ID
+        else ()
+    )
+    for path in deployment_files:
         try:
             connection = load_repository_connection(path, connection_ref)
         except RepositoryContractError:
@@ -333,7 +349,6 @@ async def _resolve_github_access_for_connection(
             connection,
             repo=repository,
             operations=required_operations,
-            principal_ref=_LAUNCH_CONNECTION_PRINCIPAL,
         )
     return SelectedGitHubAccess(connection=connection, credential=credential)
 
@@ -608,6 +623,7 @@ async def _selected_enterprise_source_connection(parameters, source_ref, reposit
     return selected
 
 
+@for_workflow_owner
 async def acquire_admitted_repository_use(
     workflow_id: str, *, repository: str, operation: str,
     expected_api_base: str | None = None,
@@ -786,6 +802,7 @@ class AdmittedGitRead(NamedTuple):
     token: str | None
 
 
+@for_workflow_owner
 async def resolve_admitted_git_read(
     workflow_id: str, *, repository: str
 ) -> AdmittedGitRead:
@@ -995,7 +1012,6 @@ async def resolve_default_github_connection_credential(
         connection,
         repo=repo,
         operations=required_operations,
-        principal_ref=_LAUNCH_CONNECTION_PRINCIPAL,
     )
 
 
@@ -1068,6 +1084,7 @@ def github_ghcr_pull_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return raw.casefold() not in {"false", "0", "no", "off", "disabled"}
 
 
+@for_deployment
 async def github_derived_ghcr_credentials(
     environment: Mapping[str, str] | None = None,
     *,
@@ -1111,6 +1128,7 @@ async def _read_ghcr_pull_pair_once(session: Any) -> tuple[str | None, str | Non
                 continue
             result = await session.execute(
                 select(ManagedSecret).where(
+                    ManagedSecret.owner_id == OPERATOR_OWNER_ID,
                     ManagedSecret.slug == normalized,
                     ManagedSecret.status == SecretStatus.ACTIVE,
                 )
@@ -1152,6 +1170,7 @@ async def _resolve_managed_ghcr_pull_pair() -> tuple[str | None, str | None]:
     return first
 
 
+@for_deployment
 async def resolve_ghcr_pull_credentials_for_launch() -> tuple[str, str] | None:
     """Resolve deployment-scoped GHCR pull credentials for launch boundaries.
 
@@ -1340,7 +1359,9 @@ async def resolve_github_token_for_launch(
             env_var = str(
                 getattr(github_credential, "env_var", None) or "GITHUB_TOKEN"
             ).strip()
-            token = str(os.environ.get(env_var, "")).strip()
+            # The worker's environment holds the operator's credential.
+            if await current_owner_id() == OPERATOR_OWNER_ID:
+                token = str(os.environ.get(env_var, "")).strip()
             if token:
                 return token
             if required:
@@ -1558,10 +1579,12 @@ async def inspect_managed_secret_refs_for_launch(
     from api_service.db.base import async_session_maker
     from api_service.db.models import ManagedSecret, SecretStatus
 
+    owner_id = await current_owner_id()
     try:
         async with async_session_maker() as session:
             result = await session.execute(
                 select(ManagedSecret.slug, ManagedSecret.status).where(
+                    ManagedSecret.owner_id == owner_id,
                     ManagedSecret.slug.in_([slug for _, slug in candidates])
                 )
             )

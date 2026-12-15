@@ -10,6 +10,8 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
 
 class GitHubCredentialSource(StrEnum):
     EXPLICIT = "explicit"
@@ -135,7 +137,8 @@ async def resolve_github_credential(
     ``explicit_token=None`` means omitted (ambient sources may apply).
     An explicitly passed-but-blank token (``""``/whitespace) is a distinct
     configured-empty state and fails closed instead of selecting ambient
-    credentials (MoonLadderStudios/MoonMind#4007).
+    credentials (MoonLadderStudios/MoonMind#4007). Ambient sources are the
+    operator's: work for another owner never selects them.
     """
 
     if explicit_token is not None and not str(explicit_token).strip():
@@ -155,6 +158,21 @@ async def resolve_github_credential(
             source=GitHubCredentialSource.EXPLICIT,
             sourceName="explicit",
             repo=repo,
+        )
+
+    from moonmind.security.acting_owner import current_owner_id
+
+    if await current_owner_id() != OPERATOR_OWNER_ID:
+        return ResolvedGitHubCredential(
+            source=GitHubCredentialSource.UNRESOLVABLE,
+            sourceName="deployment",
+            repo=repo,
+            diagnostic=(
+                "The deployment's GitHub credential belongs to its operator"
+                + (f" and is not used for {repo}" if repo else "")
+                + "; add your own GitHub connection under Settings → Providers & "
+                "Secrets → Source Control and select it for this work."
+            ),
         )
 
     for env_name in _DIRECT_TOKEN_ENVS:
@@ -403,7 +421,7 @@ async def resolve_connection_github_credential(
     *,
     repo: str | None = None,
     operations: Sequence[str] = (),
-    principal_ref: str = "system:repository-connection",
+    principal_ref: str | None = None,
 ) -> ResolvedGitHubCredential:
     """Resolve only the credential a selected repository connection names.
 
@@ -413,8 +431,8 @@ async def resolve_connection_github_credential(
     (MoonLadderStudios/MoonMind#4023). A GitHub App connection issues an
     installation token through the shared bound acquisition, restricted to
     ``repo`` and ``operations`` (the connection's admitted operations when
-    omitted); a failed issuance is unresolved, never a PAT or another
-    connection. Only historical ``github_resolver`` connections keep the
+    omitted) for the acting owner unless ``principal_ref`` names one; a failed
+    issuance is unresolved, never a PAT or another connection. Only historical ``github_resolver`` connections keep the
     deployment declaration (:func:`resolve_deployment_github_credential`).
     """
 
@@ -462,7 +480,7 @@ async def _acquire_app_connection_credential(
     connection_id: str,
     repo: str | None,
     operations: Sequence[str],
-    principal_ref: str,
+    principal_ref: str | None,
 ) -> ResolvedGitHubCredential:
     """Issue the selected App connection's token through bound acquisition."""
 
@@ -472,6 +490,7 @@ async def _acquire_app_connection_credential(
         BoundAccessError,
     )
     from moonmind.auth.github_app_wiring import acquire_bound_credential_for_connection
+    from moonmind.security.acting_owner import current_owner_id
 
     target = f" for {repo}" if repo else ""
     admitted = tuple(operations) or tuple(
@@ -481,7 +500,7 @@ async def _acquire_app_connection_credential(
         acquired = await acquire_bound_credential_for_connection(
             connection,
             operations=admitted,
-            principal_ref=principal_ref,
+            principal_ref=principal_ref or await current_owner_id(),
             execution_owner=f"repository-connection:{connection_id}:{repo or '*'}",
             repository_display=repo or "",
             repository=repo or "",

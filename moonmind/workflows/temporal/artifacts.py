@@ -327,11 +327,7 @@ class ArtifactAccessContext:
             raise TemporalArtifactAuthorizationError(
                 "artifact read requires operator admission"
             )
-        from api_service.auth_providers import instance_operator_principal
-
-        return cls._issue(
-            instance_operator_principal(), operator=True, recovery=recovery
-        )
+        return cls._issue(admission.owner_id, operator=True, recovery=recovery)
 
     @staticmethod
     def require(context: "ArtifactAccessContext") -> "ArtifactAccessContext":

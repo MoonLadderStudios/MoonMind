@@ -28,7 +28,9 @@ class DatabaseSecretResolver(SecretResolverBoundary):
         from sqlalchemy.future import select
         from api_service.db.models import ManagedSecret, SecretStatus
         from moonmind.auth.secret_refs import SecretBackend, SecretReferenceError, parse_secret_ref
+        from moonmind.security.acting_owner import current_owner_id
 
+        owner_id = await current_owner_id()
         resolved = {}
         for env_key, ref_id_str in secret_refs.items():
             if not ref_id_str:
@@ -43,6 +45,7 @@ class DatabaseSecretResolver(SecretResolverBoundary):
             if parsed_ref and parsed_ref.backend == SecretBackend.DB_ENCRYPTED:
                 result = await self.db.execute(
                     select(ManagedSecret).where(
+                        ManagedSecret.owner_id == owner_id,
                         ManagedSecret.slug == parsed_ref.locator,
                         ManagedSecret.status == SecretStatus.ACTIVE,
                     )
@@ -61,6 +64,7 @@ class DatabaseSecretResolver(SecretResolverBoundary):
 
                 result = await self.db.execute(
                     select(ManagedSecret).where(
+                        ManagedSecret.owner_id == owner_id,
                         ManagedSecret.id == ref_id,
                         ManagedSecret.status == SecretStatus.ACTIVE
                     )

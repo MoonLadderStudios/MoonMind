@@ -700,7 +700,7 @@ async def acquire_bound_credential_for_connection(
     *,
     operations: Sequence[str],
     principal_ref: str,
-    principal_scope: tuple[str, str | None] = ("system", None),
+    principal_scope: tuple[str, str | None] | None = None,
     execution_owner: str,
     operation_id: str = "",
     endpoint: str = "",
@@ -753,6 +753,9 @@ async def acquire_bound_credential_for_connection(
         SelectionSnapshot,
         select_repository_authority,
     )
+    from moonmind.security.resource_owner import (
+        principal_scope as scope_of_principal,
+    )
     from moonmind.workflows.executions.repository_contract import normalize_scope
 
     admitted = tuple(
@@ -802,7 +805,9 @@ async def acquire_bound_credential_for_connection(
             BOUND_DENIED,
             "requested repository is outside the connection allowlist",
         )
-    scope_type, scope_ref = normalize_scope(principal_scope[0], principal_scope[1])
+    scope_type, scope_ref = normalize_scope(
+        *(principal_scope or scope_of_principal(principal_ref))
+    )
     display = str(repository_display or "").strip() or str(connection.id)
     acquirer = build_bound_acquirer_for_connection(
         connection,
@@ -868,7 +873,7 @@ async def acquire_bound_headers_for_connection(
     *,
     operations: Sequence[str],
     principal_ref: str,
-    principal_scope: tuple[str, str | None] = ("system", None),
+    principal_scope: tuple[str, str | None] | None = None,
     execution_owner: str,
     operation_id: str = "",
     endpoint: str = "",

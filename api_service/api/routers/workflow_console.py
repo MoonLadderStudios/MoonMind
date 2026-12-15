@@ -56,6 +56,8 @@ from moonmind.capabilities.input_contracts import (
 )
 from moonmind.config.settings import settings
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.acting_owner import connection_principal
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, admitted_owner_id
 from moonmind.services.skill_resolution import (
     extract_publish_metadata_from_skill_markdown,
     extract_required_capabilities_from_skill_markdown,
@@ -1660,13 +1662,16 @@ async def _github_branch_token(
     name = github_repository_name_from_value(repository)
     if not name or not settings.github.github_enabled:
         return ""
-    principal = access_principal(user)
+    principal, scope = await connection_principal(access_principal(user))
     candidates = await RepositoryConnectionService(session).launch_candidates(
         f"https://github.com/{name}.git",
         principal_ref=principal,
-        principal_scope=("system", None),
+        principal_scope=scope,
     )
     if not candidates:
+        # The deployment's token is the operator's.
+        if admitted_owner_id(user) != OPERATOR_OWNER_ID:
+            return ""
         return (settings.github.github_token or "").strip()
     if len(candidates) != 1:
         return ""

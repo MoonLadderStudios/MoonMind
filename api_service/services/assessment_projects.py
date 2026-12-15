@@ -18,6 +18,7 @@ from moonmind.security.assessment_projects import (
     resolve_assessment_project,
 )
 from moonmind.security.frameworks import FrameworkContract
+from moonmind.security.acting_owner import connection_principal
 from moonmind.workflows.executions.execution_contract import (
     snapshot_workflow_from_artifact_payload,
 )
@@ -156,8 +157,9 @@ async def assessment_project_gaps(
             else:
                 try:
                     connections = connections or RepositoryConnectionService(session)
+                    principal_ref, scope = await connection_principal(principal)
                     selected = await connections.get_connection(
-                        ref, principal_ref=principal, principal_scope=("system", None)
+                        ref, principal_ref=principal_ref, principal_scope=scope
                     )
                     valid = selected is not None
                 except RepositoryRouteError:

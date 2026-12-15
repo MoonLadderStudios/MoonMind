@@ -30,6 +30,7 @@ from api_service.db.models import (
     RepositoryConnectionRecord,
     RepositoryRouteDefault,
 )
+from moonmind.security.resource_owner import names_owner
 from moonmind.workflows.executions.repository_contract import (
     DEFAULT_GIT_CONNECTION_REF,
     REPOSITORY_DENIED,
@@ -44,6 +45,7 @@ from moonmind.workflows.executions.repository_contract import (
     RepositoryRouteError,
     ScopedRouteCandidate,
     authorize_connection_use,
+    connection_caller,
     github_repository_name_from_value,
     normalize_endpoint,
     normalize_scope,
@@ -280,6 +282,48 @@ class RepositoryConnectionService:
         )
         return result.scalar_one_or_none()
 
+    @staticmethod
+    def _is_other_owners(
+        record: RepositoryConnectionRecord,
+        *,
+        principal_ref: str,
+        principal_scope: tuple[str, str | None],
+    ) -> bool:
+        """Whether the connection lives in an owner scope the caller is not in."""
+
+        ownership = _record_to_connection(record).ownership
+        return (
+            connection_caller(
+                principal_ref=principal_ref,
+                principal_scope=principal_scope,
+                ownership=ownership,
+            )
+            is None
+        )
+
+    async def _hide_other_owners(
+        self,
+        connection_id: str,
+        *,
+        principal_ref: str,
+        principal_scope: tuple[str, str | None],
+    ) -> None:
+        """Answer a change to another owner's connection like a missing id.
+
+        Runs before request replay, which would otherwise tell them apart. A
+        workspace that is not an owner's is refused by name further on.
+        """
+
+        if principal_scope[0] == "workspace" and not names_owner(principal_scope[1]):
+            return
+        record = await self._get_record(connection_id)
+        if record is not None and self._is_other_owners(
+            record, principal_ref=principal_ref, principal_scope=principal_scope
+        ):
+            raise RepositoryRouteError(
+                REPOSITORY_SETUP_REQUIRED, "connection not found"
+            )
+
     async def _audit(
         self,
         *,
@@ -428,6 +472,8 @@ class RepositoryConnectionService:
                     RepositoryConnectionRecord.endpoint_normalized
                     == normalize_endpoint(connection.endpoint_ref),
                     RepositoryConnectionRecord.github_owner == connection.github_owner,
+                    RepositoryConnectionRecord.owner_ref
+                    == getattr(connection.ownership, "owner_ref", None),
                     RepositoryConnectionRecord.connection_id != connection.id,
                 )
             )
@@ -644,10 +690,19 @@ class RepositoryConnectionService:
         principal_ref: str,
         principal_scope: tuple[str, str | None],
     ) -> RepositoryConnection | None:
-        """Return one recorded connection the principal may discover."""
+        """Return one recorded connection the principal may discover.
+
+        Another owner's connection answers exactly like an id nobody holds.
+        """
 
         record = await self._get_record((connection_id or "").strip())
-        if record is None or record.tombstone:
+        if (
+            record is None
+            or record.tombstone
+            or self._is_other_owners(
+                record, principal_ref=principal_ref, principal_scope=principal_scope
+            )
+        ):
             return None
         return self._check_use(
             record=record,
@@ -729,6 +784,11 @@ class RepositoryConnectionService:
         """Replace connection policy transactionally with revision compare."""
 
         validate_scoped_connection_for_write(connection)
+        await self._hide_other_owners(
+            connection.id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action="connection.update",
             connection_id=connection.id,
@@ -933,6 +993,11 @@ class RepositoryConnectionService:
         principal_scope: tuple[str, str | None],
     ) -> RepositoryConnection:
         action = f"connection.{verb}"
+        await self._hide_other_owners(
+            connection_id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action=action, connection_id=connection_id
         ):
@@ -1003,6 +1068,11 @@ class RepositoryConnectionService:
             raise RepositoryRouteError(
                 REPOSITORY_SETUP_REQUIRED, "binding authority unavailable"
             )
+        await self._hide_other_owners(
+            connection_id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action="connection.delete",
             connection_id=connection_id,
@@ -1082,6 +1152,11 @@ class RepositoryConnectionService:
     ) -> RepositoryAssignment:
         """Create or replace one assignment atomically with audit."""
 
+        await self._hide_other_owners(
+            assignment.connection_id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action="assignment.set",
             connection_id=assignment.connection_id,
@@ -1220,6 +1295,11 @@ class RepositoryConnectionService:
     ) -> None:
         """Remove one assignment; never leaves a dangling default binding."""
 
+        await self._hide_other_owners(
+            connection_id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action="assignment.remove",
             connection_id=connection_id,
@@ -1291,6 +1371,11 @@ class RepositoryConnectionService:
     ) -> None:
         """Replace the default for one route key transactionally."""
 
+        await self._hide_other_owners(
+            connection_id,
+            principal_ref=principal_ref,
+            principal_scope=principal_scope,
+        )
         if await self._replayed_action(
             request_id=request_id, action="route_default.set",
             connection_id=connection_id,

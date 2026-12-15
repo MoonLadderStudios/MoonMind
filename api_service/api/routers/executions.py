@@ -236,6 +236,7 @@ from moonmind.schemas.temporal_models import (
     normalize_dependency_ids,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.acting_owner import connection_principal
 from moonmind.security.workload_profiles import AdmittedAssessmentScope
 from moonmind.services.skill_step_inputs import validate_skill_step_inputs
 from moonmind.statuses.compat import (
@@ -2486,7 +2487,7 @@ def _execution_principal(user: OperatorAdmission | None) -> str:
     remain provenance on retained records.
     """
     if isinstance(user, OperatorAdmission):
-        return instance_operator_principal()
+        return user.owner_id
     return scoped_batch_repository_principal(user) or _owner_id(user) or "system"
 
 
@@ -11172,8 +11173,9 @@ async def _route_omitted_git_connection(
         return value
     from api_service.services.repository_connections import RepositoryConnectionService
 
+    principal_ref, scope = await connection_principal(principal)
     connection_ref = await RepositoryConnectionService(session).routed_connection_ref(
-        name.strip(), principal_ref=principal, principal_scope=("system", None)
+        name.strip(), principal_ref=principal_ref, principal_scope=scope
     )
     return {**value, "connectionRef": connection_ref} if connection_ref else value
 
@@ -11608,14 +11610,15 @@ async def _admit_repository_tool_selections(
             f"{TOOL_NAME} steps need their repository connection admitted."
         )
     service = RepositoryConnectionService(session)
+    principal_ref, scope = await connection_principal(principal)
     admissions = []
     for connection_ref, project in selections:
         try:
             admitted = await service.admit_selected_use(
                 connection_ref,
                 project,
-                principal_ref=principal,
-                principal_scope=("system", None),
+                principal_ref=principal_ref,
+                principal_scope=scope,
             )
         except RepositoryRouteError as exc:
             raise _invalid_workflow_request(

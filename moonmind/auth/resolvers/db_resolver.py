@@ -12,7 +12,7 @@ from api_service.services.secrets import SecretsService
 logger = structlog.get_logger(__name__)
 
 class DbEncryptedSecretResolver(SecretBackendResolver):
-    """Resolves secrets dynamically from the database (`db://`)."""
+    """Resolves the acting owner's secrets from the database (`db://`)."""
 
     async def resolve(self, ref: ParsedSecretRef) -> str:
         slug = ref.locator
