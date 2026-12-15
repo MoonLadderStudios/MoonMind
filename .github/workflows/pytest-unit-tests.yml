@@ -1860,6 +1860,11 @@ jobs:
           uv sync --project omnigent --frozen --no-dev
           omnigent/.venv/bin/python \
             tests/integration/reliability/replays/issue-brief-verification-handoff/runner_boundary.py
+      - name: Run a turn on a host that holds only its launch token
+        # Real Omnigent server, host and runner with a simulated model. A
+        # reference patch supplies host registration until the pin has it.
+        timeout-minutes: 10
+        run: omnigent/.venv/bin/python tests/integration/omnigent/host_launch_token_journey.py
       - name: Install the browser controller's Playwright runtime
         # The hosted-UI capture runs on the job host against the container's
         # hosted origin, so Playwright belongs here and not in the deployable

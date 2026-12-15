@@ -104,7 +104,7 @@ Omnigent, at the commit MoonMind pins:
 | Invitations, password change, reset, delete | Built in and admin-issued. A deleted account is kept as a tombstone, and registering the name again reuses it. |
 | Session check | `GET /auth/me` returns the user id, admin flag and creation time, in whole seconds. |
 | Machine identity | A client-credentials grant, configured by `OMNIGENT_MACHINE_CLIENT_ID`, `OMNIGENT_MACHINE_CLIENT_SECRET_HASH` and `OMNIGENT_MACHINE_SUB`. It issues 1-hour tokens confined to session-related paths such as agents, hosts, sessions and runners, and refuses an admin principal. |
-| Host identity | A launch token bound to one host id, with an expiry. Omnigent issues it only for hosts it starts itself through a sandbox provider. |
+| Host identity | A launch token bound to one host id, with an expiry, issued only for hosts Omnigent starts. |
 | Sessions | Listed by owner. An administrator is authorized as owner of every session, listed or not. |
 | Admin recovery | A host-side roster file promotes a listed account at its next sign-in. There is no host-side password reset. |
 | Credential store | Not used here. It needs AWS KMS or Vault Transit and has no local-key option. |
@@ -216,22 +216,23 @@ change.
 
 A host never holds a credential that works for anything but itself. Agents run
 with full permissions inside the host and read content nobody has vetted. A
-deployment-wide token there would let any step read or steer every owner's
+deployment-wide token would let any step read or steer every owner's
 sessions.
 
-Omnigent's launch token is the mechanism: it is bound to one host id, it
-expires, and the backend's own credential never enters the host. Omnigent
-issues one only when it starts the host itself, and MoonMind starts its own.
-There are two ways to close that gap:
+Omnigent's launch token works for one host id and is renewed while that host
+stays connected. The backend registers each host, receives its token once, and
+revokes it after the step.
 
-1. **Preferred:** an Omnigent endpoint that lets the machine principal register
-   a host and receive its launch token.
-2. **Alternative:** MoonMind's launcher becomes an Omnigent sandbox provider,
-   so Omnigent starts the host. This changes which system owns host launch.
+The pinned Omnigent issues these tokens only for hosts it starts. The missing
+registration endpoint is tested here as a
+[reference patch](../../tests/integration/omnigent/fixtures/omnigent-host-registration.patch).
+MoonMind's launcher could instead become an Omnigent sandbox provider, but
+Omnigent would then own step restarts.
 
-Login mode is not available until hosts hold per-host credentials. There is no
-fallback to a shared token. A step whose host loses authentication fails within
-its stall window with an error naming the cause.
+Omnigent also gives each runner a 30-minute bearer with the machine principal's
+full access. Login mode is not available until both credentials are confined,
+with no fallback to a shared token. A step whose host loses authentication
+fails within its stall window with an error naming the cause.
 
 ### Sessions in Omnigent's own UI
 
@@ -490,6 +491,7 @@ Needed from Omnigent:
 | Change | Why | Needed |
 | --- | --- | --- |
 | A launch token for a host the machine principal registers | Per-host credentials for hosts MoonMind starts. | Required |
+| A runner bearer confined to its own session | Otherwise any runner can read every session. | Required |
 | A process HOME for the machine principal's sessions | Only admins may set one; profiles needing it cannot launch. | Optional |
 | An immutable account id | Replaces user id plus creation time as the identity key. | Optional |
 | A host-side password reset | Recovery when the only account's password is lost. | Optional |
@@ -528,7 +530,7 @@ a separate audit product. The default installation path does not change.
 | Run output | Private to its owner and administrators. | Otherwise private-repository code leaks through artifacts and diffs. | Gate only credentials and live sessions. |
 | Existing credentials and schedules | Assigned to a pre-seeded first administrator. | Keeps a single ownership class, keeps schedules running, and closes the open setup form. | An admin-only instance pool, which adds a second ownership class. |
 | Backend identity | A non-admin machine client. | Omnigent builds it in, needs no stored password, and refuses admin principals. | An admin account with a stored password, which would own every session in Omnigent. |
-| Host credential | A token for one host. | An agent can read whatever its host holds. | A shared backend token in each host, which lets any step reach every owner's sessions. |
+| Host credential | A token for one host. | An agent can read whatever its host holds. | A shared backend token in each host. |
 | Removed owners | Removal starts in MoonMind; removals in Omnigent are reconciled with an administrator's session. | No stored administrator credential. | A stored backend administrator credential, checked before every unattended run. |
 | Login off after adoption | Refused until explicitly returned to a single operator. | The switch defaults to off. | Falling back to a single operator whenever the switch is off. |
 | Administrators reading other people's runs | Allowed and recorded. | Any failure must stay diagnosable. | Denied, with diagnosis from host logs only. |
