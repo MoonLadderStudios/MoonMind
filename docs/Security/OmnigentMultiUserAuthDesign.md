@@ -1,12 +1,12 @@
 # Omnigent-Based Multi-User Access Design
 
-> This is a proposed design. Nothing in it is implemented. It conflicts with
-> the single-user rule in the root `AGENTS.md`, with the access model in
-> [MoonMind Architecture](../MoonMindArchitecture.md#single-user-application-model),
-> and with the [Single-User Application Design](../SingleUserApplicationDesign.md).
-> Those stay in force until the operator changes them. This document does not
-> change runtime behavior, authorize a migration, or permit weakening an
-> existing access boundary. Delivery order and evidence belong in issues.
+> Optional multi-user sign-in is the adopted product direction. This design
+> describes the target, not a feature shipped in the current release. The
+> detailed decisions in [#5686](https://github.com/MoonLadderStudios/MoonMind/issues/5686)
+> remain subject to operator confirmation. Until implementation is verified,
+> the [existing operator access contract](AuthenticationContracts.md) stays in
+> force. This document does not enable login, authorize a migration, or weaken
+> an access boundary.
 
 ## Summary
 
@@ -55,10 +55,11 @@ Omnigent only answers who a person is. MoonMind resolves credentials for the
 workflow's recorded owner and is the only place that tells one owner's
 sessions from another's.
 
-Adopting this design means rewriting the single-user rule in the root
-`AGENTS.md`, the access model in MoonMind Architecture, the Single-User
-Application Design, and the operator-access contract in
-[Authentication Contracts](AuthenticationContracts.md), each in place.
+The root `AGENTS.md` and [MoonMind Architecture](../MoonMindArchitecture.md)
+state the product direction. The
+[operator-only deployment design](../SingleUserApplicationDesign.md) and
+[Authentication Contracts](AuthenticationContracts.md) describe the existing
+behavior while login mode is implemented.
 
 ## Goals and non-goals
 
@@ -498,7 +499,7 @@ Not yet verified:
 
 ## Decisions and alternatives
 
-| Decision | Chosen | Reason | Alternative |
+| Decision | Proposed | Reason | Alternative |
 | --- | --- | --- | --- |
 | Run output | Private to its owner and administrators. | Otherwise private-repository code leaks through artifacts and diffs. | Gate only credentials and live sessions. |
 | Existing credentials and schedules | Assigned to a pre-seeded first administrator. | Keeps a single ownership class, keeps schedules running, and closes the open setup form. | An admin-only instance pool, which adds a second ownership class. |
