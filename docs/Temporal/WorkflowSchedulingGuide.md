@@ -154,7 +154,7 @@ Temporal Schedules are the authoritative recurring scheduling system for Tempora
 | `enabled` | `bool` | No (default: `true`) | Whether the schedule is active |
 | `cron` | `string` | Yes | Standard 5-field cron expression |
 | `timezone` | `string` | No (default: `UTC`) | IANA timezone name |
-| `scopeType` | `"personal"` or `"global"` | No (default: `"personal"`) | Scope — personal requires owner, global requires operator |
+| `scopeType` | `"personal"` or `"global"` | No (default: `"personal"`) | Accepted for older clients; grants nothing |
 | `target` | `object` | Yes | Target configuration |
 | `target.workflowType` | `string` | Yes | Workflow type to start (e.g., `MoonMind.UserWorkflow`) |
 | `target.initialParameters` | `object` | No | Runtime, model, effort, repository, publish mode |
@@ -174,12 +174,10 @@ Temporal Schedules are the authoritative recurring scheduling system for Tempora
 }
 ```
 
-#### Scoping and authorization
+#### Ownership
 
-| Scope | Who Can Manage | Visibility |
-| --- | --- | --- |
-| `personal` | Owner (matched by `owner_user_id`) | Only the owner |
-| `global` | Operators (requires `is_superuser`) | All operators |
+Only a schedule's owner can see, edit, or trigger it. Anyone else gets the same
+"not found" as for a missing id.
 
 ---
 

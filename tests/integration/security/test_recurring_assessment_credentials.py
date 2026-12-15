@@ -53,6 +53,7 @@ async def test_recurring_credential_changes_recheck_occurrences_and_job_access(
     the worker's identity and credential decisions come from the job started by
     ContainerJobService, rather than a separately authored worker request.
     """
+    from api_service.db import base as db_base
     from api_service.db.models import AssessmentOccurrenceRecord, ContainerJobRecord
     from api_service.services import assessment_authorizations as authority
     from api_service.services import container_jobs
@@ -96,6 +97,7 @@ async def test_recurring_credential_changes_recheck_occurrences_and_job_access(
     monkeypatch.setattr(
         worker_runtime, "get_async_session_context", environment.sessions
     )
+    monkeypatch.setattr(db_base, "async_session_maker", environment.sessions)
     async with environment.sessions() as session:
         secret = await SecretsService.create_secret(
             session, "aws-audit", json.dumps(cloud.SOURCE)

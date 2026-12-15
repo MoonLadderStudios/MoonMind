@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from api_service.auth_providers import instance_operator_principal
 from moonmind.security.operator_admission import OperatorAdmission
 
 
@@ -18,12 +17,13 @@ def is_instance_operator(access: Any) -> bool:
 def access_principal(access: Any) -> str:
     """Artifact, audit and execution scope for the admitted caller.
 
-    Admission keeps the retained local-operator UUID string so existing
-    account-free output, claims and audit attribution stay continuous.
+    This is the admitted owner. With login off it is the retained
+    local-operator UUID string, so existing account-free output, claims and
+    audit attribution stay continuous.
     """
 
     if isinstance(access, OperatorAdmission):
-        return instance_operator_principal()
+        return access.owner_id
     raw = getattr(access, "id", None)
     return str(raw) if raw is not None else ""
 

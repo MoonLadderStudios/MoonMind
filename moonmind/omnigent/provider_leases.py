@@ -21,6 +21,7 @@ from moonmind.provider_profiles.lease_client import (
     CredentialLeasePurpose,
     deterministic_lease_owner_id,
 )
+from moonmind.provider_profiles.ownership import load_own_profile
 
 
 def _parse_lease_timestamp(value: Any) -> datetime | None:
@@ -113,10 +114,7 @@ async def validate_bound_provider_leases(
     """
     from sqlalchemy import select
 
-    from api_service.db.models import (
-        ManagedAgentProviderProfile,
-        ProviderProfileSlotLease,
-    )
+    from api_service.db.models import ProviderProfileSlotLease
 
     if not provider_leases:
         return False
@@ -124,8 +122,8 @@ async def validate_bound_provider_leases(
         for value in provider_leases.values():
             if not isinstance(value, Mapping):
                 return False
-            profile = await session.get(
-                ManagedAgentProviderProfile, value.get("providerProfileRef")
+            profile = await load_own_profile(
+                session, value.get("providerProfileRef")
             )
             lease_ref = str(value.get("providerLeaseRef") or "")
             if not lease_ref.startswith("provider-profile-lease:"):
@@ -467,10 +465,8 @@ class OmnigentProviderLeaseCoordinator:
         re-admits it under the scope the ledger now uses.
         """
 
-        from api_service.db.models import ManagedAgentProviderProfile
-
         async with self._session_factory() as session:
-            profile = await session.get(ManagedAgentProviderProfile, profile_ref)
+            profile = await load_own_profile(session, profile_ref)
             if profile is None:
                 raise HarnessPlatformError(
                     f"Provider Profile {profile_ref} no longer exists",
@@ -523,15 +519,11 @@ class OmnigentProviderLeaseCoordinator:
     ) -> tuple[AcquiredProviderLease, ...]:
         """Acquire Activity-owned capacity in deterministic profile order."""
 
-        from api_service.db.models import ManagedAgentProviderProfile
-
         acquired: list[AcquiredProviderLease] = []
         try:
             for profile_ref in sorted(by_profile):
                 async with self._session_factory() as session:
-                    profile = await session.get(
-                        ManagedAgentProviderProfile, profile_ref
-                    )
+                    profile = await load_own_profile(session, profile_ref)
                     if profile is None:
                         raise HarnessPlatformError(
                             f"Provider Profile {profile_ref} no longer exists",
@@ -581,9 +573,7 @@ class OmnigentProviderLeaseCoordinator:
                     # Reload after the capacity handoff. This generation becomes
                     # sticky and is persisted before any secret is resolved.
                     async with self._session_factory() as session:
-                        leased_profile = await session.get(
-                            ManagedAgentProviderProfile, profile_ref
-                        )
+                        leased_profile = await load_own_profile(session, profile_ref)
                         if leased_profile is None:
                             raise HarnessPlatformError(
                                 f"Provider Profile {profile_ref} disappeared after lease acquisition",

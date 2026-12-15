@@ -24,6 +24,7 @@ with workflow.unsafe.imports_passed_through():
         model_selection_fields,
         step_profile_intent,
     )
+    from moonmind.provider_profiles.ownership import owned_profiles, requester_owner_id
     from moonmind.workflows.temporal.run_failure_diagnostics import RunFailureDiagnostics
     from pydantic import ValidationError
     from collections.abc import Mapping as WorkflowMapping
@@ -13650,15 +13651,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     # readiness evidence for explicitly selected profiles, so
                     # a disabled profile is reported as not launch-ready rather
                     # than incorrectly reported as unknown.
+                    owner_id = requester_owner_id(result)
                     for profile in (
-                        *result.get("profile_statuses", []),
-                        *result.get("profiles", []),
+                        *owned_profiles(result.get("profile_statuses"), owner_id),
+                        *owned_profiles(result.get("profiles"), owner_id),
                     ):
-                        if isinstance(profile, dict):
-                            pid = str(profile.get("profile_id", "")).strip()
-                            if pid:
-                                snapshots[pid] = profile
-                                has_data = True
+                        pid = str(profile.get("profile_id", "")).strip()
+                        if pid:
+                            snapshots[pid] = profile
+                            has_data = True
             except Exception:
                 self._get_logger().warning(
                     "Failed to fetch provider profiles for runtime_id=%s; "

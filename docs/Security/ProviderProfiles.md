@@ -151,7 +151,7 @@ ManagedAgentProviderProfile:
   file_templates: [{path, format, merge_strategy, content_template, permissions}]
   home_path_overrides: dict[str, str]
   command_behavior: dict[str, object]
-  owner_user_id, created_at, updated_at
+  owner_id, owner_user_id, created_at, updated_at
 ```
 
 The table is `managed_agent_provider_profiles` (`api_service/db/models.py`).
@@ -434,8 +434,8 @@ AgentExecutionRequest:
    profiles.
 4. Pick the highest priority, then most free slots.
 
-Priority ordering applies only inside an operator-authorized pool; no
-constraint does not mean "any launch-ready provider." Missing authority reports
+Priority ordering applies only inside an authorized pool of the workflow
+owner's profiles; no constraint does not mean "any launch-ready provider." Missing authority reports
 the affected action instead of falling back across provider, account, or
 Backend.
 

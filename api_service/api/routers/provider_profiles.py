@@ -85,6 +85,12 @@ from moonmind.provider_profiles.oauth_policy import (
     is_codex_oauth_profile,
 )
 from moonmind.schemas.agent_runtime_models import validate_codex_oauth_profile_refs
+from moonmind.security.resource_owner import (
+    OPERATOR_OWNER_ID,
+    admitted_owner_id,
+    owned_resource_id,
+    recorded_owner_id,
+)
 from moonmind.utils.logging import (
     redact_profile_file_templates,
     redact_sensitive_payload,
@@ -187,10 +193,7 @@ async def _credential_maintenance_guard(
         ProviderManagerUnavailableError,
     )
 
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     operation_id = (
         request.headers.get("Idempotency-Key")
         or request.headers.get("X-Request-ID")
@@ -1107,23 +1110,17 @@ async def _validate_imported_credential_volume(
 
 
 def _require_privileged_credential_volume_import(user: Any) -> None:
-    """Keep arbitrary Docker credential-volume adoption superuser-only."""
+    """Keep arbitrary Docker credential-volume adoption superuser-only.
 
-    if is_instance_operator(user):
+    Existing volumes are the deployment's, so only its operator adopts them.
+    """
+
+    if is_instance_operator(user) and admitted_owner_id(user) == OPERATOR_OWNER_ID:
         return
     raise HTTPException(
         status_code=403,
         detail="Importing an existing credential volume requires superuser authority.",
     )
-
-
-def _guided_oauth_volume_ref(*, runtime_id: str, profile_id: str) -> str:
-    """Return a stable opaque volume name owned by one guided OAuth profile."""
-
-    digest = hashlib.sha256(
-        f"{runtime_id.strip()}\0{profile_id.strip()}".encode("utf-8")
-    ).hexdigest()[:24]
-    return f"moonmind_oauth_{digest}"
 
 
 def _activate_selected_api_key_refs(
@@ -1215,7 +1212,9 @@ async def list_profiles(
     current_user: Any = Depends(get_instance_access),
     usage_dispatcher: AccountUsageDispatcher = Depends(get_account_usage_dispatcher),
 ) -> list[dict[str, Any]]:
-    stmt = select(ManagedAgentProviderProfile)
+    stmt = select(ManagedAgentProviderProfile).where(
+        ManagedAgentProviderProfile.owner_id == admitted_owner_id(current_user)
+    )
     if runtime_id:
         stmt = stmt.where(ManagedAgentProviderProfile.runtime_id == runtime_id)
     if enabled_only:
@@ -1227,8 +1226,7 @@ async def list_profiles(
     )
 
     result = await session.execute(stmt)
-    rows = result.scalars().all()
-    visible_rows = [r for r in rows if _can_view_profile(r, current_user)]
+    visible_rows = list(result.scalars().all())
     secret_ref_results = _secret_ref_results_for_rows(visible_rows)
     secret_statuses = await _managed_secret_statuses_for_rows(
         session,
@@ -1345,14 +1343,7 @@ async def get_tier_capabilities_for_profile(
         tier_capabilities_for_profile,
     )
 
-    row = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    if not _can_view_profile(row, current_user):
-        raise HTTPException(
-            status_code=403,
-            detail="Not authorized to view this provider profile.",
-        )
+    row = await _owned_profile(session, profile_id, current_user)
     return tier_capabilities_for_profile(row)
 
 
@@ -1394,7 +1385,9 @@ async def refresh_account_usage(
     service = ProviderAccountUsageService(session, dispatcher=usage_dispatcher)
     try:
         results = await service.request_refresh(
-            body.profile_ids, trigger=RefreshTrigger(body.trigger)
+            body.profile_ids,
+            trigger=RefreshTrigger(body.trigger),
+            owner_id=admitted_owner_id(current_user),
         )
     except AccountUsageProfilesNotFound as exc:
         raise HTTPException(
@@ -1415,14 +1408,7 @@ async def get_profile(
     current_user: Any = Depends(get_instance_access),
     usage_dispatcher: AccountUsageDispatcher = Depends(get_account_usage_dispatcher),
 ) -> dict[str, Any]:
-    row = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    if not _can_view_profile(row, current_user):
-        raise HTTPException(
-            status_code=403,
-            detail="Not authorized to view this provider profile.",
-        )
+    row = await _owned_profile(session, profile_id, current_user)
     secret_ref_results = _secret_ref_results_for_rows([row])
     secret_statuses = await _managed_secret_statuses_for_rows(
         session,
@@ -1514,6 +1500,16 @@ async def create_profile(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
+    owner_id = admitted_owner_id(current_user)
+    body = body.model_copy(
+        update={
+            "profile_id": owned_resource_id(
+                owner_id,
+                body.profile_id,
+                limit=ManagedAgentProviderProfile.profile_id.type.length,
+            )
+        }
+    )
     existing = await session.get(ManagedAgentProviderProfile, body.profile_id)
     if existing:
         raise HTTPException(
@@ -1587,12 +1583,20 @@ async def create_profile(
                 status_code=422,
                 detail="The runtime strategy did not derive a credential mount path.",
             )
-        values["volume_ref"] = _guided_oauth_volume_ref(
+        values["volume_ref"] = guided_oauth_volume_ref(
             runtime_id=body.runtime_id,
             profile_id=body.profile_id,
         )
         values["volume_mount_path"] = mount_path
 
+    if values["volume_ref"]:
+        await _require_owned_volume(
+            session,
+            owner_id=owner_id,
+            runtime_id=body.runtime_id,
+            profile_id=body.profile_id,
+            volume_ref=values["volume_ref"],
+        )
     _activate_selected_api_key_refs(body=body, values=values)
     try:
         model_tiers, default_model_tier = coerce_model_effort_tier_policy(
@@ -1657,9 +1661,7 @@ async def create_profile(
         file_templates=values["file_templates"],
         home_path_overrides=values["home_path_overrides"],
         command_behavior=values["command_behavior"],
-        # Single-user (#4349): new profiles carry no human owner. Legacy
-        # ``owner_user_id`` values persist as provenance only.
-        owner_user_id=None,
+        owner_id=owner_id,
         max_parallel_runs=values["max_parallel_runs"],
         cooldown_after_429_seconds=values["cooldown_after_429_seconds"],
         rate_limit_policy=ManagedAgentRateLimitPolicy(values["rate_limit_policy"]),
@@ -1716,6 +1718,7 @@ async def create_profile(
             profile.profile_id if values["is_default"] else None
         ),
         operator_selected=bool(values["is_default"]),
+        owner_id=owner_id,
     )
     await session.commit()
     await session.refresh(profile)
@@ -1745,10 +1748,7 @@ async def update_profile(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     credential_binding_before = _credential_binding(profile)
 
     update_data = body.model_dump(exclude_unset=True)
@@ -2149,6 +2149,14 @@ async def update_profile(
                     },
                 )
 
+    if update_data.get("volume_ref"):
+        await _require_owned_volume(
+            session,
+            owner_id=recorded_owner_id(profile.owner_id),
+            runtime_id=profile.runtime_id,
+            profile_id=profile.profile_id,
+            volume_ref=str(update_data["volume_ref"]).strip(),
+        )
     if import_existing_credential_volume:
         _require_privileged_credential_volume_import(current_user)
         requested_volume_ref = update_data.get("volume_ref")
@@ -2406,6 +2414,7 @@ async def update_profile(
         runtime_id=profile.runtime_id,
         preferred_profile_id=profile.profile_id if requested_is_default else None,
         operator_selected=bool(requested_is_default),
+        owner_id=recorded_owner_id(profile.owner_id),
     )
     await session.commit()
     await session.refresh(profile)
@@ -2437,14 +2446,7 @@ async def preview_model_tiers(
     session: AsyncSession = Depends(_get_session()),  # type: ignore[assignment]
     current_user: Any = Depends(get_instance_access),
 ) -> dict[str, Any]:
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    if not _can_view_profile(profile, current_user):
-        raise HTTPException(
-            status_code=403,
-            detail="Not authorized to view this provider profile.",
-        )
+    profile = await _owned_profile(session, profile_id, current_user)
 
     items: list[dict[str, Any]] = []
     for step in body.steps:
@@ -2525,10 +2527,7 @@ async def credential_maintenance_status(
     deterministic owner are never projected, and manager unavailability
     degrades to ``known: False`` instead of failing the poll.
     """
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     from moonmind.provider_profiles.lease_client import (
         CredentialLeasePurpose,
         deterministic_lease_owner_id,
@@ -2563,10 +2562,7 @@ async def setup_provider_api_key(
     maintenance_guard: object = Depends(_credential_validation_guard),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     mapping = _api_key_mapping_for_profile(profile)
 
     api_key = body.api_key.strip()
@@ -2658,6 +2654,7 @@ async def setup_provider_api_key(
         session=session,
         slug=secret_slug,
         plaintext=api_key,
+        owner_id=recorded_owner_id(profile.owner_id),
         details={
             "provider_profile_id": profile.profile_id,
             "runtime_id": profile.runtime_id,
@@ -2725,6 +2722,7 @@ async def setup_provider_api_key(
         runtime_id=profile.runtime_id,
         preferred_profile_id=profile.profile_id if body.make_default else None,
         operator_selected=bool(body.make_default),
+        owner_id=recorded_owner_id(profile.owner_id),
     )
     await session.commit()
     await session.refresh(profile)
@@ -2760,10 +2758,7 @@ async def commit_claude_manual_auth(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> dict[str, Any]:
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     _require_claude_anthropic_profile(profile)
 
     token = body.token.strip()
@@ -2781,6 +2776,7 @@ async def commit_claude_manual_auth(
         session=session,
         slug=secret_slug,
         plaintext=token,
+        owner_id=recorded_owner_id(profile.owner_id),
         details={
             "provider_profile_id": profile.profile_id,
             "runtime_id": profile.runtime_id,
@@ -2890,10 +2886,7 @@ async def validate_claude_oauth_profile(
     Generalized across the first-party Claude and Codex runtimes; the
     handler name is retained for OpenAPI operation-id stability.
     """
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     mapping = _require_first_party_oauth_profile(profile)
     if not profile.volume_ref or not profile.volume_mount_path:
         raise HTTPException(
@@ -3020,10 +3013,7 @@ async def disconnect_claude_oauth_profile(
     Generalized across the first-party Claude and Codex runtimes; the
     handler name is retained for OpenAPI operation-id stability.
     """
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     mapping = _require_first_party_oauth_profile(profile)
 
     if profile.credential_source == ProviderCredentialSource.OAUTH_VOLUME:
@@ -3068,14 +3058,14 @@ async def delete_profile(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ) -> None:
-    profile = await session.get(ManagedAgentProviderProfile, profile_id)
-    if not profile:
-        raise HTTPException(status_code=404, detail="Profile not found")
-    _require_profile_management(profile, current_user)
+    profile = await _owned_profile(session, profile_id, current_user)
     runtime_id = profile.runtime_id
+    owner_id = recorded_owner_id(profile.owner_id)
     await session.delete(profile)
     await session.flush()
-    await normalize_runtime_default_profile(session=session, runtime_id=runtime_id)
+    await normalize_runtime_default_profile(
+        session=session, runtime_id=runtime_id, owner_id=owner_id
+    )
     await session.commit()
     await sync_provider_profile_manager(
         session=session, runtime_id=runtime_id, temporal_client_adapter=temporal
@@ -3088,17 +3078,44 @@ async def delete_profile(
 
 
 def _can_view_profile(row: ManagedAgentProviderProfile, user: Any) -> bool:
-    # Single-user (#4349): provider profiles are instance resources without
-    # human-owner visibility. ``owner_user_id`` is legacy provenance, never
-    # an access predicate. All profiles are visible to the operator; shared
-    # operator admission remains the access boundary.
-    return True
+    """Whether the caller owns the profile.
+
+    ``owner_user_id`` is account-era provenance, never an access predicate.
+    """
+
+    return recorded_owner_id(getattr(row, "owner_id", None)) == admitted_owner_id(user)
 
 
-def _require_profile_management(row: ManagedAgentProviderProfile, user: Any) -> None:
-    # Single-user (#4349): no user-owned management gate. Instance-wide
-    # operator admission (checked by callers) is the boundary.
-    return None
+async def _require_owned_volume(
+    session: AsyncSession,
+    *,
+    owner_id: str,
+    runtime_id: str,
+    profile_id: str,
+    volume_ref: str,
+) -> None:
+    """Refuse a credential volume that is not this profile owner's."""
+
+    owned = await owned_credential_volume(
+        session,
+        owner_id=owner_id,
+        runtime_id=runtime_id,
+        profile_id=profile_id,
+        requested=volume_ref,
+    )
+    if owned is None:
+        raise HTTPException(status_code=404, detail="Credential volume not found")
+
+
+async def _owned_profile(
+    session: AsyncSession, profile_id: str, user: Any
+) -> ManagedAgentProviderProfile:
+    """Load the caller's profile; another owner's reads like a missing one."""
+
+    profile = await session.get(ManagedAgentProviderProfile, profile_id)
+    if profile is None or not _can_view_profile(profile, user):
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return profile
 
 
 def _validate_codex_oauth_profile_row(row: ManagedAgentProviderProfile) -> None:
@@ -3383,7 +3400,9 @@ async def _mark_api_key_validation_failed(
     )
     profile.command_behavior = behavior
     await normalize_runtime_default_profile(
-        session=session, runtime_id=profile.runtime_id
+        session=session,
+        runtime_id=profile.runtime_id,
+        owner_id=recorded_owner_id(profile.owner_id),
     )
     await session.commit()
     await session.refresh(profile)
@@ -3427,6 +3446,7 @@ async def _upsert_managed_secret(
     slug: str,
     plaintext: str,
     details: dict[str, Any],
+    owner_id: str = OPERATOR_OWNER_ID,
 ) -> ManagedSecret:
     """Write provider credentials through the revision owner.
 
@@ -3438,7 +3458,9 @@ async def _upsert_managed_secret(
     from api_service.services.secrets import SecretsService
 
     result = await session.execute(
-        select(ManagedSecret).where(ManagedSecret.slug == slug)
+        select(ManagedSecret).where(
+            ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+        )
     )
     row = result.scalar_one_or_none()
     if row is None:
@@ -3448,6 +3470,7 @@ async def _upsert_managed_secret(
             plaintext=plaintext,
             details=details,
             commit=False,
+            owner_id=owner_id,
         )
         return created
     # Preserve existing owner/details and merge the caller's metadata.
@@ -3458,6 +3481,7 @@ async def _upsert_managed_secret(
             slug,
             plaintext,
             commit=False,
+            owner_id=owner_id,
         )
     except Exception as exc:
         from api_service.services.secrets import SecretRepairRequiredError
@@ -3472,6 +3496,7 @@ async def _upsert_managed_secret(
             plaintext,
             validator=lambda _c: True,
             commit=False,
+            owner_id=owner_id,
         )
     if updated is None:  # pragma: no cover - defensive; slug existed above
         raise RuntimeError(f"Managed secret '{slug}' disappeared during upsert.")
@@ -3614,7 +3639,12 @@ async def _managed_secret_statuses_for_rows(
         return {}
 
     result = await session.execute(
-        select(ManagedSecret).where(ManagedSecret.slug.in_(slugs))
+        select(ManagedSecret).where(
+            # One caller's rows, so one owner's secrets.
+            ManagedSecret.owner_id
+            == recorded_owner_id(getattr(rows[0], "owner_id", None)),
+            ManagedSecret.slug.in_(slugs),
+        )
     )
     return {secret.slug: secret.status.value for secret in result.scalars().all()}
 
@@ -4270,8 +4300,10 @@ from api_service.services.provider_profile_service import (
     apply_oauth_validation_failure,
     clear_oauth_home_path_overrides,
     get_first_party_oauth_profile,
+    guided_oauth_volume_ref,
     normalize_runtime_default_profile,
     oauth_auth_actions_for_profile,
+    owned_credential_volume,
     sync_provider_profile_manager,
     update_oauth_command_behavior,
 )

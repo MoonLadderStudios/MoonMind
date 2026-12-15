@@ -53,11 +53,13 @@ from moonmind.schemas.temporal_models import (
     CreateExecutionRequest,
     has_user_workflow_plan_source,
 )
+from moonmind.security.acting_owner import acting_owner
 from moonmind.statuses.compat import (
     canonicalize_finish_outcome_code_alias,
     canonicalize_workflow_state_alias,
     normalize_no_commit_finish_summary,
 )
+from moonmind.workflows.temporal import worker_runtime
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
     ArtifactTransactionOwnership,
@@ -305,6 +307,71 @@ async def test_create_execution_synthesizes_jira_implement_title_metadata(
             created.memo["title"]
         )
         assert "g:mm-" in created.search_attributes["mm_title"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_recorded_for_whoever_launches_it(
+    tmp_path, mock_client_adapter, monkeypatch
+):
+    """The recorded owner is what later finds the run's credentials."""
+    alice = str(uuid4())
+
+    async def launch(service, **values):
+        return await service.create_execution(
+            workflow_type="MoonMind.UserWorkflow",
+            title=None,
+            input_artifact_ref=None,
+            plan_artifact_ref=None,
+            manifest_artifact_ref=None,
+            failure_policy=None,
+            initial_parameters={"workflow": {"instructions": "Check the build."}},
+            **{"owner_id": None, "idempotency_key": "same-key", **values},
+        )
+
+    async with temporal_db(tmp_path) as session:
+        service = TemporalExecutionService(session, client_adapter=mock_client_adapter)
+        with acting_owner(alice):
+            owned = await launch(service)
+            replayed = await launch(service)
+        shared = await launch(service)
+        assert (owned.owner_type.value, owned.owner_id) == ("user", alice)
+        assert replayed.workflow_id == owned.workflow_id
+        # The operator's runs stay system-owned, and a key is an owner's own.
+        assert (shared.owner_type.value, shared.owner_id) == ("system", "system")
+        assert shared.workflow_id != owned.workflow_id
+
+        # Content of a story tool cannot choose whose credentials its run uses.
+        @asynccontextmanager
+        async def sessions():
+            yield session
+
+        async def keep(*, initial_parameters, **_):
+            return initial_parameters
+
+        monkeypatch.setattr(worker_runtime, "get_async_session_context", sessions)
+        monkeypatch.setattr(worker_runtime, "_expand_preset_for_child_run", keep)
+        monkeypatch.setattr(
+            worker_runtime, "_persist_child_run_task_input_snapshot", AsyncMock()
+        )
+        monkeypatch.setattr(
+            "moonmind.workflows.temporal.service.TemporalExecutionService",
+            lambda _session: service,
+        )
+        with acting_owner(alice):
+            child = await worker_runtime._build_story_output_execution_creator()(
+                workflow_type="MoonMind.UserWorkflow",
+                owner_id=str(uuid4()),
+                owner_type="user",
+                title=None,
+                input_artifact_ref=None,
+                plan_artifact_ref=None,
+                manifest_artifact_ref=None,
+                failure_policy=None,
+                initial_parameters={"workflow": {"instructions": "Child."}},
+                idempotency_key="child",
+            )
+        record = await service.describe_execution(child["workflowId"])
+        assert record.owner_id == alice
 
 
 @pytest.mark.asyncio

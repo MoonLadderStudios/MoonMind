@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index, String, UniqueConstraint, and_, cast, func, literal_column, or_, select, text
+from sqlalchemy import Index, String, UniqueConstraint, and_, cast, func, literal_column, or_, select, text, true
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -394,6 +394,18 @@ def _is_absent_table_error(exc: BaseException) -> bool:
     return False
 
 
+#: Settings scope of a current owner's own choice. Such rows carry a person
+#: because they are per-owner, not because an account-era conversion is due.
+_OWNER_SETTINGS_SCOPE = "owner"
+
+
+def _is_predecessor(table) -> Any:
+    """SQL condition excluding a current owner's settings rows, if any."""
+    if table.name not in {"settings_overrides", "settings_audit_events"}:
+        return true()
+    return func.coalesce(table.c.scope, "") != _OWNER_SETTINGS_SCOPE
+
+
 async def _probe_count(
     session: AsyncSession, table, column, *, inv: ConversionInventory, surface: str
 ) -> int | None:
@@ -401,7 +413,9 @@ async def _probe_count(
     try:
         count = (
             await session.execute(
-                select(func.count()).select_from(table).where(column.is_not(None))
+                select(func.count())
+                .select_from(table)
+                .where(column.is_not(None), _is_predecessor(table))
             )
         ).scalar() or 0
         await probe.commit()
@@ -568,7 +582,7 @@ async def collect_inventory(session: AsyncSession) -> ConversionInventory:
         # Attribution depends on identities, not the number of rows written by
         # each identity. Keep millions of repeated artifact creators in SQL;
         # the separate count below still binds retained row counts.
-        stmt = select(col).where(col.is_not(None)).distinct()
+        stmt = select(col).where(col.is_not(None), _is_predecessor(table)).distinct()
         if table_name == "presets":
             # Creator UUID on an admitted instance preset is preserved history.
             stmt = stmt.where(table.c.scope_type.is_not(None))
@@ -840,7 +854,13 @@ async def collect_inventory(session: AsyncSession) -> ConversionInventory:
         from api_service.db.models import SettingsOverride
 
         async with session.begin_nested():
-            rows = (await session.execute(select(SettingsOverride))).scalars().all()
+            rows = (
+                await session.execute(
+                    select(SettingsOverride).where(
+                        _is_predecessor(SettingsOverride.__table__)
+                    )
+                )
+            ).scalars().all()
         for r in rows:
             key = str(getattr(r, "key", "") or "")
             if key:
@@ -2152,7 +2172,10 @@ async def _has_pending_settings_conversion(session: AsyncSession) -> bool:
             return (
                 await session.execute(
                     select(SettingsOverride.id)
-                    .where(SettingsOverride.scope.is_not(None))
+                    .where(
+                        SettingsOverride.scope.is_not(None),
+                        _is_predecessor(SettingsOverride.__table__),
+                    )
                     .limit(1)
                 )
             ).first() is not None
@@ -2257,7 +2280,11 @@ async def settings_transform(
     from api_service.db.models import SettingsAuditEvent, SettingsOverride
     from api_service.services.settings_catalog import SettingsCatalogService
 
-    rows = await _preset_rows(session, SettingsOverride)
+    rows = [
+        row
+        for row in await _preset_rows(session, SettingsOverride)
+        if row.scope != _OWNER_SETTINGS_SCOPE
+    ]
     eligible = set(eligible_ids)
     from api_service.migrations.account_source import source_user_ids
 

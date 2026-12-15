@@ -219,6 +219,34 @@ async def test_rewire_blocks_missing_secret_and_unknown_profile(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_rewire_treats_another_owners_secret_as_missing(tmp_path):
+    from api_service.services.profile_secret_migration import (
+        rewire_provider_profile_secret_refs,
+    )
+
+    engine, factory = _factory(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(create_source_schema)
+    async with factory() as session:
+        session.add(_profile_row("codex-default"))
+        session.add(
+            ManagedSecret(
+                owner_id=str(uuid.uuid4()),
+                slug="shared-name",
+                ciphertext="theirs",
+                status=SecretStatus.ACTIVE,
+            )
+        )
+        await session.commit()
+        with pytest.raises(ValueError, match="missing or not ACTIVE"):
+            await rewire_provider_profile_secret_refs(
+                session,
+                profile_id="codex-default",
+                refs={"openai_api_key": "db://shared-name"},
+            )
+
+
+@pytest.mark.asyncio
 async def test_rewire_keeps_same_value_distinct_credentials_distinct(tmp_path):
     from api_service.services.profile_secret_migration import (
         legacy_secret_slug,

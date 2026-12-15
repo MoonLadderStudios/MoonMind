@@ -51,6 +51,8 @@ from typing import Any, Collection, Mapping
 from sqlalchemy import select
 
 from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+from moonmind.security.acting_owner import acting_owner
+from moonmind.security.resource_owner import recorded_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -936,11 +938,12 @@ async def _revalidate_stale_evidence(
         evidence: dict[str, Any] | None = None
         probe_transient = False
         try:
-            evidence = await OpenCodeProviderRuntimeValidationService(
-                session_factory=session_factory,
-                resolver=resolver,
-                image_ref=image_ref,
-            ).validate(profile=row, lease=guard.lease)
+            with acting_owner(recorded_owner_id(getattr(row, "owner_id", None))):
+                evidence = await OpenCodeProviderRuntimeValidationService(
+                    session_factory=session_factory,
+                    resolver=resolver,
+                    image_ref=image_ref,
+                ).validate(profile=row, lease=guard.lease)
         except Exception as exc:
             from moonmind.omnigent.opencode_runtime_validation import (
                 is_transient_validation_error,

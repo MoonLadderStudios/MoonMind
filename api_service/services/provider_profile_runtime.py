@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any, Mapping, NamedTuple
 
 from api_service.db.models import ManagedAgentProviderProfile
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.runtime_identity import normalize_runtime_id
 from moonmind.runtime_intent import (
     provider_profile_ref_from_mapping,
@@ -153,7 +154,7 @@ async def _load_owned_provider_profile(
     session_get = getattr(session, "get", None)
     if session is None or not callable(session_get):
         return None
-    profile = await session_get(ManagedAgentProviderProfile, profile_id)
+    profile = await load_own_profile(session, profile_id)
     if not isinstance(profile, ManagedAgentProviderProfile):
         return None
     return profile
@@ -175,7 +176,7 @@ async def load_provider_profile_for_runtime(
     session_get = getattr(session, "get", None)
     if session is None or not callable(session_get):
         return None
-    profile = await session_get(ManagedAgentProviderProfile, profile_id)
+    profile = await load_own_profile(session, profile_id)
     if profile is None:
         raise ProviderProfileNotFoundError(profile_id)
     require_provider_profile_runtime(

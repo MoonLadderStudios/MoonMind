@@ -61,6 +61,9 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+from uuid import UUID
+
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -132,10 +135,20 @@ class OperatorAdmissionError(Exception):
 
 @dataclass(frozen=True)
 class OperatorAdmission:
-    """Permission to use the operator interface (no person identity)."""
+    """Permission to use the operator interface (no person identity).
+
+    ``owner_id`` is the one owner whose connections, secrets, provider
+    profiles and schedules this caller reaches. With login off that is the
+    single operator.
+    """
 
     via: str  # "loopback" | "host_publish" | "approved_publication" | "trusted_ingress"
     subject: None = None  # Always None: no persisted person is resolved.
+    owner_id: str = OPERATOR_OWNER_ID
+
+    def __post_init__(self) -> None:
+        if str(UUID(self.owner_id)) != self.owner_id:
+            raise ValueError("an admission must name its owner by canonical UUID")
 
     def describe(self) -> str:
         return (

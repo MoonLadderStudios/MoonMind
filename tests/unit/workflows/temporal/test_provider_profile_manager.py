@@ -6,10 +6,13 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
+from moonmind.provider_profiles.ownership import owner_selector
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.temporal.workflows.provider_profile_manager import (
     ACTIVITY_OWNED_LEASE_VERIFICATION_PATCH,
     BILLING_AWARE_PROFILE_SELECTION_PATCH,
@@ -704,6 +707,54 @@ class TestProviderProfileManagerHelpers:
 
         assert best is not None
         assert best.profile_id == "p2"
+
+    def test_routing_chooses_only_among_the_requesting_owners_profiles(self):
+        alice, bob = str(uuid4()), str(uuid4())
+        wf = self._make_workflow()
+        for owner, profile_id, is_default in (
+            (OPERATOR_OWNER_ID, "operator", True),
+            (alice, "alice", True),
+            (alice, "alice-spare", False),
+        ):
+            wf._profiles[profile_id] = ProfileSlotState(
+                profile_id=profile_id,
+                max_parallel_runs=1,
+                cooldown_after_429_seconds=300,
+                rate_limit_policy="backoff",
+                enabled=True,
+                owner_id=owner,
+                is_default=is_default,
+            )
+
+        def route(selector):
+            found = wf._find_available_profile(selector)
+            return found and found.profile_id
+
+        with patch(
+            "moonmind.workflows.temporal.workflows.provider_profile_manager.workflow"
+        ) as mock_wf:
+            mock_wf.patched.return_value = True
+            # A request recorded before profiles had owners names none.
+            assert route(None) == "operator"
+            assert route(owner_selector(None, alice)) == "alice"
+            # Bob has no profile: free capacity elsewhere is not his.
+            assert route(owner_selector(None, bob)) is None
+            assert (
+                route(owner_selector({"allowDefaultFallback": True}, bob)) is None
+            )
+
+            wf._profiles["alice"].current_leases = ["wf1"]
+            assert (
+                route(owner_selector({"allowDefaultFallback": True}, alice))
+                == "alice-spare"
+            )
+            # The owner survives the manager's own continue-as-new.
+            restored = self._make_workflow()
+            restored._restore_state(wf._build_continue_as_new_input())
+            assert {
+                profile_id: state.owner_id
+                for profile_id, state in restored._profiles.items()
+            } == {"operator": OPERATOR_OWNER_ID, "alice": alice, "alice-spare": alice}
 
     def test_find_available_profile_does_not_fallback_when_default_unavailable(self):
         wf = self._make_workflow()

@@ -41,6 +41,7 @@ from moonmind.config.container_backend_settings import (
     ContainerBackendConfigError,
     resolve_container_backend_settings,
 )
+from moonmind.security.acting_owner import connection_principal
 from moonmind.workflows.executions.repository_contract import RepositoryRouteError
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
@@ -116,12 +117,13 @@ async def _selected_probe_connection(connection_id: str, *, user: Any) -> Any | 
     principal = access_principal(user).strip()
     if not principal:
         return None
+    principal, scope = await connection_principal(principal)
     async with db_base.async_session_maker() as session:
         try:
             return await RepositoryConnectionService(session).get_connection(
                 connection_id,
                 principal_ref=principal,
-                principal_scope=("system", None),
+                principal_scope=scope,
             )
         except RepositoryRouteError:
             return None

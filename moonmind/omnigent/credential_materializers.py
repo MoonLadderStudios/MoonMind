@@ -33,6 +33,7 @@ from moonmind.omnigent.harness_platform.materializers import (
 from moonmind.omnigent.provider_leases import AcquiredProviderLease
 from moonmind.omnigent.secret_resolution import ScopedSecretBundle
 from moonmind.provider_profiles.codex_configuration import OAUTH_CONFIGURATION_ENV
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.temporal.runtime.command_runner import run_runtime_command
 
@@ -1670,10 +1671,8 @@ async def load_profile_credential_home(
     Neither route takes a caller-supplied path or ambient credentials.
     """
 
-    from api_service.db.models import ManagedAgentProviderProfile
-
     async with session_factory() as session:
-        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        profile = await load_own_profile(session, profile_id)
     if profile is None:
         raise HarnessPlatformError(
             "Provider Profile disappeared after lease acquisition",

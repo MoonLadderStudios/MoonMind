@@ -83,6 +83,9 @@ from moonmind.workflows.temporal.storage_io import (
     record_storage_operation,
     storage_io_scope,
 )
+from moonmind.provider_profiles.ownership import REQUESTER_OWNER_KEY
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
 from moonmind.utils.logging import (
     EVIDENCE_TRANSFORMATION_LIMITATIONS,
     EVIDENCE_TRANSFORMATION_VERSION,
@@ -327,11 +330,7 @@ class ArtifactAccessContext:
             raise TemporalArtifactAuthorizationError(
                 "artifact read requires operator admission"
             )
-        from api_service.auth_providers import instance_operator_principal
-
-        return cls._issue(
-            instance_operator_principal(), operator=True, recovery=recovery
-        )
+        return cls._issue(admission.owner_id, operator=True, recovery=recovery)
 
     @staticmethod
     def require(context: "ArtifactAccessContext") -> "ArtifactAccessContext":
@@ -9256,7 +9255,7 @@ class TemporalArtifactActivities:
             provider_profile_launch_ready,
         )
         from api_service.services.provider_profile_service import (
-            _managed_secret_statuses_for_profiles,
+            managed_secret_statuses_by_owner,
         )
         from moonmind.provider_profiles.model_tiers import (
             coerce_model_effort_tier_policy,
@@ -9265,6 +9264,7 @@ class TemporalArtifactActivities:
             provider_profile_version,
         )
 
+        requester_owner = await current_owner_id()
         async with get_async_session_context() as session:
             stmt = select(ManagedAgentProviderProfile).where(
                 ManagedAgentProviderProfile.runtime_id == runtime_id,
@@ -9281,9 +9281,8 @@ class TemporalArtifactActivities:
                 )
             )
             leased_profile_ids = set(leased_profile_result.scalars().all())
-            managed_secret_statuses = await _managed_secret_statuses_for_profiles(
-                session=session,
-                rows=rows,
+            secret_statuses = await managed_secret_statuses_by_owner(
+                session=session, rows=rows
             )
             try:
                 scope_result = await session.execute(select(ProviderCapacityScope))
@@ -9318,11 +9317,12 @@ class TemporalArtifactActivities:
         for row in rows:
             launch_ready = provider_profile_launch_ready(
                 row,
-                managed_secret_statuses=managed_secret_statuses,
+                managed_secret_statuses=secret_statuses[recorded_owner_id(row.owner_id)],
             )
             profile_statuses.append(
                 {
                     "profile_id": row.profile_id,
+                    "owner_id": recorded_owner_id(row.owner_id),
                     "runtime_id": row.runtime_id,
                     "enabled": row.enabled,
                     "launch_ready": launch_ready,
@@ -9355,6 +9355,7 @@ class TemporalArtifactActivities:
             profiles.append(
                 {
                     "profile_id": row.profile_id,
+                    "owner_id": recorded_owner_id(row.owner_id),
                     "profile_version": provider_profile_version(row),
                     "runtime_id": row.runtime_id,
                     # Capacity scope is the provider-side quota identity the
@@ -9408,7 +9409,14 @@ class TemporalArtifactActivities:
                 }
             )
 
-        return {"profiles": profiles, "profile_statuses": profile_statuses, "scopes": scopes}
+        listing: dict[str, Any] = {
+            "profiles": profiles,
+            "profile_statuses": profile_statuses,
+            "scopes": scopes,
+        }
+        if requester_owner != OPERATOR_OWNER_ID:
+            listing[REQUESTER_OWNER_KEY] = requester_owner
+        return listing
 
     async def provider_profile_ensure_manager(
         self,

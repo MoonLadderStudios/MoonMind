@@ -22,6 +22,7 @@ from api_service.services.secrets import (
     SecretRepairRequiredError,
     SecretsService,
 )
+from moonmind.security.resource_owner import admitted_owner_id
 from moonmind.utils.logging import redact_sensitive_payload
 
 
@@ -93,6 +94,7 @@ async def create_secret(
 ) -> SecretMetadataResponse:
     # Check if exists first? Or rely on DB constraints?
     # Usually slug is unique, let's just try to get it.
+    owner_id = admitted_owner_id(user)
     existing = await SecretsService.get_secret(db, request.slug)
     if existing is not None:
         raise HTTPException(
@@ -105,6 +107,7 @@ async def create_secret(
         slug=request.slug,
         plaintext=request.plaintext,
         details=request.details,
+        owner_id=owner_id,
     )
     return await _metadata_response(secret)
 
@@ -118,7 +121,9 @@ async def list_secrets(
     db: AsyncSession = Depends(get_async_session),
     user: Any = Depends(get_instance_access),
 ) -> SecretListResponse:
-    metadata = await SecretsService.list_metadata(db)
+    metadata = await SecretsService.list_metadata(
+        db, owner_id=admitted_owner_id(user)
+    )
     items = [await _metadata_response(m) for m in metadata]
     return SecretListResponse(items=items)
 
@@ -142,6 +147,7 @@ async def update_secret(
         expected_credential_revision=request.expected_credential_revision,
         expected_policy_revision=request.expected_policy_revision,
         request_id=request.request_id,
+        owner_id=admitted_owner_id(user),
     )
     if not secret:
         raise HTTPException(
@@ -170,6 +176,7 @@ async def rotate_secret(
         expected_policy_revision=request.expected_policy_revision,
         validator=_non_empty_validator,
         request_id=request.request_id,
+        owner_id=admitted_owner_id(user),
     )
     if not secret:
         raise HTTPException(
@@ -197,6 +204,7 @@ async def update_secret_status(
         new_status,
         actor_user_id=_uuid_attr(getattr(user, "id", None)),
         request_id=request.request_id,
+        owner_id=admitted_owner_id(user),
     )
     if not secret:
         raise HTTPException(
@@ -216,7 +224,9 @@ async def delete_secret(
     user: Any = Depends(get_instance_access),
 ) -> None:
     try:
-        deleted = await SecretsService.delete_secret(db, slug, strict=True)
+        deleted = await SecretsService.delete_secret(
+            db, slug, strict=True, owner_id=admitted_owner_id(user)
+        )
     except SecretReferenceProtectedError as exc:
         raise _mutation_conflict(str(exc)) from exc
     if not deleted:
@@ -235,7 +245,9 @@ async def get_secret_usage(
     db: AsyncSession = Depends(get_async_session),
     user: Any = Depends(get_instance_access),
 ) -> SecretUsageResponse:
-    result = await SecretsService.list_secret_usage(db, slug)
+    result = await SecretsService.list_secret_usage(
+        db, slug, owner_id=admitted_owner_id(user)
+    )
     return SecretUsageResponse.model_validate(redact_sensitive_payload(result))
 
 @router.get(
@@ -248,5 +260,7 @@ async def validate_secret(
     db: AsyncSession = Depends(get_async_session),
     user: Any = Depends(get_instance_access),
 ) -> dict[str, Any]:
-    result = await SecretsService.validate_secret_ref(db, slug)
+    result = await SecretsService.validate_secret_ref(
+        db, slug, owner_id=admitted_owner_id(user)
+    )
     return redact_sensitive_payload(result)

@@ -13,6 +13,7 @@ import os
 from typing import Any
 
 from moonmind.provider_profiles.oauth_policy import is_codex_oauth_profile
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -589,7 +590,7 @@ async def seed_provider_profiles() -> list[str]:
                     ManagedAgentProviderProfile.cooldown_after_429_seconds,
                     ManagedAgentProviderProfile.rate_limit_policy,
                     ManagedAgentProviderProfile.max_lease_duration_seconds,
-                )
+                ).where(ManagedAgentProviderProfile.owner_id == OPERATOR_OWNER_ID)
             )
             existing_rows = existing_result.all()
             existing_by_id = {

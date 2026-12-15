@@ -43,6 +43,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, owner_scope
+
 DEFAULT_GIT_CONNECTION_REF = "repository-connection:git-default"
 REPOSITORY_CAPABILITY_UNKNOWN = "REPOSITORY_CAPABILITY_UNKNOWN"
 REPOSITORY_CONNECTION_MISMATCH = "REPOSITORY_CONNECTION_MISMATCH"
@@ -1195,6 +1197,37 @@ def scope_key_for(scope_type: str, scope_ref: str | None) -> str:
     return f"{scope_t}:{scope_n}"
 
 
+def connection_caller(
+    *,
+    principal_ref: str,
+    principal_scope: tuple[str, str | None],
+    ownership: ConnectionOwnershipPolicy,
+) -> tuple[str, tuple[str, str | None]] | None:
+    """The caller inside the connection's scope; None when another owner holds it.
+
+    ``system`` scope predates one owner per connection. A caller recorded under
+    it is the connection's own owner when the names match and the single
+    operator otherwise, so plans saved before owners existed keep the
+    operator's connections and reach no one else's. An execution's own
+    principal was never the operator's admission, so it stays itself.
+    """
+
+    principal = principal_ref.strip()
+    held = normalize_scope(ownership.scope_type, ownership.scope_ref)
+    scope = normalize_scope(*principal_scope)
+    if held[0] == "system":
+        if scope[0] == "system" or scope == owner_scope(OPERATOR_OWNER_ID):
+            return principal, held
+        named = {ownership.owner_ref, *ownership.allowed_principal_refs}
+        return (principal, scope) if principal in {n.strip() for n in named} else None
+    if scope[0] == "system" and principal:
+        own = owner_scope(principal) == held
+        scope = held if own else owner_scope(OPERATOR_OWNER_ID)
+        if not own and not principal.startswith("workflow:"):
+            principal = OPERATOR_OWNER_ID
+    return (principal, scope) if scope == held else None
+
+
 def authorize_connection_use(
     *,
     principal_ref: str,
@@ -1230,23 +1263,22 @@ def authorize_connection_use(
     is_admin_action = normalized_action not in {"use", "discover"}
     if connection.lifecycle != "active" and not is_admin_action:
         raise RepositoryRouteError(REPOSITORY_DENIED, "connection is not active")
-    conn_scope = normalize_scope(
-        connection.ownership.scope_type, connection.ownership.scope_ref
+    caller = connection_caller(
+        principal_ref=principal_ref,
+        principal_scope=principal_scope,
+        ownership=connection.ownership,
     )
-    p_scope_t, p_scope_n = normalize_scope(principal_scope[0], principal_scope[1])
-    if conn_scope[0] == "system":
-        if p_scope_t not in {"system", "workspace"}:
-            raise RepositoryRouteError(REPOSITORY_DENIED, "scope not admitted")
-    elif conn_scope != (p_scope_t, p_scope_n):
+    if caller is None:
         raise RepositoryRouteError(REPOSITORY_DENIED, "workspace scope mismatch")
+    principal, caller_scope = caller
     allowed = {p.strip() for p in connection.ownership.allowed_principal_refs if p.strip()}
-    if allowed and principal_ref.strip() not in allowed:
+    if allowed and principal not in allowed:
         raise RepositoryRouteError(REPOSITORY_DENIED, "principal is not admitted")
-    if not principal_ref.strip() or not action.strip():
+    if not principal or not action.strip():
         raise RepositoryRouteError(REPOSITORY_DENIED, "principal/action required")
     if is_admin_action and (
-        principal_ref.strip() != connection.ownership.owner_ref.strip()
-        and p_scope_t != "system"
+        principal != connection.ownership.owner_ref.strip()
+        and caller_scope[0] != "system"
     ):
         raise RepositoryRouteError(
             REPOSITORY_DENIED,
@@ -1608,6 +1640,7 @@ __all__ = [
     "admit_legacy_free_connection",
     "admit_scoped_route",
     "authorize_connection_use",
+    "connection_caller",
     "build_connection_audit_record",
     "compile_repository_target",
     "decode_legacy_repository_history_v1",

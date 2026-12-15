@@ -25,6 +25,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from moonmind.security.resource_owner import recorded_owner_id
+
 from .providers import AuthProvider
 from .utils import RedactedSecret
 
@@ -137,11 +139,12 @@ class ProfileAuthProvider(AuthProvider):
             # falling back to a different profile here.
             return None
         slug = parsed.locator
+        owner_id = recorded_owner_id(getattr(profile, "owner_id", None))
 
         if cached is not None and cached.get("slug") == slug and cached.get("generation") == generation:
             # Validate cached entry against live revisions so rotation or
             # revocation invalidates even when the notification was lost.
-            live = await self._read_active_secret(slug)
+            live = await self._read_active_secret(slug, owner_id)
             if live is None:
                 self._profile_cache.pop(cache_key, None)
                 return None
@@ -161,7 +164,7 @@ class ProfileAuthProvider(AuthProvider):
                 return RedactedSecret(cached["value"])
             # Fall through to refresh the cache entry.
 
-        live = await self._read_active_secret(slug)
+        live = await self._read_active_secret(slug, owner_id)
         if live is None:
             self._profile_cache.pop(cache_key, None)
             return None
@@ -182,12 +185,15 @@ class ProfileAuthProvider(AuthProvider):
         }
         return RedactedSecret(live["value"]) if live["value"] else None
 
-    async def _read_active_secret(self, slug: str) -> dict[str, Any] | None:
+    async def _read_active_secret(
+        self, slug: str, owner_id: str
+    ) -> dict[str, Any] | None:
         from api_service.db.models import ManagedSecret, SecretStatus
 
         try:
             result = await self.db.execute(
                 select(ManagedSecret).where(
+                    ManagedSecret.owner_id == owner_id,
                     ManagedSecret.slug == slug,
                     ManagedSecret.status == SecretStatus.ACTIVE,
                 )

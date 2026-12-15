@@ -26,11 +26,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from moonmind.security.resource_owner import owner_scope
+
 
 def _route_error(code: str, message: str) -> ValueError:
     from moonmind.workflows.executions.repository_contract import RepositoryRouteError
 
     return RepositoryRouteError(code, message)
+
+
+def _own_scope(
+    principal: str, scope: tuple[str, str | None]
+) -> tuple[str, str | None]:
+    """The scope an enrollment runs in; ``system`` means the caller's own."""
+
+    scope_type = (scope[0] or "").strip()
+    return owner_scope(principal) if scope_type == "system" else (scope_type, scope[1])
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,10 +264,9 @@ class GitHubAppSetupService:
             raise _route_error(REPOSITORY_DENIED, "setup state was already used")
         if (caller_principal or "").strip() != pending.principal_ref:
             raise _route_error(REPOSITORY_DENIED, "setup caller is not admitted")
-        if (
-            (caller_scope[0] or "").strip(),
-            caller_scope[1],
-        ) != pending.principal_scope:
+        if _own_scope(pending.principal_ref, caller_scope) != _own_scope(
+            pending.principal_ref, pending.principal_scope
+        ):
             raise _route_error(REPOSITORY_DENIED, "setup caller scope is not admitted")
         if (destination_connection_id or "").strip() != pending.connection_id:
             raise _route_error(

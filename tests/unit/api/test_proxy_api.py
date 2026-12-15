@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from api_service.api.routers.proxy import router
 from api_service.db.base import get_async_session
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 app = FastAPI()
 app.include_router(router, prefix="/api/v1")
@@ -54,6 +56,33 @@ def mock_resolver(monkeypatch):
         
     monkeypatch.setattr("api_service.api.routers.proxy._resolve_provider_key", fake_resolve)
     return fake_resolve
+
+@pytest.mark.parametrize("owner_id", ["6f1d8f7e-3c0e-4a53-9a51-0b9a3c1c7a11", None])
+def test_proxy_resolves_the_secret_of_the_owner_in_the_token(
+    monkeypatch, mock_httpx, owner_id
+):
+    seen = []
+
+    async def decode(_token):
+        return {"provider": "anthropic", "secret_refs": {}, "owner_id": owner_id}
+
+    async def resolve(_provider, _refs, _db):
+        seen.append(await current_owner_id())
+        return "sk-ant-12345"
+
+    monkeypatch.setattr(
+        "api_service.api.routers.proxy._verify_and_decode_proxy_token", decode
+    )
+    monkeypatch.setattr("api_service.api.routers.proxy._resolve_provider_key", resolve)
+    response = client.post(
+        "/api/v1/proxy/anthropic/v1/messages",
+        headers={"Authorization": "Bearer run-token"},
+        json={},
+    )
+    assert response.status_code == 200
+    # A token minted before runs had owners is the operator's.
+    assert seen == [owner_id or OPERATOR_OWNER_ID]
+
 
 def _route_upstream(monkeypatch, handler):
     """Send the proxy's outbound calls to an in-process upstream handler."""

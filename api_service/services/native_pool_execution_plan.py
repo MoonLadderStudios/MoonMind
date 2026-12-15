@@ -12,7 +12,6 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 
 from api_service.db.models import (
-    ManagedAgentProviderProfile,
     ProviderProfileSlotLease,
     TemporalExecutionCanonicalRecord,
 )
@@ -44,6 +43,7 @@ from moonmind.provider_profiles.model_tiers import (
     apply_tier_parameter_defaults,
     ensure_tier_metadata_is_credential_free,
 )
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.provider_profiles.plan_handoff import (
     bind_selected_pool_plan,
     selected_pool_grant_error,
@@ -571,7 +571,7 @@ async def prepare_selected_pool_plan(
         }
         credential_generation = grant["credentialGeneration"]
     else:
-        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        profile = await load_own_profile(session, profile_id)
         credential_generation = getattr(profile, "credential_generation", None)
         if profile is None or not profile.enabled or profile.auth_state != "connected":
             raise ValueError("the selected pool account is no longer launch-ready")

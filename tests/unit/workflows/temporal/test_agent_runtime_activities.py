@@ -3837,9 +3837,18 @@ async def test_agent_runtime_status_temporal_boundary(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_agent_runtime_build_launch_context_temporal_boundary(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    from tests.helpers.repository_connections import record_repository_connections
+
     monkeypatch.setenv("GITHUB_TOKEN", "ghs_test_token")
     monkeypatch.setenv("MOONMIND_ALLOW_LOCAL_ENCRYPTION_KEY_GENERATION", "1")
+    # The proxy token names the owner its launch recorded.
+    engine = await record_repository_connections(
+        monkeypatch,
+        tmp_path,
+        admitted_runs={"boundary-test-build-launch-context": {}},
+    )
     activities_impl = TemporalAgentRuntimeActivities()
     from temporalio import activity
 
@@ -3903,6 +3912,7 @@ async def test_agent_runtime_build_launch_context_temporal_boundary(
             # Profile owner_user_id/ownerUserId is legacy provenance, never
             # launch authority.
             assert result["owner_user_id"] is None
+    await engine.dispose()
 
 @pytest.mark.asyncio
 async def test_agent_runtime_build_launch_context_prefers_proxy_for_supported_secret_ref(

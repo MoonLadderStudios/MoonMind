@@ -113,11 +113,9 @@ MoonMind:
 
 | Area | State |
 | --- | --- |
-| Admission | Network-only: loopback, an approved publication, or a trusted proxy header. Every admitted request becomes one constant principal. |
-| GitHub connections | Owner, scope and allowed-principal checks exist and run again at launch. Every connection is created in system scope with the constant principal. |
-| Provider profiles | An owner column exists. Its checks were removed in the single-user conversion. One default per runtime is enforced instance-wide. |
-| Managed secrets | Instance-wide, with no owner and an instance-wide unique name. |
-| Workflows and schedules | Owner type and owner id are recorded, and launches since the conversion record owner `system` by default. Nothing reads them for access. |
+| Admission | Network-only: loopback, an approved publication, or a trusted proxy header. Every admitted request acts for one owner, the single operator. |
+| Connections, secrets, provider profiles, schedules | Each has one owner, checked on every use as described under [ownership model](#ownership-model). With login off they are all the operator's. |
+| Workflows | Owner type and owner id are recorded and decide whose credentials a run uses. The operator's record `system`. Nothing reads them for access yet. |
 | Calls to Omnigent | A static `OMNIGENT_API_TOKEN` or, in test stacks, the machine token below. Omnigent auth off needs none. |
 | Hosts | Each host container receives an Omnigent bearer in its environment and mounts one workspace path. |
 | Account tables | Retired by a one-way conversion. Downgrade is refused. |
@@ -247,33 +245,35 @@ or use it.
 
 | Resource | Mechanism |
 | --- | --- |
-| GitHub PATs and App connections | The existing `workspace` scope, one scope per owner, with the owner as the only allowed principal. |
-| Per-repository default connection | Already unique per scope, so each owner has their own default. |
-| Managed secrets | A new owner column. Names are unique per owner, and a reference resolves only inside its owner's scope. |
-| Provider profiles | The existing `owner_user_id`, enforced again on list, view, edit, delete and selection. |
+| GitHub PATs and App connections | The `workspace` scope, one scope per owner, with the owner as the only allowed principal. |
+| Per-repository default connection | Unique per scope, so each owner has their own default. |
+| Managed secrets | `owner_id`. Names are unique per owner, and a reference resolves only inside its owner's scope. |
+| Provider profiles | `owner_id`, checked on list, view, edit, delete and selection. `owner_user_id` is account-era provenance. |
 | Default profile per runtime | One per owner. |
 | OAuth credential volumes and sign-in sessions | Owned through their provider profile. |
-| Slot leases, cooldowns and usage | Unchanged. They are per profile, so they follow the profile's owner. |
-| Schedules | The existing owner column, written again and enforced. |
+| Slot leases, cooldowns and usage | Per profile, so they follow the profile's owner. One manager per runtime holds every owner's profiles. |
+| Schedules | `owner_id`. Their runs record the same owner. |
 | Workflows | The existing owner type and owner id, made authoritative. |
-| Personal defaults | Settings that name a credential become per-owner. The settings table already has a user column. |
+| Personal defaults | Settings that name a credential have one row per owner, in the `owner` scope. The instance row and its environment variable are the operator's, and nobody inherits them. |
 
-### Changes beyond re-enabling checks
+### Rules that keep owners apart
 
-- **Uniqueness:** three instance-wide unique indexes gain the owner: GitHub
-  connections by endpoint and GitHub owner, managed secrets by name, and the
-  default profile by runtime. Otherwise two people could not each connect the
-  same organization or name a secret the same way.
-- **Background paths:** the GitHub paths under
-  [check results](#check-results) carry the workflow's owner instead. Until
-  they do, a connection that admits only its owner refuses them.
-- **Selection by id:** naming another person's profile, connection or secret
-  returns "not found", the same answer as an id that does not exist.
+- **Uniqueness:** connections by endpoint and GitHub owner, secrets by name,
+  default profiles by runtime, and request keys are unique per owner, so two
+  people can connect the same organization or reuse a name.
+- **Ids unique across the instance:** a connection or profile id chosen by
+  anyone but the operator gets a suffix derived from its owner, so creating one
+  cannot reveal that an id is taken.
+- **Background paths:** an activity resolves credentials as the recorded owner
+  of its run or the nearest recorded parent, a container job as the owner of the
+  run that launched it, and an account-usage refresh as the owner of the profile
+  it reads. If that cannot be read, it fails instead of using anyone's. Work
+  without an owner, such as image pulls, is the operator's.
+- **Selection by id:** naming another person's profile, connection, secret or
+  schedule gets the same answer as an id that does not exist.
 - **Automatic selection:** profile fallback and auto-routing choose only among
   the owner's enabled profiles. With none available the launch fails with a
   clear error.
-- **Retained settings rows:** the conversion treats settings rows with a user
-  as predecessor data. That rule changes so new per-owner rows are read.
 
 ### Shared by everyone
 
@@ -506,14 +506,6 @@ Omnigent was run at the pinned commit; the rest is read from MoonMind's code.
 | The identity remap accepts `local` | Holds, in the order under [steps and sessions in flight](#steps-and-sessions-in-flight). | Adoption |
 | Steps share no unsafe cache | Fails for container-job caches and, within one profile, OAuth homes. | Isolation |
 | A host reaches only what it needs | Fails as configured: hosts share one open network. Unverified from a running host, including whether published ports answer at its gateway. The fresh-install journey records both in `host-network-reach.json`. | Isolation |
-| Background GitHub paths use the workflow's owner | Fails, as listed below. | Ownership, execution boundary |
-
-| Authorizes as | Background GitHub paths |
-| --- | --- |
-| `system:managed-runtime-launch` | Agent and session launch, GHCR pulls, checkpoint publication and restore, result pushes, publication recovery, and publication without a frozen plan. Issue, project, pull request and story tools whose plan records no GitHub tool binding. The scheduled issue repository scan, which has no workflow owner to use. |
-| The connection's own owner | GitHub App reads for a workflow without a frozen snapshot. |
-| The deployment's token, with no principal | Connections that keep the deployment's declared credential, publication without repository access, and pushes whose selected connection is refused. |
-| `system` | Plan creation for schedules saved without one. |
 
 ## Decisions and alternatives
 

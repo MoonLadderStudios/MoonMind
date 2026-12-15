@@ -57,6 +57,7 @@ from moonmind.omnigent.workspace_publication import (
     branch_publish_mode_for_destination,
     compile_branch_publish_mode,
 )
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.schemas.checkpoint_branch_models import CheckpointBranchTurnLaunchRequest
 from moonmind.schemas.temporal_models import StepExecutionCheckpointModel
@@ -1199,9 +1200,7 @@ class CheckpointBranchTurnExecutionOwner:
         assert omnigent is not None
         source_identity = checkpoint.source
         selection = dict((branch.diagnostics or {}).get("runtimeSelection") or {})
-        profile = await self._session.get(
-            ManagedAgentProviderProfile, omnigent.provider_profile_id
-        )
+        profile = await load_own_profile(self._session, omnigent.provider_profile_id)
         if profile is None:
             raise CheckpointBranchTurnLaunchError(
                 "provider_profile_missing", "Provider Profile is missing"

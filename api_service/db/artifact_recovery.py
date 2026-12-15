@@ -3,7 +3,9 @@
 from sqlalchemy import and_, case, func, literal, or_
 from sqlalchemy.sql.elements import ColumnElement
 
-DEPLOYMENT_SUBJECT_ID = "00000000-0000-0000-0000-000000000000"
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
+DEPLOYMENT_SUBJECT_ID = OPERATOR_OWNER_ID
 MACHINE_PRINCIPALS = ("operator", "system", "agent_workflow", "agent_runtime")
 MACHINE_PREFIXES = ("service:", "workflow:", "system:")
 # Match Python str.strip, including whitespace-only machine suffixes.

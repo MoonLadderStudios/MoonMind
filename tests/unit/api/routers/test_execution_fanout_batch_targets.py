@@ -29,6 +29,7 @@ from moonmind.config.settings import settings
 from moonmind.security.execution_fanout_capabilities import (
     mint_execution_fanout_capability,
 )
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from tests.helpers.execution_api import (
     _build_execution_record,
     _override_user_dependencies,
@@ -39,7 +40,14 @@ from tests.unit.api.routers.test_executions import (
 
 
 @pytest.fixture
-def batch_client() -> Iterator[tuple[TestClient, AsyncMock, SimpleNamespace]]:
+def batch_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[TestClient, AsyncMock, SimpleNamespace]]:
+    # This suite fakes the database that records the parent's owner.
+    monkeypatch.setattr(
+        "moonmind.security.acting_owner.workflow_owner_id",
+        AsyncMock(return_value=OPERATOR_OWNER_ID),
+    )
     app = FastAPI()
     app.include_router(router)
     service = AsyncMock()

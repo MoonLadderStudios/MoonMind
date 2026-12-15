@@ -39,6 +39,7 @@ from moonmind.omnigent.harness_platform.harness_registry import (
     canonical_harness_id,
     find_harness_registration,
 )
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
     AgentRunResult,
@@ -532,7 +533,6 @@ async def _plan_capacity_authority(
     """
 
     from api_service.db.base import async_session_maker
-    from api_service.db.models import ManagedAgentProviderProfile
 
     if plan.payload.executionRealizerRef != "generic-omnigent-host@1":
         return {}
@@ -557,7 +557,7 @@ async def _plan_capacity_authority(
     profiles: list[dict[str, Any]] = []
     async with async_session_maker() as session:
         for profile_ref in selected:
-            profile = await session.get(ManagedAgentProviderProfile, profile_ref)
+            profile = await load_own_profile(session, profile_ref)
             if profile is None:
                 raise ValueError("selected Provider Profile no longer exists")
             profiles.append(
@@ -2781,7 +2781,6 @@ async def omnigent_ensure_provider_profile_lease_activity(
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
     from api_service.db.base import async_session_maker
-    from api_service.db.models import ManagedAgentProviderProfile
     from moonmind.omnigent.control_plane import FencingScope, OmnigentControlPlaneStore
     from moonmind.provider_profiles.lease_client import (
         CredentialLeasePurpose,
@@ -2824,7 +2823,7 @@ async def omnigent_ensure_provider_profile_lease_activity(
     else:
         profile_id = str(agent_request.execution_profile_ref or "")
     async with async_session_maker() as session:
-        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        profile = await load_own_profile(session, profile_id)
     if profile is None:
         raise ValueError("Provider Profile does not exist")
     if not profile.enabled or profile.auth_state != "connected":
@@ -2872,10 +2871,7 @@ async def omnigent_ensure_provider_profile_lease_activity(
     # rotated between readiness inspection and lease ownership can never be
     # copied into the runtime binding.
     async with async_session_maker() as session:
-        acquired_profile = await session.get(
-            ManagedAgentProviderProfile,
-            profile_id,
-        )
+        acquired_profile = await load_own_profile(session, profile_id)
     if (
         acquired_profile is None
         or not acquired_profile.enabled

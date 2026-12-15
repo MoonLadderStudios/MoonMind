@@ -38,6 +38,8 @@ from api_service.services.provider_profile_service import (
     _managed_secret_statuses_for_profiles,
 )
 from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+from moonmind.provider_profiles.ownership import load_own_profile
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.workflows.executions.execution_contract import (
     WorkflowContractError,
@@ -170,12 +172,12 @@ def _provider_materializer_error(
     return None
 
 
-def _provider_profile_visibility_filter(user: OperatorAdmission | None) -> Any | None:
-    """Return the SQL visibility boundary shared by explicit/default selection."""
+async def _owned_provider_profiles() -> Any:
+    """Select the acting owner's profiles, for explicit and default selection."""
 
-    # Single-user (#4349): provider profiles are instance resources.
-    # ``owner_user_id`` is legacy provenance, never an access predicate.
-    return None
+    return select(ManagedAgentProviderProfile).where(
+        ManagedAgentProviderProfile.owner_id == await current_owner_id()
+    )
 
 
 def without_retired_profile_sections(document: Mapping[str, Any]) -> dict[str, Any]:
@@ -510,13 +512,10 @@ async def resolve_agent_profile_snapshot(
             "agentProfile.providerProfileRef is required",
         )
     if is_v2:
-        provider_query = select(ManagedAgentProviderProfile).where(
+        provider_query = (await _owned_provider_profiles()).where(
             ManagedAgentProviderProfile.enabled.is_(True),
             ManagedAgentProviderProfile.profile_id == requested_provider_profile,
         )
-        visibility_filter = _provider_profile_visibility_filter(user)
-        if visibility_filter is not None:
-            provider_query = provider_query.where(visibility_filter)
         compatible_provider = await session.scalar(provider_query.limit(1))
         accepted_provider_ids = _accepted_provider_ids(document)
         if (
@@ -541,7 +540,7 @@ async def resolve_agent_profile_snapshot(
                 ) from materializer_error
     else:
         requirements = document["providerRequirements"]
-        provider_query = select(ManagedAgentProviderProfile).where(
+        provider_query = (await _owned_provider_profiles()).where(
             ManagedAgentProviderProfile.enabled.is_(True),
             ManagedAgentProviderProfile.runtime_id == requirements["runtimeId"],
             ManagedAgentProviderProfile.credential_source
@@ -550,9 +549,6 @@ async def resolve_agent_profile_snapshot(
             == requirements["materializationMode"],
             ManagedAgentProviderProfile.profile_id == requested_provider_profile,
         )
-        visibility_filter = _provider_profile_visibility_filter(user)
-        if visibility_filter is not None:
-            provider_query = provider_query.where(visibility_filter)
         if requirements.get("providerIds"):
             provider_query = provider_query.where(
                 ManagedAgentProviderProfile.provider_id.in_(requirements["providerIds"])
@@ -726,12 +722,9 @@ async def resolve_default_agent_profile_snapshot(
             profile_execution_selection,
         )
 
-        query = select(ManagedAgentProviderProfile).where(
+        query = (await _owned_provider_profiles()).where(
             ManagedAgentProviderProfile.profile_id == provider_profile_ref
         )
-        visibility_filter = _provider_profile_visibility_filter(user)
-        if visibility_filter is not None:
-            query = query.where(visibility_filter)
         provider = await session.scalar(query)
         if provider is None:
             raise HTTPException(404, "Profile not found")
@@ -829,7 +822,7 @@ async def resolve_default_agent_profile_snapshot(
         is_v2 = (
             document.get("schemaVersion") == "moonmind.omnigent-agent-profile.v2"
         )
-        query = select(ManagedAgentProviderProfile).where(
+        query = (await _owned_provider_profiles()).where(
             ManagedAgentProviderProfile.enabled.is_(True)
         )
         if is_v2:
@@ -867,9 +860,6 @@ async def resolve_default_agent_profile_snapshot(
             ManagedAgentProviderProfile.priority.desc(),
             ManagedAgentProviderProfile.profile_id.asc(),
         )
-        visibility_filter = _provider_profile_visibility_filter(user)
-        if visibility_filter is not None:
-            query = query.where(visibility_filter)
         candidates = list((await session.scalars(query)).all())
         if is_v2:
             candidates = [
@@ -1244,7 +1234,7 @@ async def refresh_schedule_deployment_snapshot(
         # every other credential and execution boundary in the comparison.
         provider_ref = previous.get("providerProfileRef")
         provider = (
-            await session.get(ManagedAgentProviderProfile, provider_ref)
+            await load_own_profile(session, provider_ref)
             if isinstance(provider_ref, str) and provider_ref
             else None
         )

@@ -33,6 +33,7 @@ from api_service.services.recurring_workflows_service import (
 from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.schemas.temporal_models import ObjectiveOutcomeValue
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.resource_owner import admitted_owner_id
 from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 router = APIRouter(prefix="/api/recurring-workflows", tags=["recurring-workflows"])
@@ -202,9 +203,12 @@ class UpdateRecurringWorkflowRequest(BaseModel):
 async def _get_service(
     session: AsyncSession = Depends(get_async_session),
     temporal_client_adapter: TemporalClientAdapter = Depends(get_temporal_client_adapter),
+    user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowsService:
     return RecurringWorkflowsService(
-        session, temporal_client_adapter=temporal_client_adapter
+        session,
+        temporal_client_adapter=temporal_client_adapter,
+        owner_id=admitted_owner_id(user),
     )
 
 def _serialize_definition(
@@ -261,11 +265,8 @@ def _serialize_definition(
 def _action_permissions_for_definition(
     definition: RecurringWorkflowDefinition,
 ) -> RecurringWorkflowActionPermissionsModel:
-    # Single-user (#4351): the admitted operator manages every instance
-    # schedule. Legacy scope/owner values are provenance, never an action
-    # gate. Execution-state and approval validation remain at their owning
-    # boundaries. The ``user`` argument was removed with its callers;
-    # admission owns access via get_instance_access.
+    # A definition reaches here only for its owner, who may do everything with
+    # it. Execution-state and approval validation stay at their boundaries.
     return RecurringWorkflowActionPermissionsModel(
         can_edit=True,
         can_run_now=True,
@@ -482,8 +483,6 @@ def _matches_recurring_filters(
 async def _list_all_definitions(
     service: RecurringWorkflowsService,
 ) -> list[RecurringWorkflowDefinition]:
-    # Single-user (#4351): instance listing. No scope/user predicate;
-    # the deprecated HTTP ``scope`` value is never forwarded.
     definitions: list[RecurringWorkflowDefinition] = []
     offset = 0
     page_size = 500
@@ -626,10 +625,9 @@ async def list_recurring_workflows(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionListResponse:
-    # Single-user (#4351): instance listing. The deprecated ``scope`` value
-    # is accepted for frontend compat (?scope=personal) but never forwarded
-    # and never partitions visibility; admission owns access.
-    # Removal of the query value tracked by #4354.
+    # The service holds only the admitted owner's schedules. The deprecated
+    # ``scope`` value is accepted for frontend compat (?scope=personal) and
+    # ignored.
     _ = (scope, user)
 
     offset = _offset_from_cursor(cursor)
@@ -733,10 +731,8 @@ async def create_recurring_workflow(
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionModel:
-    # Single-user (#4351): admission owns access. Stored scope_type is legacy
-    # provenance (frontend compat), never a visibility or action gate.
-    # Single-user (#4351): new schedules carry no human owner. Legacy
-    # ``owner_user_id`` values persist as provenance on old rows.
+    # The service records the admitted owner. Stored scope_type and
+    # ``owner_user_id`` are account-era provenance.
     owner_user_id = None
 
     try:
@@ -848,9 +844,6 @@ async def get_recurring_workflow(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionModel:
-    # Single-user (#4351): admission owns access; control reads the instance
-    # record directly. Legacy owner/scope are provenance.
-    _ = user
     try:
         definition = await service.get_definition(definition_id)
         runtime_summary = await service.runtime_summary_for_definition(definition)
@@ -971,9 +964,6 @@ async def update_recurring_workflow(
     session: AsyncSession = Depends(get_async_session),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowDefinitionModel:
-    # Single-user (#4351): admission owns access; control reads the instance
-    # record directly.
-    _ = user
     user_id = getattr(user, "id", None)
     user_uuid = user_id if isinstance(user_id, UUID) else None
     try:
@@ -1033,9 +1023,6 @@ async def run_recurring_workflow_now(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowRunModel:
-    # Single-user (#4351): admission owns access; control reads the instance
-    # record directly.
-    _ = user
     user_id = getattr(user, "id", None)
     try:
         definition = await service.get_definition(definition_id)
@@ -1070,9 +1057,6 @@ async def delete_recurring_workflow(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> Response:
-    # Single-user (#4351): admission owns access; control reads the instance
-    # record directly.
-    _ = user
     user_id = getattr(user, "id", None)
     try:
         definition = await service.get_definition(definition_id)
@@ -1109,9 +1093,6 @@ async def list_recurring_workflow_runs(
     service: RecurringWorkflowsService = Depends(_get_service),
     user: OperatorAdmission = Depends(get_instance_access),
 ) -> RecurringWorkflowRunListResponse:
-    # Single-user (#4351): admission owns access; control reads the instance
-    # record directly.
-    _ = user
     user_id = getattr(user, "id", None)
     try:
         definition = await service.get_definition(definition_id)

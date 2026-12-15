@@ -283,12 +283,12 @@ flowchart TD
 
 A saved definition or rendered form is not proof that the runtime honors its publication policy.
 
-### 10.1 Single-user operation
+### 10.1 Ownership
 
-Recurring schedules are instance resources: the admitted operator creates,
-inspects, and controls every definition without a human-owner lookup. New
-definitions carry no `owner_user_id`; retained `owner_user_id`/`scope`
-values persist as non-authoritative provenance. Schedule IDs, enabled
+Each schedule has one owner (`owner_id`), and only that owner can list, inspect,
+edit, or trigger it. Its runs record the same owner and use that owner's
+credentials. With login off, every schedule is the single operator's. Retained
+`owner_user_id`/`scope` values persist as non-authoritative provenance. Schedule IDs, enabled
 state, cadence/timezone, next-execution semantics, frozen runtime/profile/
 preset inputs, and publication intent survive restart/cutover without
 duplicate or lost launches. The admitted-vs-projection owner comparison in

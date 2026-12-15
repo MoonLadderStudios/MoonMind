@@ -55,11 +55,14 @@ from api_service.services.provider_profile_runtime import (
     resolve_launch_target_profile_selection,
 )
 from moonmind.config.settings import settings
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.runtime_intent import (
     RuntimeIntentValidationError,
     validate_model_selection_submission,
 )
+from moonmind.security.acting_owner import acting_owner, current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.statuses.workflow import workflow_objective_outcome
 from moonmind.workflows.executions.execution_contract import (
     WorkflowContractError,
@@ -124,6 +127,19 @@ _SCHEDULE_PLAN_INPUTS: dict[str, tuple[str, str]] = {}
 _SUPPORTED_RECURRING_WORKFLOW_TYPES = (
     "MoonMind.UserWorkflow",
 )
+
+
+def _schedule_run_owner(definition: RecurringWorkflowDefinition) -> UUID | str | None:
+    """Owner stamped on each run, or None for the operator's ``system`` runs.
+
+    A schedule an account-era person created keeps that person here, so its
+    saved Temporal action still matches. Their credentials are the operator's.
+    """
+
+    if definition.owner_id != OPERATOR_OWNER_ID:
+        return definition.owner_id
+    return definition.owner_user_id
+
 
 class RecurringWorkflowValidationError(ValueError):
     """Raised when recurring workflow inputs are invalid."""
@@ -538,8 +554,12 @@ class RecurringWorkflowsService:
         *,
         temporal_client_adapter: TemporalClientAdapter | None = None,
         artifact_service: Any | None = None,
+        owner_id: str | None = None,
     ) -> None:
+        """Reach one owner's schedules, or every one for deployment upkeep."""
+
         self._session = session
+        self._owner_id = owner_id
         self._adapter = temporal_client_adapter or TemporalClientAdapter()
         self._artifact_service = artifact_service
         self._default_artifacts: Any | None = None
@@ -825,13 +845,10 @@ class RecurringWorkflowsService:
         limit: int = 200,
         offset: int = 0,
     ) -> list[RecurringWorkflowDefinition]:
-        # Single-user (#4351): schedules are instance resources. There is no
-        # scope/user visibility predicate; legacy scope/``owner_user_id``
-        # values are stored provenance and stay readable. Every scope is
-        # listed together. Obsolete ``scope``/``user_id`` inputs were removed
-        # with their callers; residual HTTP ``scope`` query compat lives only
-        # in the router as a deprecated ignored value (#4354 owns its removal).
+        # ``owner_user_id`` and scope are account-era provenance.
         stmt: Select[tuple[RecurringWorkflowDefinition]] = select(RecurringWorkflowDefinition)
+        if self._owner_id is not None:
+            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == self._owner_id)
         if not include_disabled:
             stmt = stmt.where(RecurringWorkflowDefinition.enabled.is_(True))
         stmt = stmt.order_by(
@@ -846,19 +863,17 @@ class RecurringWorkflowsService:
         *,
         include_disabled: bool = True,
     ) -> int:
-        # Single-user (#4351): instance visibility. Every scope is counted
-        # together; obsolete scope/user inputs were removed with their callers.
         stmt = select(func.count()).select_from(RecurringWorkflowDefinition)
+        if self._owner_id is not None:
+            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == self._owner_id)
         if not include_disabled:
             stmt = stmt.where(RecurringWorkflowDefinition.enabled.is_(True))
         result = await self._session.execute(stmt)
         return int(result.scalar_one() or 0)
 
     async def get_definition(self, definition_id: UUID) -> RecurringWorkflowDefinition:
-        # Single-user (#4351): the admitted operator sees every schedule.
-        # Admission owns access; legacy owner/scope values are provenance.
-        # Execution-state, source-authority, and approval validation still
-        # apply at their owning boundaries.
+        """Load a schedule; another owner's is not found, like a missing one."""
+
         stmt: Select[tuple[RecurringWorkflowDefinition]] = (
             select(RecurringWorkflowDefinition)
             .where(RecurringWorkflowDefinition.id == definition_id)
@@ -866,7 +881,7 @@ class RecurringWorkflowsService:
         )
         result = await self._session.execute(stmt)
         definition = result.scalars().first()
-        if definition is None:
+        if definition is None or self._owner_id not in (None, definition.owner_id):
             raise RecurringWorkflowNotFoundError(
                 f"Recurring workflow definition '{definition_id}' was not found"
             )
@@ -877,7 +892,7 @@ class RecurringWorkflowsService:
         *,
         definition_id: UUID,
         name: str,
-        owner_user_id: UUID | None,
+        owner_user_id: UUID | str | None,
         target_payload: Mapping[str, Any],
         input_artifact_root_id: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
@@ -913,9 +928,8 @@ class RecurringWorkflowsService:
         return workflow_type, {
             "workflow_type": workflow_type,
             "title": str(target_payload.get("title") or name),
-            # Single-user (#4351): legacy owner strings are preserved as
-            # provenance for retained histories; new schedules emit None.
-            # See decode_recurring_workflow_input for replay compatibility.
+            # See ``_schedule_run_owner`` and, for replay compatibility,
+            # ``decode_recurring_workflow_input``.
             "owner_user_id": str(owner_user_id) if owner_user_id else None,
             "initial_parameters": initial_parameters,
             "input_artifact_ref": target_payload.get("inputArtifactRef"),
@@ -946,12 +960,12 @@ class RecurringWorkflowsService:
             payload["owner_user_id"] = text or None
         return payload
 
-    def _owner_search_attributes(self, owner_user_id: UUID | None) -> dict[str, str]:
-        # Single-user (#4351): new instance schedules carry no human owner
-        # but Temporal requires trusted owner metadata
-        # (run.py::_trusted_owner_metadata). Emit the instance owner so
-        # scheduled MoonMind.UserWorkflow starts carry mm_owner_type/
-        # mm_owner_id and can execute; legacy rows keep their USER attrs.
+    def _owner_search_attributes(
+        self, owner_user_id: UUID | str | None
+    ) -> dict[str, str]:
+        # Temporal starts occurrences without an API record, so these are the
+        # only record of whose credentials the run may use
+        # (``workflow_owner_id``).
         if owner_user_id is None:
             return {
                 "mm_owner_type": "system",
@@ -974,7 +988,7 @@ class RecurringWorkflowsService:
         self,
         *,
         definition_id: UUID,
-        owner_user_id: UUID | None,
+        owner_user_id: UUID | str | None,
         workflow_input: Mapping[str, Any],
     ) -> dict[str, Any]:
         """Project the admitted schedule input through the normal list owner.
@@ -1139,7 +1153,7 @@ class RecurringWorkflowsService:
             workflow_input=workflow_input,
             **await self._workflow_start_metadata(
                 definition_id=definition.id,
-                owner_user_id=definition.owner_user_id,
+                owner_user_id=_schedule_run_owner(definition),
                 workflow_input=workflow_input,
             ),
         )
@@ -1378,7 +1392,6 @@ class RecurringWorkflowsService:
                 # Compilation reports why this authority is not ready.
                 return None
             policy_digest = json_artifact_digest(policy_snapshot)
-        from api_service.db.models import ManagedAgentProviderProfile
         from moonmind.runtime_intent import provider_profile_ref_from_mapping
 
         def profile_inputs(profile):
@@ -1393,7 +1406,7 @@ class RecurringWorkflowsService:
                 continue
             profile_ref = provider_profile_ref_from_mapping(step.get("runtime") or {}) or provider_profile_ref_from_mapping(step)
             if profile_ref and profile_ref not in profiles:
-                selected = await self._session.get(ManagedAgentProviderProfile, profile_ref)
+                selected = await load_own_profile(self._session, profile_ref)
                 if selected is None:
                     return None
                 try:
@@ -1645,10 +1658,7 @@ class RecurringWorkflowsService:
                 "scheduled Omnigent Agent Profile snapshot is unavailable"
             )
         provider_profile_ref = str(snapshot.get("providerProfileRef") or "").strip()
-        provider_profile = await self._session.get(
-            ManagedAgentProviderProfile,
-            provider_profile_ref,
-        )
+        provider_profile = await load_own_profile(self._session, provider_profile_ref)
         if provider_profile is None:
             raise RecurringWorkflowValidationError(
                 "scheduled Omnigent Provider Profile is unavailable"
@@ -1892,7 +1902,9 @@ class RecurringWorkflowsService:
                     # refresh that cannot re-plan the schedule today.
                     await self._session.commit()
                     definition = await self._lock_definition_for_update(definition_id)
-                changed = await self._refresh_managed_bootstrap_target(definition)
+                # The refresh re-admits the schedule's own provider profile.
+                with acting_owner(definition.owner_id):
+                    changed = await self._refresh_managed_bootstrap_target(definition)
                 if changed:
                     await self._keep_saved_inputs(definition)
                 # Release the definition and verified artifact locks before the
@@ -2288,9 +2300,8 @@ class RecurringWorkflowsService:
             TemporalArtifactService,
         )
 
-        provider_profile = await self._session.get(
-            ManagedAgentProviderProfile,
-            str(snapshot["providerProfileRef"]),
+        provider_profile = await load_own_profile(
+            self._session, str(snapshot["providerProfileRef"])
         )
         if provider_profile is None:
             raise RecurringWorkflowValidationError(
@@ -2449,10 +2460,7 @@ class RecurringWorkflowsService:
         )
         scope = _normalize_scope_type(scope_type)
 
-        # Single-user (#4351): new schedules carry no human owner. Legacy
-        # ``owner_user_id`` values remain stored as non-authoritative
-        # provenance; ``None`` is the normal value for instance schedules.
-
+        owner_id = await current_owner_id()
         now = datetime.now(UTC)
         next_run_at = compute_next_occurrence(
             cron=cron_normalized,
@@ -2487,6 +2495,7 @@ class RecurringWorkflowsService:
             cron=cron_normalized,
             timezone=timezone_name,
             next_run_at=next_run_at,
+            owner_id=owner_id,
             owner_user_id=owner_user_id,
             scope_type=scope,
             scope_ref=_clean_text(scope_ref, field_name="scopeRef"),
@@ -2521,7 +2530,7 @@ class RecurringWorkflowsService:
         workflow_type, workflow_input = self._workflow_bundle_for_target(
             definition_id=definition_id,
             name=name_text,
-            owner_user_id=owner_user_id,
+            owner_user_id=_schedule_run_owner(definition),
             # Profile resolution above replaces the authored selection with the
             # immutable launch snapshot. Build the durable schedule input from
             # that authoritative target, not the pre-resolution request copy.
@@ -2531,7 +2540,7 @@ class RecurringWorkflowsService:
 
         start_metadata = await self._workflow_start_metadata(
             definition_id=definition_id,
-            owner_user_id=owner_user_id,
+            owner_user_id=_schedule_run_owner(definition),
             workflow_input=workflow_input,
         )
         await self._session.refresh(definition)
@@ -2578,7 +2587,8 @@ class RecurringWorkflowsService:
         """
         definition_id = await self._session.scalar(
             select(RecurringWorkflowDefinition.id).where(
-                RecurringWorkflowDefinition.create_idempotency_key == idempotency_key
+                RecurringWorkflowDefinition.owner_id == await current_owner_id(),
+                RecurringWorkflowDefinition.create_idempotency_key == idempotency_key,
             )
         )
         if definition_id is None:
@@ -2799,7 +2809,7 @@ class RecurringWorkflowsService:
                     "workflow_input": workflow_input,
                     **await self._workflow_start_metadata(
                         definition_id=definition.id,
-                        owner_user_id=definition.owner_user_id,
+                        owner_user_id=_schedule_run_owner(definition),
                         workflow_input=workflow_input,
                     ),
                 }
@@ -3359,7 +3369,7 @@ class RecurringWorkflowsService:
         return self._workflow_bundle_for_target(
             definition_id=dfn.id,
             name=dfn.name or "",
-            owner_user_id=dfn.owner_user_id,
+            owner_user_id=_schedule_run_owner(dfn),
             target_payload=_normalize_target(target_payload),
             input_artifact_root_id=dfn.input_artifact_root_id,
         )
@@ -3382,7 +3392,7 @@ class RecurringWorkflowsService:
                 workflow_input=workflow_input,
                 **await self._workflow_start_metadata(
                     definition_id=dfn.id,
-                    owner_user_id=dfn.owner_user_id,
+                    owner_user_id=_schedule_run_owner(dfn),
                     workflow_input=workflow_input,
                 ),
             )
@@ -3401,7 +3411,7 @@ class RecurringWorkflowsService:
                 workflow_input=workflow_input,
                 **await self._workflow_start_metadata(
                     definition_id=dfn.id,
-                    owner_user_id=dfn.owner_user_id,
+                    owner_user_id=_schedule_run_owner(dfn),
                     workflow_input=workflow_input,
                 ),
             )
@@ -3595,7 +3605,7 @@ class RecurringWorkflowsService:
                             **(
                                 await self._workflow_start_metadata(
                                     definition_id=dfn.id,
-                                    owner_user_id=dfn.owner_user_id,
+                                    owner_user_id=_schedule_run_owner(dfn),
                                     workflow_input=workflow_input,
                                 )
                                 if action_mismatch

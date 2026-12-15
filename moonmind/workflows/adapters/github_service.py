@@ -22,6 +22,12 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from moonmind.schemas.temporal_models import AutomatedReviewRequestReceiptModel
+from moonmind.security.acting_owner import (
+    acting_for_run,
+    acting_owner,
+    current_owner_id,
+)
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, owner_scope
 from moonmind.workflows.provider_failures import (
     PROVIDER_ERROR_CLASS_RATE_LIMIT,
     ProviderFailureEvent,
@@ -1057,6 +1063,26 @@ class GitHubService:
         operation: str = "read",
         expected_api_base: str | None = None,
     ) -> tuple[str, dict[str, str]]:
+        """Read as a named workflow's owner, whoever asks; see `_admitted_reader`."""
+
+        with acting_for_run(admitted_workflow_id):
+            return await self._admitted_reader(
+                repository,
+                connection,
+                admitted_workflow_id,
+                operation=operation,
+                expected_api_base=expected_api_base,
+            )
+
+    async def _admitted_reader(
+        self,
+        repository: str,
+        connection: Any | None,
+        admitted_workflow_id: str,
+        *,
+        operation: str,
+        expected_api_base: str | None,
+    ) -> tuple[str, dict[str, str]]:
         """Return the API base and headers of the connection admitted for work.
 
         Frozen plans use the existing Omnigent acquisition owner for their
@@ -1139,7 +1165,9 @@ class GitHubService:
                 raise ValueError(
                     f"The admitted repository connection does not serve {expected_api_base}"
                 )
-            resolved = await resolve_deployment_github_credential(repo=repository)
+            # Selection yields it only for the operator's work.
+            with acting_owner(OPERATOR_OWNER_ID):
+                resolved = await resolve_deployment_github_credential(repo=repository)
         else:
             # Trust the destination before reading either kind of credential.
             api_base = github_api_base_for(
@@ -1266,13 +1294,13 @@ class GitHubService:
                 )
                 if bound is not None:
                     return bound
-            resolved = (
-                await managed_api_key_resolve.resolve_default_github_connection_credential(
+            # Work on an issue claim acts for the run that holds the claim.
+            with acting_for_run((self._claim_owner or "").partition("/")[2]):
+                resolved = await managed_api_key_resolve.resolve_default_github_connection_credential(
                     repo=repo,
                     required_operations=tuple(operations),
                     expected_api_base="https://api.github.com",
                 )
-            )
         if resolved.token:
             return resolved.token, None
         return "", resolved.safe_summary
@@ -1375,10 +1403,10 @@ class GitHubService:
         ``moonmind.auth.github_app_wiring.acquire_bound_headers_for_connection``
         with exact repository/permission restrictions and returned
         scope/expiry validation, then shaped through the shared bound-header
-        wire (see :meth:`headers_from_bound_credential`). The read acts under
-        the connection's recorded ownership; connections without ownership
-        fail closed. Suspension, key changes, and disablement surface through
-        the acquirer's existing invalidation/revocation checks.
+        wire (see :meth:`headers_from_bound_credential`). The read acts as the
+        owner the work belongs to; a connection of another owner, or without
+        ownership, fails closed. Suspension, key changes, and disablement
+        surface through the acquirer's existing invalidation/revocation checks.
         ``revision_reader`` optionally supplies the service-backed
         ACTIVE-revision read so post-load connection changes still revoke.
         """
@@ -1386,30 +1414,29 @@ class GitHubService:
         from moonmind.auth.github_app_wiring import (
             acquire_bound_headers_for_connection,
         )
+        from moonmind.workflows.executions.repository_contract import (
+            connection_caller,
+        )
 
         ownership = getattr(connection, "ownership", None)
-        principal_ref = (
-            str(getattr(ownership, "owner_ref", "") or "").strip()
-            if ownership is not None
-            else ""
-        )
-        if not principal_ref:
+        if ownership is None:
             raise ValueError(
                 "GitHub App read requires a connection with recorded ownership"
             )
-        scope_type = (
-            str(getattr(ownership, "scope_type", "system") or "system").strip()
-            if ownership is not None
-            else "system"
+        owner_id = await current_owner_id()
+        caller = connection_caller(
+            principal_ref=owner_id,
+            principal_scope=owner_scope(owner_id),
+            ownership=ownership,
         )
-        scope_ref = (
-            getattr(ownership, "scope_ref", None) if ownership is not None else None
-        )
+        if caller is None:
+            raise ValueError("GitHub App connection is not available to this work")
+        principal_ref, principal_scope = caller
         headers, _redact = await acquire_bound_headers_for_connection(
             connection,
             operations=tuple(operations),
             principal_ref=principal_ref,
-            principal_scope=(scope_type, scope_ref),
+            principal_scope=principal_scope,
             execution_owner=f"github-service:{'+'.join(operations)}:{repository}",
             repository_display=repository,
             repository=repository,

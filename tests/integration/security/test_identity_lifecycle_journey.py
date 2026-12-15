@@ -134,11 +134,15 @@ class Okta:
 
 
 async def admission(environment, monkeypatch, *, data=None, **options):
+    from api_service.db import base as db_base
+    from api_service.db.models import TemporalExecutionCanonicalRecord
     from api_service.services.secrets import SecretsService
     from moonmind.auth.resolvers import db_resolver
     from moonmind.security import identity_lifecycle
 
     monkeypatch.setattr(db_resolver, "async_session_maker", environment.sessions)
+    # The credential is read for the owner its launch recorded.
+    monkeypatch.setattr(db_base, "async_session_maker", environment.sessions)
     monkeypatch.setattr(identity_lifecycle, "utcnow", lambda: NOW)
     monkeypatch.setenv("MOONMIND_EGRESS_PROXY", "http://identity-proxy:3128")
     monkeypatch.setenv(
@@ -162,6 +166,14 @@ async def admission(environment, monkeypatch, *, data=None, **options):
         ),
     )
     async with environment.sessions() as session:
+        await session.merge(
+            TemporalExecutionCanonicalRecord(
+                workflow_id="assessment",
+                run_id="run",
+                workflow_type="MoonMind.UserWorkflow",
+                entry="run",
+            )
+        )
         await SecretsService.create_secret(session, "okta-reader", SECRET_CANARY)
     payload = request(await put(environment.service, data or workforce()))
     payload["identityLifecycle"].update(options)

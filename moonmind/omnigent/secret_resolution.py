@@ -16,6 +16,7 @@ from moonmind.omnigent.harness_platform.materializers import (
     provider_config_endpoint,
 )
 from moonmind.omnigent.provider_leases import AcquiredProviderLease
+from moonmind.provider_profiles.ownership import load_own_profile
 
 class _UnrecordedEndpoint:
     pass
@@ -62,12 +63,8 @@ class OmnigentSecretResolutionService:
         self._resolver = resolver
 
     async def _load_profile(self, acquired: AcquiredProviderLease) -> Any:
-        from api_service.db.models import ManagedAgentProviderProfile
-
         async with self._session_factory() as session:
-            profile = await session.get(
-                ManagedAgentProviderProfile, acquired.provider_profile_ref
-            )
+            profile = await load_own_profile(session, acquired.provider_profile_ref)
         if profile is None:
             raise HarnessPlatformError(
                 "Provider Profile disappeared after lease acquisition",

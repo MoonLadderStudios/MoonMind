@@ -66,6 +66,7 @@ from moonmind.omnigent.harness_platform.stores import (
     ExecutionPlanUsageIdentity,
     OmnigentExecutionPlanUsageStore,
 )
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.executions.model_resolver import (
     apply_profile_model_alias,
@@ -351,7 +352,6 @@ class OmnigentExecutionPlanningService:
         worker_authority_kinds: tuple[str, ...] | list[str] | None = None,
     ) -> OmnigentExecutionPlanEnvelope:
         from api_service.db.models import (
-            ManagedAgentProviderProfile,
             OmnigentAgentProfile,
             OmnigentAgentProfileVersion,
             OmnigentCredentialBindingSetRecord,
@@ -429,9 +429,8 @@ class OmnigentExecutionPlanningService:
             await self._verify_agent_source(
                 session, profile, OmnigentUpstreamAgentProjection, request=request
             )
-            provider_profile = await session.get(
-                ManagedAgentProviderProfile,
-                str(request.execution_profile_ref or ""),
+            provider_profile = await load_own_profile(
+                session, str(request.execution_profile_ref or "")
             )
             if provider_profile is None:
                 raise HarnessPlatformError(
@@ -562,9 +561,7 @@ class OmnigentExecutionPlanningService:
             for slot, binding in model_bindings_of(binding_set.bindings).items():
                 if binding.materializerRef not in PROVIDER_CONFIGURATION_MATERIALIZERS:
                     continue
-                configured = await session.get(
-                    ManagedAgentProviderProfile, binding.providerProfileRef
-                )
+                configured = await load_own_profile(session, binding.providerProfileRef)
                 if configured is None:
                     raise HarnessPlatformError(
                         "Provider Profile configuration is unavailable at admission",

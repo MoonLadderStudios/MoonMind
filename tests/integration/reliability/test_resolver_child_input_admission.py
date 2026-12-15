@@ -33,6 +33,7 @@ from moonmind.workflows.temporal.artifacts import (
 )
 from moonmind.workflows.temporal.worker_runtime import _build_runtime_planner
 from tests.artifact_access import access_for_test
+from tests.helpers.repository_connections import TemporalParentClient
 from tests.integration.reliability.test_repository_access_consumers_4676 import (  # noqa: F401
     _WORKFLOW,
     _ready_opencode_image_pair,
@@ -52,6 +53,8 @@ pytestmark = [
 ]
 
 _CHILD = "resolver:pr:350:head:candidate:1"
+# Temporal reports the run that started the merge gate, whose owner it spends.
+_GATE_PARENT = TemporalParentClient({"merge-gate": _WORKFLOW})
 
 
 @pytest_asyncio.fixture
@@ -97,7 +100,11 @@ async def resolver_parent(repository_consumers):
         ),
     )
     environment = ActivityEnvironment(
-        client=SimpleNamespace(namespace="default", workflow_service=server)
+        client=SimpleNamespace(
+            namespace="default",
+            workflow_service=server,
+            get_workflow_handle=_GATE_PARENT.get_workflow_handle,
+        )
     )
     environment.info = replace(
         environment.info, workflow_id="merge-gate", workflow_run_id="gate-run"
@@ -311,7 +318,7 @@ async def _prepare_child(context):
             )
         )
         await session.commit()
-    environment = ActivityEnvironment()
+    environment = ActivityEnvironment(client=_GATE_PARENT)
     environment.info = replace(
         environment.info, workflow_id="merge-gate", workflow_run_id="gate-run"
     )

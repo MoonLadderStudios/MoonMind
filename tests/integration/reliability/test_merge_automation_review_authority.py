@@ -20,6 +20,7 @@ from moonmind.workflows.temporal.activity_runtime import (
     TemporalActivityRuntimeError,
     TemporalIntegrationActivities,
 )
+from tests.helpers.repository_connections import TemporalParentClient
 from tests.integration.reliability.test_repository_access_consumers_4676 import (
     _REPOSITORY,
     _WORKFLOW,
@@ -50,7 +51,7 @@ _CONFIG = {
 
 @pytest.fixture
 def review_activity():
-    environment = ActivityEnvironment()
+    environment = ActivityEnvironment(client=TemporalParentClient({_GATE: _WORKFLOW}))
     environment.info = replace(
         environment.info,
         activity_id="review-activity",

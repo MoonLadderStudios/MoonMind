@@ -22,6 +22,8 @@ Rules:
   secret exists: this step creates secrets first, and
   ``rewire_provider_profile_secret_refs`` verifies each secret exists
   ACTIVE before publishing its reference).
+* Converted secrets are the single operator's, so only the operator's
+  secrets are looked up: another owner may hold one of the same name.
 * No second secret database: rows are written to ``managed_secrets`` with
   ``status=ACTIVE`` and existing encryption/wrapping material
   (``StringEncryptedType``).
@@ -60,6 +62,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +186,10 @@ async def migrate_legacy_profile_secrets(
             slug = legacy_secret_slug(user_id, short)
             existing = (
                 await session.execute(
-                    select(ManagedSecret).where(ManagedSecret.slug == slug)
+                    select(ManagedSecret).where(
+                        ManagedSecret.owner_id == OPERATOR_OWNER_ID,
+                        ManagedSecret.slug == slug,
+                    )
                 )
             ).scalar_one_or_none()
             if existing is not None:
@@ -249,7 +256,10 @@ async def migrate_legacy_profile_secrets(
                 # Concurrent migrator won the race: converge on the winner.
                 winner = (
                     await session.execute(
-                        select(ManagedSecret).where(ManagedSecret.slug == slug)
+                        select(ManagedSecret).where(
+                            ManagedSecret.owner_id == OPERATOR_OWNER_ID,
+                            ManagedSecret.slug == slug,
+                        )
                     )
                 ).scalar_one_or_none()
                 if winner is None:
@@ -378,6 +388,7 @@ async def rewire_provider_profile_secret_refs(
     existing = (
         await session.execute(
             select(ManagedSecret).where(
+                ManagedSecret.owner_id == OPERATOR_OWNER_ID,
                 ManagedSecret.slug.in_(slugs),
                 ManagedSecret.status == SecretStatus.ACTIVE,
             )

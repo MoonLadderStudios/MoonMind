@@ -31,6 +31,9 @@ Design rules owned by this service:
 * Restart-safe invalidation: revision evidence is recorded transactionally in
   the outbox, notifications are delivered after commit, and acquisition
   always checks the authoritative revision.
+* Every secret has one owner. A name identifies a secret only together with
+  its owner, so receipts, invalidation events, tombstones and consumer scans
+  are per owner too. Callers that name no owner act for the single operator.
 * Deletion protection is server-side and complete (Settings, Provider
   Profiles, RepositoryConnections); caller-filtered usage display is
   separate. Diagnostics never carry secret material or cross-scope
@@ -51,18 +54,21 @@ from typing import Any, Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update, Row, Text
+from sqlalchemy import and_, func, or_, select, update, Row, Text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_service.db.models import (
     ManagedSecret,
+    RepositoryConnectionRecord,
     SecretMutationReceipt,
     SecretInvalidationOutbox,
     SecretStatus,
     SettingsAuditEvent,
     SettingsOverride,
 )
+from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 logger = structlog.get_logger(__name__)
 
@@ -209,6 +215,13 @@ def _redacted_revision_json(secret: ManagedSecret) -> dict[str, Any]:
     }
 
 
+def _audit_subject(owner_id: str) -> dict[str, Any]:
+    """Whose secret an audit row describes; the operator's carry no subject."""
+    if owner_id == OPERATOR_OWNER_ID:
+        return {"scope": "system"}
+    return {"scope": "owner", "user_id": UUID(owner_id)}
+
+
 class SecretsService:
     """Service layer for managing securely encrypted secrets."""
 
@@ -225,6 +238,7 @@ class SecretsService:
         actor_user_id: UUID | None = None,
         reason: str | None = None,
         request_id: str | None = None,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> None:
         """Stage a redacted audit event in the caller's transaction.
 
@@ -235,7 +249,7 @@ class SecretsService:
             SettingsAuditEvent(
                 event_type=event_type,
                 key=f"secrets.{slug}",
-                scope="system",
+                **_audit_subject(owner_id),
                 actor_user_id=actor_user_id,
                 old_value_json=old_value,
                 new_value_json=new_value,
@@ -253,10 +267,12 @@ class SecretsService:
         credential_revision: int,
         policy_revision: int,
         cause: str,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> dict[str, Any]:
         """Transactionally stage restart-safe invalidation evidence."""
         row = SecretInvalidationOutbox(
             id=uuid4(),
+            owner_id=owner_id,
             slug=slug,
             credential_revision=credential_revision,
             policy_revision=policy_revision,
@@ -266,6 +282,7 @@ class SecretsService:
         db.add(row)
         return {
             "outbox_id": str(row.id),
+            "owner_id": owner_id,
             "slug": slug,
             "credential_revision": credential_revision,
             "policy_revision": policy_revision,
@@ -337,6 +354,7 @@ class SecretsService:
         events = [
             {
                 "outbox_id": str(row.id),
+                "owner_id": row.owner_id,
                 "slug": row.slug,
                 "credential_revision": row.credential_revision,
                 "policy_revision": row.policy_revision,
@@ -377,11 +395,12 @@ class SecretsService:
 
     @staticmethod
     async def _find_receipt(
-        db: AsyncSession, request_id: str
+        db: AsyncSession, request_id: str, owner_id: str
     ) -> SecretMutationReceipt | None:
         result = await db.execute(
             select(SecretMutationReceipt).where(
-                SecretMutationReceipt.request_id == request_id
+                SecretMutationReceipt.request_id == request_id,
+                SecretMutationReceipt.owner_id == owner_id,
             )
         )
         return result.scalar_one_or_none()
@@ -413,7 +432,10 @@ class SecretsService:
             request_id=receipt.request_id,
         )
         result = await db.execute(
-            select(ManagedSecret).where(ManagedSecret.slug == receipt.slug)
+            select(ManagedSecret).where(
+                ManagedSecret.owner_id == receipt.owner_id,
+                ManagedSecret.slug == receipt.slug,
+            )
         )
         return result.scalar_one_or_none()
 
@@ -428,10 +450,12 @@ class SecretsService:
         policy_revision: int,
         outcome: str,
         candidate_fingerprint: str | None,
+        owner_id: str,
     ) -> None:
         db.add(
             SecretMutationReceipt(
                 request_id=request_id,
+                owner_id=owner_id,
                 slug=slug,
                 operation=operation,
                 credential_revision=credential_revision,
@@ -453,6 +477,7 @@ class SecretsService:
         actor_ref: str | None = None,
         owner_ref: str | None = None,
         expected_policy_revision: int | None = None,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> dict[str, Any]:
         """Validate a candidate outside row-locked work.
 
@@ -466,7 +491,7 @@ class SecretsService:
                 ManagedSecret.status,
                 ManagedSecret.credential_revision,
                 ManagedSecret.policy_revision,
-            ).where(ManagedSecret.slug == slug)
+            ).where(ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug)
         )
         row = result.one_or_none()
         if row is None:
@@ -555,6 +580,7 @@ class SecretsService:
         actor_user_id: UUID | None = None,
         reason: str | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> ManagedSecret:
         """Create a new managed secret at credential/policy revision 1.
 
@@ -565,7 +591,7 @@ class SecretsService:
         preserves the generation without retaining values.
         """
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -582,6 +608,9 @@ class SecretsService:
             select(SettingsAuditEvent.id).where(
                 SettingsAuditEvent.event_type == "secrets.deleted",
                 SettingsAuditEvent.key == f"secrets.{slug}",
+                SettingsAuditEvent.user_id.is_(None)
+                if owner_id == OPERATOR_OWNER_ID
+                else SettingsAuditEvent.user_id == UUID(owner_id),
             )
         )
         tombstone_row = tombstone.first()
@@ -598,6 +627,7 @@ class SecretsService:
             )
 
         secret = ManagedSecret(
+            owner_id=owner_id,
             slug=slug,
             ciphertext=plaintext,  # StringEncryptedType handles encryption
             status=SecretStatus.ACTIVE,
@@ -614,6 +644,7 @@ class SecretsService:
             raise SecretConflictError(slug, request_id or f"create:{slug}")
         cls._record_audit(
             db,
+            owner_id=owner_id,
             event_type="secrets.created",
             slug=slug,
             old_value={},
@@ -625,6 +656,7 @@ class SecretsService:
         if request_id is not None:
             cls._stage_receipt(
                 db,
+                owner_id=owner_id,
                 request_id=request_id,
                 slug=slug,
                 operation="create",
@@ -661,6 +693,7 @@ class SecretsService:
         actor_user_id: UUID | None = None,
         reason: str | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> ManagedSecret | None:
         """Update a secret value, advancing the credential revision.
 
@@ -671,7 +704,7 @@ class SecretsService:
         """
         fingerprint = _candidate_fingerprint(plaintext)
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -684,7 +717,9 @@ class SecretsService:
         try:
             result = await db.execute(
                 select(ManagedSecret)
-                .where(ManagedSecret.slug == slug)
+                .where(
+                    ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+                )
                 .with_for_update()
             )
             secret = result.scalar_one_or_none()
@@ -734,6 +769,7 @@ class SecretsService:
             await db.flush()
             cls._record_audit(
                 db,
+                owner_id=owner_id,
                 event_type="secrets.updated",
                 slug=slug,
                 old_value=old_snapshot,
@@ -745,6 +781,7 @@ class SecretsService:
             events = [
                 cls._record_invalidation(
                     db,
+                    owner_id=owner_id,
                     slug=slug,
                     credential_revision=_credential_revision_of(secret),
                     policy_revision=_policy_revision_of(secret),
@@ -754,6 +791,7 @@ class SecretsService:
             if request_id is not None:
                 cls._stage_receipt(
                     db,
+                    owner_id=owner_id,
                     request_id=request_id,
                     slug=slug,
                     operation="update",
@@ -793,6 +831,7 @@ class SecretsService:
         actor_user_id: UUID | None = None,
         reason: str | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> ManagedSecret | None:
         """Atomically activate a validated replacement at a new revision.
 
@@ -808,7 +847,7 @@ class SecretsService:
         """
         fingerprint = _candidate_fingerprint(new_plaintext)
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -833,7 +872,9 @@ class SecretsService:
         try:
             result = await db.execute(
                 select(ManagedSecret)
-                .where(ManagedSecret.slug == slug)
+                .where(
+                    ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+                )
                 .with_for_update()
             )
             secret = result.scalar_one_or_none()
@@ -899,6 +940,7 @@ class SecretsService:
             await db.flush()
             cls._record_audit(
                 db,
+                owner_id=owner_id,
                 event_type="secrets.rotated",
                 slug=slug,
                 old_value=old_snapshot,
@@ -910,6 +952,7 @@ class SecretsService:
             events = [
                 cls._record_invalidation(
                     db,
+                    owner_id=owner_id,
                     slug=slug,
                     credential_revision=_credential_revision_of(secret),
                     policy_revision=_policy_revision_of(secret),
@@ -919,6 +962,7 @@ class SecretsService:
             if request_id is not None:
                 cls._stage_receipt(
                     db,
+                    owner_id=owner_id,
                     request_id=request_id,
                     slug=slug,
                     operation="rotate",
@@ -959,6 +1003,7 @@ class SecretsService:
         actor_user_id: UUID | None = None,
         reason: str | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> ManagedSecret | None:
         """Reviewed repair path for already-ROTATED records.
 
@@ -968,7 +1013,7 @@ class SecretsService:
         """
         fingerprint = _candidate_fingerprint(new_plaintext)
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -987,7 +1032,9 @@ class SecretsService:
         try:
             result = await db.execute(
                 select(ManagedSecret)
-                .where(ManagedSecret.slug == slug)
+                .where(
+                    ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+                )
                 .with_for_update()
             )
             secret = result.scalar_one_or_none()
@@ -1010,6 +1057,7 @@ class SecretsService:
             await db.flush()
             cls._record_audit(
                 db,
+                owner_id=owner_id,
                 event_type="secrets.repaired",
                 slug=slug,
                 old_value=old_snapshot,
@@ -1021,6 +1069,7 @@ class SecretsService:
             events = [
                 cls._record_invalidation(
                     db,
+                    owner_id=owner_id,
                     slug=slug,
                     credential_revision=_credential_revision_of(secret),
                     policy_revision=_policy_revision_of(secret),
@@ -1030,6 +1079,7 @@ class SecretsService:
             if request_id is not None:
                 cls._stage_receipt(
                     db,
+                    owner_id=owner_id,
                     request_id=request_id,
                     slug=slug,
                     operation="repair",
@@ -1067,6 +1117,7 @@ class SecretsService:
         reason: str | None = None,
         request_id: str | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> ManagedSecret | None:
         """Change lifecycle status, advancing the policy revision.
 
@@ -1076,7 +1127,7 @@ class SecretsService:
         material; ``redacted=True`` enforces that contract at storage.
         """
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -1089,7 +1140,9 @@ class SecretsService:
         try:
             result = await db.execute(
                 select(ManagedSecret)
-                .where(ManagedSecret.slug == slug)
+                .where(
+                    ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+                )
                 .with_for_update()
             )
             secret = result.scalar_one_or_none()
@@ -1118,7 +1171,7 @@ class SecretsService:
                 SettingsAuditEvent(
                     event_type="secrets.status.changed",
                     key=f"secrets.{slug}",
-                    scope="system",
+                    **_audit_subject(owner_id),
                     actor_user_id=actor_user_id,
                     old_value_json=old_snapshot,
                     new_value_json=_redacted_revision_json(secret),
@@ -1130,6 +1183,7 @@ class SecretsService:
             events = [
                 cls._record_invalidation(
                     db,
+                    owner_id=owner_id,
                     slug=slug,
                     credential_revision=_credential_revision_of(secret),
                     policy_revision=_policy_revision_of(secret),
@@ -1139,6 +1193,7 @@ class SecretsService:
             if request_id is not None:
                 cls._stage_receipt(
                     db,
+                    owner_id=owner_id,
                     request_id=request_id,
                     slug=slug,
                     operation="set_status",
@@ -1175,6 +1230,7 @@ class SecretsService:
         reason: str | None = None,
         strict: bool = False,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> bool:
         """Delete a secret unless the complete consumer inventory protects it.
 
@@ -1187,7 +1243,7 @@ class SecretsService:
         A tombstone audit identity is preserved without retaining values.
         """
         if request_id is not None:
-            receipt = await cls._find_receipt(db, request_id)
+            receipt = await cls._find_receipt(db, request_id, owner_id)
             if receipt is not None:
                 cls._check_receipt_conflict(
                     receipt,
@@ -1201,7 +1257,9 @@ class SecretsService:
         try:
             result = await db.execute(
                 select(ManagedSecret)
-                .where(ManagedSecret.slug == slug)
+                .where(
+                    ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+                )
                 .with_for_update()
             )
             secret = result.scalar_one_or_none()
@@ -1214,11 +1272,12 @@ class SecretsService:
                 return False
 
             counts = await cls._server_side_consumer_counts(
-                db, slug, for_update=True
+                db, slug, for_update=True, owner_id=owner_id
             )
             if sum(counts.values()) > 0:
                 cls._record_audit(
                     db,
+                    owner_id=owner_id,
                     event_type="secrets.delete.blocked",
                     slug=slug,
                     old_value=_redacted_revision_json(secret),
@@ -1243,6 +1302,7 @@ class SecretsService:
             await db.flush()
             cls._record_audit(
                 db,
+                owner_id=owner_id,
                 event_type="secrets.deleted",
                 slug=slug,
                 old_value=snapshot,
@@ -1254,6 +1314,7 @@ class SecretsService:
             events = [
                 cls._record_invalidation(
                     db,
+                    owner_id=owner_id,
                     slug=slug,
                     credential_revision=snapshot["credential_revision"],
                     policy_revision=snapshot["policy_revision"],
@@ -1263,6 +1324,7 @@ class SecretsService:
             if request_id is not None:
                 cls._stage_receipt(
                     db,
+                    owner_id=owner_id,
                     request_id=request_id,
                     slug=slug,
                     operation="delete",
@@ -1298,8 +1360,10 @@ class SecretsService:
     # -- reads ------------------------------------------------------------------
 
     @classmethod
-    async def list_metadata(cls, db: AsyncSession) -> Sequence[Row]:
-        """List all secret metadata without leaking secret contents."""
+    async def list_metadata(
+        cls, db: AsyncSession, *, owner_id: str = OPERATOR_OWNER_ID
+    ) -> Sequence[Row]:
+        """List one owner's secret metadata without leaking secret contents."""
         result = await db.execute(
             select(
                 ManagedSecret.id,
@@ -1310,18 +1374,47 @@ class SecretsService:
                 ManagedSecret.details,
                 ManagedSecret.created_at,
                 ManagedSecret.updated_at,
-            )
+            ).where(ManagedSecret.owner_id == owner_id)
         )
         return result.all()
 
+    @staticmethod
+    def _owner_setting_rows(owner_id: str):
+        """Settings whose references resolve in this owner's scope.
+
+        Instance rows hold the operator's references. Retained predecessor
+        rows are the operator's as well: they protect what they name.
+        """
+        if owner_id == OPERATOR_OWNER_ID:
+            return or_(
+                SettingsOverride.scope.is_(None), SettingsOverride.scope != "owner"
+            )
+        return and_(
+            SettingsOverride.scope == "owner",
+            SettingsOverride.user_id == UUID(owner_id),
+        )
+
     @classmethod
-    async def _instance_setting_rows(cls, db: AsyncSession):
+    async def _setting_rows(cls, db: AsyncSession, owner_id: str):
+        visible = (
+            SettingsOverride.scope.is_(None)
+            if owner_id == OPERATOR_OWNER_ID
+            else cls._owner_setting_rows(owner_id)
+        )
         return await db.execute(
             select(SettingsOverride.key, SettingsOverride.value_json).where(
-                SettingsOverride.scope.is_(None),
-                SettingsOverride.is_reset.is_(False),
+                visible, SettingsOverride.is_reset.is_(False)
             )
         )
+
+    @staticmethod
+    def _owned_connections(owner_id: str):
+        """Connections an owner holds; system-scoped ones are the operator's."""
+
+        own = RepositoryConnectionRecord.owner_ref == owner_id
+        if owner_id != OPERATOR_OWNER_ID:
+            return own
+        return or_(own, RepositoryConnectionRecord.scope_type == "system")
 
     @staticmethod
     def _like_escape(value: str) -> str:
@@ -1382,13 +1475,15 @@ class SecretsService:
 
     @classmethod
     async def _extended_consumer_usages(
-        cls, db: AsyncSession, slug: str, *, for_update: bool = False
+        cls,
+        db: AsyncSession,
+        slug: str,
+        *,
+        for_update: bool = False,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> list[dict[str, Any]]:
         """Scan Provider Profile and RepositoryConnection typed references."""
-        from api_service.db.models import (
-            ManagedAgentProviderProfile,
-            RepositoryConnectionRecord,
-        )
+        from api_service.db.models import ManagedAgentProviderProfile
 
         secret_ref = f"db://{slug}"
         pattern = f"%db://{cls._like_escape(slug)}%"
@@ -1398,6 +1493,7 @@ class SecretsService:
                 ManagedAgentProviderProfile.profile_id,
                 ManagedAgentProviderProfile.secret_refs,
             ).where(
+                ManagedAgentProviderProfile.owner_id == owner_id,
                 func.cast(
                     ManagedAgentProviderProfile.secret_refs, Text
                 ).like(pattern, escape="\\")
@@ -1429,9 +1525,10 @@ class SecretsService:
                 RepositoryConnectionRecord.connection_id,
                 RepositoryConnectionRecord.credential_config,
             ).where(
+                cls._owned_connections(owner_id),
                 func.cast(
                     RepositoryConnectionRecord.credential_config, Text
-                ).like(broad, escape="\\")
+                ).like(broad, escape="\\"),
             )
             if for_update:
                 connection_stmt = connection_stmt.with_for_update()
@@ -1458,13 +1555,18 @@ class SecretsService:
 
     @classmethod
     async def _server_side_consumer_counts(
-        cls, db: AsyncSession, slug: str, *, for_update: bool = False
+        cls,
+        db: AsyncSession,
+        slug: str,
+        *,
+        for_update: bool = False,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> dict[str, int]:
         """Complete server-side inventory for deletion protection.
 
-        Unlike the caller-filtered usage display, this scans every scope and
-        every consumer domain. Only per-type counts are returned so errors
-        never leak consumer identities across scopes.
+        Covers every consumer domain whose references resolve in the secret's
+        owner scope; another owner's same-named reference names their own
+        secret. Only per-type counts are returned.
 
         With ``for_update=True`` the matching consumer rows are locked in the
         same transaction as the secret delete, so a concurrent attach cannot
@@ -1475,6 +1577,7 @@ class SecretsService:
         pattern = f"%db://{cls._like_escape(slug)}%"
         try:
             override_stmt = select(SettingsOverride.value_json).where(
+                cls._owner_setting_rows(owner_id),
                 SettingsOverride.is_reset.is_(False),
                 func.cast(SettingsOverride.value_json, Text).like(
                     pattern, escape="\\"
@@ -1491,7 +1594,9 @@ class SecretsService:
                 "secret_delete_scan_failed", slug=slug, error=str(exc)
             )
             raise SecretFencedError(slug, reason="consumer scan unavailable")
-        extended = await cls._extended_consumer_usages(db, slug, for_update=for_update)
+        extended = await cls._extended_consumer_usages(
+            db, slug, for_update=for_update, owner_id=owner_id
+        )
         for usage in extended:
             consumer_type = usage["consumerType"]
             if consumer_type == "provider_profile":
@@ -1505,11 +1610,15 @@ class SecretsService:
         cls,
         db: AsyncSession,
         slug: str,
+        *,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> dict[str, Any]:
         """List metadata-only consumers for a managed secret reference."""
         secret_ref = f"db://{slug}"
         status_result = await db.execute(
-            select(ManagedSecret.status).where(ManagedSecret.slug == slug)
+            select(ManagedSecret.status).where(
+                ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug
+            )
         )
         status = status_result.scalar_one_or_none()
         if status is None:
@@ -1526,7 +1635,7 @@ class SecretsService:
             }
 
         usages = []
-        for key, value_json in await cls._instance_setting_rows(db):
+        for key, value_json in await cls._setting_rows(db, owner_id):
             if not cls._value_references_secret(value_json, secret_ref):
                 continue
             usages.append(
@@ -1537,7 +1646,9 @@ class SecretsService:
                     "settingKey": key,
                 }
             )
-        usages.extend(await cls._extended_consumer_usages(db, slug))
+        usages.extend(
+            await cls._extended_consumer_usages(db, slug, owner_id=owner_id)
+        )
 
         return {"secretRef": secret_ref, "usages": usages, "diagnostics": []}
 
@@ -1559,17 +1670,21 @@ class SecretsService:
 
     @classmethod
     async def get_secret_with_revision(
-        cls, db: AsyncSession, slug: str
+        cls, db: AsyncSession, slug: str, *, owner_id: str | None = None
     ) -> dict[str, Any] | None:
         """Authoritative single read of value, state, and revisions together.
+
+        Reads the acting owner's secret unless ``owner_id`` names another.
 
         Metadata and value come from one row read: there is no separate
         metadata lookup followed by an unconstrained latest-value lookup, so
         a rotation between two reads cannot return N+1 material labeled N.
         Only ``ACTIVE`` rows resolve; anything else is ``None``.
         """
+        owner_id = owner_id or await current_owner_id()
         result = await db.execute(
             select(ManagedSecret).where(
+                ManagedSecret.owner_id == owner_id,
                 ManagedSecret.slug == slug,
                 ManagedSecret.status == SecretStatus.ACTIVE,
             )
@@ -1597,7 +1712,7 @@ class SecretsService:
         expected_credential_revision: int | None = None,
         expected_policy_revision: int | None = None,
     ) -> str | None:
-        """Retrieve the plaintext value of an ACTIVE secret.
+        """Retrieve the plaintext value of the acting owner's ACTIVE secret.
 
         When an expected revision is supplied, the authoritative read must
         match it; a mismatch returns ``None`` (fenced) instead of stale
@@ -1635,15 +1750,18 @@ class SecretsService:
         return resolved["value"]
 
     @classmethod
-    async def validate_secret_ref(cls, db: AsyncSession, slug: str) -> dict[str, Any]:
+    async def validate_secret_ref(
+        cls, db: AsyncSession, slug: str, *, owner_id: str | None = None
+    ) -> dict[str, Any]:
         """Return redacted metadata-only validation diagnostics for a secret."""
         checked_at = datetime.now(timezone.utc).isoformat()
+        owner_id = owner_id or await current_owner_id()
         result = await db.execute(
             select(
                 ManagedSecret.status,
                 ManagedSecret.credential_revision,
                 ManagedSecret.policy_revision,
-            ).where(ManagedSecret.slug == slug)
+            ).where(ManagedSecret.owner_id == owner_id, ManagedSecret.slug == slug)
         )
         row = result.one_or_none()
 
@@ -1722,6 +1840,7 @@ class SecretsService:
         request_id: str | None = None,
         actor_user_id: UUID | None = None,
         commit: bool = True,
+        owner_id: str = OPERATOR_OWNER_ID,
     ) -> int:
         """
         Migrate legacy .env values.
@@ -1736,7 +1855,10 @@ class SecretsService:
                 with db.sync_session.no_autoflush:
                     result = await db.execute(
                         select(ManagedSecret)
-                        .where(ManagedSecret.slug == key)
+                        .where(
+                            ManagedSecret.owner_id == owner_id,
+                            ManagedSecret.slug == key,
+                        )
                         .with_for_update()
                     )
                 existing = result.scalar_one_or_none()
@@ -1764,6 +1886,7 @@ class SecretsService:
                     await db.flush()
                     cls._record_audit(
                         db,
+                        owner_id=owner_id,
                         event_type="secrets.imported",
                         slug=key,
                         old_value=old_snapshot,
@@ -1775,6 +1898,7 @@ class SecretsService:
                     events.append(
                         cls._record_invalidation(
                             db,
+                            owner_id=owner_id,
                             slug=key,
                             credential_revision=_credential_revision_of(existing),
                             policy_revision=_policy_revision_of(existing),
@@ -1785,6 +1909,7 @@ class SecretsService:
                 else:
                     now = datetime.now(timezone.utc)
                     fresh = ManagedSecret(
+                        owner_id=owner_id,
                         slug=key,
                         ciphertext=value,
                         status=SecretStatus.ACTIVE,
@@ -1799,6 +1924,7 @@ class SecretsService:
                     await db.flush()
                     cls._record_audit(
                         db,
+                        owner_id=owner_id,
                         event_type="secrets.imported",
                         slug=key,
                         old_value={},

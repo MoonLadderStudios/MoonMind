@@ -45,6 +45,7 @@ from api_service.services.provider_profile_readiness import provider_profile_lau
 from api_service.services.provider_profile_service import (
     _managed_secret_statuses_for_profiles,
 )
+from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.outbound_scan import scan_outbound_text
 
 SMOKE_SCHEMA_VERSION = "moonmind.omnigent-agent-profile-smoke.v1"
@@ -211,6 +212,7 @@ async def run_profile_readiness_checks(
         (
             await session.execute(
                 select(ManagedAgentProviderProfile).where(
+                    ManagedAgentProviderProfile.owner_id == await current_owner_id(),
                     ManagedAgentProviderProfile.runtime_id == requirements["runtimeId"],
                     ManagedAgentProviderProfile.enabled.is_(True),
                 )
@@ -436,7 +438,8 @@ async def _run_v2_profile_readiness_checks(
         (
             await session.execute(
                 select(ManagedAgentProviderProfile).where(
-                    ManagedAgentProviderProfile.enabled.is_(True)
+                    ManagedAgentProviderProfile.owner_id == await current_owner_id(),
+                    ManagedAgentProviderProfile.enabled.is_(True),
                 )
             )
         ).scalars()

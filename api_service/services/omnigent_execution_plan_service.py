@@ -84,6 +84,7 @@ from moonmind.omnigent.harness_platform.stores import (
     SessionExecutionPlanStore,
 )
 from moonmind.omnigent.host_services.mounted_tools import deployment_mounted_tool_names
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import OmnigentExecutionPlanBinding
 from moonmind.schemas.agent_skill_models import AgentSkillFormat
 from moonmind.schemas.agent_skill_models import (
@@ -101,6 +102,7 @@ from moonmind.services.skill_resolution import (
     AgentSkillResolver,
     SkillResolutionContext,
 )
+from moonmind.security.acting_owner import connection_principal
 from moonmind.utils.logging import redact_sensitive_text
 from moonmind.workflows.executions.execution_contract import workflow_step_tool_type
 from moonmind.workflows.skills.tool_definitions import STORY_OUTPUT_TASK_TOOLS
@@ -1403,13 +1405,14 @@ async def _admit_repository_plan_inputs(
         if mode == AccessMode.EXPLICIT and connection_ref != DEFAULT_GIT_CONNECTION_REF:
             unhonored = connection_ref
         elif mode == AccessMode.ROUTED:
+            admitted_principal, admitted_scope = await connection_principal(principal)
             async with admission_session() as session:
                 candidates = await RepositoryConnectionService(
                     session
                 ).launch_candidates(
                     repository,
-                    principal_ref=principal,
-                    principal_scope=("system", None),
+                    principal_ref=admitted_principal,
+                    principal_scope=admitted_scope,
                 )
             unhonored = next(
                 (
@@ -1435,7 +1438,7 @@ async def _admit_repository_plan_inputs(
         selected_connection = None
         assignment = None
         candidates = []
-        admitted_principal = principal
+        admitted_principal, admitted_scope = principal, ("system", None)
         if mode != AccessMode.ANONYMOUS:
             if parent_bindings:
                 inherited_slot = "collaboration" if native_review else "source"
@@ -1453,14 +1456,18 @@ async def _admit_repository_plan_inputs(
                 # The child narrows the parent's grant, so it keeps the grant's
                 # principal: the compiling service (e.g. a merge gate running
                 # as the execution owner) may not be one the connection admits.
-                admitted_principal = (await parent_selection(inherited_slot))[
-                    "principalRef"
-                ]
+                granted = await parent_selection(inherited_slot)
+                admitted_principal = granted["principalRef"]
+                admitted_scope = (granted["scopeType"], granted["scopeRef"])
+            else:
+                admitted_principal, admitted_scope = await connection_principal(
+                    principal
+                )
             if connection_ref:
                 selected_connection = await connections.get_connection(
                     connection_ref,
                     principal_ref=admitted_principal,
-                    principal_scope=("system", None),
+                    principal_scope=admitted_scope,
                 )
                 if selected_connection is None:
                     raise ValueError("selected repository connection is unavailable")
@@ -1474,7 +1481,7 @@ async def _admit_repository_plan_inputs(
                 candidates = await connections.launch_candidates(
                     repository,
                     principal_ref=admitted_principal,
-                    principal_scope=("system", None),
+                    principal_scope=admitted_scope,
                 )
                 identities = {
                     candidate.assignment.identity.route_id() for candidate in candidates
@@ -1518,7 +1525,7 @@ async def _admit_repository_plan_inputs(
                     requested_operations=operations,
                     candidates=candidates,
                     principal_ref=admitted_principal,
-                    principal_scope=("system", None),
+                    principal_scope=admitted_scope,
                 )
                 assignment = selected_route.assignment
                 policy_revision = selected_route.connection.policy_revision
@@ -1529,7 +1536,7 @@ async def _admit_repository_plan_inputs(
             snapshot = select_repository_authority(
                 access_mode=mode,
                 principal_ref=admitted_principal,
-                principal_scope=("system", None),
+                principal_scope=admitted_scope,
                 identity=identity,
                 role=role,
                 requested_operations=operations,
@@ -3199,7 +3206,6 @@ async def readmit_frozen_execution_plan(
     checks.
     """
 
-    from api_service.db.models import ManagedAgentProviderProfile
     from api_service.services.omnigent_policies import PolicyConflict, PolicyNotFound
     from moonmind.omnigent.harness_platform.stores import SessionExecutionPlanStore
     from moonmind.workflows.temporal.artifacts import (
@@ -3259,8 +3265,8 @@ async def readmit_frozen_execution_plan(
             # The child's recorded repository authority bounds its successor,
             # as the parent's bounded the child when it was first compiled.
             parent_repository_plan = recorded_plan
-        provider_profile = await db_session.get(
-            ManagedAgentProviderProfile, provider_profile_ref.strip()
+        provider_profile = await load_own_profile(
+            db_session, provider_profile_ref.strip()
         )
         if provider_profile is None:
             return recorded("the admitted Provider Profile is unavailable")

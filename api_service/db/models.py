@@ -53,6 +53,7 @@ from api_service.core.encryption import (  # Added import for get_encryption_key
     get_encryption_key,
 )
 from api_service.db.artifact_recovery import artifact_recovery_owner_class
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 
 
 class Base(DeclarativeBase):
@@ -134,6 +135,18 @@ def _json_variant() -> JSON:
     return JSON().with_variant(JSONB(astext_type=Text()), "postgresql")
 
 
+def _owner_id_column(**kwargs: Any) -> Any:
+    """The one owner of a row; rows written without one are the operator's."""
+
+    return mapped_column(
+        String(64),
+        nullable=False,
+        default=OPERATOR_OWNER_ID,
+        server_default=OPERATOR_OWNER_ID,
+        **kwargs,
+    )
+
+
 def mutable_json_list() -> JSON:
     return MutableList.as_mutable(_json_variant())
 
@@ -172,7 +185,11 @@ class RecurringWorkflowRunTrigger(str, enum.Enum):
 
 
 class RecurringWorkflowDefinition(Base):
-    """Persistent recurring schedule definition."""
+    """Persistent recurring schedule definition.
+
+    ``owner_id`` decides who may see, edit or trigger the schedule and owns
+    each run. ``owner_user_id`` is retained account-era provenance.
+    """
 
     # legacy_run contract: table/index/enum-type names rename in WP7
     __tablename__ = "recurring_workflow_definitions"
@@ -189,6 +206,7 @@ class RecurringWorkflowDefinition(Base):
         ),
         Index(
             "uq_recurring_workflow_definitions_create_idempotency_key",
+            "owner_id",
             "create_idempotency_key",
             unique=True,
         ),
@@ -238,6 +256,7 @@ class RecurringWorkflowDefinition(Base):
     temporal_schedule_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
+    owner_id: Mapped[str] = _owner_id_column()
     owner_user_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
     scope_type: Mapped[RecurringWorkflowScopeType] = mapped_column(
         Enum(
@@ -1609,6 +1628,7 @@ class SecretStatus(str, enum.Enum):
 class ManagedSecret(Base):
     """Encrypted durable storage for SecretRefs.
 
+    Names are unique per owner and resolve only for that owner.
     ``credential_revision`` advances only when the credential value (or its
     owning actor/account identity) changes: create, value update, validated
     rotation, validated repair, or overwriting import. ``policy_revision``
@@ -1619,11 +1639,12 @@ class ManagedSecret(Base):
 
     __tablename__ = "managed_secrets"
     __table_args__ = (
-        Index("ix_managed_secrets_slug", "slug", unique=True),
+        Index("ix_managed_secrets_slug", "owner_id", "slug", unique=True),
         Index("ix_managed_secrets_status", "status"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    owner_id: Mapped[str] = _owner_id_column()
     slug: Mapped[str] = mapped_column(String(255), nullable=False)
     ciphertext: Mapped[str] = mapped_column(
         StringEncryptedType(Text, get_encryption_key), nullable=False
@@ -1712,6 +1733,7 @@ class SecretMutationReceipt(Base):
     __tablename__ = "secret_mutation_receipts"
 
     request_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    owner_id: Mapped[str] = _owner_id_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(255), nullable=False)
     operation: Mapped[str] = mapped_column(String(32), nullable=False)
     credential_revision: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1741,6 +1763,7 @@ class SecretInvalidationOutbox(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    owner_id: Mapped[str] = _owner_id_column()
     slug: Mapped[str] = mapped_column(String(255), nullable=False)
     credential_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     policy_revision: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1754,11 +1777,13 @@ class SecretInvalidationOutbox(Base):
 
 
 class SettingsOverride(Base):
-    """Sparse persisted instance override for one settings key.
+    """Sparse persisted override for one settings key.
 
-    Null ``scope``/``workspace_id``/``user_id`` is the instance configuration.
-    Non-null values identify retained predecessor rows that only the guarded
-    single-user conversion may reconcile; instance reads never consult them.
+    Null ``scope``/``workspace_id``/``user_id`` is the instance configuration,
+    which also holds the single operator's credential choices. Scope ``owner``
+    with a ``user_id`` is another owner's choice for a setting that names a
+    credential. ``user`` and ``workspace`` identify retained predecessor rows
+    that only the guarded single-user conversion may reconcile.
     """
 
     __tablename__ = "settings_overrides"
@@ -1771,8 +1796,12 @@ class SettingsOverride(Base):
             name="uq_settings_overrides_scope_subject_key",
         ),
         CheckConstraint(
-            "scope in ('user', 'workspace')",
+            "scope in ('user', 'workspace', 'owner')",
             name="ck_settings_overrides_scope",
+        ),
+        CheckConstraint(
+            "scope <> 'owner' OR user_id IS NOT NULL",
+            name="ck_settings_overrides_owner_subject",
         ),
         Index(
             "uq_settings_overrides_instance_key",
@@ -1780,6 +1809,14 @@ class SettingsOverride(Base):
             unique=True,
             postgresql_where=text("scope IS NULL"),
             sqlite_where=text("scope IS NULL"),
+        ),
+        Index(
+            "uq_settings_overrides_owner_key",
+            "user_id",
+            "key",
+            unique=True,
+            postgresql_where=text("scope = 'owner'"),
+            sqlite_where=text("scope = 'owner'"),
         ),
     )
 
@@ -3670,7 +3707,11 @@ class ProviderProfileAuthMethod(str, enum.Enum):
 
 
 class ManagedAgentProviderProfile(Base):
-    """Named provider configuration and execution policy for a managed agent runtime."""
+    """Named provider configuration and execution policy for a managed agent runtime.
+
+    ``owner_id`` decides who may see, change or launch with the profile.
+    ``owner_user_id`` is retained account-era provenance.
+    """
 
     __tablename__ = "managed_agent_provider_profiles"
     __table_args__ = (
@@ -3730,6 +3771,7 @@ class ManagedAgentProviderProfile(Base):
         ),
         Index(
             "ux_provider_profiles_runtime_default",
+            "owner_id",
             "runtime_id",
             unique=True,
             sqlite_where=text("is_default = 1"),
@@ -3738,6 +3780,7 @@ class ManagedAgentProviderProfile(Base):
     )
 
     profile_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    owner_id: Mapped[str] = _owner_id_column()
     capacity_scope_ref: Mapped[str] = mapped_column(String(255), nullable=False)
     credential_generation: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
@@ -5365,7 +5408,7 @@ class RepositoryConnectionRecord(Base):
         Index("ix_repository_connections_lifecycle", "lifecycle"),
         Index(
             "uq_repository_connections_github_owner",
-            "endpoint_normalized", "github_owner", unique=True,
+            "owner_ref", "endpoint_normalized", "github_owner", unique=True,
         ),
     )
 
@@ -5518,12 +5561,15 @@ class RepositoryConnectionAuditEvent(Base):
 
     __tablename__ = "repository_connection_audit_events"
     __table_args__ = (
-        UniqueConstraint("request_id", "action", name="uq_repo_audit_request_action"),
+        UniqueConstraint(
+            "owner_id", "request_id", "action", name="uq_repo_audit_request_action"
+        ),
         Index("ix_repo_audit_connection", "connection_id"),
         Index("ix_repo_audit_created", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    owner_id: Mapped[str] = _owner_id_column()
     request_id: Mapped[str] = mapped_column(String(256), nullable=False)
     actor_ref: Mapped[str] = mapped_column(String(255), nullable=False)
     action: Mapped[str] = mapped_column(String(64), nullable=False)

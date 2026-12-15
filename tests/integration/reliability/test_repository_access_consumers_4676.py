@@ -46,6 +46,7 @@ from moonmind.workflows.temporal.runtime.workspace_locators import (
 )
 from tests.artifact_access import access_for_test
 from tests.helpers.repository_connections import (
+    TemporalParentClient,
     github_pat_connection,
     github_repository_assignment,
     record_repository_connections,
@@ -336,6 +337,7 @@ async def test_workflow_github_issue_tools_use_the_frozen_owner_connection(
         workflow_id=_WORKFLOW if caller == "workflow" else "maintenance",
         activity_type="mm.tool.execute" if caller == "workflow" else "github_issue.reconcile_handoffs",
     ))
+    monkeypatch.setattr(activity, "client", lambda: TemporalParentClient({}))
     service = GitHubService(claim_owner=f"default/{_WORKFLOW}" if caller == "claim-recovery" else None)
     requests = []
 
@@ -862,6 +864,8 @@ def native_review_activity(monkeypatch, repository_consumers):
             workflow_id="merge-automation:review-only", workflow_run_id="review-run-1"
         ),
     )
+    parents = TemporalParentClient({"merge-automation:review-only": _WORKFLOW})
+    monkeypatch.setattr(activity, "client", lambda: parents)
 
 
 @pytest.mark.parametrize("owner_principal", ["user-1", "system"])

@@ -36,6 +36,7 @@ from api_service.services.provider_profile_service import (
     apply_oauth_validation_failure,
     get_first_party_oauth_profile,
     normalize_runtime_default_profile,
+    owned_credential_volume,
     sync_provider_profile_manager,
 )
 from api_service.db.models import (
@@ -51,6 +52,11 @@ from api_service.db.models import (
 from moonmind.schemas.agent_runtime_models import validate_codex_oauth_profile_refs
 from moonmind.provider_profiles.oauth_policy import (
     effective_oauth_capacity_for_finalization,
+)
+from moonmind.security.resource_owner import (
+    OPERATOR_OWNER_ID,
+    admitted_owner_id,
+    recorded_owner_id,
 )
 from moonmind.utils.logging import redact_sensitive_text
 from moonmind.workflows.temporal.client import TemporalClientAdapter
@@ -289,17 +295,49 @@ async def _get_profile_for_session(
     *,
     current_user: Any = None,
 ) -> ManagedAgentProviderProfile | None:
-    # Single-user (#4349): provider profiles are instance resources.
-    # ``current_user`` is accepted for caller compatibility but never used
-    # as a visibility predicate; legacy ``owner_user_id`` is provenance.
+    """The session's profile, when the caller owns it."""
+
     if not session.profile_id:
         return None
     result = await db.execute(
         select(ManagedAgentProviderProfile).where(
             ManagedAgentProviderProfile.profile_id == session.profile_id,
+            ManagedAgentProviderProfile.owner_id == admitted_owner_id(current_user),
         )
     )
     return result.scalars().first()
+
+
+async def _owned_session(
+    db: AsyncSession,
+    session_id: str,
+    user: Any,
+) -> ManagedAgentOAuthSession:
+    """Load a sign-in session of the caller's; another owner's reads as missing.
+
+    A session belongs to its profile's owner. Only the operator starts one
+    before its profile exists, and a session that outlives its profile keeps
+    the owner it was started for.
+    """
+
+    result = await db.execute(
+        select(ManagedAgentOAuthSession).where(
+            ManagedAgentOAuthSession.session_id == session_id
+        )
+    )
+    session = result.scalars().first()
+    if session is not None:
+        profile_owner = await db.scalar(
+            select(ManagedAgentProviderProfile.owner_id).where(
+                ManagedAgentProviderProfile.profile_id == session.profile_id
+            )
+        )
+        recorded = profile_owner or (session.metadata_json or {}).get("owner_id")
+        if recorded_owner_id(recorded) == admitted_owner_id(user):
+            return session
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
+    )
 
 
 async def _oauth_session_is_superseded(
@@ -358,7 +396,37 @@ async def create_oauth_session(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
-    volume_ref = request.volume_ref or _oauth_default(request.runtime_id, "volume_ref")
+    owner_id = admitted_owner_id(current_user)
+    profile_result = await db.execute(
+        select(ManagedAgentProviderProfile).where(
+            ManagedAgentProviderProfile.profile_id == request.profile_id
+        )
+    )
+    existing_profile = profile_result.scalars().first()
+    # Only the operator signs in before the profile exists: anyone else's
+    # sign-in is owned through a profile they created first.
+    if (
+        recorded_owner_id(existing_profile.owner_id) != owner_id
+        if existing_profile is not None
+        else owner_id != OPERATOR_OWNER_ID
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found"
+        )
+    default_volume_ref = _oauth_default(request.runtime_id, "volume_ref")
+    volume_ref = await owned_credential_volume(
+        db,
+        owner_id=owner_id,
+        runtime_id=request.runtime_id,
+        profile_id=request.profile_id,
+        requested=request.volume_ref,
+        default=default_volume_ref,
+    )
+    if volume_ref is None and (request.volume_ref or default_volume_ref):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Credential volume not found",
+        )
     volume_mount_path = request.volume_mount_path or _oauth_default(
         request.runtime_id, "volume_mount_path"
     )
@@ -382,15 +450,6 @@ async def create_oauth_session(
     )
 
     await _expire_stale_active_sessions(db, profile_id=request.profile_id)
-
-    profile_result = await db.execute(
-        select(ManagedAgentProviderProfile).where(
-            ManagedAgentProviderProfile.profile_id == request.profile_id
-        )
-    )
-    existing_profile = profile_result.scalars().first()
-    # Single-user (#4349): no human-owner gate on profile use. Legacy
-    # ``owner_user_id`` is provenance, never an authorization predicate.
 
     # Check for existing active session for this profile
     result = await db.execute(
@@ -469,6 +528,7 @@ async def create_oauth_session(
             "max_parallel_runs": request.max_parallel_runs,
             "cooldown_after_429_seconds": request.cooldown_after_429_seconds,
             "rate_limit_policy": request.rate_limit_policy.value,
+            **({"owner_id": owner_id} if owner_id != OPERATOR_OWNER_ID else {}),
         },
     )
     db.add(new_session)
@@ -500,16 +560,7 @@ async def get_oauth_session(
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
 ):
-    result = await db.execute(
-        select(ManagedAgentOAuthSession).where(
-            ManagedAgentOAuthSession.session_id == session_id,
-        )
-    )
-    session = result.scalars().first()
-    if not session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
-        )
+    session = await _owned_session(db, session_id, current_user)
 
     profile = await _get_profile_for_session(db, session, current_user=current_user)
     return _oauth_session_response(session, profile=profile)
@@ -522,16 +573,7 @@ async def cancel_oauth_session(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
-    result = await db.execute(
-        select(ManagedAgentOAuthSession).where(
-            ManagedAgentOAuthSession.session_id == session_id,
-        )
-    )
-    session = result.scalars().first()
-    if not session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
-        )
+    session = await _owned_session(db, session_id, current_user)
 
     if session.status not in [
         OAuthSessionStatus.PENDING,
@@ -565,17 +607,7 @@ async def attach_oauth_terminal(
     db: AsyncSession = Depends(get_async_session),
     current_user: Any = Depends(get_instance_access),
 ):
-    result = await db.execute(
-        select(ManagedAgentOAuthSession).where(
-            ManagedAgentOAuthSession.session_id == session_id,
-        )
-    )
-    session_obj = result.scalars().first()
-    if not session_obj:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Session not found",
-        )
+    session_obj = await _owned_session(db, session_id, current_user)
     if session_obj.status not in _TERMINAL_ATTACH_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -775,16 +807,7 @@ async def finalize_oauth_session(
     current_user: Any = Depends(get_instance_access),
     temporal: TemporalClientAdapter = Depends(get_temporal_client_adapter),
 ):
-    result = await db.execute(
-        select(ManagedAgentOAuthSession).where(
-            ManagedAgentOAuthSession.session_id == session_id,
-        )
-    )
-    session_obj = result.scalars().first()
-    if not session_obj:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
-        )
+    session_obj = await _owned_session(db, session_id, current_user)
 
     if (
         _oauth_session_is_expired(session_obj)
@@ -922,9 +945,6 @@ async def finalize_oauth_session(
             detail=f"Unsupported rate_limit_policy: {policy_str}",
         )
 
-    # Single-user (#4349): no human-owner gate on profile finalize.
-    # Legacy ``owner_user_id`` is provenance, never authorization.
-
     connected_at = datetime.now(timezone.utc)
     try:
         effective_max_parallel_runs = effective_oauth_capacity_for_finalization(
@@ -1010,8 +1030,7 @@ async def finalize_oauth_session(
     else:
         new_profile = ManagedAgentProviderProfile(
             profile_id=session_obj.profile_id,
-            # Single-user (#4349): no human owner on created profiles.
-            owner_user_id=None,
+            owner_id=admitted_owner_id(current_user),
             **profile_data,
         )
         db.add(new_profile)
@@ -1074,7 +1093,6 @@ async def _disable_profile_after_failed_verification(
     any first-party OAuth profile (Claude or Codex) flowing through
     finalize, not just the Claude-only validate endpoint.
     """
-    # Single-user (#4349): no human-owner gate; legacy owner is provenance.
     if not session_obj.profile_id:
         return
     profile = await db.get(ManagedAgentProviderProfile, session_obj.profile_id)
@@ -1089,6 +1107,7 @@ async def _disable_profile_after_failed_verification(
     await normalize_runtime_default_profile(
         session=db,
         runtime_id=profile.runtime_id,
+        owner_id=recorded_owner_id(profile.owner_id),
     )
     await sync_provider_profile_manager(
         session=db,
@@ -1160,16 +1179,7 @@ async def reconnect_oauth_session(
 
     Copies the profile and volume settings from the previous session.
     """
-    result = await db.execute(
-        select(ManagedAgentOAuthSession).where(
-            ManagedAgentOAuthSession.session_id == session_id,
-        )
-    )
-    old_session = result.scalars().first()
-    if not old_session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found"
-        )
+    old_session = await _owned_session(db, session_id, current_user)
 
     reconnectable_statuses = [
         OAuthSessionStatus.EXPIRED,

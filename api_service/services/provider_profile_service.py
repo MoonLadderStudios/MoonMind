@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,6 +22,7 @@ from api_service.services.provider_profile_readiness import (
 )
 from moonmind.provider_profiles.model_tiers import coerce_model_effort_tier_policy
 from moonmind.provider_profiles.oauth_policy import oauth_home_path_keys
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
 from moonmind.utils.logging import redact_profile_file_templates, redact_sensitive_payload
 from moonmind.workflows.provider_failures import (
     ProviderFailureEvent,
@@ -57,14 +59,55 @@ def record_provider_probe_observation(
     behavior["auth_readiness"] = readiness
     profile.command_behavior = behavior
 
+def guided_oauth_volume_ref(*, runtime_id: str, profile_id: str) -> str:
+    """Return a stable opaque volume name owned by one guided OAuth profile."""
+
+    digest = hashlib.sha256(
+        f"{runtime_id.strip()}\0{profile_id.strip()}".encode("utf-8")
+    ).hexdigest()[:24]
+    return f"moonmind_oauth_{digest}"
+
+
+async def owned_credential_volume(
+    session: AsyncSession,
+    *,
+    owner_id: str,
+    runtime_id: str,
+    profile_id: str,
+    requested: str | None,
+    default: str | None = None,
+) -> str | None:
+    """Volume a profile's OAuth credentials live in; None if it is not its owner's.
+
+    A volume belongs to its profile's owner. Deployment volumes, including
+    each runtime's shared default, are the operator's, so anyone else's profile
+    keeps its sign-in in the volume reserved for that profile.
+    """
+
+    if owner_id != OPERATOR_OWNER_ID:
+        reserved = guided_oauth_volume_ref(
+            runtime_id=runtime_id, profile_id=profile_id
+        )
+        return reserved if requested in (None, "", reserved) else None
+    volume_ref = requested or default
+    holders = await session.execute(
+        select(ManagedAgentProviderProfile.owner_id).where(
+            ManagedAgentProviderProfile.volume_ref == volume_ref,
+            ManagedAgentProviderProfile.owner_id != OPERATOR_OWNER_ID,
+        )
+    )
+    return None if volume_ref and holders.first() is not None else volume_ref
+
+
 async def normalize_runtime_default_profile(
     *,
     session: AsyncSession,
     runtime_id: str,
     preferred_profile_id: str | None = None,
     operator_selected: bool = False,
+    owner_id: str = OPERATOR_OWNER_ID,
 ) -> str | None:
-    """Ensure exactly one provider profile is marked default for a runtime.
+    """Ensure an owner has exactly one default provider profile for a runtime.
 
     This is the single authority boundary for runtime-default ownership.
 
@@ -80,7 +123,7 @@ async def normalize_runtime_default_profile(
       operator selected explicitly.
 
     The stamp is cleared from any profile that loses the default, so at most one
-    row per runtime carries it.
+    row per owner and runtime carries it.
     """
 
     normalized_runtime_id = str(runtime_id or "").strip()
@@ -89,7 +132,10 @@ async def normalize_runtime_default_profile(
 
     stmt = (
         select(ManagedAgentProviderProfile)
-        .where(ManagedAgentProviderProfile.runtime_id == normalized_runtime_id)
+        .where(
+            ManagedAgentProviderProfile.owner_id == owner_id,
+            ManagedAgentProviderProfile.runtime_id == normalized_runtime_id,
+        )
         .order_by(
             case((ManagedAgentProviderProfile.enabled.is_(True), 1), else_=0).desc(),
             case((ManagedAgentProviderProfile.is_default.is_(True), 1), else_=0).desc(),
@@ -197,6 +243,7 @@ def _manager_profile_payload(
     redacted_model_tiers = redact_sensitive_payload(model_tiers)
     return {
         "profile_id": row.profile_id,
+        "owner_id": recorded_owner_id(row.owner_id),
         "is_default": row.is_default,
         "runtime_id": row.runtime_id,
         "provider_id": row.provider_id,
@@ -273,19 +320,16 @@ async def sync_provider_profile_manager(
     )
     result = await session.execute(stmt)
     rows = list(result.scalars().all())
-    managed_secret_statuses = await _managed_secret_statuses_for_profiles(
-        session=session,
-        rows=rows,
-    )
+    statuses = await managed_secret_statuses_by_owner(session=session, rows=rows)
     profiles_payload = [
         _manager_profile_payload(
             row,
-            managed_secret_statuses=managed_secret_statuses,
+            managed_secret_statuses=statuses[recorded_owner_id(row.owner_id)],
         )
         for row in rows
         if provider_profile_launch_ready(
             row,
-            managed_secret_statuses=managed_secret_statuses,
+            managed_secret_statuses=statuses[recorded_owner_id(row.owner_id)],
         )
     ]
 
@@ -338,6 +382,8 @@ async def _managed_secret_statuses_for_profiles(
     session: AsyncSession,
     rows: list[ManagedAgentProviderProfile],
 ) -> dict[str, str]:
+    """Status of the secrets one owner's profiles reference, by slug."""
+
     slugs: set[str] = set()
     for row in rows:
         if not isinstance(row.secret_refs, dict):
@@ -352,11 +398,32 @@ async def _managed_secret_statuses_for_profiles(
         return {}
 
     result = await session.execute(
-        select(ManagedSecret).where(ManagedSecret.slug.in_(slugs))
+        select(ManagedSecret).where(
+            ManagedSecret.owner_id == recorded_owner_id(rows[0].owner_id),
+            ManagedSecret.slug.in_(slugs),
+        )
     )
     return {
         row.slug: row.status.value if row.status else ""
         for row in result.scalars().all()
+    }
+
+
+async def managed_secret_statuses_by_owner(
+    *,
+    session: AsyncSession,
+    rows: list[ManagedAgentProviderProfile],
+) -> dict[str, dict[str, str]]:
+    """Secret statuses for profiles of several owners, who may share slugs."""
+
+    by_owner: dict[str, list[ManagedAgentProviderProfile]] = {}
+    for row in rows:
+        by_owner.setdefault(recorded_owner_id(row.owner_id), []).append(row)
+    return {
+        owner_id: await _managed_secret_statuses_for_profiles(
+            session=session, rows=owned
+        )
+        for owner_id, owned in by_owner.items()
     }
 
 

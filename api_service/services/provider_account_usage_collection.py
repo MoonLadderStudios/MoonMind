@@ -61,6 +61,11 @@ class TemporalAccountUsageDispatcher:
         return await self._adapter.get_client()
 
     async def dispatch(self, request: CollectionRequest) -> DispatchResult:
+        from temporalio.common import (
+            SearchAttributeKey,
+            SearchAttributePair,
+            TypedSearchAttributes,
+        )
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
         from moonmind.workflows.temporal.activity_catalog import get_workflow_task_queue
@@ -87,6 +92,19 @@ class TemporalAccountUsageDispatcher:
                 id=workflow_id_for_attempt(request.profile_id, request.attempt_id),
                 task_queue=get_workflow_task_queue(),
                 execution_timeout=_EXECUTION_TIMEOUT,
+                # The run has no API record, so these are the only record of
+                # whose credential home it may read (``workflow_owner_id``).
+                search_attributes=TypedSearchAttributes(
+                    [
+                        SearchAttributePair(
+                            SearchAttributeKey.for_keyword("mm_owner_type"), "user"
+                        ),
+                        SearchAttributePair(
+                            SearchAttributeKey.for_keyword("mm_owner_id"),
+                            request.owner_id,
+                        ),
+                    ]
+                ),
             )
         except WorkflowAlreadyStartedError:
             # A retried dispatch of the same attempt; it is already collecting.

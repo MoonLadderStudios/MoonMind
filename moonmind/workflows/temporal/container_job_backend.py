@@ -86,6 +86,7 @@ from moonmind.schemas.workspace_locator_models import (
     ManagedWorkspaceLocator,
     SandboxWorkspaceLocator,
 )
+from moonmind.security.acting_owner import acting_for_run
 from moonmind.security.cloud_assessments import (
     CloudImage,
     summarize_cloud_assessment,
@@ -2822,16 +2823,23 @@ class DockerContainerJobBackend:
                 args.extend(("--env", f"{item.name}={item.value}"))
         return args
 
-    async def _resolve_workload_secret(self, decision) -> str:
+    async def _resolve_workload_secret(self, request, decision) -> str:
+        """Resolve one admitted credential as the owner of the launching run.
+
+        That run's scope names the credential. The job's own workflow has no
+        recorded owner, so it would otherwise read the operator's secrets.
+        """
+
         if self._resolve_secret is None:
             raise ContainerJobBackendError(
                 ContainerJobFailureClass.CREDENTIAL_UNRESOLVED,
                 "workload credential resolution is unavailable on this worker",
             )
         try:
-            return await self._resolve_secret(
-                decision.credential_ref, decision.credential_revision
-            )
+            with acting_for_run(request.request.source.workflow_id):
+                return await self._resolve_secret(
+                    decision.credential_ref, decision.credential_revision
+                )
         except Exception as exc:  # noqa: BLE001 - resolver text may echo refs
             raise ContainerJobBackendError(
                 ContainerJobFailureClass.CREDENTIAL_UNRESOLVED,
@@ -2872,7 +2880,7 @@ class DockerContainerJobBackend:
             raise ContainerJobBackendError(
                 ContainerJobFailureClass.CREDENTIAL_EXPIRED, str(exc)
             ) from exc
-        source_value = await self._resolve_workload_secret(decision)
+        source_value = await self._resolve_workload_secret(request, decision)
         try:
             source = parse_aws_source(source_value)
         except ValueError as exc:
@@ -2963,11 +2971,11 @@ class DockerContainerJobBackend:
                 )
             elif slot.delivery == "env":
                 environment[slot.environment_name] = (
-                    await self._resolve_workload_secret(decision)
+                    await self._resolve_workload_secret(request, decision)
                 )
             else:
                 files[slot.name] = (
-                    await self._resolve_workload_secret(decision)
+                    await self._resolve_workload_secret(request, decision)
                 ).encode()
         try:
             await asyncio.to_thread(
@@ -3021,7 +3029,7 @@ class DockerContainerJobBackend:
             for _, decision in self._workload_decisions(
                 request, datetime.now(timezone.utc)
             ):
-                await self._resolve_workload_secret(decision)
+                await self._resolve_workload_secret(request, decision)
         except ContainerJobBackendError:
             await self.stop_container(request)
             raise
@@ -3729,7 +3737,7 @@ class DockerContainerJobBackend:
             ) from exc
         if decision is None:
             return []
-        secret = await self._resolve_workload_secret(decision)
+        secret = await self._resolve_workload_secret(request, decision)
         try:
             await asyncio.to_thread(
                 attachments.deliver_credential,

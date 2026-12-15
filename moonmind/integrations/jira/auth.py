@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from moonmind.config.settings import AtlassianSettings, settings
 from moonmind.integrations.jira.errors import JiraToolError
+from moonmind.security.acting_owner import acting_owner
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID
 from moonmind.workflows.temporal.runtime.managed_api_key_resolve import (
     resolve_managed_api_key_reference,
 )
@@ -42,7 +44,9 @@ async def _resolve_binding_value(
     ref = str(secret_ref or "").strip()
     if ref:
         try:
-            return str(await resolve_managed_api_key_reference(ref)).strip() or None
+            # The binding is deployment configuration, whoever's run uses it.
+            with acting_owner(OPERATOR_OWNER_ID):
+                return str(await resolve_managed_api_key_reference(ref)).strip() or None
         except Exception:
             raise JiraToolError(
                 f"Jira binding '{binding_name}' could not be resolved.",

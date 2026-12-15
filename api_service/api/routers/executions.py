@@ -22,6 +22,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from api_service.auth_providers import get_artifact_access
 from moonmind.core.artifacts import canonical_artifact_ref
+from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 from moonmind.workflows.skills.optional_quality_review import (
     OptionalReviewRequest,
@@ -236,6 +237,7 @@ from moonmind.schemas.temporal_models import (
     normalize_dependency_ids,
 )
 from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.acting_owner import connection_principal, current_owner_id
 from moonmind.security.workload_profiles import AdmittedAssessmentScope
 from moonmind.services.skill_step_inputs import validate_skill_step_inputs
 from moonmind.statuses.compat import (
@@ -2486,7 +2488,7 @@ def _execution_principal(user: OperatorAdmission | None) -> str:
     remain provenance on retained records.
     """
     if isinstance(user, OperatorAdmission):
-        return instance_operator_principal()
+        return user.owner_id
     return scoped_batch_repository_principal(user) or _owner_id(user) or "system"
 
 
@@ -6523,7 +6525,7 @@ async def _hydrate_provider_profile_metadata(
     if not profile_id or session is None:
         return execution
     try:
-        profile = await session.get(ManagedAgentProviderProfile, profile_id)
+        profile = await load_own_profile(session, profile_id)
     except Exception as exc:
         logger.warning(
             "Failed to hydrate provider profile metadata for execution %s profile %s: %s",
@@ -8231,7 +8233,7 @@ async def _steps_keep_profile_authority(
             # tier table. Missing lookup evidence keeps the narrow native route.
             if not callable(getattr(session, "get", None)):
                 return False
-            selected_provider = await session.get(ManagedAgentProviderProfile, profile_ref)
+            selected_provider = await load_own_profile(session, profile_ref)
             if selected_provider is None:
                 return False
             if mode and normalize_runtime_id(mode) not in {"omnigent", normalize_runtime_id(selected_provider.runtime_id)}:
@@ -8350,6 +8352,7 @@ async def _load_default_provider_profile_for_runtime(
         select(ManagedAgentProviderProfile)
         .where(
             ManagedAgentProviderProfile.runtime_id == runtime_id,
+            ManagedAgentProviderProfile.owner_id == await current_owner_id(),
             ManagedAgentProviderProfile.enabled.is_(True),
         )
         .order_by(
@@ -9272,11 +9275,7 @@ async def _resolve_step_runtime_selections(
         provider_profile = None
         default_profile_id = None
         if effective_profile_id and session is not None:
-            from api_service.db.models import ManagedAgentProviderProfile
-
-            provider_profile = await session.get(
-                ManagedAgentProviderProfile, effective_profile_id
-            )
+            provider_profile = await load_own_profile(session, effective_profile_id)
             if not defer_account_validation:
                 if provider_profile is None and raw_step_profile_id:
                     raise _invalid_workflow_request(
@@ -11172,8 +11171,9 @@ async def _route_omitted_git_connection(
         return value
     from api_service.services.repository_connections import RepositoryConnectionService
 
+    principal_ref, scope = await connection_principal(principal)
     connection_ref = await RepositoryConnectionService(session).routed_connection_ref(
-        name.strip(), principal_ref=principal, principal_scope=("system", None)
+        name.strip(), principal_ref=principal_ref, principal_scope=scope
     )
     return {**value, "connectionRef": connection_ref} if connection_ref else value
 
@@ -11608,14 +11608,15 @@ async def _admit_repository_tool_selections(
             f"{TOOL_NAME} steps need their repository connection admitted."
         )
     service = RepositoryConnectionService(session)
+    principal_ref, scope = await connection_principal(principal)
     admissions = []
     for connection_ref, project in selections:
         try:
             admitted = await service.admit_selected_use(
                 connection_ref,
                 project,
-                principal_ref=principal,
-                principal_scope=("system", None),
+                principal_ref=principal_ref,
+                principal_scope=scope,
             )
         except RepositoryRouteError as exc:
             raise _invalid_workflow_request(
@@ -12601,9 +12602,8 @@ async def _create_execution_from_workflow_request(
                 "omnigent.executionTargetRef must match the selected "
                 "Agent Profile executionProfileRef."
             )
-        selected_provider_profile = await session.get(
-            ManagedAgentProviderProfile,
-            str(profile_snapshot["providerProfileRef"]),
+        selected_provider_profile = await load_own_profile(
+            session, str(profile_snapshot["providerProfileRef"])
         )
         if selected_provider_profile is None:
             raise _invalid_workflow_request(
@@ -13684,8 +13684,8 @@ async def _handle_recurring_schedule(
             timezone=schedule.timezone or "UTC",
             scope_type=scope_type,
             scope_ref=None,
-            # Single-user (#4351): new schedules carry no human owner;
-            # legacy owner values persist as provenance on old rows.
+            # The service records the admitted owner; this column is
+            # account-era provenance.
             owner_user_id=None,
             target=target,
             assessment_already_admitted=assessment_already_admitted,
