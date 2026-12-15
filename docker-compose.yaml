@@ -100,6 +100,9 @@ services:
       # enablement variables.
       - OMNIGENT_ENABLED=${OMNIGENT_ENABLED:-true}
       - OMNIGENT_SERVER_URL=${OMNIGENT_SERVER_URL:-http://omnigent:8000}
+      - OMNIGENT_AUTH_ENABLED=${OMNIGENT_AUTH_ENABLED:-0}
+      - OMNIGENT_AUTH_PROVIDER=${OMNIGENT_AUTH_PROVIDER:-}
+      - OMNIGENT_MACHINE_SUB=${OMNIGENT_MACHINE_SUB:-}
       # Native Omnigent Workflow Chat UI is served through MoonMind-scoped routes
       # (MoonLadderStudios/MoonMind#3638): the browser reaches the native UI at
       # /omnigent-ui/workflow-chat/{chatBindingId} on the MoonMind origin, never
@@ -433,6 +436,9 @@ services:
       # gate a fresh install with no .env fails every Omnigent task.
       - OMNIGENT_ENABLED=${OMNIGENT_ENABLED:-true}
       - OMNIGENT_SERVER_URL=${OMNIGENT_SERVER_URL:-http://omnigent:8000}
+      - OMNIGENT_AUTH_ENABLED=${OMNIGENT_AUTH_ENABLED:-0}
+      - OMNIGENT_AUTH_PROVIDER=${OMNIGENT_AUTH_PROVIDER:-}
+      - OMNIGENT_MACHINE_SUB=${OMNIGENT_MACHINE_SUB:-}
       - TEMPORAL_ARTIFACT_BACKEND=${TEMPORAL_ARTIFACT_BACKEND:-s3}
       - TEMPORAL_ARTIFACT_S3_ENDPOINT=${TEMPORAL_ARTIFACT_S3_ENDPOINT:-http://moonmind-temporal-artifacts-s3:9000}
       - TEMPORAL_ARTIFACT_S3_PUBLIC_ENDPOINT=${TEMPORAL_ARTIFACT_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
@@ -614,6 +620,9 @@ services:
       - MOONMIND_CONTAINER_JOBS_ENABLED=${MOONMIND_CONTAINER_JOBS_ENABLED:-true}
       - OMNIGENT_ENABLED=${OMNIGENT_ENABLED:-true}
       - OMNIGENT_SERVER_URL=${OMNIGENT_SERVER_URL:-http://omnigent:8000}
+      - OMNIGENT_AUTH_ENABLED=${OMNIGENT_AUTH_ENABLED:-0}
+      - OMNIGENT_AUTH_PROVIDER=${OMNIGENT_AUTH_PROVIDER:-}
+      - OMNIGENT_MACHINE_SUB=${OMNIGENT_MACHINE_SUB:-}
       - OMNIGENT_IMAGE_REF=${OMNIGENT_IMAGE_REF:-}
       - OMNIGENT_BUILD_DIGEST=${OMNIGENT_BUILD_DIGEST:-}
       - OMNIGENT_OPENCODE_HOST_IMAGE_REF=${OMNIGENT_OPENCODE_HOST_IMAGE_REF:-}
@@ -818,6 +827,9 @@ services:
       # and the singular release record is never created.
       - OMNIGENT_ENABLED=${OMNIGENT_ENABLED:-true}
       - OMNIGENT_SERVER_URL=${OMNIGENT_SERVER_URL:-http://omnigent:8000}
+      - OMNIGENT_AUTH_ENABLED=${OMNIGENT_AUTH_ENABLED:-0}
+      - OMNIGENT_AUTH_PROVIDER=${OMNIGENT_AUTH_PROVIDER:-}
+      - OMNIGENT_MACHINE_SUB=${OMNIGENT_MACHINE_SUB:-}
       # Resolve new releases from the same mutable image inputs as the API
       # and runtime worker. Without these defaults, an omitted .env setting
       # leaves migration with no host candidate and retains the old image.
@@ -1026,9 +1038,43 @@ services:
       - control-plane-network
     restart: "no"
 
+  # Gives Omnigent the digest of MoonMind's machine-client secret. Omnigent
+  # never mounts the secrets volume, and this does nothing until
+  # OMNIGENT_MACHINE_SUB names a principal and Omnigent's accounts are on.
+  omnigent-machine-client-init:
+    logging: *container-logs
+    image: ${MOONMIND_IMAGE:-ghcr.io/moonladderstudios/moonmind:latest}
+    user: "0:0"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - PYTHONPATH=/app
+      - ARTIFACT_DIR=${OMNIGENT_ARTIFACT_DIR:-/data/artifacts}
+      - OMNIGENT_AUTH_ENABLED=${OMNIGENT_AUTH_ENABLED:-0}
+      - OMNIGENT_AUTH_PROVIDER=${OMNIGENT_AUTH_PROVIDER:-}
+      - OMNIGENT_ACCOUNTS_COOKIE_SECRET=${OMNIGENT_ACCOUNTS_COOKIE_SECRET:-}
+      - OMNIGENT_OIDC_ISSUER=${OMNIGENT_OIDC_ISSUER:-}
+      - OMNIGENT_MACHINE_SUB=${OMNIGENT_MACHINE_SUB:-}
+    command: ["python", "-m", "moonmind.omnigent.machine_client_init"]
+    volumes:
+      - moonmind_secrets:/app/var/secrets
+      - omnigent-data:/data
+    network_mode: none
+    restart: "no"
+
   omnigent:
     logging: *container-logs
     image: ${OMNIGENT_IMAGE_REF:-${OMNIGENT_IMAGE:-ghcr.io/omnigent-ai/omnigent-server}:${OMNIGENT_IMAGE_TAG:-latest}}
+    # The image's own command, with the machine client added when there is one.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -a
+        [ ! -f /data/moonmind/machine-client.env ] || . /data/moonmind/machine-client.env
+        set +a
+        exec python /app/entrypoint.py
     env_file:
       - path: .env
         required: false
@@ -1082,6 +1128,8 @@ services:
       omnigent-db-init:
         condition: service_completed_successfully
       omnigent-agent-init:
+        condition: service_completed_successfully
+      omnigent-machine-client-init:
         condition: service_completed_successfully
     networks:
       - control-plane-network

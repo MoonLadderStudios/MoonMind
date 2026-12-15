@@ -90,6 +90,7 @@ from moonmind.omnigent.host_services.registration import (
 from moonmind.omnigent.host_services.runtime_scripts import OmnigentRuntimeScriptService
 from moonmind.omnigent.settings import (
     resolved_api_token,
+    resolved_expected_host_owner,
     resolved_host_runner_token,
     resolved_server_url,
 )
@@ -131,7 +132,7 @@ def _host_server_url() -> str:
 
 
 def _expected_host_owner() -> str:
-    return os.getenv("MOONMIND_OMNIGENT_EXPECTED_HOST_OWNER", "").strip()
+    return resolved_expected_host_owner()
 
 
 def _network_ref() -> str:

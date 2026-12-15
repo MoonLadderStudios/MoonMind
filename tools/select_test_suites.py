@@ -497,6 +497,11 @@ EXACT_ARTIFACT_EXACT = {
     "moonmind/omnigent/bridge_store.py",
     "moonmind/omnigent/workspace_publication.py",
     "tools/register_omnigent_agent.py",
+    # The machine identity is proven only against a real Omnigent login.
+    "moonmind/omnigent/machine_client.py",
+    "moonmind/omnigent/machine_client_init.py",
+    "tests/integration/omnigent/host_launch_token_journey.py",
+    "tests/integration/omnigent/machine_client_journey.py",
 }
 
 EXACT_ARTIFACT_PREFIXES = (

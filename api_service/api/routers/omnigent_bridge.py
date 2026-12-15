@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal
@@ -28,6 +29,7 @@ from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
 
 import aiohttp
+import httpx
 from fastapi import (
     APIRouter,
     Depends,
@@ -134,6 +136,7 @@ from moonmind.omnigent.effective_capabilities import (
     resolve_bridge_row_capabilities,
 )
 
+from moonmind.omnigent.machine_client import bearer_token
 from moonmind.omnigent.native_outbound_scan import (
     NativeScanBlockedError,
     NativeScanEnforcementError,
@@ -4653,9 +4656,6 @@ async def _dispatch_native_ui_http(
     content_type = request.headers.get("content-type")
     if content_type:
         headers["Content-Type"] = str(content_type)
-    token = resolved_api_token()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     idempotency_key = request.headers.get("idempotency-key")
     if idempotency_key:
         headers["Idempotency-Key"] = str(idempotency_key)[:256]
@@ -4663,78 +4663,80 @@ async def _dispatch_native_ui_http(
     dispatch_time = datetime.now(tz=UTC).isoformat() if route.mutation else None
     receipt_result: dict[str, Any] | None = None
     try:
-        async with aiohttp.ClientSession(headers=headers) as client:
-            async with client.request(
+        async with _authenticated_upstream(
+            lambda client: client.request(
                 request.method.upper(),
                 upstream_url,
                 data=body or None,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=30),
-            ) as upstream:
-                chunks: list[bytes] = []
-                received = 0
-                async for chunk in upstream.content.iter_chunked(64 * 1024):
-                    received += len(chunk)
-                    if received > _FACADE_MAX_BODY_BYTES:
-                        raise WorkflowChatFacadeError(
-                            "The upstream response exceeds the facade limit.",
-                            failure_class="integration_error",
-                            status_code=502,
-                            code=CODE_PAYLOAD_TOO_LARGE,
-                        )
-                    chunks.append(chunk)
-                payload = b"".join(chunks)
-                response_type = str(
-                    upstream.headers.get("content-type") or "application/octet-stream"
-                )
-                normalized_json: Any = None
-                if "json" in response_type.lower() and upstream.status not in {
-                    204,
-                    304,
-                }:
-                    try:
-                        value = json.loads(payload)
-                    except (json.JSONDecodeError, ValueError) as exc:
-                        raise WorkflowChatFacadeError(
-                            "The upstream response is not valid JSON.",
-                            failure_class="integration_error",
-                            status_code=502,
-                            code="omnigent_bridge_upstream_payload",
-                        ) from exc
-                    if value is not None:
-                        value = _virtualize_facade_payload(
-                            value,
-                            provider_session_id=provider_session_id,
-                            chat_binding_id=chat_binding_id,
-                        )
-                        normalized_json = value
-                        payload = json.dumps(value, separators=(",", ":")).encode()
-                response_headers: dict[str, str] = {}
-                disposition = str(upstream.headers.get("content-disposition") or "")
-                if disposition and "\r" not in disposition and "\n" not in disposition:
-                    response_headers["Content-Disposition"] = disposition[:512]
-                location = str(upstream.headers.get("location") or "")
-                if location and "\r" not in location and "\n" not in location:
-                    response_headers["Location"] = _rewrite_native_facade_location(
-                        location,
-                        chat_binding_id=chat_binding_id,
-                        provider_session_id=provider_session_id,
+            ),
+            headers=headers,
+        ) as upstream:
+            chunks: list[bytes] = []
+            received = 0
+            async for chunk in upstream.content.iter_chunked(64 * 1024):
+                received += len(chunk)
+                if received > _FACADE_MAX_BODY_BYTES:
+                    raise WorkflowChatFacadeError(
+                        "The upstream response exceeds the facade limit.",
+                        failure_class="integration_error",
+                        status_code=502,
+                        code=CODE_PAYLOAD_TOO_LARGE,
                     )
-                result = Response(
-                    content=payload,
-                    status_code=upstream.status,
-                    media_type=response_type.split(";", 1)[0],
-                    headers=response_headers,
+                chunks.append(chunk)
+            payload = b"".join(chunks)
+            response_type = str(
+                upstream.headers.get("content-type") or "application/octet-stream"
+            )
+            normalized_json: Any = None
+            if "json" in response_type.lower() and upstream.status not in {
+                204,
+                304,
+            }:
+                try:
+                    value = json.loads(payload)
+                except (json.JSONDecodeError, ValueError) as exc:
+                    raise WorkflowChatFacadeError(
+                        "The upstream response is not valid JSON.",
+                        failure_class="integration_error",
+                        status_code=502,
+                        code="omnigent_bridge_upstream_payload",
+                    ) from exc
+                if value is not None:
+                    value = _virtualize_facade_payload(
+                        value,
+                        provider_session_id=provider_session_id,
+                        chat_binding_id=chat_binding_id,
+                    )
+                    normalized_json = value
+                    payload = json.dumps(value, separators=(",", ":")).encode()
+            response_headers: dict[str, str] = {}
+            disposition = str(upstream.headers.get("content-disposition") or "")
+            if disposition and "\r" not in disposition and "\n" not in disposition:
+                response_headers["Content-Disposition"] = disposition[:512]
+            location = str(upstream.headers.get("location") or "")
+            if location and "\r" not in location and "\n" not in location:
+                response_headers["Location"] = _rewrite_native_facade_location(
+                    location,
+                    chat_binding_id=chat_binding_id,
+                    provider_session_id=provider_session_id,
                 )
-                receipt_result = {
-                    "statusCode": upstream.status,
-                    "mediaType": response_type.split(";", 1)[0],
-                    "headers": response_headers,
-                    "bodyDigest": sha256(payload).hexdigest(),
-                }
-                if normalized_json is not None:
-                    receipt_result["json"] = normalized_json
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            result = Response(
+                content=payload,
+                status_code=upstream.status,
+                media_type=response_type.split(";", 1)[0],
+                headers=response_headers,
+            )
+            receipt_result = {
+                "statusCode": upstream.status,
+                "mediaType": response_type.split(";", 1)[0],
+                "headers": response_headers,
+                "bodyDigest": sha256(payload).hexdigest(),
+            }
+            if normalized_json is not None:
+                receipt_result["json"] = normalized_json
+    except (aiohttp.ClientError, httpx.HTTPError, asyncio.TimeoutError) as exc:
         if route.mutation:
             assert effective_key and scan_evidence and request_time
             await _record_facade_mutation_audit(
@@ -5648,6 +5650,43 @@ def _upstream_ws_url(path: str) -> str:
     return urlunsplit((scheme, configured.netloc, path, "", ""))
 
 
+@asynccontextmanager
+async def _authenticated_upstream(
+    connect: Callable[[aiohttp.ClientSession], Any],
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> AsyncIterator[Any]:
+    """Open one Omnigent exchange, replacing a refused machine token once.
+
+    Omnigent answers an unknown caller with 401, or with 403 when it refuses a
+    WebSocket upgrade, before it acts on the request.
+    """
+
+    credential = resolved_api_token()
+    token = await bearer_token(credential)
+    replaced = isinstance(credential, str)
+    while True:
+        sent = dict(headers or {})
+        if token:
+            sent["Authorization"] = f"Bearer {token}"
+        async with AsyncExitStack() as stack:
+            client = await stack.enter_async_context(aiohttp.ClientSession(headers=sent))
+            try:
+                upstream = await stack.enter_async_context(connect(client))
+                refused = getattr(upstream, "status", None) == 401
+            except aiohttp.WSServerHandshakeError as exc:
+                if replaced or exc.status not in {401, 403}:
+                    raise
+                refused = True
+                upstream = None
+            if refused and not replaced:
+                replaced = True
+                token = await credential.replace(token)
+                continue
+            yield upstream
+            return
+
+
 async def _relay_native_websocket(
     *,
     browser: WebSocket,
@@ -5663,176 +5702,173 @@ async def _relay_native_websocket(
 ) -> None:
     """Relay one reviewed native transport with bounded, renewable authority."""
 
-    headers: dict[str, str] = {}
-    token = resolved_api_token()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     started = time.monotonic()
     recent_messages: list[float] = []
     try:
-        async with aiohttp.ClientSession(headers=headers) as client:
-            async with client.ws_connect(
+        async with _authenticated_upstream(
+            lambda client: client.ws_connect(
                 upstream_url,
                 protocols=([subprotocol] if subprotocol else ()),
                 max_msg_size=_NATIVE_WS_MAX_MESSAGE_BYTES,
                 heartbeat=_NATIVE_WS_IDLE_SECONDS / 2,
                 receive_timeout=None,
-            ) as upstream:
-                await browser.accept(subprotocol=subprotocol)
+            ),
+        ) as upstream:
+            await browser.accept(subprotocol=subprotocol)
 
-                async def browser_to_upstream() -> None:
-                    while True:
-                        # Server-to-browser sockets can be healthy indefinitely
-                        # without browser input. Lifetime and authority monitors,
-                        # plus the upstream heartbeat, own bounded termination.
-                        message = await browser.receive()
-                        kind = message.get("type")
-                        if kind == "websocket.disconnect":
-                            await upstream.close()
-                            return
-                        if browser_read_only and (
-                            message.get("text") is not None
-                            or message.get("bytes") is not None
+            async def browser_to_upstream() -> None:
+                while True:
+                    # Server-to-browser sockets can be healthy indefinitely
+                    # without browser input. Lifetime and authority monitors,
+                    # plus the upstream heartbeat, own bounded termination.
+                    message = await browser.receive()
+                    kind = message.get("type")
+                    if kind == "websocket.disconnect":
+                        await upstream.close()
+                        return
+                    if browser_read_only and (
+                        message.get("text") is not None
+                        or message.get("bytes") is not None
+                    ):
+                        # The facade owns terminal read-only enforcement;
+                        # an upstream query flag is not an input boundary.
+                        await browser.close(
+                            code=WS_CLOSE_READ_ONLY,
+                            reason=CODE_SESSION_READ_ONLY,
+                        )
+                        return
+                    now = time.monotonic()
+                    recent_messages[:] = [
+                        t for t in recent_messages if now - t < 60
+                    ]
+                    if len(recent_messages) >= _NATIVE_WS_MESSAGES_PER_MINUTE:
+                        await browser.close(
+                            code=WS_CLOSE_LIMIT_EXCEEDED,
+                            reason="omnigent_chat_ws_rate_limited",
+                        )
+                        return
+                    recent_messages.append(now)
+                    if message.get("text") is not None:
+                        payload = str(message["text"])
+                        if (
+                            len(payload.encode("utf-8"))
+                            > _NATIVE_WS_MAX_MESSAGE_BYTES
                         ):
-                            # The facade owns terminal read-only enforcement;
-                            # an upstream query flag is not an input boundary.
-                            await browser.close(
-                                code=WS_CLOSE_READ_ONLY,
-                                reason=CODE_SESSION_READ_ONLY,
+                            raise ValueError("message too large")
+                        if browser_frame_filter is not None:
+                            payload = browser_frame_filter(payload)
+                            if payload is None:
+                                continue
+                        receipt = None
+                        if browser_frame_guard is not None:
+                            payload, receipt = await browser_frame_guard(
+                                payload, False
                             )
-                            return
-                        now = time.monotonic()
-                        recent_messages[:] = [
-                            t for t in recent_messages if now - t < 60
-                        ]
-                        if len(recent_messages) >= _NATIVE_WS_MESSAGES_PER_MINUTE:
-                            await browser.close(
-                                code=WS_CLOSE_LIMIT_EXCEEDED,
-                                reason="omnigent_chat_ws_rate_limited",
-                            )
-                            return
-                        recent_messages.append(now)
-                        if message.get("text") is not None:
-                            payload = str(message["text"])
-                            if (
-                                len(payload.encode("utf-8"))
-                                > _NATIVE_WS_MAX_MESSAGE_BYTES
-                            ):
-                                raise ValueError("message too large")
-                            if browser_frame_filter is not None:
-                                payload = browser_frame_filter(payload)
-                                if payload is None:
-                                    continue
-                            receipt = None
-                            if browser_frame_guard is not None:
-                                payload, receipt = await browser_frame_guard(
-                                    payload, False
-                                )
-                            try:
-                                await upstream.send_str(payload)
-                            except Exception:
-                                if (
-                                    browser_frame_audit is not None
-                                    and receipt is not None
-                                ):
-                                    await browser_frame_audit(
-                                        receipt, "delivery_unknown"
-                                    )
-                                raise
-                            if browser_frame_audit is not None and receipt is not None:
-                                await browser_frame_audit(receipt, "posted")
-                        elif message.get("bytes") is not None:
-                            payload = bytes(message["bytes"])
-                            if len(payload) > _NATIVE_WS_MAX_MESSAGE_BYTES:
-                                raise ValueError("message too large")
-                            receipt = None
-                            if browser_frame_guard is not None:
-                                payload, receipt = await browser_frame_guard(
-                                    payload, True
-                                )
-                            try:
-                                await upstream.send_bytes(payload)
-                            except Exception:
-                                if (
-                                    browser_frame_audit is not None
-                                    and receipt is not None
-                                ):
-                                    await browser_frame_audit(
-                                        receipt, "delivery_unknown"
-                                    )
-                                raise
-                            if browser_frame_audit is not None and receipt is not None:
-                                await browser_frame_audit(receipt, "posted")
-
-                async def upstream_to_browser() -> None:
-                    async for message in upstream:
-                        if message.type == aiohttp.WSMsgType.TEXT:
-                            payload = message.data
-                            if upstream_frame_filter is not None:
-                                payload = upstream_frame_filter(payload)
-                                if payload is None:
-                                    continue
-                            await browser.send_text(payload)
-                        elif message.type == aiohttp.WSMsgType.BINARY:
-                            await browser.send_bytes(message.data)
-                        elif message.type in {
-                            aiohttp.WSMsgType.CLOSE,
-                            aiohttp.WSMsgType.CLOSED,
-                            aiohttp.WSMsgType.ERROR,
-                        }:
-                            return
-
-                async def authority_monitor() -> None:
-                    while True:
                         try:
-                            timeout = (
-                                revalidation_timeout(_NATIVE_WS_REAUTH_SECONDS)
-                                if revalidation_timeout is not None
-                                else _NATIVE_WS_REAUTH_SECONDS
+                            await upstream.send_str(payload)
+                        except Exception:
+                            if (
+                                browser_frame_audit is not None
+                                and receipt is not None
+                            ):
+                                await browser_frame_audit(
+                                    receipt, "delivery_unknown"
+                                )
+                            raise
+                        if browser_frame_audit is not None and receipt is not None:
+                            await browser_frame_audit(receipt, "posted")
+                    elif message.get("bytes") is not None:
+                        payload = bytes(message["bytes"])
+                        if len(payload) > _NATIVE_WS_MAX_MESSAGE_BYTES:
+                            raise ValueError("message too large")
+                        receipt = None
+                        if browser_frame_guard is not None:
+                            payload, receipt = await browser_frame_guard(
+                                payload, True
                             )
-                        except HTTPException:
-                            await browser.close(
-                                code=WS_CLOSE_CAPABILITY_DENIED,
-                                reason=CODE_OPERATION_DENIED,
-                            )
-                            await upstream.close()
-                            return
-                        await asyncio.sleep(timeout)
-                        if time.monotonic() - started >= _NATIVE_WS_LIFETIME_SECONDS:
-                            await browser.close(
-                                code=1000, reason="omnigent_chat_ws_lifetime"
-                            )
-                            return
-                        if not await still_authorized():
-                            await browser.close(
-                                code=WS_CLOSE_CAPABILITY_DENIED,
-                                reason=CODE_OPERATION_DENIED,
-                            )
-                            await upstream.close()
-                            return
+                        try:
+                            await upstream.send_bytes(payload)
+                        except Exception:
+                            if (
+                                browser_frame_audit is not None
+                                and receipt is not None
+                            ):
+                                await browser_frame_audit(
+                                    receipt, "delivery_unknown"
+                                )
+                            raise
+                        if browser_frame_audit is not None and receipt is not None:
+                            await browser_frame_audit(receipt, "posted")
 
-                tasks = [
-                    asyncio.create_task(browser_to_upstream()),
-                    asyncio.create_task(upstream_to_browser()),
-                    asyncio.create_task(authority_monitor()),
-                ]
-                done, pending = await asyncio.wait(
-                    tasks, return_when=asyncio.FIRST_COMPLETED
-                )
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
-                for task in done:
-                    task.result()
-                if not upstream.closed:
-                    await upstream.close()
-                try:
-                    await browser.close(code=1000)
-                except RuntimeError:
-                    # Another relay task may already have closed the browser;
-                    # closing a WebSocket is intentionally idempotent here.
-                    return
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+            async def upstream_to_browser() -> None:
+                async for message in upstream:
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        payload = message.data
+                        if upstream_frame_filter is not None:
+                            payload = upstream_frame_filter(payload)
+                            if payload is None:
+                                continue
+                        await browser.send_text(payload)
+                    elif message.type == aiohttp.WSMsgType.BINARY:
+                        await browser.send_bytes(message.data)
+                    elif message.type in {
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.ERROR,
+                    }:
+                        return
+
+            async def authority_monitor() -> None:
+                while True:
+                    try:
+                        timeout = (
+                            revalidation_timeout(_NATIVE_WS_REAUTH_SECONDS)
+                            if revalidation_timeout is not None
+                            else _NATIVE_WS_REAUTH_SECONDS
+                        )
+                    except HTTPException:
+                        await browser.close(
+                            code=WS_CLOSE_CAPABILITY_DENIED,
+                            reason=CODE_OPERATION_DENIED,
+                        )
+                        await upstream.close()
+                        return
+                    await asyncio.sleep(timeout)
+                    if time.monotonic() - started >= _NATIVE_WS_LIFETIME_SECONDS:
+                        await browser.close(
+                            code=1000, reason="omnigent_chat_ws_lifetime"
+                        )
+                        return
+                    if not await still_authorized():
+                        await browser.close(
+                            code=WS_CLOSE_CAPABILITY_DENIED,
+                            reason=CODE_OPERATION_DENIED,
+                        )
+                        await upstream.close()
+                        return
+
+            tasks = [
+                asyncio.create_task(browser_to_upstream()),
+                asyncio.create_task(upstream_to_browser()),
+                asyncio.create_task(authority_monitor()),
+            ]
+            done, pending = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                task.result()
+            if not upstream.closed:
+                await upstream.close()
+            try:
+                await browser.close(code=1000)
+            except RuntimeError:
+                # Another relay task may already have closed the browser;
+                # closing a WebSocket is intentionally idempotent here.
+                return
+    except (aiohttp.ClientError, httpx.HTTPError, asyncio.TimeoutError):
         await browser.close(
             code=WS_CLOSE_UPSTREAM_UNAVAILABLE,
             reason="omnigent_chat_upstream_unavailable",

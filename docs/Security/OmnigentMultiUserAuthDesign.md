@@ -118,7 +118,7 @@ MoonMind:
 | Provider profiles | An owner column exists. Its checks were removed in the single-user conversion. One default per runtime is enforced instance-wide. |
 | Managed secrets | Instance-wide, with no owner and an instance-wide unique name. |
 | Workflows and schedules | Owner type and owner id are recorded, and launches since the conversion record owner `system` by default. Nothing reads them for access. |
-| Calls to Omnigent | Every call site sends a static bearer from `OMNIGENT_API_TOKEN`. With Omnigent auth off, none is needed. |
+| Calls to Omnigent | A static `OMNIGENT_API_TOKEN` or, in test stacks, the machine token below. Omnigent auth off needs none. |
 | Hosts | Each host container receives an Omnigent bearer in its environment and mounts one workspace path. |
 | Account tables | Retired by a one-way conversion. Downgrade is refused. |
 

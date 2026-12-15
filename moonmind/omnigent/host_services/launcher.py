@@ -9,6 +9,8 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformError,
     HarnessPlatformFailure,
@@ -22,6 +24,11 @@ from moonmind.omnigent.host_services.project_environment import (
 )
 from moonmind.omnigent.host_services.runtime_scripts import (
     OmnigentRuntimeScriptService,
+)
+from moonmind.omnigent.machine_client import (
+    OmnigentMachineToken,
+    OmnigentMachineTokenError,
+    bearer_token,
 )
 from moonmind.provider_profiles.claude_configuration import (
     claude_denied_tools_from_handles,
@@ -96,11 +103,11 @@ class DockerOmnigentHostLauncher:
         backend: DockerCommandBackend,
         runtime_scripts: OmnigentRuntimeScriptService,
         server_url: str | None = None,
-        host_api_token: str | None = None,
+        host_api_token: str | OmnigentMachineToken | None = None,
     ) -> None:
         self._backend = backend
         self._scripts = runtime_scripts
-        self._host_api_token = str(host_api_token or "")
+        self._host_api_token = host_api_token or ""
         self._server_url = str(
             server_url or os.environ.get("MOONMIND_OMNIGENT_HOST_SERVER_URL") or ""
         ).strip()
@@ -142,6 +149,18 @@ class DockerOmnigentHostLauncher:
             "targetPath": "/run/moonmind-host-auth",
             "accessMode": "read-only",
         }
+
+    async def _current_host_token(self) -> str:
+        """Read the credential at launch, because a machine token expires."""
+
+        try:
+            return await bearer_token(self._host_api_token)
+        except httpx.HTTPError as exc:
+            raise HarnessPlatformError(
+                f"the host has no Omnigent credential: {exc}",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                transient=not isinstance(exc, OmnigentMachineTokenError),
+            ) from exc
 
     async def _write_capability_file(
         self,
@@ -461,7 +480,7 @@ class DockerOmnigentHostLauncher:
                             "-ceu",
                             "umask 077; cat > /control/api-token; chown 1000:1000 /control/api-token; chmod 0400 /control/api-token",
                         ],
-                        input_bytes=self._host_api_token.encode("utf-8"),
+                        input_bytes=(await self._current_host_token()).encode("utf-8"),
                     )
                 for _key, (filename, bearer) in capability_bearers.items():
                     if bearer:

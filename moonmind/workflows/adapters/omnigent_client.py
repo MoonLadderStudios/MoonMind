@@ -17,6 +17,10 @@ import httpx
 
 from moonmind.omnigent.bridge_security import sanitize_proxy_headers
 from moonmind.omnigent.failure_classification import classify_omnigent_http_status
+from moonmind.omnigent.machine_client import (
+    OmnigentMachineToken,
+    OmnigentMachineTokenError,
+)
 from moonmind.utils.logging import (
     SecretRedactor,
     redact_sensitive_payload,
@@ -375,7 +379,7 @@ class OmnigentHttpClient:
         self,
         *,
         base_url: str,
-        api_token: str = "",
+        api_token: str | OmnigentMachineToken = "",
         timeout_seconds: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS,
         event_timeout_seconds: float = _DEFAULT_EVENT_TIMEOUT_SECONDS,
         stream_timeout_seconds: float | None = None,
@@ -410,7 +414,13 @@ class OmnigentHttpClient:
             0.0, float(connect_outage_grace_seconds)
         )
         self._connect_outage_deadline: float | None = None
-        self._api_token = api_token
+        # A machine token expires while a client lives, so each request asks for
+        # the current one through httpx authentication.
+        self._machine_token = None if isinstance(api_token, str) else api_token
+        self._api_token = api_token if isinstance(api_token, str) else ""
+        self._auth_options: dict[str, Any] = (
+            {} if self._machine_token is None else {"auth": self._machine_token}
+        )
         self._machine_principal = str(machine_principal or "").strip()
         self._harness_catalog_reader = harness_catalog_reader
         self._timeout = httpx.Timeout(timeout_seconds)
@@ -428,8 +438,12 @@ class OmnigentHttpClient:
             forward_headers or {},
             allowed_upstream_headers=upstream_header_allowlist or (),
         )
-        self._redactor = SecretRedactor(
-            secrets=[api_token],
+
+    @property
+    def _redactor(self) -> SecretRedactor:
+        issued = self._machine_token.recent_values() if self._machine_token else ()
+        return SecretRedactor(
+            secrets=[self._api_token, *issued],
             placeholder="[REDACTED]",
         )
 
@@ -750,6 +764,7 @@ class OmnigentHttpClient:
                     "GET",
                     f"{self._base}{path}",
                     headers=self._headers(accept="text/event-stream"),
+                    **self._auth_options,
                     timeout=self._stream_timeout,
                 ) as response:
                     async for event in self._iter_stream_response(response):
@@ -776,6 +791,7 @@ class OmnigentHttpClient:
                     "GET",
                     f"{self._base}{path}",
                     headers=self._headers(accept="text/event-stream"),
+                    **self._auth_options,
                     timeout=self._stream_timeout,
                 ) as response:
                     async for event in self._iter_stream_response(response):
@@ -805,6 +821,7 @@ class OmnigentHttpClient:
                     "GET",
                     f"{self._base}{path}",
                     headers=self._headers(accept="text/event-stream"),
+                    **self._auth_options,
                 ) as response:
                     async for event in self._iter_stream_response(response):
                         yield event
@@ -1046,6 +1063,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                     timeout=timeout,
                     **kwargs,
                 )
@@ -1071,6 +1089,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                     timeout=timeout,
                     **kwargs,
                 )
@@ -1099,6 +1118,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                     **kwargs,
                 )
             except httpx.PoolTimeout as exc:
@@ -1157,6 +1177,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                     timeout=self._timeout,
                 )
             except httpx.PoolTimeout as exc:
@@ -1183,6 +1204,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                     timeout=self._timeout,
                 )
             except httpx.PoolTimeout as exc:
@@ -1212,6 +1234,7 @@ class OmnigentHttpClient:
                     method,
                     f"{self._base}{path}",
                     headers=self._headers(),
+                    **self._auth_options,
                 )
             except httpx.PoolTimeout as exc:
                 raise OmnigentClientError(
@@ -1294,6 +1317,8 @@ class OmnigentHttpClient:
     def _transport_error_message(self, exc: httpx.HTTPError) -> str:
         """Return a useful redacted message even for empty httpx timeout text."""
 
+        if isinstance(exc, OmnigentMachineTokenError):
+            return self._redact(str(exc))
         detail = str(exc).strip() or type(exc).__name__
         return self._redact(f"Omnigent transport error: {detail}")
 
