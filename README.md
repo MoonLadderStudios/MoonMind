@@ -4,7 +4,7 @@
   <img src="docs/assets/moonmindlogo.png" alt="MoonMind" width="210">
 </p>
 
-MoonMind is a self-hosted app for running AI coding workflows. Give it a task, choose an agent, and follow the work from your browser. Each instance is built for one operator, with concurrent workflows and multiple provider accounts.
+MoonMind is a self-hosted app for running AI coding workflows. Give it a task, choose an agent, and follow the work from your browser. Run concurrent workflows and connect multiple provider accounts. Optional [multi-user sign-in with Omnigent](docs/Security/OmnigentMultiUserAuthDesign.md) is planned. It is not available in the current release.
 
 **Omnigent is MoonMind's primary agent backend.** It runs harnesses such as Codex, Claude Code, and OpenCode. MoonMind manages the workflows, credentials, workspaces, and results around them.
 

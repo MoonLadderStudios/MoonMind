@@ -4,7 +4,7 @@
 **Viewpoint:** System / Feature Design View\
 **Owners:** MoonMind Engineering\
 **Audience:** Contributors, operators, API and dashboard developers, runtime authors\
-**Authority:** Desired single-user application behavior under the application-model invariant in [MoonMind Architecture](MoonMindArchitecture.md#single-user-application-model). Exact machine interfaces remain owned by their subsystem contracts.\
+**Authority:** Operator-only deployment behavior and guarded conversion. See [MoonMind Architecture](MoonMindArchitecture.md#access-and-execution-boundaries) for product direction. Exact machine interfaces remain owned by their subsystem contracts.\
 **Related Docs:** [Authentication Contracts](Security/AuthenticationContracts.md), [Settings System](Security/SettingsSystem.md), [Provider Profiles](Security/ProviderProfiles.md), [Secrets System](Security/SecretsSystem.md)
 
 > This design describes the intended architecture, not a claim that the account
@@ -15,17 +15,17 @@
 
 ## 1. Product model
 
-MoonMind is a single-user application. One operator controls an instance, and
-application configuration and resources belong to that instance rather than to
-application users. Single-user is the only application architecture, not an
-optional mode of a multi-user product.
+In the operator-only deployment path, one operator controls the instance and
+application resources belong to the deployment. This path remains supported and
+does not define the optional Omnigent login model. See the
+[multi-user access design](Security/OmnigentMultiUserAuthDesign.md) for that direction.
 
 The operator can use multiple browsers and devices, run concurrent workflows,
 and operate multiple independent deployments. None of those capabilities
 requires multiple MoonMind accounts. The operator is a product concept, not a
 replacement database entity for `User`.
 
-The application has no registration, invitations, membership, account switching,
+In the operator-only path, the application has no registration, invitations, membership, account switching,
 password reset, email verification, account recovery, administrator promotion,
 last-administrator protection, human roles, or tenant administration. It has no
 application-login identity-provider selection or local/external identity linking.
@@ -509,12 +509,10 @@ evidence before claiming the single-user migration complete.
 
 ## 11. Documentation authority and scope
 
-[MoonMind Architecture](MoonMindArchitecture.md#single-user-application-model)
-owns the single-user-only application invariant. This design describes its
-cross-component realization. Under the
-[MoonSpec Document Model](Workflows/MoonSpecDocumentModel.md), execution plans and
-backlogs are derived from that desired state and cannot require a contradictory
-multi-user product.
+[MoonMind Architecture](MoonMindArchitecture.md#access-and-execution-boundaries)
+owns the product access model. This document governs the operator-only path and
+its guarded conversion, not optional login mode. Runtime changes for login mode
+follow the [multi-user access design](Security/OmnigentMultiUserAuthDesign.md).
 
 [Authentication Contracts](Security/AuthenticationContracts.md) describes the
 operator and scoped machine boundaries for this design. Account enrollment, identity mapping, user ownership, and role
@@ -526,7 +524,7 @@ The human-user and tenancy-scope portions of the
 [Settings System](Security/SettingsSystem.md), personal/global preset permissions,
 and profile-to-application-user relationships likewise do not define the target
 application model. Their useful configuration, catalog, and credential semantics
-remain owned by those subsystems within the single-user invariant.
+remain owned by those subsystems for the operator-only path.
 
 The owning documents carry this classification themselves. The Omnigent
 application-auth adapter is a superseded predecessor reference, and the Settings

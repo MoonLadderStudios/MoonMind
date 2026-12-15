@@ -1,6 +1,6 @@
 # MoonMind Architecture
 
-MoonMind is a self-hosted, single-operator application for running agentic work.
+MoonMind is a self-hosted application for running agentic work.
 Temporal coordinates durable workflows; Omnigent runs the agents. MoonMind owns
 access, context, workspaces, saved results, and the browser controls around them.
 
@@ -94,11 +94,13 @@ single success/failure flag cannot describe the whole journey.
 
 ## Access and execution boundaries
 
-One operator controls an instance, with concurrent workflows and multiple
-provider or repository connections. Single-user operation does not grant agents
-unrestricted operator access. The [single-user design](SingleUserApplicationDesign.md)
-explains the target model and migration constraints; existing account-era access
-must remain protected until its replacement is implemented.
+The existing deployment model admits an operator through local transport or
+approved ingress. The adopted product direction adds optional
+[Omnigent-backed multi-user sign-in](Security/OmnigentMultiUserAuthDesign.md)
+with per-person credentials, schedules, and workflow ownership. Login mode is
+not yet available. The [operator-only deployment design](SingleUserApplicationDesign.md)
+continues to describe the existing path and its migration constraints. Neither
+model grants agents unrestricted operator access.
 
 Provider Profiles select execution credentials and defaults. Secrets remain
 references until the controlled launch boundary and stay out of workflow

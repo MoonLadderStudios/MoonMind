@@ -1,6 +1,6 @@
 # Agent Instructions
 
-MoonMind is a single-user automation application: one operator per instance, with concurrent workflows, multiple provider accounts, and independent deployments. Do not build tenants, human-role management, or a hidden multi-user mode.
+MoonMind intentionally supports both a dedicated operator deployment and, as an implementation target, optional multi-user sign-in backed by Omnigent. In login mode, each person owns their credentials, schedules, and workflows. Do not add tenants, sharing, or a separate human role system. Until authenticated ownership and isolation are implemented and verified, preserve existing access boundaries. See the [multi-user access design](docs/Security/OmnigentMultiUserAuthDesign.md).
 
 ## Guidance and documentation
 

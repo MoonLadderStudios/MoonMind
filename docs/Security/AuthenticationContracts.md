@@ -1,6 +1,10 @@
 # Operator and machine access
 
-MoonMind has one operator per instance. The operator interface uses local
+This document describes the current operator-only access path. The adopted
+[Omnigent multi-user direction](OmnigentMultiUserAuthDesign.md) does not change
+this contract until login and ownership enforcement are implemented and verified.
+
+The operator interface uses local
 transport or the deployment's approved ingress. It does not provision a person,
 resolve a profile, issue application login sessions, or import upstream roles.
 Provider OAuth, workflow/session owners, machine capabilities, and signing keys
