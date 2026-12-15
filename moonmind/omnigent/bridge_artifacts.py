@@ -1873,7 +1873,7 @@ def _optional_resource_harvest_failed(manifest: dict[str, Any]) -> bool:
 
 
 _CLAUDE_QUOTA_RESET = re.compile(
-    r"you've hit your (?:weekly |session |usage )?limit\s*·\s*resets\s+"
+    r"you've hit your (?:5-hour |weekly |session |usage )?limit\s*·\s*resets\s+"
     r"(1[0-2]|[1-9])(?::([0-5][0-9]))?(am|pm)\s+\(UTC\)",
     re.IGNORECASE,
 )

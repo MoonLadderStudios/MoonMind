@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -37,6 +37,7 @@ from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
 from .git_auth import build_github_token_git_environment
 from .managed_api_key_resolve import AdmittedGitRead, resolve_admitted_git_read
+from .off_loop import run_sync_until_stopped
 
 # Restoration evidence is written under this service principal. Reads of the
 # capture-owned checkpoint archive and manifest use the caller's admitted
@@ -580,7 +581,9 @@ class ManagedCheckpointRestoreService:
         entries = self._input_projection_entries(req, admitted_projection)
         workspace, _locator = self._destination(req)
         manifest = await self._read_retained_manifest(req, access=access)
-        return self._validate_input_projection_paths(workspace, manifest, entries)
+        return await run_sync_until_stopped(
+            self._validate_input_projection_paths, workspace, manifest, entries
+        )
 
     async def _read_retained_manifest(self, req, *, access):
         payload = await self._read(
@@ -764,9 +767,10 @@ class ManagedCheckpointRestoreService:
             relative = (
                 str(name).removeprefix(parent_name + "/") if parent_name else str(name)
             )
-            if not self._git(
-                ["ls-files", "--stage", "--", relative], parents[parent_name]
-            ).startswith("160000 "):
+            gitlink = await run_sync_until_stopped(
+                self._git, ["ls-files", "--stage", "--", relative], parents[parent_name]
+            )
+            if not gitlink.startswith("160000 "):
                 raise CheckpointRestoreError(
                     "CHECKPOINT_MANIFEST_CORRUPTED",
                     "submodule is not a selected gitlink",
@@ -789,7 +793,7 @@ class ManagedCheckpointRestoreService:
                 raise CheckpointRestoreError(
                     "CHECKPOINT_ARCHIVE_CORRUPTED", "submodule history digest mismatch"
                 )
-            self._git(["init", str(target)])
+            await run_sync_until_stopped(self._git, ["init", str(target)])
             shallow = history.get("shallowCommits", [])
             if any(
                 not isinstance(sha, str)
@@ -802,10 +806,13 @@ class ManagedCheckpointRestoreService:
                 )
             if shallow:
                 (target / ".git" / "shallow").write_text("\n".join(shallow) + "\n")
-            self._git_bytes(
+            await run_sync_until_stopped(
+                self._git_bytes,
                 ["index-pack", "--stdin", "--strict"], target, input_bytes=payload
             )
-            self._restore_base(target, module["baseCommit"], manifest, prefix=f"{name}/")
+            await run_sync_until_stopped(
+                self._restore_base, target, module["baseCommit"], manifest, prefix=f"{name}/"
+            )
             await self._restore_index(target, module, access=access)
             parents[str(name)] = target
 
@@ -828,9 +835,11 @@ class ManagedCheckpointRestoreService:
             raise CheckpointRestoreError("CHECKPOINT_ARCHIVE_CORRUPTED", "Git index patch digest mismatch")
         if payload:
             patch = workspace / ".git" / "checkpoint-index.patch"
-            patch.write_bytes(payload)
+            await run_sync_until_stopped(patch.write_bytes, payload)
             try:
-                self._git(["apply", "--cached", "--binary", str(patch)], workspace)
+                await run_sync_until_stopped(
+                    self._git, ["apply", "--cached", "--binary", str(patch)], workspace
+                )
             finally:
                 patch.unlink(missing_ok=True)
 
@@ -1141,7 +1150,8 @@ class ManagedCheckpointRestoreService:
                 or req.workspace_policy != "restore_step_input"
                 or not isinstance(admitted_target_branch, str)
                 or not admitted_target_branch
-                or self._git(
+                or await run_sync_until_stopped(
+                    self._git,
                     ["check-ref-format", "--branch", admitted_target_branch],
                     code="CHECKPOINT_DESTINATION_IDENTITY_MISMATCH",
                 ) != admitted_target_branch
@@ -1163,7 +1173,14 @@ class ManagedCheckpointRestoreService:
         local_lock = self._locks.setdefault(req.idempotency_key, asyncio.Lock())
         async with local_lock:
             with lock_path.open("a+") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                # A different service instance can hold this lock across awaits.
+                # Blocking here can starve both its event loop and its executor.
+                while True:
+                    try:
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.05)
                 try:
                     return await self._restore_locked(
                         req,
@@ -1203,14 +1220,15 @@ class ManagedCheckpointRestoreService:
                     )
                 if record.get("status") == "ready" and workspace.is_dir():
                     if (
-                        self._git(["rev-parse", "HEAD"], workspace)
+                        await run_sync_until_stopped(self._git, ["rev-parse", "HEAD"], workspace)
                         != record["result"]["baseCommit"]
                     ):
                         raise CheckpointRestoreError(
                             "CHECKPOINT_RESTORE_IDEMPOTENCY_CONFLICT",
                             "restored candidate was subsequently changed",
                         )
-                    status = self._git_bytes(
+                    status = await run_sync_until_stopped(
+                        self._git_bytes,
                         ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
                         workspace,
                     )
@@ -1225,13 +1243,15 @@ class ManagedCheckpointRestoreService:
                     manifest = await self._read_retained_manifest(req, access=access)
                     verified_paths = frozenset()
                     if admitted_projection is not None:
-                        verified_paths = self._verify_projected_candidate(
+                        verified_paths = await run_sync_until_stopped(
+                            self._verify_projected_candidate,
                             workspace,
                             manifest,
                             self._input_projection_entries(req, admitted_projection),
                         )
                     else:
-                        self._verify_materialized(
+                        await run_sync_until_stopped(
+                            self._verify_materialized,
                             workspace,
                             manifest,
                             selected_only=req.restores_original_owner,
@@ -1244,16 +1264,21 @@ class ManagedCheckpointRestoreService:
                             "CHECKPOINT_RESTORE_IDEMPOTENCY_CONFLICT",
                             "restored candidate was subsequently changed",
                         )
-                    self._verify_git_candidate(
+                    await run_sync_until_stopped(
+                        self._verify_git_candidate,
                         workspace,
                         manifest,
                         req.checkpoint.base_commit,
                         admitted_target_branch=admitted_target_branch,
                         verified_projection_paths=verified_paths,
                     )
-                    if self._git(["rev-parse", "HEAD"], workspace) != req.checkpoint.base_commit:
+                    if await run_sync_until_stopped(
+                        self._git, ["rev-parse", "HEAD"], workspace
+                    ) != req.checkpoint.base_commit:
                         raise CheckpointRestoreError("CHECKPOINT_BASE_COMMIT_MISMATCH", "saved destination HEAD changed")
-                    status = self._git_bytes(["status", "--porcelain=v1", "-z", "--untracked-files=all"], workspace)
+                    status = await run_sync_until_stopped(
+                        self._git_bytes, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], workspace
+                    )
                     if (
                         _digest(self._checkpoint_status(status, verified_paths))
                         != record["result"]["gitStatusDigest"]
@@ -1415,8 +1440,12 @@ class ManagedCheckpointRestoreService:
         if req.restores_original_owner and workspace.exists():
             # A surviving directory is only a candidate. Adopt it after the
             # same immutable file, HEAD, index and status checks as cold restore.
-            self._verify_materialized(workspace, manifest, selected_only=True)
-            status_digest = self._verify_git_candidate(workspace, manifest, req.checkpoint.base_commit)
+            await run_sync_until_stopped(
+                self._verify_materialized, workspace, manifest, selected_only=True
+            )
+            status_digest = await run_sync_until_stopped(
+                self._verify_git_candidate, workspace, manifest, req.checkpoint.base_commit
+            )
             count = len(entries)
             size = sum(entry.get("bytes", 0) for entry in entries)
             installation = nullcontext()
@@ -1469,9 +1498,11 @@ class ManagedCheckpointRestoreService:
                 if history and history.get("requiresSourceObjects") is False:
                     # The bundle carries every object: no clone, so no
                     # repository credential is looked up for this restore.
-                    self._git(["init", str(staging)])
+                    await run_sync_until_stopped(self._git, ["init", str(staging)])
                     if repo_url is not None:
-                        self._git(["remote", "add", "origin", repo_url], staging)
+                        await run_sync_until_stopped(
+                            self._git, ["remote", "add", "origin", repo_url], staging
+                        )
                 else:
                     if repo_url is None:
                         raise CheckpointRestoreError(
@@ -1506,7 +1537,8 @@ class ManagedCheckpointRestoreService:
                                 base_env=dict(os.environ),
                                 host=admitted.host,
                             )
-                    self._git(
+                    await run_sync_until_stopped(
+                        self._git,
                         ["clone", "--no-checkout", repo_url, str(staging)],
                         code="CHECKPOINT_REPOSITORY_UNAVAILABLE",
                         env=clone_env,
@@ -1539,37 +1571,46 @@ class ManagedCheckpointRestoreService:
                                 "CHECKPOINT_MANIFEST_CORRUPTED",
                                 "top-level pack requires isolated complete ancestry",
                             )
-                        self._git_bytes(
+                        await run_sync_until_stopped(
+                            self._git_bytes,
                             ["index-pack", "--stdin", "--strict"],
                             staging,
                             input_bytes=bundle,
                         )
                     else:
                         bundle_path = staging / ".git" / "checkpoint.bundle"
-                        bundle_path.write_bytes(bundle)
+                        await run_sync_until_stopped(bundle_path.write_bytes, bundle)
                         try:
-                            self._git(["bundle", "verify", str(bundle_path)], staging)
-                            self._git(
+                            await run_sync_until_stopped(
+                                self._git, ["bundle", "verify", str(bundle_path)], staging
+                            )
+                            await run_sync_until_stopped(
+                                self._git,
                                 ["fetch", "--no-tags", str(bundle_path), "HEAD"],
                                 staging,
                             )
                         finally:
                             bundle_path.unlink(missing_ok=True)
-                self._git(
+                await run_sync_until_stopped(
+                    self._git,
                     ["cat-file", "-e", f"{req.checkpoint.base_commit}^{{commit}}"], staging
                 )
-                self._restore_base(
+                branch = await run_sync_until_stopped(self._saved_sandbox_branch, manifest)
+                await run_sync_until_stopped(
+                    self._restore_base,
                     staging, req.checkpoint.base_commit, manifest,
-                    branch=self._saved_sandbox_branch(manifest),
+                    branch=branch,
                 )
                 await self._restore_index(staging, manifest, access=access)
                 await self._restore_submodules(staging, manifest, access=access)
-                count, size = self._extract(
+                count, size = await run_sync_until_stopped(
+                    self._extract,
                     archive, staging, manifest,
                     max_entries=req.max_entry_count, max_bytes=req.max_restored_bytes,
                 )
-                self._verify_materialized(staging, manifest)
-                actual = self._git(
+                await run_sync_until_stopped(self._verify_materialized, staging, manifest)
+                actual = await run_sync_until_stopped(
+                    self._git,
                     ["rev-parse", "HEAD"], staging, "CHECKPOINT_BASE_COMMIT_MISMATCH"
                 )
                 if actual != req.checkpoint.base_commit:
@@ -1578,17 +1619,22 @@ class ManagedCheckpointRestoreService:
                         "restored repository base mismatch",
                     )
                 if initial_source:
-                    self._restore_initial_refs(staging, checkpoint, manifest)
+                    await run_sync_until_stopped(
+                        self._restore_initial_refs, staging, checkpoint, manifest
+                    )
                 elif isinstance(history, dict) and "localRefs" in history:
-                    self._restore_saved_local_refs(staging, history, manifest)
-                status_digest = self._verify_git_candidate(
+                    await run_sync_until_stopped(
+                        self._restore_saved_local_refs, staging, history, manifest
+                    )
+                status_digest = await run_sync_until_stopped(
+                    self._verify_git_candidate,
                     staging, manifest, req.checkpoint.base_commit
                 )
                 installation = self._install_workspace(
                     staging, workspace, req.restores_original_owner
                 )
             except BaseException:
-                shutil.rmtree(staging, ignore_errors=True)
+                await run_sync_until_stopped(shutil.rmtree, staging, ignore_errors=True)
                 raise
 
         evidence = {
@@ -1620,7 +1666,7 @@ class ManagedCheckpointRestoreService:
             },
             "createdAt": datetime.now(UTC).isoformat(),
         }
-        with installation:
+        async with installation:
             evidence_bytes = _canonical(evidence)
             evidence_ref = await self._write(evidence_bytes)
             result = ManagedWorkspaceRestoreResult(
@@ -1641,8 +1687,8 @@ class ManagedCheckpointRestoreService:
             return result
 
     @staticmethod
-    @contextmanager
-    def _install_workspace(staging: Path, workspace: Path, original_owner: bool):
+    @asynccontextmanager
+    async def _install_workspace(staging: Path, workspace: Path, original_owner: bool):
         """Keep the previous worktree recoverable until the ready record is durable."""
         previous = workspace.with_name(".restore-previous")
         rollback = previous
@@ -1676,11 +1722,11 @@ class ManagedCheckpointRestoreService:
                     os.replace(rollback, workspace)
                 raise
         except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
+            await run_sync_until_stopped(shutil.rmtree, staging, ignore_errors=True)
             raise
-        shutil.rmtree(rollback, ignore_errors=True)
+        await run_sync_until_stopped(shutil.rmtree, rollback, ignore_errors=True)
         if previous != rollback:
-            shutil.rmtree(previous, ignore_errors=True)
+            await run_sync_until_stopped(shutil.rmtree, previous, ignore_errors=True)
 
     def assert_ready_for_launch(
         self, *, agent_run_id: str, checkpoint_ref: str, capability_digest: str

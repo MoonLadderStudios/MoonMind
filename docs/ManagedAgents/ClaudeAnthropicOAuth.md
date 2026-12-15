@@ -33,10 +33,10 @@ The OAuth path is the subject of this document. The API-key path is mentioned
 only to clarify that OAuth is not the only valid Claude Anthropic credential
 method.
 
-OAuth versus API-key authentication does not change managed-runtime
-rate-limit reporting requirements. Claude Code rate limits should flow through
-Provider Profiles and the shared managed-runtime retry/cooldown policy whenever
-the failure can be attributed to the selected profile.
+Claude Code uses the same Provider Profile cooldown for OAuth and API keys.
+When a five-hour limit notice gives a UTC reset time, MoonMind holds the
+affected account until then. Recovery uses the original error timestamp to
+resolve the reset date, even if the session was updated later.
 
 ## 2. OAuth Profile Shape
 
