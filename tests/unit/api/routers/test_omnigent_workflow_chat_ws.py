@@ -404,6 +404,14 @@ def test_dictation_ws_relays_through_binding_scope() -> None:
     assert disconnect.code == 1000
 
 
+def test_dictation_ws_is_refused_before_relay_for_a_machine_token(monkeypatch) -> None:
+    # Omnigent would refuse the upgrade, so no upstream connection is attempted.
+    monkeypatch.delenv("OMNIGENT_API_TOKEN", raising=False)
+    monkeypatch.setenv("OMNIGENT_MACHINE_SUB", "moonmind-service")
+    disconnect = _connect_expect_close(_build(), _ws_path("v1/dictation/stream"))
+    assert disconnect.code == WS_CLOSE_TRANSPORT_UNSUPPORTED
+
+
 def test_non_owner_ws_is_non_enumerating() -> None:
     # A caller who does not own the workflow gets the same close as an unknown
     # binding, so bindings cannot be enumerated over WebSocket.

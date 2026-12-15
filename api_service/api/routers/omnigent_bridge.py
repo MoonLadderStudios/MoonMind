@@ -166,6 +166,7 @@ from moonmind.omnigent.settings import (
     OMNIGENT_DISABLED_MESSAGE,
     build_omnigent_gate,
     resolved_api_token,
+    resolved_machine_principal,
     resolved_native_ui_serving_enabled,
     resolved_server_url,
 )
@@ -5613,6 +5614,9 @@ WS_CLOSE_COMPAT_REVIEW = 4451
 WS_CLOSE_UPSTREAM_UNAVAILABLE = 1013
 WS_CLOSE_LIMIT_EXCEEDED = 1009
 
+# Omnigent refuses the upgrade for a machine token on these native transports.
+MACHINE_TOKEN_REFUSED_WEBSOCKETS = frozenset({"dictation_stream"})
+
 _NATIVE_WS_MAX_MESSAGE_BYTES = 1 * 1024 * 1024
 _NATIVE_WS_IDLE_SECONDS = 60.0
 _NATIVE_WS_LIFETIME_SECONDS = 60.0 * 60.0
@@ -6023,6 +6027,19 @@ async def workflow_chat_binding_facade_ws(
     if route.disposition != DISPOSITION_SERVED:
         await websocket.close(
             code=WS_CLOSE_COMPAT_REVIEW, reason=CODE_COMPAT_REVIEW_REQUIRED
+        )
+        return
+
+    if route.name in MACHINE_TOKEN_REFUSED_WEBSOCKETS and resolved_machine_principal():
+        _audit_facade(
+            outcome="denied",
+            operation=operation,
+            chat_binding_id=chat_binding_id,
+            user=user,
+            reason="machine_token_unsupported",
+        )
+        await websocket.close(
+            code=WS_CLOSE_TRANSPORT_UNSUPPORTED, reason=CODE_TRANSPORT_UNSUPPORTED
         )
         return
 

@@ -14,6 +14,7 @@ from moonmind.auth.resolvers import (
 )
 from moonmind.auth.secret_refs import SecretBackend
 from moonmind.config.settings import settings
+from moonmind.omnigent.bootstrap.image_resolution import running_server_container_id
 from moonmind.omnigent.bridge_artifacts import TemporalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from moonmind.omnigent.credential_materializers import (
@@ -66,6 +67,9 @@ from moonmind.omnigent.host_services import (
     OmnigentSkillDeliveryService,
     OmnigentWorkspaceMaterializer,
 )
+from moonmind.omnigent.host_services.upstream_probes import (
+    read_server_harness_catalog,
+)
 from moonmind.omnigent.host_capacity import GenericHostCapacityAdmission
 from moonmind.omnigent.provider_leases import OmnigentProviderLeaseCoordinator
 from moonmind.omnigent.transport import OmnigentTransportPool
@@ -79,6 +83,7 @@ from moonmind.omnigent.settings import (
     opencode_support_enabled,
     resolved_api_token,
     resolved_host_runner_token,
+    resolved_machine_principal,
     resolved_proxy_forward_headers,
     resolved_server_url,
 )
@@ -146,6 +151,12 @@ def build_omnigent_secret_resolver() -> RootSecretResolver:
     )
 
 
+async def _read_bundled_server_catalog() -> dict[str, Any]:
+    return await read_server_harness_catalog(
+        container_name=await running_server_container_id(os.environ)
+    )
+
+
 def build_generic_omnigent_execution_services(
     *,
     session_factory: Any,
@@ -190,6 +201,8 @@ def build_generic_omnigent_execution_services(
         # call (MoonLadderStudios/MoonMind#3878).
         client=transport_pool.client(),
         upstream_header_allowlist=resolved_proxy_forward_headers(),
+        machine_principal=resolved_machine_principal(),
+        harness_catalog_reader=_read_bundled_server_catalog,
     )
     catalogs = DbHarnessCatalogRepository(session_factory)
     selector = _production_host_class_selector()
