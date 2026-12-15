@@ -25,6 +25,7 @@ jobs/
 .codex/log/
 .codex/history.jsonl
 .codex/auth.json
+.codex/version.json
 # Note: .codex/config.toml and .codex/prompts/ should be committed (project config)
 
 # Local linked worktrees and machine-specific Claude settings

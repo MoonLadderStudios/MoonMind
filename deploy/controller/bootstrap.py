@@ -32,9 +32,11 @@ import record as record_mod
 CONTROLLER_PROJECT = "moonmind-controller"
 CONTROLLER_SERVICE = "controller"
 DEFAULT_PORT = 8472
+# The controller ships in the MoonMind application image under
+# /app/deploy/controller; no separate controller image is published.
 DEFAULT_IMAGE = os.environ.get(
     "MOONMIND_CONTROLLER_IMAGE",
-    "ghcr.io/moonladderstudios/moonmind-controller:latest",
+    "ghcr.io/moonladderstudios/moonmind:latest",
 )
 # Derived identity spreads independent deployments across stable project
 # names and loopback ports instead of colliding on one shared name/port.
@@ -71,13 +73,9 @@ CONTROLLER_RECONCILE_TIMEOUT_SECONDS = 15
 UNSAFE_RETRY_PREFIX = "MOONMIND_CONTROLLER_RETRY_UNSAFE="
 
 
-# The standalone controller image repository. Any other image is the MoonMind
-# application image, which ships this controller under /app/deploy/controller
-# (the standalone image is not published yet, MoonLadderStudios/MoonMind#4500).
-STANDALONE_CONTROLLER_REPOSITORY = "ghcr.io/moonladderstudios/moonmind-controller"
 APPLICATION_CONTROLLER_ENTRYPOINT = '["python", "/app/deploy/controller/server.py"]'
-# The standalone image runs as root; an application-image controller keeps
-# the same Docker-socket authority instead of the application's own user.
+# The controller runs as root for Docker-socket and state access instead of
+# the application image's own user.
 APPLICATION_CONTROLLER_USER = "0:0"
 
 
@@ -381,9 +379,10 @@ def _retargeted_controller_lines(
         '    entrypoint: ["python", "/app/deploy/controller/server.py"]',
     ]
     if not any(line.startswith("    user:") for line in lines):
-        # The standalone image defaults to root; the application image
-        # defaults to app. Preserve the installed process identity rather
-        # than losing secret/socket access or expanding a custom identity.
+        # A file installed without `user:` ran as its image's default user,
+        # which may be root; the application image defaults to app. Preserve
+        # the installed process identity rather than losing secret/socket
+        # access or expanding a custom identity.
         previous_image = lines[index].partition(":")[2].strip().strip("\"'")
         previous_user = json.loads(
             _checked_capture(
@@ -1325,12 +1324,10 @@ def render_compose_file(
     state_src = state_source or mounts_mod.resolve_bind_source(str(state_dir))
     repo_src = repo_source or mounts_mod.resolve_bind_source(str(repo))
     project_name = project or project_for_repo(repo)
-    process = ""
-    if is_application_image(image):
-        process = (
-            f"    entrypoint: {APPLICATION_CONTROLLER_ENTRYPOINT}\n"
-            f"    user: {json.dumps(APPLICATION_CONTROLLER_USER)}\n"
-        )
+    process = (
+        f"    entrypoint: {APPLICATION_CONTROLLER_ENTRYPOINT}\n"
+        f"    user: {json.dumps(APPLICATION_CONTROLLER_USER)}\n"
+    )
     path = state_dir / "controller-compose.yaml"
     # No-target submissions update the project bootstrap recorded, so a
     # `-p` deployment is never addressed as a parallel default project.
@@ -1378,20 +1375,6 @@ services:
 {service_networks}{project_networks}"""
     _write_controller_compose(path, content.splitlines())
     return path
-
-
-def is_application_image(image: str) -> bool:
-    """Whether ``image`` is the MoonMind application image, not the standalone one.
-
-    The configured default controller image (``MOONMIND_CONTROLLER_IMAGE``)
-    is treated as standalone too.
-    """
-    repository, _, _ = split_image_reference(image)
-    standalone = {
-        STANDALONE_CONTROLLER_REPOSITORY,
-        split_image_reference(DEFAULT_IMAGE)[0],
-    }
-    return repository not in standalone
 
 
 def _compose(state_dir: Path, project: str, *args: str, deadline=None) -> int:

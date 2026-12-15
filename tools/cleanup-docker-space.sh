@@ -9,12 +9,17 @@ Run Docker-space cleanup tasks to reclaim local disk.
 
 Default mode is safe/recovering:
   - Remove unused images from labeled pre-cutover MoonMind session sidecars
-  - Remove stopped containers
+  - Remove stopped MoonMind workload containers (label moonmind.kind)
   - Remove dangling images
   - Prune builder cache
 
-Use --aggressive to also remove all unused images and unused volumes.
+Use --aggressive to also remove all unused images and the unused per-run
+container-job cache volumes MoonMind no longer mounts.
 Use --dry-run to inspect disk usage and print cleanup commands without deleting.
+
+Container and volume prunes select only MoonMind labels that no deployment
+service or declared volume carries, so even a daemon that prunes named volumes
+cannot remove the deployment's data.
 USAGE
 }
 
@@ -130,12 +135,18 @@ else
   echo "Mode: safe recovery"
 fi
 
-run_cleanup docker container prune -f
+# Stopped deployment containers stay: removing them would release their
+# volumes to the next prune.
+run_cleanup docker container prune -f --filter label=moonmind.kind
 run_cleanup docker image prune -f
 run_cleanup docker builder prune -af
 if [[ "$AGGRESSIVE" -eq 1 ]]; then
   run_cleanup docker image prune -af
-  run_cleanup docker volume prune -f
+  # Only per-run job caches carry moonmind.cache_owner; the deployment's
+  # declared cache volumes never do (same selection as storage maintenance).
+  run_cleanup docker volume prune --all -f \
+    --filter label=moonmind.kind=container-job-cache \
+    --filter label=moonmind.cache_owner
 fi
 
 show_docker_usage
