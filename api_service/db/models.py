@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -277,6 +278,29 @@ class RecurringWorkflowDefinition(Base):
         back_populates="definition",
         cascade="all, delete-orphan",
     )
+
+
+class RecurringWorkflowInputCopy(Base):
+    """Database copy of one saved input of a schedule's current revision.
+
+    Artifact storage would otherwise hold the only copy of what a schedule
+    runs, including its authored instructions, and it can be emptied while the
+    database is kept. The artifact service writes these rows and puts a lost
+    object back from them.
+    """
+
+    __tablename__ = "recurring_workflow_input_copies"
+
+    definition_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("recurring_workflow_definitions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    # No artifact foreign key: the lifecycle already retains a saved revision's
+    # inputs, and a row for an input that left the revision is dropped when the
+    # next revision is saved.
+    artifact_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    body: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class RecurringWorkflowRun(Base):
