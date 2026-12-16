@@ -1319,9 +1319,9 @@ jobs:
       contents: read
       packages: read
     # Journey worst case: 23m bootstrap/image/Node + 25m npm/OS/browser +
-    # 2m disk diagnostics + 30m controller tests + 6m reporting + 4m post-action reserve.
-    # Setup gets its own budget; the journey test deadlines are unchanged.
-    timeout-minutes: 90
+    # 2m disk diagnostics + 60m upgrade journeys + 6m reporting + 4m post-action reserve.
+    # Setup gets its own budget; each journey keeps its own deadline.
+    timeout-minutes: 120
     strategy:
       fail-fast: ${{ github.event_name != 'schedule' }}
       matrix: ${{ fromJSON(needs.select-test-suites.outputs.installed_matrix) }}
@@ -1468,6 +1468,22 @@ jobs:
         run: |
           set -euo pipefail
           ./tools/first_run_journey_3938.sh --upgrade
+      - name: Run two-owner upgrade rehearsal
+        # The last release before resources had owners is updated in place. The
+        # operator's connection, profile, schedule, run and output must survive,
+        # the schedule must launch again with its saved binding, and people
+        # added by a test-only API launcher must reach only their own work.
+        if: matrix.suite == 'upgrade-journey'
+        timeout-minutes: 35
+        env:
+          MOONMIND_IMAGE: ${{ env.CANDIDATE_IMAGE || 'moonmind-first-run-3938:ci' }}
+        run: |
+          set -euo pipefail
+          # Make room for this journey's own source release.
+          docker images --format '{{.Repository}}:{{.Tag}}' | grep '/moonmind:sha-' \
+            | xargs -r docker image rm || true
+          df -h .
+          ./tools/first_run_journey_3938.sh --two-owners
       - name: Run Settings Operations controller journey
         # MoonLadderStudios/MoonMind#4502: the compiled dashboard and the real
         # Operations API submit to, observe, and retry one operation of the
@@ -1546,7 +1562,7 @@ jobs:
           mkdir -p "$out"
           echo "suite=${{ matrix.suite }} event=${{ github.event_name }} run=${{ github.run_id }} attempt=${{ github.run_attempt }}" > "$out/collection-status.txt"
           if [[ "$JOURNEY_RESULT" == "success" ]]; then
-            for path in var/artifacts/first-run-3938/*/compose-startup-*.log var/artifacts/first-run-3938/*/resource-footprint-*.log var/artifacts/first-run-3938/*/host-network-reach.json var/artifacts/first-run-3938/*/worker-runtime-*.json; do
+            for path in var/artifacts/first-run-3938/*/compose-startup-*.log var/artifacts/first-run-3938/*/resource-footprint-*.log var/artifacts/first-run-3938/*/host-network-reach.json var/artifacts/first-run-3938/*/provenance.log var/artifacts/first-run-3938/*/worker-runtime-*.json; do
               if [[ -f "$path" ]]; then
                 mode="$(basename "$(dirname "$path")")"
                 mkdir -p "$out/first-run-3938/$mode"

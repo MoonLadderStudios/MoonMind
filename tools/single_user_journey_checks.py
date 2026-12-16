@@ -25,6 +25,21 @@ recreated stack, can verify what an earlier phase saved):
 ``generated_verify``
     Download again after the worker's owned-workspace cleanup receipt. This
     checks persistence independently of the execution host and local workspace.
+``owned_work``
+    Save a connection, a provider profile with its secret, and a schedule
+    naming both; launch it, keep an artifact on its run, and record what the
+    owner reads back.
+``owned_work_retained`` / ``owned_schedule`` / ``owned_launches``
+    After an upgrade: require the same ids, bindings and bytes; launch the
+    original schedule again; and require that each run started as the
+    schedule's owner with that binding (``--launches`` holds what
+    ``tools/two_owner_journey_launches.py`` read from Temporal).
+``two_owners`` / ``owner_selection_off``
+    Against an API started by ``tools/two_owner_journey_api.py``: two more
+    people save work under the same names, and each owner's requests for
+    another's work answer as for an id nobody has. The state's ``owners``
+    lets a browser act as them. Then require that the normal API ignores the
+    owner cookie.
 ``access`` / ``access_denied``
     Use real settings/preset routes through the published operator path, reject
     hostile Host/Origin, and reject direct-backend requests from an existing
@@ -126,6 +141,9 @@ CONVERSION_OUTCOME = re.compile(
 PENDING_TRANSFORMS = re.compile(r"lack registered transforms: (?P<names>[a-z_,]+)")
 DEPLOYMENT_STACK = "moonmind"
 DEPLOYMENT_STACK_PATH = f"/api/v1/operations/deployment/stacks/{DEPLOYMENT_STACK}"
+# Read only by tools/two_owner_journey_api.py on a disposable stack.
+OWNER_COOKIE = "moonmind-journey-owner"
+OWNED_WORK = "two-owner-journey"
 
 
 class JourneyFailure(RuntimeError):
@@ -133,14 +151,20 @@ class JourneyFailure(RuntimeError):
 
 
 class Api:
-    def __init__(self, base: str, *, timeout: float = 30.0) -> None:
+    def __init__(
+        self, base: str, *, timeout: float = 30.0, owner: str | None = None
+    ) -> None:
         self.base = base.rstrip("/")
         self.timeout = timeout
+        self.owner = owner
         # The disposable journey always targets the local Compose stack
         # derived from its published binding. Container-job and CI hosts
         # export an egress proxy; routing loopback journey traffic through
         # it can only fail, so this helper never honors proxy variables.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def as_owner(self, owner: str) -> Api:
+        return type(self)(self.base, timeout=self.timeout, owner=owner)
 
     def request(
         self,
@@ -154,6 +178,8 @@ class Api:
     ) -> tuple[int, bytes]:
         data = raw
         all_headers = dict(headers or {})
+        if self.owner is not None:
+            all_headers["Cookie"] = f"{OWNER_COOKIE}={self.owner}"
         if body is not None:
             data = json.dumps(body).encode()
             all_headers.setdefault("Content-Type", "application/json")
@@ -429,6 +455,78 @@ def pre_upgrade_submission(
     }
 
 
+def attach_artifact(
+    api: Api, *, namespace: str, workflow_id: str, run_id: str, label: str
+) -> dict[str, str]:
+    """Attach an artifact to an execution and read it back through its listing."""
+
+    content = f"single-user journey artifact {label} {uuid.uuid4().hex}\n".encode()
+    created = api.json(
+        "POST",
+        "/api/artifacts",
+        body={
+            "content_type": "text/plain",
+            "size_bytes": len(content),
+            "link": {
+                "namespace": namespace,
+                "workflow_id": workflow_id,
+                "run_id": run_id,
+                "link_type": "input.attachment",
+                "label": f"single-user journey {label}",
+            },
+            "metadata": {"journey": label},
+        },
+        expect=(201,),
+    )
+    artifact_id = created["artifact_ref"]["artifact_id"]
+    api.request(
+        "PUT",
+        f"/api/artifacts/{quote(artifact_id)}/content",
+        raw=content,
+        headers={"Content-Type": "text/plain"},
+    )
+    listing = api.json(
+        "GET",
+        f"/api/executions/{quote(namespace)}/{quote(workflow_id)}/{quote(run_id)}/artifacts",
+    )
+    if artifact_id not in json.dumps(listing):
+        raise JourneyFailure(f"artifact {artifact_id} is not linked to {workflow_id}")
+    log(f"artifact {artifact_id} attached to {workflow_id}")
+    return {
+        "artifactId": artifact_id,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "namespace": namespace,
+        "workflowId": workflow_id,
+        "runId": run_id,
+    }
+
+
+def dispatch_schedule(
+    api: Api, definition_id: str, *, timeout: float
+) -> dict[str, str]:
+    """Launch a schedule through run-now and wait for the run it started."""
+
+    request_id = str(uuid.uuid4())
+    api.json(
+        "POST",
+        f"/api/recurring-workflows/{definition_id}/run",
+        headers={"Idempotency-Key": request_id},
+        expect=(201,),
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        runs = api.json("GET", f"/api/recurring-workflows/{definition_id}/runs")
+        for run in runs.get("items") or []:
+            if str(run.get("id")) == request_id and run.get("temporalWorkflowId"):
+                dispatched = str(run["temporalWorkflowId"])
+                log(f"recurring definition {definition_id} dispatched {dispatched}")
+                return {"runId": request_id, "workflowId": dispatched}
+        time.sleep(3)
+    raise JourneyFailure(
+        f"recurring run {request_id} for {definition_id} was never dispatched"
+    )
+
+
 def populate(
     api: Api,
     state: dict[str, Any],
@@ -504,46 +602,13 @@ def populate(
     run_id = deferred.get("runId") or created.get("runId") or ""
     namespace = deferred.get("namespace") or "default"
 
-    # Artifact attached to the execution, read back through its listing.
-    content = f"single-user journey artifact {label} {uuid.uuid4().hex}\n".encode()
-    created_artifact = api.json(
-        "POST",
-        "/api/artifacts",
-        body={
-            "content_type": "text/plain",
-            "size_bytes": len(content),
-            "link": {
-                "namespace": namespace,
-                "workflow_id": workflow_id,
-                "run_id": run_id,
-                "link_type": "input.attachment",
-                "label": f"single-user journey {label}",
-            },
-            "metadata": {"journey": label},
-        },
-        expect=(201,),
+    state["artifact"] = attach_artifact(
+        api,
+        namespace=namespace,
+        workflow_id=workflow_id,
+        run_id=run_id,
+        label=label,
     )
-    artifact_id = created_artifact["artifact_ref"]["artifact_id"]
-    api.request(
-        "PUT",
-        f"/api/artifacts/{quote(artifact_id)}/content",
-        raw=content,
-        headers={"Content-Type": "text/plain"},
-    )
-    listing = api.json(
-        "GET",
-        f"/api/executions/{quote(namespace)}/{quote(workflow_id)}/{quote(run_id)}/artifacts",
-    )
-    if artifact_id not in json.dumps(listing):
-        raise JourneyFailure(f"artifact {artifact_id} is not linked to {workflow_id}")
-    state["artifact"] = {
-        "artifactId": artifact_id,
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "namespace": namespace,
-        "workflowId": workflow_id,
-        "runId": run_id,
-    }
-    log(f"artifact {artifact_id} attached to {workflow_id}")
 
     # Recurring definition dispatched through run-now.
     name = f"single-user journey {label}"
@@ -567,35 +632,10 @@ def populate(
         expect=(201,),
     )
     definition_id = str(definition["id"])
-    request_id = str(uuid.uuid4())
-    api.json(
-        "POST",
-        f"/api/recurring-workflows/{definition_id}/run",
-        headers={"Idempotency-Key": request_id},
-        expect=(201,),
-    )
-    dispatched = ""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and not dispatched:
-        runs = api.json("GET", f"/api/recurring-workflows/{definition_id}/runs")
-        for run in runs.get("items") or []:
-            if str(run.get("id")) == request_id and run.get("temporalWorkflowId"):
-                dispatched = str(run["temporalWorkflowId"])
-        if not dispatched:
-            time.sleep(3)
-    if not dispatched:
-        raise JourneyFailure(
-            f"recurring run {request_id} for {definition_id} was never dispatched"
-        )
+    run = dispatch_schedule(api, definition_id, timeout=timeout)
+    dispatched = run["workflowId"]
     describe(api, dispatched)
-    log(f"recurring definition {definition_id} dispatched {dispatched}")
-
-    state["recurring"] = {
-        "definitionId": definition_id,
-        "name": name,
-        "runId": request_id,
-        "workflowId": dispatched,
-    }
+    state["recurring"] = {"definitionId": definition_id, "name": name, **run}
 
     audience = f"operator-selected audience for {label}"
     preset_request = {
@@ -649,6 +689,508 @@ def populate(
     verify_preset(
         api, state, pre_upgrade_release=pre_upgrade_release, record_step_ids=True
     )
+
+
+OWNED_PROFILE = {
+    "runtime_id": "opencode",
+    "provider_id": "opencode-go",
+    "authentication_method": "api_key",
+}
+
+
+def save_secret(api: Api, slug: str) -> str:
+    api.json(
+        "POST",
+        "/api/v1/secrets",
+        body={"slug": slug, "plaintext": f"ghp_synthetic_{uuid.uuid4().hex}"},
+        expect=(201,),
+    )
+    return slug
+
+
+def save_owned_work(api: Api, *, timeout: float) -> dict[str, Any]:
+    """Save one owner's secrets, connection, profile and schedule, and launch it.
+
+    Every owner saves under the same names, so work that reached the wrong
+    owner cannot pass for the right one. Each run is closed once its binding is
+    checked: the keys are synthetic and the repository does not exist.
+    """
+
+    work: dict[str, Any] = {
+        "name": OWNED_WORK,
+        "secret": save_secret(api, OWNED_WORK),
+        "privateSecret": save_secret(api, f"{OWNED_WORK}-{uuid.uuid4().hex[:8]}"),
+        "repository": f"mm-journey-{uuid.uuid4().hex[:24]}/project",
+    }
+    connection = api.json(
+        "POST",
+        "/api/v1/repository-connections/pat",
+        body={
+            "requestId": f"{OWNED_WORK}-{uuid.uuid4().hex}",
+            "connectionId": OWNED_WORK,
+            "displayName": OWNED_WORK,
+            "githubOwner": work["repository"].partition("/")[0],
+            "token": f"github_pat_synthetic_{uuid.uuid4().hex}",
+            "allowedOperations": ["read"],
+        },
+        expect=(201,),
+    )
+    preset = api.json(
+        "GET",
+        "/api/v1/provider-profiles/creation-preset?"
+        + urllib.parse.urlencode(OWNED_PROFILE),
+    )
+    secret_roles = preset["fields"]["secret_ref_roles"]["value"]
+    profile = api.json(
+        "POST",
+        "/api/v1/provider-profiles",
+        body={
+            "profile_id": OWNED_WORK,
+            "account_label": OWNED_WORK,
+            "is_default": False,
+            "preset_version": preset["version"],
+            "secret_refs": {
+                role: f"db://{work['privateSecret']}" for role in secret_roles
+            },
+            **OWNED_PROFILE,
+        },
+        expect=(201,),
+    )
+    work["connectionId"] = connection["id"]
+    work["profileId"] = profile["profile_id"]
+    definition = api.json(
+        "POST",
+        "/api/recurring-workflows",
+        body={
+            "name": OWNED_WORK,
+            "cron": "0 6 * * *",
+            "timezone": "UTC",
+            "target": {
+                "workflowType": "MoonMind.UserWorkflow",
+                "title": OWNED_WORK,
+                "initialParameters": {
+                    "task": {
+                        "instructions": "Two-owner journey recurring check.",
+                        "runtime": {"providerProfileRef": work["profileId"]},
+                    },
+                    "repository": {
+                        "provider": "git",
+                        "connectionRef": work["connectionId"],
+                        "repository": {"name": work["repository"]},
+                        "branch": {"name": "main"},
+                    },
+                    "publishMode": "none",
+                },
+            },
+        },
+        expect=(201,),
+    )
+    work["definitionId"] = str(definition["id"])
+    work["runs"] = []
+    run = launch_owned_schedule(api, work, timeout=timeout)
+    work["artifact"] = attach_artifact(
+        api,
+        namespace=run["namespace"],
+        workflow_id=run["workflowId"],
+        run_id=run["temporalRunId"],
+        label=OWNED_WORK,
+    )
+    work["saved"] = owned_work_view(api, work)
+    log(f"schedule {work['definitionId']} launches with its connection and profile")
+    return work
+
+
+def launch_owned_schedule(
+    api: Api, work: dict[str, Any], *, timeout: float
+) -> dict[str, str]:
+    """Launch the schedule, require a new run of it, and close that run."""
+
+    # A scheduled run is named after the second it starts in.
+    time.sleep(1)
+    run = dispatch_schedule(api, work["definitionId"], timeout=timeout)
+    if run["workflowId"] in {earlier["workflowId"] for earlier in work["runs"]}:
+        raise JourneyFailure(
+            f"schedule {work['definitionId']} answered with its earlier run "
+            f"{run['workflowId']} instead of launching"
+        )
+    execution = describe(api, run["workflowId"])
+    definition = (execution.get("recurrence") or {}).get("definitionId")
+    if definition != work["definitionId"]:
+        raise JourneyFailure(
+            f"run {run['workflowId']} belongs to schedule {definition}, not "
+            f"{work['definitionId']}"
+        )
+    run.update(namespace=execution["namespace"], temporalRunId=execution["runId"])
+    work["runs"].append(run)
+    settle(api, run["workflowId"], timeout=timeout)
+    return run
+
+
+def launch_binding(parameters: dict[str, Any]) -> dict[str, Any]:
+    """The profile and connection recorded in a schedule's or run's parameters."""
+
+    snapshot = parameters.get("agentProfileSnapshot") or {}
+    repository = parameters.get("repository")
+    return {
+        "profile": snapshot.get("providerProfileRef"),
+        "connection": (
+            repository.get("connectionRef") if isinstance(repository, dict) else None
+        ),
+    }
+
+
+def owned_works(state: dict[str, Any]) -> list[tuple[str | None, dict[str, Any]]]:
+    """Each owner's id, with none for the single operator, and their work."""
+
+    return [
+        (None, state["ownedWork"]),
+        *(
+            (owner["ownerId"], owner["work"])
+            for owner in state.get("owners", {}).values()
+        ),
+    ]
+
+
+def owned_launches(state: dict[str, Any], launches: dict[str, Any]) -> None:
+    """Require that each run started as its schedule's owner with its binding."""
+
+    checked = 0
+    for owner, work in owned_works(state):
+        expected = {
+            "profile": work["profileId"],
+            "connection": work["connectionId"],
+            "owner": owner,
+        }
+        for run in work["runs"]:
+            launch = launches.get(run["workflowId"]) or {}
+            found = {
+                **launch_binding(launch.get("parameters") or {}),
+                "owner": launch.get("owner"),
+            }
+            if found != expected:
+                raise JourneyFailure(
+                    f"run {run['workflowId']} started with {found}, expected {expected}"
+                )
+            checked += 1
+    log(f"{checked} scheduled runs started with their saved profile and connection")
+
+
+def settle(api: Api, workflow_id: str, *, timeout: float) -> None:
+    """Close an execution that nothing in the journey is going to finish."""
+
+    # A status may already read canceled while the run is still stopping, and an
+    # open run makes the next launch of its schedule be skipped.
+    if not describe(api, workflow_id).get("closeStatus"):
+        # It may finish on its own first, which is as good.
+        api.request(
+            "POST",
+            f"/api/executions/{quote(workflow_id)}/cancel",
+            body={"reason": "The journey is done with this run."},
+            expect=(200, 202, 409),
+        )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        execution = describe(api, workflow_id)
+        if execution.get("closeStatus"):
+            log(f"execution {workflow_id} closed")
+            return
+        time.sleep(3)
+    raise JourneyFailure(
+        f"execution {workflow_id} did not close within {timeout:.0f}s "
+        f"({sorted(execution_state(execution)[1])})"
+    )
+
+
+def listed(api: Api, path: str) -> list[dict[str, Any]]:
+    body = api.json("GET", path)
+    if isinstance(body, dict):
+        body = body.get("items", body.get("connections"))
+    if not isinstance(body, list):
+        raise JourneyFailure(f"GET {path}: response is not a list")
+    return body
+
+
+def owned_work_view(api: Api, work: dict[str, Any]) -> dict[str, Any]:
+    """What the owner reads back, without anything an upgrade may recompute."""
+
+    def kept(source: dict[str, Any], *names: str) -> dict[str, Any]:
+        return {name: source.get(name) for name in names}
+
+    secrets = {item["slug"]: item for item in listed(api, "/api/v1/secrets")}
+    definition = api.json("GET", f"/api/recurring-workflows/{work['definitionId']}")
+    runs = api.json("GET", f"/api/recurring-workflows/{work['definitionId']}/runs")
+    _, artifact = api.request(
+        "GET", f"/api/artifacts/{quote(work['artifact']['artifactId'])}/download"
+    )
+    return {
+        "secrets": {
+            slug: (secrets.get(slug) or {}).get("status")
+            for slug in (work["secret"], work["privateSecret"])
+        },
+        "connection": kept(
+            api.json(
+                "GET", f"/api/v1/repository-connections/{quote(work['connectionId'])}"
+            ),
+            "id",
+            "displayName",
+            "githubOwner",
+            "credentialKind",
+            "credentialRevision",
+            "policyRevision",
+            "allowedOperations",
+            "lifecycle",
+        ),
+        "profile": kept(
+            api.json("GET", f"/api/v1/provider-profiles/{quote(work['profileId'])}"),
+            "profile_id",
+            "runtime_id",
+            "provider_id",
+            "account_label",
+            "secret_refs",
+            "enabled",
+            "is_default",
+        ),
+        "schedule": {
+            **kept(definition, "id", "name", "cron", "timezone", "enabled"),
+            **launch_binding(
+                (definition.get("target") or {}).get("initialParameters") or {}
+            ),
+        },
+        "runs": sorted(
+            str(run.get("temporalWorkflowId")) for run in runs.get("items") or []
+        ),
+        "artifact": hashlib.sha256(artifact).hexdigest(),
+    }
+
+
+def owned_work_retained(api: Api, work: dict[str, Any]) -> None:
+    """Require that the owner still reads exactly what they saved."""
+
+    found = owned_work_view(api, work)
+    if found != work["saved"]:
+        changed = {
+            key: {"saved": work["saved"].get(key), "found": value}
+            for key, value in found.items()
+            if value != work["saved"].get(key)
+        }
+        raise JourneyFailure(f"owned work changed: {json.dumps(changed)}")
+    if found["artifact"] != work["artifact"]["sha256"]:
+        raise JourneyFailure("the retained artifact is not the one that was saved")
+    log(f"{work['name']} connection, profile, secrets, schedule and output retained")
+
+
+def owned_schedule_still_launches(
+    api: Api, work: dict[str, Any], *, timeout: float
+) -> None:
+    run = launch_owned_schedule(api, work, timeout=timeout)
+    work["saved"]["runs"] = sorted([*work["saved"]["runs"], run["workflowId"]])
+    owned_work_retained(api, work)
+    log(f"the saved schedule launched {run['workflowId']} with its saved binding")
+
+
+def foreign_requests(
+    work: dict[str, Any], *, runs: bool
+) -> list[tuple[str, str, str, str, Any]]:
+    """Every way to list, read, edit or launch one owner's work by its id.
+
+    Each entry is (id, an id nobody has, method, path, body); ``{id}`` marks
+    where the id goes.
+    """
+
+    request_id = uuid.uuid4().hex
+    connection, profile = work["connectionId"], work["profileId"]
+    secret, definition = work["privateSecret"], work["definitionId"]
+    nobody = "nobody-has-this"
+    task = {
+        "instructions": "Must not run.",
+        "runtime": {"providerProfileRef": "{id}"},
+    }
+    routes = [
+        (connection, nobody, "GET", "/api/v1/repository-connections/{id}", None),
+        (
+            connection,
+            nobody,
+            "PATCH",
+            "/api/v1/repository-connections/{id}",
+            {
+                "requestId": f"edit-{request_id}",
+                "expectedPolicyRevision": 1,
+                "displayName": "taken",
+            },
+        ),
+        (
+            connection,
+            nobody,
+            "POST",
+            "/api/v1/repository-connections/{id}/disable",
+            {"requestId": f"disable-{request_id}"},
+        ),
+        (secret, nobody, "GET", "/api/v1/secrets/{id}/usage", None),
+        (secret, nobody, "PUT", "/api/v1/secrets/{id}", {"plaintext": "taken"}),
+        (secret, nobody, "DELETE", "/api/v1/secrets/{id}", None),
+        (profile, nobody, "GET", "/api/v1/provider-profiles/{id}", None),
+        (
+            profile,
+            nobody,
+            "PATCH",
+            "/api/v1/provider-profiles/{id}",
+            {"account_label": "taken"},
+        ),
+        (
+            profile,
+            nobody,
+            "POST",
+            "/api/executions",
+            {"type": "task", "payload": {"publishMode": "none", "task": task}},
+        ),
+        (profile, nobody, "DELETE", "/api/v1/provider-profiles/{id}", None),
+        *(
+            (
+                definition,
+                str(uuid.uuid4()),
+                method,
+                f"/api/recurring-workflows/{path}",
+                body,
+            )
+            for method, path, body in (
+                ("GET", "{id}", None),
+                ("GET", "{id}/runs", None),
+                ("PATCH", "{id}", {"version": 1, "enabled": False}),
+                ("POST", "{id}/run", None),
+                ("DELETE", "{id}", None),
+            )
+        ),
+    ]
+    if runs:
+        output = work["artifact"]
+        execution = output["workflowId"]
+        listing = (
+            f"/api/executions/{quote(output['namespace'])}/{{id}}/"
+            f"{quote(output['runId'])}/artifacts"
+        )
+        routes += [
+            *(
+                (execution, f"mm:{uuid.uuid4()}", method, path, body)
+                for method, path, body in (
+                    ("GET", "/api/executions/{id}", None),
+                    ("GET", listing, None),
+                    ("POST", "/api/executions/{id}/cancel", {"reason": "taken"}),
+                )
+            ),
+            *(
+                (output["artifactId"], "art_nobody", "GET", path, None)
+                for path in ("/api/artifacts/{id}", "/api/artifacts/{id}/download")
+            ),
+        ]
+    return routes
+
+
+def require_refused(api: Api, work: dict[str, Any], *, viewer: str, holder: str) -> int:
+    """Require that another owner's work looks to ``viewer`` like no work at all.
+
+    With login off the single operator reads every run by design, so their
+    view of other people's runs is not a refusal to check.
+    """
+
+    runs = api.owner is not None
+    lists = {
+        "/api/v1/secrets": ("slug", work["privateSecret"]),
+        "/api/v1/repository-connections": ("id", work["connectionId"]),
+        "/api/v1/provider-profiles": ("profile_id", work["profileId"]),
+        "/api/recurring-workflows": ("id", work["definitionId"]),
+    }
+    for path, (key, value) in lists.items():
+        if value in {str(item.get(key)) for item in listed(api, path)}:
+            raise JourneyFailure(f"{viewer} finds {holder}'s {value} in {path}")
+    if runs and set(list_executions(api)) & {run["workflowId"] for run in work["runs"]}:
+        raise JourneyFailure(f"{viewer} finds {holder}'s run in the execution list")
+
+    routes = foreign_requests(work, runs=runs)
+    for identifier, nobody, method, path, body in routes:
+        answers = []
+        for value in (identifier, nobody):
+            status, payload = api.request(
+                method,
+                path.replace("{id}", quote(value)),
+                body=json.loads(json.dumps(body).replace("{id}", value)),
+                expect=tuple(range(200, 600)),
+            )
+            text = payload.decode(errors="replace")
+            for spelling in (value, quote(value)):
+                text = text.replace(spelling, "<id>")
+            answers.append((status, text))
+        status, text = answers[0]
+        if method == "GET" and path.endswith(("/usage", "/artifacts")):
+            # These two report on whatever name they are given.
+            refused = status == 200
+        else:
+            # A request refused for its shape would say nothing about its owner.
+            refused = 400 <= status < 500 and "not found" in text.lower()
+        if answers[0] != answers[1] or not refused:
+            raise JourneyFailure(
+                f"{viewer} can tell {holder}'s {identifier} from a missing one: "
+                f"{method} {path} answered {str(answers[0])[:300]}, and "
+                f"{str(answers[1])[:300]} for an id nobody has"
+            )
+    return len(routes)
+
+
+def two_owners(api: Api, state: dict[str, Any], *, timeout: float) -> None:
+    """Add two people beside the operator and require that each sees only theirs.
+
+    Two, because with login off the operator reads every run by design: only
+    another person's view can show that runs and their output are private.
+    """
+
+    status, _ = api.as_owner("nobody").request(
+        "GET", "/api/v1/secrets", expect=(200, 400)
+    )
+    if status != 400:
+        raise JourneyFailure(
+            "this API does not select owners; start it with "
+            "tools/two_owner_journey_api.py"
+        )
+    holders = {"operator": (api, state["ownedWork"])}
+    state["owners"] = {}
+    for person in ("second", "third"):
+        owner = str(uuid.uuid4())
+        as_owner = api.as_owner(owner)
+        for holder, (_, work) in holders.items():
+            require_refused(as_owner, work, viewer=person, holder=holder)
+        work = save_owned_work(as_owner, timeout=timeout)
+        holders[person] = (as_owner, work)
+        state["owners"][person] = {"ownerId": owner, "work": work}
+    for key in ("connectionId", "profileId", "definitionId"):
+        if len({work[key] for _, work in holders.values()}) != len(holders):
+            raise JourneyFailure(f"two owners share one {key}")
+
+    # One person's secret is not the operator's secret of the same name.
+    second, second_work = holders["second"]
+    second.json(
+        "PUT",
+        f"/api/v1/secrets/{quote(second_work['secret'])}/status",
+        body={"status": "disabled"},
+    )
+    second_work["saved"]["secrets"][second_work["secret"]] = "disabled"
+
+    checked = sum(
+        require_refused(viewer_api, work, viewer=viewer, holder=holder)
+        for viewer, (viewer_api, _) in holders.items()
+        for holder, (_, work) in holders.items()
+        if viewer != holder
+    )
+    for owner_api, work in holders.values():
+        owned_work_retained(owner_api, work)
+    log(f"{len(holders)} owners each reach only their own work ({checked} refusals)")
+
+
+def owner_selection_off(api: Api, state: dict[str, Any]) -> None:
+    """Require that the ordinary API ignores the rehearsal's owner cookie."""
+
+    owner = state["owners"]["second"]["ownerId"]
+    owned_work_retained(api, state["ownedWork"])
+    owned_work_retained(api.as_owner(owner), state["ownedWork"])
+    log("without the launcher, every request is the single operator's again")
 
 
 def journey_preset_digest(
@@ -1627,6 +2169,12 @@ def main(argv: list[str] | None = None) -> int:
             "verify",
             "release",
             "vector_free",
+            "owned_work",
+            "owned_work_retained",
+            "owned_schedule",
+            "owned_launches",
+            "two_owners",
+            "owner_selection_off",
             "conversion",
             "controller_conversion",
             "controller_absent",
@@ -1640,6 +2188,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--defer-seconds", type=float, default=150.0)
     parser.add_argument("--api-log", type=Path)
+    parser.add_argument(
+        "--launches", type=Path, help="Output of tools/two_owner_journey_launches.py."
+    )
     parser.add_argument("--cleanup-receipt", type=Path)
     parser.add_argument("--operator-host", help="published Host for direct-backend probes")
     parser.add_argument(
@@ -1722,6 +2273,22 @@ def main(argv: list[str] | None = None) -> int:
             verify(api, state, pre_upgrade_release=args.pre_upgrade_release)
         elif args.phase == "vector_free":
             vector_free(api, state)
+        elif args.phase == "owned_work":
+            # Leave nothing running for the upgrade to interrupt.
+            settle(api, state["recurring"]["workflowId"], timeout=args.timeout)
+            state["ownedWork"] = save_owned_work(api, timeout=args.timeout)
+        elif args.phase == "owned_work_retained":
+            owned_work_retained(api, state["ownedWork"])
+        elif args.phase == "owned_schedule":
+            owned_schedule_still_launches(api, state["ownedWork"], timeout=args.timeout)
+        elif args.phase == "owned_launches":
+            if args.launches is None:
+                raise JourneyFailure("owned_launches requires --launches")
+            owned_launches(state, json.loads(args.launches.read_text()))
+        elif args.phase == "two_owners":
+            two_owners(api, state, timeout=args.timeout)
+        elif args.phase == "owner_selection_off":
+            owner_selection_off(api, state)
         elif args.phase == "controller_absent":
             controller_absent(api, state, label=args.label)
         elif args.phase == "controller_ready":

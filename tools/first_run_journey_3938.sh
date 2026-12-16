@@ -11,6 +11,7 @@
 #   ./tools/first_run_journey_3938.sh --upgrade     # eligible upgrade
 #   ./tools/first_run_journey_3938.sh --controller  # Settings Operations
 #                                                   # through the controller
+#   ./tools/first_run_journey_3938.sh --two-owners  # upgrade, then more owners
 #
 # Fresh: tools/single_user_journey_checks.py reads the settings/preset
 # catalogs, submits one task with the dashboard's default repository as a
@@ -60,6 +61,18 @@
 # workflow-backed update. The controller has no Docker daemon, so every
 # attempt fails at image staging and no stack is mutated.
 #
+# Two owners: the last single-operator release before resources had owners is
+# deployed, saves the fresh journey's work plus a connection, a provider
+# profile, a schedule naming both, a run and its output, and is updated in
+# place as above. The same ids, bindings and bytes must come back and the
+# original schedule must launch again with its saved binding. The API is then
+# started through tools/two_owner_journey_api.py, which lets a request name its
+# owner by cookie: two more people save work under the operator's names, and
+# every way to list, read, edit or launch another owner's work by id must
+# answer as if it did not exist. The API finally returns to its normal command,
+# ignores that cookie, and passes the fresh journey. Login stays off; this does
+# not cover sign-in or the separation of hosts and containers.
+#
 # Any failed, missing, or unobserved step exits non-zero. Deferred/canceled
 # startup coverage is followed by a scratch task on a controlled provider:
 # an actual process generates bytes inside its admitted host, then production
@@ -81,7 +94,10 @@
 # Environment:
 #   MOONMIND_TEST_COMPOSE_PROJECT_NAME  default moonmind-test-first-run-3938
 #                                       (moonmind-test-upgrade-4356 with --upgrade,
-#                                       moonmind-test-controller-4502 with --controller)
+#                                       moonmind-test-controller-4502 with --controller,
+#                                       moonmind-test-two-owners with --two-owners,
+#                                       which first removes that project's own
+#                                       leftover containers and volumes)
 #   MOONMIND_IMAGE                      candidate image under test
 #                                       (default ghcr.io/moonladderstudios/moonmind:latest;
 #                                       CI sets this to the checkout build)
@@ -89,7 +105,10 @@
 #                                       release the upgrade starts from
 #                                       (default 2c67aeb959482d17a72d75dea7766e1a8ee8adf0,
 #                                       the last published main build before
-#                                       the #4346 guarded conversion)
+#                                       the #4346 guarded conversion; with
+#                                       --two-owners
+#                                       3abf96c350f28d79700bc46a73a40449eda5b5f9,
+#                                       the last one before resources had owners)
 #   FIRST_RUN_3938_UPGRADE_FROM         image the upgrade starts from (default
 #                                       ghcr.io/moonladderstudios/moonmind:sha-<revision>)
 #   FIRST_RUN_3938_API_BASE             default derived from the Compose
@@ -111,14 +130,19 @@ case "${1:-}" in
   "") ;;
   --upgrade) MODE="upgrade" ;;
   --controller) MODE="controller" ;;
+  --two-owners) MODE="two-owners" ;;
   *)
-    echo "Usage: $0 [--upgrade|--controller]" >&2
+    echo "Usage: $0 [--upgrade|--controller|--two-owners]" >&2
     exit 2
     ;;
 esac
 
+DEFAULT_UPGRADE_FROM_REVISION=2c67aeb959482d17a72d75dea7766e1a8ee8adf0
 if [[ "$MODE" == "upgrade" ]]; then
   PROJECT_NAME="${MOONMIND_TEST_COMPOSE_PROJECT_NAME:-moonmind-test-upgrade-4356}"
+elif [[ "$MODE" == "two-owners" ]]; then
+  PROJECT_NAME="${MOONMIND_TEST_COMPOSE_PROJECT_NAME:-moonmind-test-two-owners}"
+  DEFAULT_UPGRADE_FROM_REVISION=3abf96c350f28d79700bc46a73a40449eda5b5f9
 elif [[ "$MODE" == "controller" ]]; then
   PROJECT_NAME="${MOONMIND_TEST_COMPOSE_PROJECT_NAME:-moonmind-test-controller-4502}"
 else
@@ -139,7 +163,7 @@ if [[ "$PUBLISH_HOST" == "0.0.0.0" || "$PUBLISH_HOST" == "::" ]]; then
 fi
 API_BASE="${FIRST_RUN_3938_API_BASE:-http://$PUBLISH_HOST:$PUBLISH_PORT}"
 CANDIDATE_IMAGE="${MOONMIND_IMAGE:-ghcr.io/moonladderstudios/moonmind:latest}"
-UPGRADE_FROM_REVISION="${FIRST_RUN_3938_UPGRADE_FROM_REVISION:-2c67aeb959482d17a72d75dea7766e1a8ee8adf0}"
+UPGRADE_FROM_REVISION="${FIRST_RUN_3938_UPGRADE_FROM_REVISION:-$DEFAULT_UPGRADE_FROM_REVISION}"
 UPGRADE_FROM="${FIRST_RUN_3938_UPGRADE_FROM:-ghcr.io/moonladderstudios/moonmind:sha-$UPGRADE_FROM_REVISION}"
 LOG_DIR="${FIRST_RUN_3938_LOG_DIR:-$REPO_ROOT/var/artifacts/first-run-3938}/$MODE"
 
@@ -147,6 +171,10 @@ export CODEX_VOLUME_NAME="$PROJECT_NAME-codex-auth"
 export CLAUDE_VOLUME_NAME="$PROJECT_NAME-claude-auth"
 export MOONMIND_SECRETS_VOLUME_NAME="$PROJECT_NAME-secrets"
 export MOONMIND_SESSION_KEYS_VOLUME_NAME="$PROJECT_NAME-session-keys"
+export MOONMIND_RETRIEVAL_STATE_VOLUME_NAME="$PROJECT_NAME-retrieval-state"
+export MOONMIND_SCANNER_FEEDS_VOLUME_NAME="$PROJECT_NAME-scanner-feeds"
+export MOONMIND_UNREAL_CCACHE_VOLUME_NAME="$PROJECT_NAME-unreal-ccache"
+export MOONMIND_UNREAL_UBT_VOLUME_NAME="$PROJECT_NAME-unreal-ubt"
 
 # Never attach generated execution to a caller's named workspace or networks.
 export MOONMIND_AGENT_WORKSPACES_VOLUME_NAME="$PROJECT_NAME-agent-workspaces"
@@ -265,6 +293,7 @@ done
 mkdir -p "$LOG_DIR/state"
 LOG_DIR="$(cd "$LOG_DIR" && pwd)"
 STATE_DIR="$LOG_DIR/state"
+# "without-controller" leaves out the release's integrated controller.
 prepare_isolation_override() {
   # The controller remaps every Compose file from this checkout into its helper.
   # Keep the override on that mount and outside Git so the upgrade preserves it.
@@ -288,13 +317,31 @@ overrides = {
     name: {"environment": environment} for name in services
     if name in ("api", "omnigent-runtime-bootstrap") or name.startswith("temporal-worker-")
 }
-# This one journey deliberately starts without a controller, then installs
-# a no-daemon server to exercise Settings failure/reconnect handling. Fresh
-# and upgrade journeys retain the real integrated controller unchanged.
-if sys.argv[2] == "controller" and "controller" in services:
+# The controller journey starts without one, then installs a no-daemon server
+# to exercise Settings failure/reconnect handling. The two-owner source starts
+# without one because the cutover helper updates it and needs the controller
+# state to itself. Every other start keeps the integrated controller.
+if sys.argv[2] == "without-controller" and "controller" in services:
     overrides["controller"] = {"profiles": ["journey-controller-intentionally-absent"]}
 Path(sys.argv[1]).write_text(json.dumps({"services": overrides}))
-' "$ISOLATION_OVERRIDE" "$MODE"
+' "$ISOLATION_OVERRIDE" "${1:-}"
+}
+
+# Start from this disposable project's own empty volumes. Only resources
+# Compose labeled with the project are looked at, so nothing else can go.
+remove_leftovers() {
+  local label="label=com.docker.compose.project=$PROJECT_NAME" left
+  left="$(docker ps -aq --filter "$label")"
+  # shellcheck disable=SC2086 # one argument per container ID or volume name
+  [[ -z "$left" ]] || docker rm -f $left >/dev/null
+  left="$(docker volume ls -q --filter "$label")"
+  # shellcheck disable=SC2086
+  [[ -z "$left" ]] || docker volume rm $left >/dev/null || true
+  left="$(docker volume ls -q --filter "$label")"
+  if [[ -n "$left" ]]; then
+    echo "Error: volumes of an earlier $PROJECT_NAME run remain: $left" >&2
+    exit 1
+  fi
 }
 
 prepare_worker_measurement() {
@@ -652,7 +699,7 @@ EOF
 }
 
 replace_api() {
-  echo "Replacing the API container with the controller operation recorded..."
+  echo "Replacing the API container..."
   compose up -d --no-deps --force-recreate --wait --wait-timeout 300 api 2>&1 | redact | tail -n 5
 }
 
@@ -748,6 +795,16 @@ converge_upgrade_routing() {
     ${COMPOSE_OVERRIDES[@]+"${COMPOSE_OVERRIDES[@]}"} 2>&1 | redact
 }
 
+upgrade_in_place() {
+  echo "Upgrading $PROJECT_NAME in place from $UPGRADE_FROM_REVISION to $CANDIDATE_REVISION ($CANDIDATE_IMAGE)..." | redact
+  upgrade_source_to_candidate
+  prepare_upgrade_controller_image
+  export MOONMIND_IMAGE="$UPGRADE_CONTROLLER_IMAGE"
+  converge_upgrade_routing
+  record_provenance
+  record_resource_footprint candidate || echo "Note: candidate resource footprint unavailable." >&2
+}
+
 require_conversion_outcome() {
   compose logs --no-color api 2>&1 | redact > "$STATE_DIR/api-after-upgrade.log"
   checks conversion "$1" --api-log "$STATE_DIR/api-after-upgrade.log"
@@ -808,6 +865,54 @@ EOF
   checks generated_verify "$label" --cleanup-receipt "$STATE_DIR/$label-generated-cleanup.json"
 }
 
+# A scheduled run's detail reports neither its connection nor its full request,
+# so read what each saved run was started with from Temporal, inside the API.
+require_owned_launches() {
+  local label="$1" runs
+  runs="$(python3 -c '
+import json, sys
+state = json.load(open(sys.argv[1]))
+works = [state["ownedWork"], *(owner["work"] for owner in state.get("owners", {}).values())]
+print(*(run[key] for work in works for run in work["runs"] for key in ("workflowId", "temporalRunId")))
+' "$STATE_DIR/$label.json")"
+  # shellcheck disable=SC2086 # one argument per workflow or run ID
+  compose exec -T api python - $runs < "$SCRIPT_DIR/two_owner_journey_launches.py" \
+    > "$STATE_DIR/$label-launches.json" 2> >(redact >&2)
+  checks owned_launches "$label" --launches "$STATE_DIR/$label-launches.json"
+}
+
+# Start the API through the test-only launcher, so that a request may name its
+# owner. Dropping the override restores the normal command.
+start_owner_selection() {
+  local override="$STATE_DIR/owner-selection.json"
+  python3 - "$override" "$SCRIPT_DIR/two_owner_journey_api.py" <<'EOF'
+import json, sys
+from pathlib import Path
+output, launcher = sys.argv[1:]
+target = "/opt/moonmind-journey/two_owner_journey_api.py"
+Path(output).write_text(json.dumps({"services": {"api": {
+    "command": ["python", target],
+    "volumes": [{"type": "bind", "source": launcher, "target": target, "read_only": True}],
+}}}))
+EOF
+  COMPOSE_OVERRIDES=(-f "$override")
+  replace_api
+}
+
+two_owner_journey() {
+  local label="$1"
+  checks owned_work_retained "$label"
+  checks owned_schedule "$label"
+  require_owned_launches "$label"
+  start_owner_selection
+  checks two_owners "$label"
+  require_owned_launches "$label"
+  browser "$label" owner
+  COMPOSE_OVERRIDES=()
+  replace_api
+  checks owner_selection_off "$label"
+}
+
 fresh_journey() {
   local label="$1"
   checks populate "$label"
@@ -862,10 +967,32 @@ EOF
   stop_worker_measurement
 elif [[ "$MODE" == "controller" ]]; then
   prepare_disposable_source
-  prepare_isolation_override
+  prepare_isolation_override without-controller
   export MOONMIND_IMAGE="$CANDIDATE_IMAGE"
   bring_up
   controller_journey controller
+elif [[ "$MODE" == "two-owners" ]]; then
+  remove_leftovers
+  prepare_upgrade_source
+  prepare_isolation_override without-controller
+  export MOONMIND_IMAGE="$UPGRADE_FROM"
+  bring_up 3 source
+  checks populate before-upgrade
+  cancel_from_dashboard before-upgrade
+  checks credential before-upgrade
+  checks verify before-upgrade
+  checks owned_work before-upgrade
+  require_owned_launches before-upgrade
+  generated_output_journey before-upgrade
+
+  upgrade_in_place
+  require_controller_conversion before-upgrade fresh_init
+  checks verify before-upgrade
+  checks generated_verify before-upgrade \
+    --cleanup-receipt "$STATE_DIR/before-upgrade-generated-cleanup.json"
+  two_owner_journey before-upgrade
+  checks release before-upgrade
+  fresh_journey after-upgrade
 else
   prepare_upgrade_source
   prepare_isolation_override
@@ -882,13 +1009,7 @@ else
   checks credential before-upgrade --pre-upgrade-release
   checks verify before-upgrade --pre-upgrade-release
 
-  echo "Upgrading $PROJECT_NAME in place from $UPGRADE_FROM_REVISION to $CANDIDATE_REVISION ($CANDIDATE_IMAGE)..." | redact
-  upgrade_source_to_candidate
-  prepare_upgrade_controller_image
-  export MOONMIND_IMAGE="$UPGRADE_CONTROLLER_IMAGE"
-  converge_upgrade_routing
-  record_provenance
-  record_resource_footprint candidate || echo "Note: candidate resource footprint unavailable." >&2
+  upgrade_in_place
   require_conversion_outcome before-upgrade
   require_controller_conversion before-upgrade eligible_conversion
   checks verify before-upgrade
