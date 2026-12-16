@@ -41,6 +41,7 @@ LIST_DEFAULTS = {
     "sort_dir": "desc",
     "schedule": "",
     "state": "",
+    "provider_profile": "",
     "target": "",
     "repository": "",
     "cadence": "",
@@ -239,6 +240,7 @@ async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor(
         sort_dir="asc",
         schedule="nightly",
         state="active",
+        provider_profile="",
         target="UserWorkflow",
         repository="MoonMind",
         cadence="",
@@ -262,6 +264,7 @@ async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor(
         sort_dir="asc",
         schedule="nightly",
         state="active",
+        provider_profile="",
         target="UserWorkflow",
         repository="MoonMind",
         cadence="",
@@ -276,6 +279,155 @@ async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor(
     assert second_page.count == 2
     assert [item.name for item in second_page.items] == ["Nightly Repo B"]
     assert second_page.next_page_token is None
+
+
+def _profile_schedule(name: str, profile_id: str | None):
+    runtime = {"profileId": profile_id} if profile_id else {}
+    return _definition(
+        name=name,
+        target={
+            "workflowType": "MoonMind.UserWorkflow",
+            "initialParameters": {"workflow": {"runtime": runtime}},
+        },
+    )
+
+
+async def _list_over_http(definitions, **query) -> dict:
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    service = AsyncMock()
+    service.list_definitions.return_value = definitions
+    service.count_definitions.return_value = len(definitions)
+    service.runtime_summaries_for_definitions.return_value = {}
+    app = FastAPI()
+    app.include_router(recurring_router.router)
+    app.dependency_overrides[recurring_router._get_service] = lambda: service
+    app.dependency_overrides[recurring_router.get_instance_access] = (
+        lambda: OperatorAdmission(via="loopback")
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/api/recurring-workflows", params=query)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_list_recurring_workflows_filters_by_provider_profile() -> None:
+    response = await _list_over_http(
+        [
+            _profile_schedule("Codex", "codex-primary"),
+            _profile_schedule("Claude", "claude-primary"),
+            _profile_schedule("Claude review", "Claude-Review"),
+            _profile_schedule("Tool only", None),
+        ],
+        providerProfile="claude",
+        sort="name",
+        sortDir="asc",
+    )
+
+    assert [item["name"] for item in response["items"]] == ["Claude", "Claude review"]
+    assert response["count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_list_recurring_workflows_sorts_by_provider_profile_across_pages() -> None:
+    definitions = [
+        _profile_schedule("Codex", "codex-primary"),
+        _profile_schedule("Tool only", None),
+        _profile_schedule("Claude", "Claude-Primary"),
+    ]
+
+    names = []
+    cursor = ""
+    for _ in definitions:
+        page = await _list_over_http(
+            definitions,
+            sort="providerProfile",
+            sortDir="desc",
+            limit=1,
+            cursor=cursor,
+        )
+        names += [item["name"] for item in page["items"]]
+        cursor = page["nextPageToken"]
+
+    assert names == ["Codex", "Claude", "Tool only"]
+    assert cursor is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"initialParameters": {"profileId": "account"}},
+        {"initialParameters": {"workflow": {"runtime": {"profileId": "account"}}}},
+        {"initial_parameters": {"task": {"runtime": {"profile_id": "account"}}}},
+        {"job": {"payload": {"task": {"runtime": {"profileId": "account"}}}}},
+        # Admission results outrank the selection they were resolved from.
+        {
+            "initialParameters": {
+                "profileId": "account",
+                "workflow": {"runtime": {"profileId": "replaced"}},
+            }
+        },
+        # An Agent Profile's own identity is not its Provider Profile.
+        {
+            "initialParameters": {
+                "agentProfileSnapshot": {
+                    "profileId": "agent",
+                    "providerProfileRef": "account",
+                },
+                "agentProfile": {"profileId": "agent"},
+            }
+        },
+        {
+            "initialParameters": {
+                "agentProfile": {"profileId": "agent", "providerProfileRef": "account"},
+                "workflow": {"runtime": {"modelTier": 3}},
+            }
+        },
+        {
+            "initialParameters": {
+                "workflow": {
+                    "runtime": {
+                        "agentProfile": {
+                            "profileId": "agent",
+                            "providerProfileRef": "account",
+                        }
+                    }
+                }
+            }
+        },
+    ],
+)
+@pytest.mark.asyncio
+async def test_listed_provider_profile_is_the_one_the_filter_matches(target) -> None:
+    definitions = [_definition(target=target), _profile_schedule("Other", "other")]
+
+    matched = await _list_over_http(definitions, providerProfile="account")
+    assert [item["providerProfile"] for item in matched["items"]] == ["account"]
+
+    for hidden in ("replaced", "agent"):
+        unmatched = await _list_over_http(definitions, providerProfile=hidden)
+        assert unmatched["items"] == []
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {},
+        {"initialParameters": None},
+        {"initialParameters": {"workflow": {"instructions": "No profile named."}}},
+        {"initialParameters": {"agentProfile": {"profileId": "agent"}}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_schedule_without_a_provider_profile_lists_none(target) -> None:
+    response = await _list_over_http([_definition(target=target)], sort="providerProfile")
+
+    assert [item["providerProfile"] for item in response["items"]] == [None]
+
 
 @pytest.mark.asyncio
 async def test_create_recurring_workflow_returns_serialized_definition() -> None:

@@ -6,6 +6,7 @@ import base64
 import binascii
 import copy
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
@@ -34,6 +35,7 @@ from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.schemas.temporal_models import ObjectiveOutcomeValue
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.resource_owner import admitted_owner_id
+from moonmind.workflows.recurring.agent_selection import saved_provider_profile_ref
 from moonmind.workflows.temporal.client import TemporalClientAdapter
 
 router = APIRouter(prefix="/api/recurring-workflows", tags=["recurring-workflows"])
@@ -72,6 +74,7 @@ class RecurringWorkflowDefinitionModel(BaseModel):
     owner_user_id: Optional[UUID] = Field(None, alias="ownerUserId")
     scope_type: str = Field(..., alias="scopeType")
     scope_ref: Optional[str] = Field(None, alias="scopeRef")
+    provider_profile: Optional[str] = Field(None, alias="providerProfile")
     target: dict[str, Any] = Field(default_factory=dict, alias="target")
     policy: dict[str, Any] = Field(default_factory=dict, alias="policy")
     permissions: RecurringWorkflowActionPermissionsModel = Field(
@@ -253,6 +256,7 @@ def _serialize_definition(
         owner_user_id=definition.owner_user_id,
         scope_type=definition.scope_type.value,
         scope_ref=definition.scope_ref,
+        provider_profile=_definition_provider_profile(definition) or None,
         target=dict(definition.target or {}),
         policy=dict(definition.policy or {}),
         permissions=permissions,
@@ -392,6 +396,33 @@ def _definition_repository(definition: RecurringWorkflowDefinition) -> str:
     repository = target.get("repository")
     return repository if isinstance(repository, str) else ""
 
+def _definition_provider_profile(definition: RecurringWorkflowDefinition) -> str:
+    """Return the Provider Profile the list shows, filters, and sorts by.
+
+    What admission resolved outranks the selection it came from. An Agent
+    Profile's own ``profileId`` is never a Provider Profile.
+    """
+
+    def mapping(value: object) -> Mapping[str, Any]:
+        return value if isinstance(value, Mapping) else {}
+
+    target = dict(definition.target or {})
+    parameters = mapping(
+        target.get("initialParameters")
+        or target.get("initial_parameters")
+        or mapping(target.get("job")).get("payload")
+    )
+    workflow = mapping(parameters.get("workflow") or parameters.get("task"))
+    runtime = mapping(workflow.get("runtime"))
+    candidates = (
+        mapping(parameters.get("agentProfileSnapshot")).get("providerProfileRef"),
+        parameters.get("profileId"),
+        saved_provider_profile_ref({**target, "initialParameters": parameters}),
+        mapping(runtime.get("agentProfile")).get("providerProfileRef"),
+        mapping(parameters.get("agentProfile")).get("providerProfileRef"),
+    )
+    return next((ref for value in candidates if (ref := str(value or "").strip())), "")
+
 def _definition_target_kind(definition: RecurringWorkflowDefinition) -> str:
     target = dict(definition.target or {})
     raw = target.get("kind") or target.get("workflowType") or target.get("workflow_type")
@@ -449,6 +480,7 @@ def _matches_recurring_filters(
     *,
     schedule: str,
     state: str,
+    provider_profile: str,
     target: str,
     repository: str,
     cadence: str,
@@ -464,6 +496,7 @@ def _matches_recurring_filters(
             f"{_definition_state_label(definition, runtime_summary)}",
             state,
         )
+        and _contains(_definition_provider_profile(definition), provider_profile)
         and _contains(
             f"{_definition_target_kind(definition)} {_definition_target_label(definition)}",
             target,
@@ -527,6 +560,8 @@ def _recurring_sort_value(
         return definition.name.lower()
     if sort == "state":
         return _definition_state(definition, runtime_summary)
+    if sort == "providerProfile":
+        return _definition_provider_profile(definition).lower()
     if sort == "target":
         return _definition_target_kind(definition).lower()
     if sort == "repository":
@@ -604,6 +639,7 @@ async def list_recurring_workflows(
         "updatedAt",
         "name",
         "state",
+        "providerProfile",
         "target",
         "repository",
         "cron",
@@ -615,6 +651,7 @@ async def list_recurring_workflows(
     sort_dir: Literal["asc", "desc"] = Query("desc", alias="sortDir"),
     schedule: str = Query("", max_length=160),
     state: str = Query("", max_length=160),
+    provider_profile: str = Query("", max_length=160, alias="providerProfile"),
     target: str = Query("", max_length=160),
     repository: str = Query("", max_length=160),
     cadence: str = Query("", max_length=160),
@@ -637,6 +674,7 @@ async def list_recurring_workflows(
         for value in (
             schedule,
             state,
+            provider_profile,
             target,
             repository,
             cadence,
@@ -658,6 +696,7 @@ async def list_recurring_workflows(
                 runtime_summaries.get(item.id),
                 schedule=schedule,
                 state=state,
+                provider_profile=provider_profile,
                 target=target,
                 repository=repository,
                 cadence=cadence,

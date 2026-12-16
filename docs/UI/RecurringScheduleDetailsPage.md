@@ -126,6 +126,7 @@ The page needs the following schedule data:
 | `lastDispatchError` | Error detail |
 | `scopeType` / `scopeRef` | Legacy provenance only; never visibility or action authorization |
 | `permissions` / `actions` | Backend-owned action availability and disabled reasons |
+| `providerProfile` | Provider Profile the saved target names; null when it names none |
 | `target` | Workflow type, runtime, model, repository, input refs |
 | `policy` | Overlap, catchup, jitter |
 | `temporalScheduleId` | Advanced/debug fact when available |
