@@ -3080,7 +3080,8 @@ async def _list_child_session_ids(
 
     The child route hides an archived child and everything below it, and agents
     archive the children they close. The session list still names them, but only
-    where the caller has a grant of its own, so both are read.
+    where the caller has a grant of its own, so both are read. A sub-agent
+    mirrored from a native CLI has no such grant; see `_delegated_session_ids`.
     """
 
     page = await _capture_read(
@@ -3124,6 +3125,19 @@ async def _list_child_session_ids(
     ]:
         subtree.update(dict.fromkeys(found))
     return [child for child in subtree if child != session_id]
+
+
+def _delegated_session_ids(snapshot: dict[str, Any]) -> list[str]:
+    """Return the sub-agents that a transcript records delegating work to."""
+
+    return [
+        str(item["resource_id"])
+        for item in snapshot.get("items") or []
+        if isinstance(item, dict)
+        and item.get("resource_type") == "session"
+        and str(item.get("event_type") or "").startswith("session.subagent.")
+        and item.get("resource_id")
+    ]
 
 
 async def _complete_child_snapshot(
@@ -3628,7 +3642,8 @@ async def _build_capture_bundle_impl(
     harvest_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
     child_session_ids = _child_session_ids(raw_events, parent_session_id=session_id)
     if before_deletion and evidence_enabled:
-        # The listings name children whose events this process never saw.
+        # These name children whose events this process never saw.
+        listed: list[str] = []
         try:
             listed = await _list_child_session_ids(
                 client, session_id, deadline=harvest_deadline
@@ -3637,24 +3652,12 @@ async def _build_capture_bundle_impl(
             manifest["childSessionsUnavailable"] = _compact_summary(
                 exc, fallback="child sessions unavailable"
             )
-        else:
-            child_session_ids = list(dict.fromkeys([*child_session_ids, *listed]))
-    manifest["childSessions"] = len(child_session_ids)
-    if evidence_enabled and child_session_ids:
-        child_ref = await artifact_gateway.write_text(
-            request=request,
-            name="runtime.omnigent.child_sessions.jsonl",
-            payload=_jsonl(
-                [
-                    {"childSessionId": child_session_id}
-                    for child_session_id in child_session_ids
-                ]
-            ),
-            link_type="runtime.omnigent.child_sessions",
-            content_type="application/x-ndjson",
+        child_session_ids = list(
+            dict.fromkeys(
+                [*child_session_ids, *listed, *_delegated_session_ids(final_snapshot)]
+            )
         )
-        refs["childSessionsRef"] = child_ref
-        manifest["childSessionsRef"] = child_ref
+    if evidence_enabled and child_session_ids:
         child_snapshots: list[dict[str, str]] = []
         if client is not None:
             for child_session_id in child_session_ids:
@@ -3669,6 +3672,14 @@ async def _build_capture_bundle_impl(
                             child_snapshot,
                             deadline=harvest_deadline,
                         )
+                        # This loop then reaches the child's own sub-agents.
+                        child_session_ids += [
+                            nested
+                            for nested in dict.fromkeys(
+                                _delegated_session_ids(child_snapshot)
+                            )
+                            if nested not in child_session_ids
+                        ]
                 except Exception as exc:
                     child_snapshots.append(
                         {
@@ -3696,6 +3707,21 @@ async def _build_capture_bundle_impl(
                     }
                 )
         manifest["childSessionEvidence"] = child_snapshots
+        child_ref = await artifact_gateway.write_text(
+            request=request,
+            name="runtime.omnigent.child_sessions.jsonl",
+            payload=_jsonl(
+                [
+                    {"childSessionId": child_session_id}
+                    for child_session_id in child_session_ids
+                ]
+            ),
+            link_type="runtime.omnigent.child_sessions",
+            content_type="application/x-ndjson",
+        )
+        refs["childSessionsRef"] = child_ref
+        manifest["childSessionsRef"] = child_ref
+    manifest["childSessions"] = len(child_session_ids)
     resources_harvested = bool(
         evidence_enabled and harvest_resources and client is not None and session_id
     )

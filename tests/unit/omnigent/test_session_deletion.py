@@ -74,6 +74,8 @@ class _Omnigent:
         # Children whose parent is not the session itself, and closed children.
         self.parents: dict[str, str] = {}
         self.archived: set[str] = set()
+        # Sub-agents mirrored from a native CLI, which get no grant of their own.
+        self.ungranted: set[str] = set()
         self.snapshot_id = SESSION
         self.failures: dict[str, Exception] = {}
         self.diff_error: Exception | None = None
@@ -158,6 +160,7 @@ class _Omnigent:
         rows = [{"id": "unrelated-child", "parent_session_id": "unrelated"}] + [
             {"id": child, "parent_session_id": self.parents.get(child, SESSION)}
             for child in self.children
+            if child not in self.ungranted
         ]
         start = [row["id"] for row in rows].index(after) + 1 if after else 0
         page = rows[start : start + 1]
@@ -691,6 +694,47 @@ async def test_bridge_saves_archived_children_before_deletion(db, tmp_path) -> N
         "closed",
         "nested",
     }
+    await proxy.delete_session(SESSION)
+    assert provider.deletions == 1
+
+
+async def test_bridge_saves_archived_native_sub_agents_before_deletion(
+    db, tmp_path
+) -> None:
+    """No listing names these once archived; only their parent's transcript does."""
+
+    def delegated(child: str) -> dict[str, Any]:
+        return {
+            "id": f"delegated-{child}",
+            "type": "resource_event",
+            "event_type": "session.subagent.delegated",
+            "resource_id": child,
+            "resource_type": "session",
+            "resource": {"title": "Explore"},
+        }
+
+    store, maker = db
+    await _seed(store)
+    provider = _Omnigent(
+        items=[{"id": "item-1", "type": "message"}, delegated("mirrored")],
+        children={"mirrored": [delegated("nested")], "nested": [{"id": "n-1"}]},
+        parents={"nested": "mirrored"},
+        archived={"mirrored"},
+        ungranted={"mirrored", "nested"},
+    )
+    proxy = _proxy(store, provider, _Gateway(tmp_path / "a"))
+    assert (await proxy.harvest_session(SESSION))["status"] == "completed"
+
+    gateway = LocalOmnigentArtifactGateway(root=tmp_path / "a")
+    row = await _row(maker)
+    manifest = json.loads(await gateway.read_text(row.capture_manifest_ref))
+    assert manifest["childSessions"] == 2
+    listed = await gateway.read_text(manifest["childSessionsRef"])
+    assert [json.loads(line)["childSessionId"] for line in listed.splitlines()] == [
+        "mirrored",
+        "nested",
+    ]
+    assert all(entry["snapshotRef"] for entry in manifest["childSessionEvidence"])
     await proxy.delete_session(SESSION)
     assert provider.deletions == 1
 
