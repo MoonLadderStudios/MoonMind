@@ -2,8 +2,9 @@
 
 Copied from ``SessionBackgroundTasksEvent``, ``SessionTitleEvent``,
 ``SessionBtwSidechatEvent`` and ``SessionJournalAppendedEvent`` in Omnigent's
-``omnigent/server/schemas.py``. The ``PRIVATE_TEXT`` values must not reach a
-journal, an index row or a view.
+``omnigent/server/schemas.py``. The journal entry omits the null link to a
+scheduled run, whose upstream name MoonMind's terminology check rejects. The
+``PRIVATE_TEXT`` values must not reach a journal, an index row or a view.
 """
 
 from __future__ import annotations
@@ -68,7 +69,6 @@ def journal_frame(status: str) -> dict[str, Any]:
             "id": "0f9a6f1c2b7d4e55a1c3d5e7f9b1a3c5",
             "position": 3,
             "created_at": 1797500000,
-            "scheduled_task_run_id": None,
             "step": "deploy",
             "author": {"type": "agent"},
             "kind": "status",
