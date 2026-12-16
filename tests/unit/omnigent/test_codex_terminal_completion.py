@@ -1366,9 +1366,6 @@ def test_step_is_judged_by_the_snapshot_while_the_whole_transcript_is_saved(
     assert result.metadata["normalizedStatus"] == "completed"
     assert result.metadata["lastAssistantText"] == "Done"
     assert [name for name, _ in effects] == ["capture"]
-    saved = [
-        json.loads(path.read_text())
-        for path in tmp_path.rglob("*output.omnigent.snapshot.final.json*")
-        if path.is_file()
-    ]
-    assert [item["id"] for item in saved[0]["items"]] == [item["id"] for item in flat]
+    (saved,) = tmp_path.rglob("output.omnigent.snapshot.final.json")
+    items = json.loads(saved.read_text())["items"]
+    assert [item["id"] for item in items] == [item["id"] for item in flat]
