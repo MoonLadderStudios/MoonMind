@@ -103,7 +103,7 @@
     {"input": "idle", "normalizedStatus": "idle"},
     {"input": "launching", "normalizedStatus": "launching"},
     {"input": "running", "normalizedStatus": "running"},
-    {"input": "waiting", "normalizedStatus": "intervention_requested"},
+    {"input": "waiting", "normalizedStatus": "waiting"},
     {"input": "failed", "normalizedStatus": "failed"}
   ]
 }

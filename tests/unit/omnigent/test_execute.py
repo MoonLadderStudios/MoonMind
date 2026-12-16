@@ -53,6 +53,7 @@ from moonmind.omnigent.execute import (
     _session_authority_observation,
     _snapshot_confirms_current_turn_terminal,
     _snapshot_contains_current_turn_progress,
+    _snapshot_projects_inactive_turn,
     normalize_omnigent_observation,
     run_omnigent_execution,
 )
@@ -2905,12 +2906,38 @@ def test_build_terminal_refs_persists_router_terminal_metadata() -> None:
     assert refs["summary"] == "provider failed"
 
 
-def test_normalize_waiting_with_elicitation_is_internal_awaiting_approval() -> None:
+@pytest.mark.parametrize(
+    "records,expected",
+    [
+        ({"pending_elicitations": [{"elicitation_id": "el_1"}]}, "awaiting_approval"),
+        # An unconsumed message and background work wait for nobody.
+        ({"pending_inputs": [{"pending_id": "p_1", "content": []}]}, "waiting"),
+        ({"background_agents": [{"id": "agent-1", "type": "agent"}]}, "waiting"),
+        ({}, "waiting"),
+        (
+            {
+                "pending_inputs": [{"pending_id": "p_1", "content": []}],
+                "pending_elicitations": [{"elicitation_id": "el_1"}],
+            },
+            "awaiting_approval",
+        ),
+    ],
+    ids=["approval", "queued-input", "background-agents", "bare", "approval-and-input"],
+)
+def test_waiting_asks_an_operator_only_for_an_elicitation_record(
+    records, expected
+) -> None:
+    assert normalize_omnigent_observation({"status": "waiting", **records}) == expected
     assert (
-        normalize_omnigent_observation(
-            {"session": {"status": "waiting"}, "pending_inputs": [{"id": "el_1"}]}
-        )
-        == "awaiting_approval"
+        normalize_omnigent_observation({"session": {"status": "waiting", **records}})
+        == expected
+    )
+
+
+def test_waiting_session_is_not_an_inactive_turn() -> None:
+    # Its background work can still continue the turn.
+    assert not _snapshot_projects_inactive_turn(
+        {"status": "waiting", "active_response_id": None}
     )
 
 
