@@ -22,6 +22,10 @@ from sqlalchemy.pool import StaticPool
 
 from api_service.api.routers import omnigent_bridge as bridge_router
 from api_service.db.models import OmnigentBridgeSession, OmnigentBridgeSessionEvent
+from moonmind.omnigent.bridge_artifacts import (
+    LocalOmnigentArtifactGateway,
+    OmnigentArtifactGateway,
+)
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -65,7 +69,7 @@ class BridgeHarness:
 
 
 @pytest_asyncio.fixture
-async def bridge_harness():
+async def bridge_harness(tmp_path):
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -85,6 +89,7 @@ async def bridge_harness():
         proxy = OmnigentBridgeSessionProxy(
             run_store=store,
             client=client,
+            artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
             default_agent_name="codex",
         )
         return BridgeHarness(
@@ -260,16 +265,17 @@ async def test_scenario_07_optional_diff_unavailable(
 ) -> None:
     harness = await bridge_harness(supports_diff=False)
     created = await _create_and_post(harness)
+    harness.running.server.items = [{"id": "item-1", "type": "message"}]
 
     harvested = await harness.proxy.harvest_session(created["id"])
 
     assert harvested["status"] == "completed_with_diagnostics"
-    assert harvested["moonmind"]["diagnostics"][0]["code"] == (
-        "workspaceDiffs_unavailable"
-    )
-    assert harvested["resources"]["workspaceDiffs"][0]["unavailable"][
-        "statusCode"
-    ] == 404
+    [diagnostic] = harvested["moonmind"]["diagnostics"]
+    assert diagnostic["code"] == "workspaceDiffs_unavailable"
+    assert diagnostic["requiredForDeletion"] is False
+    saved = {group["groupKey"]: group for group in harvested["resources"]["groups"]}
+    assert [item["status"] for item in saved["diffs"]["resources"]] == ["unavailable"]
+    assert saved["changed_files"]["resources"][0]["artifactRef"]
 
 
 async def test_scenario_08_child_session_event_capture(
@@ -729,6 +735,7 @@ async def test_each_first_message_restart_boundary_is_exactly_once(
     restarted = OmnigentBridgeSessionProxy(
         run_store=harness.store,
         client=harness.client,
+        artifact_gateway=OmnigentArtifactGateway(),
         default_agent_name="codex",
     )
     reused = await restarted.create_session(request=_request(), binding=_binding(key))

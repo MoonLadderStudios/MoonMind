@@ -1486,11 +1486,34 @@ async def omnigent_oauth_host_janitor_activity(
             "errorCode": str(getattr(exc, "code", "") or type(exc).__name__),
         }
     if generic_host_enabled():
+        from moonmind.omnigent.bridge_artifacts import (
+            TemporalOmnigentArtifactGateway,
+        )
         from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
         from moonmind.omnigent.generic_host_janitor import GenericOmnigentHostJanitor
         from moonmind.omnigent.production import (
             build_generic_omnigent_execution_services,
         )
+        from moonmind.omnigent.session_deletion import delete_captured_session
+        from moonmind.workflows.temporal.activities.omnigent_session_activities import (
+            _omnigent_client_context,
+        )
+
+        bridge_sessions = OmnigentBridgeSessionStore(async_session_maker)
+
+        async def delete_session(session_id: str) -> None:
+            http_client, client = await _omnigent_client_context()
+            try:
+                await delete_captured_session(
+                    store=bridge_sessions,
+                    client=client,
+                    artifact_gateway=TemporalOmnigentArtifactGateway(
+                        async_session_maker
+                    ),
+                    session_id=session_id,
+                )
+            finally:
+                await http_client.aclose()
 
         try:
             services = build_generic_omnigent_execution_services(
@@ -1502,7 +1525,8 @@ async def omnigent_oauth_host_janitor_activity(
                 runtime_bindings=services.runtime_binding_store,
                 realizer=services.generic_realizer,
                 pass_budget_seconds=deadline - loop.time(),
-                bridge_sessions=OmnigentBridgeSessionStore(async_session_maker),
+                bridge_sessions=bridge_sessions,
+                delete_session=delete_session,
             ).run()
         except Exception as exc:
             logger.warning("Generic Omnigent host janitor pass failed", exc_info=exc)

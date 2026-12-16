@@ -18,6 +18,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -33,7 +34,10 @@ from moonmind.omnigent.failure_classification import (
 from moonmind.omnigent.settings import resolved_server_url
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest, AgentRunResult
 from moonmind.utils.logging import redact_sensitive_payload, redact_sensitive_text
-from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from moonmind.workflows.adapters.omnigent_client import (
+    OmnigentHttpClient,
+    OmnigentPatchUnsupportedError,
+)
 from moonmind.workflows.provider_failures import (
     ProviderFailureEvent,
     classify_provider_failure,
@@ -51,6 +55,10 @@ _CHECKPOINT_LOCK_RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0)
 
 _MAX_OMNIGENT_HARVEST_ITEMS = 100
 _MAX_OMNIGENT_CONTENT_BYTES = 10 * 1024 * 1024
+# Stock session snapshots carry only this many of the most recent items.
+_OMNIGENT_SNAPSHOT_ITEM_LIMIT = 100
+_MAX_OMNIGENT_TRANSCRIPT_PAGES = 10
+_MAX_OMNIGENT_CHILD_SESSIONS = 1000
 
 
 def _content_limit_reason(content: bytes) -> str | None:
@@ -858,6 +866,10 @@ class OmnigentCaptureBundle:
     optional_harvest_failed: bool = False
     resource_harvest_failure_class: str | None = None
     resource_projection: dict[str, Any] = field(default_factory=dict)
+    # Why the save cannot replace the provider's copy. ``None`` means nobody
+    # checked, which never permits a deletion.
+    missing_evidence: tuple[str, ...] | None = None
+    last_item_id: str | None = None
 
 
 class OmnigentArtifactGateway:
@@ -900,6 +912,10 @@ class OmnigentArtifactGateway:
 
     async def read_bytes(self, artifact_ref: str) -> bytes:
         return (await self.read_text(artifact_ref)).encode("utf-8")
+
+    async def read_as_workflow(self, artifact_ref: str, *, workflow_id: str) -> bytes:
+        """Read with only the access that workflow's own history readers have."""
+        return await self.read_bytes(artifact_ref)
 
     async def read_codex_seed_checkpoint(self, artifact_ref: str, *, request):
         body = await self.read_bytes(artifact_ref)
@@ -1341,6 +1357,11 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 or ArtifactAccessContext.for_service(self._principal),
             )
         return payload
+
+    async def read_as_workflow(self, artifact_ref: str, *, workflow_id: str) -> bytes:
+        return await self._read_for_execution(
+            self._artifact_id(artifact_ref), workflow_id=workflow_id
+        )
 
     async def _admitted_plan(self, request: AgentExecutionRequest, *, noun: str):
         """Return the Step Execution and its persisted, verified plan.
@@ -2672,15 +2693,17 @@ async def _harvest_changed_files(
                 client.get_workspace_file, session_id, path, deadline=deadline
             )
         except Exception as exc:
-            harvested.append(
-                {
-                    "path": path,
-                    "unavailable": _compact_summary(
-                        exc,
-                        fallback="changed file content unavailable",
-                    ),
-                }
-            )
+            entry = {
+                "path": path,
+                "unavailable": _compact_summary(
+                    exc,
+                    fallback="changed file content unavailable",
+                ),
+            }
+            if str(item.get("status") or "").strip().lower() == "deleted":
+                # The turn removed this file, so there is no content to save.
+                entry["changeStatus"] = "deleted"
+            harvested.append(entry)
             continue
         if unavailable := _content_limit_reason(content):
             harvested.append({"path": path, "unavailable": unavailable})
@@ -2693,6 +2716,7 @@ async def _harvest_changed_files(
         )
         harvested.append(_harvested_resource(path, ref, content))
     manifest["changedFiles"] = harvested
+    _note_incomplete_listing(manifest, "changedFiles", changed, harvested)
     manifest.setdefault("patchUnavailable", True)
     return file_items
 
@@ -2706,10 +2730,13 @@ async def _harvest_workspace_files(
     manifest: dict[str, Any],
     refs: dict[str, str],
     deadline: float,
+    list_limit: int | None = None,
 ) -> None:
     try:
         files = await _capture_read(
-            client.list_workspace_files, session_id, deadline=deadline
+            _with_limit(client.list_workspace_files, list_limit),
+            session_id,
+            deadline=deadline,
         )
     except Exception as exc:
         manifest["workspaceFilesUnavailable"] = _compact_summary(
@@ -2765,6 +2792,7 @@ async def _harvest_workspace_files(
         )
         harvested.append(_harvested_resource(path, ref, content))
     manifest["workspaceFiles"] = harvested
+    _note_incomplete_listing(manifest, "workspaceFiles", files, harvested)
 
 
 async def _harvest_workspace_diffs(
@@ -2800,6 +2828,10 @@ async def _harvest_workspace_diffs(
             manifest["patchUnavailable"] = not any(
                 item.get("artifactRef") for item in harvested
             )
+            if not _patch_is_unsupported(exc):
+                manifest.setdefault("incompleteListings", {})[
+                    "workspaceDiffs"
+                ] = "read_failed"
             return
         if unavailable := _content_limit_reason(diff):
             harvested.append({"path": path, "unavailable": unavailable})
@@ -2827,10 +2859,13 @@ async def _harvest_session_files(
     manifest: dict[str, Any],
     refs: dict[str, str],
     deadline: float,
+    list_limit: int | None = None,
 ) -> None:
     try:
         files = await _capture_read(
-            client.list_session_files, session_id, deadline=deadline
+            _with_limit(client.list_session_files, list_limit),
+            session_id,
+            deadline=deadline,
         )
     except Exception as exc:
         manifest["sessionFilesUnavailable"] = _compact_summary(
@@ -2907,6 +2942,7 @@ async def _harvest_session_files(
             }
         )
     manifest["sessionFiles"] = harvested
+    _note_incomplete_listing(manifest, "sessionFiles", files, harvested)
 
 
 def _resource_content_type(path: str) -> str:
@@ -2938,6 +2974,188 @@ def _resource_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
             if nested:
                 return nested
     return []
+
+
+def _with_limit(read: Callable[..., Any], limit: int | None) -> Callable[..., Any]:
+    return read if limit is None else partial(read, limit=limit)
+
+
+def _listing_entries(payload: Any) -> tuple[list[Any] | None, bool]:
+    """Return a listing's raw entries and whether the server held more back."""
+
+    more = False
+    while isinstance(payload, Mapping):
+        more = more or bool(payload.get("has_more") or payload.get("hasMore"))
+        payload = next(
+            (
+                payload[key]
+                for key in ("items", "files", "changes", "data")
+                if isinstance(payload.get(key), (list, Mapping))
+            ),
+            None,
+        )
+    return payload, more
+
+
+def _note_incomplete_listing(
+    manifest: dict[str, Any],
+    kind: str,
+    payload: Any,
+    harvested: list[dict[str, Any]],
+) -> None:
+    """Record why ``harvested`` does not account for every listed entry."""
+
+    entries, more = _listing_entries(payload)
+    if entries is None:
+        reason = "unrecognized_listing"
+    elif more or len(entries) > _MAX_OMNIGENT_HARVEST_ITEMS:
+        reason = "listing_truncated"
+    elif len(harvested) < len(entries):
+        reason = "unidentified_entry"
+    else:
+        return
+    manifest.setdefault("incompleteListings", {})[kind] = reason
+
+
+def _patch_is_unsupported(exc: Exception) -> bool:
+    """Whether the server has no patch to give, as opposed to failing to give it."""
+
+    return isinstance(exc, OmnigentPatchUnsupportedError) or getattr(
+        exc, "status_code", None
+    ) in {404, 405, 501}
+
+
+async def _read_full_transcript(
+    client: OmnigentHttpClient,
+    session_id: str,
+    snapshot: dict[str, Any],
+    *,
+    deadline: float,
+) -> tuple[dict[str, Any], str | None]:
+    """Extend a snapshot to the whole transcript, or say why that failed.
+
+    Chat history is read from the saved snapshot once the provider session is
+    gone, so a snapshot of only the latest items would lose the rest.
+    """
+
+    if snapshot.get("id") not in (None, session_id):
+        return snapshot, "transcript_mismatched"
+    items = snapshot.get("items")
+    if not isinstance(items, list):
+        return snapshot, "transcript_missing"
+    if len(items) < _OMNIGENT_SNAPSHOT_ITEM_LIMIT:
+        return snapshot, None
+    collected: list[Any] = []
+    after: str | None = None
+    try:
+        for _page in range(_MAX_OMNIGENT_TRANSCRIPT_PAGES):
+            page = await _capture_read(
+                partial(client.list_session_items, after=after),
+                session_id,
+                deadline=deadline,
+            )
+            entries, more = _listing_entries(page)
+            if entries is None:
+                return snapshot, "transcript_unavailable"
+            collected.extend(entries)
+            if not more:
+                return {**snapshot, "items": collected}, None
+            after = str(page.get("last_id") or "")
+            if not after:
+                break
+    except Exception as exc:
+        _LOGGER.warning(
+            "Omnigent transcript of session %s could not be read in full: %s",
+            session_id,
+            redact_sensitive_text(_compact_summary(exc, fallback="read failed")),
+        )
+        return snapshot, "transcript_unavailable"
+    return snapshot, "transcript_truncated"
+
+
+async def _list_child_session_ids(
+    client: OmnigentHttpClient, session_id: str, *, deadline: float
+) -> list[str]:
+    """List the subtree that deleting this session would delete with it."""
+
+    page = await _capture_read(
+        partial(
+            client.list_session_child_sessions,
+            limit=_MAX_OMNIGENT_CHILD_SESSIONS,
+            descendants=True,
+        ),
+        session_id,
+        deadline=deadline,
+    )
+    entries, more = _listing_entries(page)
+    ids = [str(item.get("id") or "") for item in entries or [] if isinstance(item, dict)]
+    if entries is None or more or len(ids) < len(entries) or not all(ids):
+        raise OmnigentContractError("Omnigent child-session listing is incomplete")
+    return ids
+
+
+async def _complete_child_snapshot(
+    client: OmnigentHttpClient,
+    session_id: str,
+    snapshot: dict[str, Any],
+    *,
+    deadline: float,
+) -> dict[str, Any]:
+    """Return a child's whole transcript, or raise if anything would be lost."""
+
+    snapshot, gap = await _read_full_transcript(
+        client, session_id, snapshot, deadline=deadline
+    )
+    if gap:
+        raise OmnigentContractError(f"child session is incomplete: {gap}")
+    files, _more = _listing_entries(
+        await _capture_read(client.list_session_files, session_id, deadline=deadline)
+    )
+    if files is None or files:
+        raise OmnigentContractError("child session files are not captured")
+    return snapshot
+
+
+def _missing_evidence(
+    manifest: dict[str, Any],
+    refs: dict[str, str],
+    *,
+    evidence_enabled: bool,
+    resources_harvested: bool,
+    transcript_gap: str | None,
+) -> tuple[str, ...]:
+    """Name every piece of required evidence that this capture did not save.
+
+    Evidence kinds the run's capture policy turned off are not required, and a
+    server that cannot produce patches is not missing one.
+    """
+
+    if not evidence_enabled:
+        return ("evidence_capture_disabled",)
+    missing: list[str] = []
+    if "finalSnapshotRef" not in refs:
+        missing.append("final_snapshot_missing")
+    if transcript_gap:
+        missing.append(transcript_gap)
+    if not resources_harvested:
+        missing.append("resources_not_harvested")
+    for kind in ("changedFiles", "workspaceFiles", "sessionFiles", "workspaceDiffs"):
+        if kind != "workspaceDiffs" and manifest.get(f"{kind}Unavailable"):
+            missing.append(f"{kind}_unavailable")
+        if any(
+            item.get("unavailable") and item.get("changeStatus") != "deleted"
+            for item in manifest.get(kind) or []
+        ):
+            missing.append(f"{kind}_content_unavailable")
+    missing.extend(
+        f"{kind}_{reason}"
+        for kind, reason in sorted((manifest.get("incompleteListings") or {}).items())
+    )
+    if manifest.get("childSessionsUnavailable") or any(
+        item.get("unavailable") for item in manifest.get("childSessionEvidence") or []
+    ):
+        missing.append("childSessions_unavailable")
+    return tuple(missing)
 
 
 def _resource_path(item: dict[str, Any]) -> str:
@@ -3265,10 +3483,27 @@ async def _build_capture_bundle_impl(
     harvest_resources: bool,
     external_state: dict[str, Any] | None = None,
     capture_policy: dict[str, Any] | None = None,
+    before_deletion: bool = False,
 ) -> OmnigentCaptureBundle:
+    """Publish one session's evidence.
+
+    ``before_deletion`` makes the capture stand in for the provider's copy: it
+    also saves the whole transcript and the child sessions that a deletion
+    removes, and reports any required evidence it could not save.
+    """
+
     refs: dict[str, str] = {}
     stream_enabled = _capture_enabled(capture_policy, "stream")
     evidence_enabled = _capture_enabled(capture_policy, "evidence")
+    before_deletion = before_deletion and client is not None and bool(session_id)
+    transcript_gap: str | None = None
+    if before_deletion and evidence_enabled:
+        final_snapshot, transcript_gap = await _read_full_transcript(
+            client,
+            session_id,
+            final_snapshot,
+            deadline=time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS,
+        )
     if evidence_enabled and first_message_request is not None:
         await _capture_artifact_json(
             artifact_gateway,
@@ -3360,6 +3595,19 @@ async def _build_capture_bundle_impl(
     # publication remains outside its cancellation scope and keeps saved work.
     harvest_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
     child_session_ids = _child_session_ids(raw_events, parent_session_id=session_id)
+    if before_deletion and evidence_enabled:
+        # Events name archived children that the listing omits, and the listing
+        # names children whose events this process never saw.
+        try:
+            listed = await _list_child_session_ids(
+                client, session_id, deadline=harvest_deadline
+            )
+        except Exception as exc:
+            manifest["childSessionsUnavailable"] = _compact_summary(
+                exc, fallback="child sessions unavailable"
+            )
+        else:
+            child_session_ids = list(dict.fromkeys([*child_session_ids, *listed]))
     manifest["childSessions"] = len(child_session_ids)
     if evidence_enabled and child_session_ids:
         child_ref = await artifact_gateway.write_text(
@@ -3383,6 +3631,13 @@ async def _build_capture_bundle_impl(
                     child_snapshot = await _capture_read(
                         client.get_session, child_session_id, deadline=harvest_deadline
                     )
+                    if before_deletion:
+                        child_snapshot = await _complete_child_snapshot(
+                            client,
+                            child_session_id,
+                            child_snapshot,
+                            deadline=harvest_deadline,
+                        )
                 except Exception as exc:
                     child_snapshots.append(
                         {
@@ -3410,7 +3665,11 @@ async def _build_capture_bundle_impl(
                     }
                 )
         manifest["childSessionEvidence"] = child_snapshots
-    if evidence_enabled and harvest_resources and client is not None and session_id:
+    resources_harvested = bool(
+        evidence_enabled and harvest_resources and client is not None and session_id
+    )
+    list_limit = _MAX_OMNIGENT_HARVEST_ITEMS if before_deletion else None
+    if resources_harvested:
         changed_items: list[dict[str, Any]] = []
         if _capture_enabled(capture_policy, "changedFiles"):
             changed_items = await _harvest_changed_files(
@@ -3431,6 +3690,7 @@ async def _build_capture_bundle_impl(
                 manifest=manifest,
                 refs=refs,
                 deadline=harvest_deadline,
+                list_limit=list_limit,
             )
         await _harvest_workspace_diffs(
             client=client,
@@ -3451,6 +3711,7 @@ async def _build_capture_bundle_impl(
                 manifest=manifest,
                 refs=refs,
                 deadline=harvest_deadline,
+                list_limit=list_limit,
             )
     _associate_resource_events(manifest, normalized_events)
     _reconcile_changed_file_evidence(manifest)
@@ -3472,6 +3733,16 @@ async def _build_capture_bundle_impl(
             ),
             "failureClass": resource_harvest_failure_class,
         }
+    missing_evidence: tuple[str, ...] | None = None
+    if before_deletion:
+        missing_evidence = _missing_evidence(
+            manifest,
+            refs,
+            evidence_enabled=evidence_enabled,
+            resources_harvested=resources_harvested,
+            transcript_gap=transcript_gap,
+        )
+        manifest["missingEvidenceForDeletion"] = list(missing_evidence)
     unavailable_reasons = {
         key: value
         for key, value in manifest.items()
@@ -3694,7 +3965,17 @@ async def _build_capture_bundle_impl(
         optional_harvest_failed=optional_harvest_failed,
         resource_harvest_failure_class=resource_harvest_failure_class,
         resource_projection=resource_projection,
+        missing_evidence=missing_evidence,
+        last_item_id=last_session_item_id(final_snapshot),
     )
+
+
+def last_session_item_id(snapshot: Any) -> str | None:
+    """Identify how far a session's transcript had reached in this snapshot."""
+
+    items = snapshot.get("items") if isinstance(snapshot, Mapping) else None
+    last = items[-1] if isinstance(items, list) and items else None
+    return str(last.get("id") or "") or None if isinstance(last, Mapping) else None
 
 
 async def _build_capture_bundle(**kwargs: Any) -> OmnigentCaptureBundle:
@@ -3734,6 +4015,7 @@ __all__ = [
     "build_omnigent_terminal_refs",
     "build_omnigent_result",
     "capture_artifact_json",
+    "last_session_item_id",
     "_build_capture_bundle",
     "_compact_summary",
 ]

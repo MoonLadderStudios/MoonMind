@@ -337,6 +337,10 @@ class OmnigentClientError(RuntimeError):
         }
 
 
+class OmnigentPatchUnsupportedError(OmnigentClientError):
+    """The server compares files but cannot return a complete patch."""
+
+
 def _preserve_public_harness_auth(
     payload: Mapping[str, Any], redacted: dict[str, Any]
 ) -> None:
@@ -668,12 +672,30 @@ class OmnigentHttpClient:
     async def get_session(self, session_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/v1/sessions/{quote(session_id, safe='')}")
 
-    async def list_session_child_sessions(self, session_id: str) -> dict[str, Any]:
-        """Read one page of unarchived child sessions."""
+    async def list_session_child_sessions(
+        self, session_id: str, *, limit: int = 1, descendants: bool = False
+    ) -> dict[str, Any]:
+        """Read one page of unarchived child sessions, or of their whole subtree."""
+        params: dict[str, Any] = {"limit": limit}
+        if descendants:
+            params["descendants"] = "true"
         return await self._request(
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}/child_sessions",
-            params={"limit": 1},
+            params=params,
+        )
+
+    async def list_session_items(
+        self, session_id: str, *, after: str | None = None
+    ) -> dict[str, Any]:
+        """Read one transcript page, oldest first."""
+        params: dict[str, Any] = {"limit": 1000, "order": "asc"}
+        if after:
+            params["after"] = after
+        return await self._request(
+            "GET",
+            f"/v1/sessions/{quote(session_id, safe='')}/items",
+            params=params,
         )
 
     async def post_event(
@@ -928,11 +950,15 @@ class OmnigentHttpClient:
             "/resources/environments/default/changes",
         )
 
-    async def list_workspace_files(self, session_id: str) -> dict[str, Any]:
+    async def list_workspace_files(
+        self, session_id: str, *, limit: int | None = None
+    ) -> dict[str, Any]:
+        """List the workspace root. Stock servers return 20 entries by default."""
         return await self._request(
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/filesystem",
+            **({"params": {"limit": limit}} if limit else {}),
         )
 
     async def get_workspace_file(self, session_id: str, path: str) -> bytes:
@@ -988,16 +1014,20 @@ class OmnigentHttpClient:
         if _is_json_resource_response(response):
             # Stock before/after is a bounded, lossy comparison with no complete
             # patch guarantee. Existing capture records this as unavailable.
-            raise OmnigentClientError(
+            raise OmnigentPatchUnsupportedError(
                 "Omnigent workspace comparison is not a complete patch",
                 failure_class="integration_error",
             )
         return response.content
 
-    async def list_session_files(self, session_id: str) -> dict[str, Any]:
+    async def list_session_files(
+        self, session_id: str, *, limit: int | None = None
+    ) -> dict[str, Any]:
+        """List session files. Stock servers return 20 entries by default."""
         return await self._request(
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}/resources/files",
+            **({"params": {"limit": limit}} if limit else {}),
         )
 
     async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:

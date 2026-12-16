@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from api_service.db.models import OmnigentBridgeSession
+from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -157,6 +158,7 @@ async def bridge_store(tmp_path):
 
 async def test_live_omnigent_bridge_smoke_disposable_managed_session(
     bridge_store: OmnigentBridgeSessionStore,
+    tmp_path,
 ) -> None:
     env = _live_env()
     client = OmnigentHttpClient(
@@ -166,6 +168,7 @@ async def test_live_omnigent_bridge_smoke_disposable_managed_session(
     proxy = OmnigentBridgeSessionProxy(
         run_store=bridge_store,
         client=client,
+        artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
         default_agent_name=env["OMNIGENT_DEFAULT_AGENT_NAME"],
     )
     binding = BridgePrincipalBinding(

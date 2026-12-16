@@ -19,7 +19,6 @@ parallel implementation.
 
 from __future__ import annotations
 
-import base64
 import asyncio
 import json
 import time
@@ -29,6 +28,11 @@ from typing import Any, AsyncIterator, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moonmind.omnigent.bridge_artifacts import (
+    OmnigentArtifactError,
+    OmnigentArtifactGateway,
+    _build_capture_bundle,
+)
 from moonmind.omnigent.bridge_config import (
     EMBEDDED_TRANSPORT_RETIRED_CODE,
     EMBEDDED_TRANSPORT_RETIRED_MESSAGE,
@@ -37,13 +41,18 @@ from moonmind.omnigent.bridge_config import (
     OmnigentBridgeConfig,
 )
 from moonmind.omnigent.bridge_security import BridgeSessionBinding
-from moonmind.omnigent.bridge_store import (
-    RESOURCE_HARVEST_COMPLETED_KEY,
-    OmnigentBridgeSessionStore,
-)
+from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane import spans as control_plane_spans
-from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from moonmind.omnigent.session_deletion import (
+    SessionDeletionRefused,
+    build_capture_receipt,
+    delete_captured_session,
+)
+from moonmind.schemas.agent_runtime_models import (
+    AgentExecutionRequest,
+    AgentRuntimeStepExecutionLaunch,
+)
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentAgentSelection,
     OmnigentAdapterError,
@@ -57,9 +66,9 @@ from moonmind.workflows.adapters.omnigent_client import (
     OmnigentClientError,
     OmnigentHttpClient,
 )
+from moonmind.workflows.temporal.artifacts import TemporalArtifactError
 
 SOURCE_ISSUE = "MoonLadderStudios/MoonMind#3361"
-_MAX_BRIDGE_HARVEST_ITEMS = 25
 _MAX_FACADE_RESOURCE_ITEMS = 250
 _MAX_FACADE_RESOURCE_BYTES = 4 * 1024 * 1024
 _MAX_STREAM_RECONNECTS = 3
@@ -274,11 +283,13 @@ class OmnigentBridgeSessionProxy:
         *,
         run_store: OmnigentBridgeSessionStore,
         client: OmnigentHttpClient,
+        artifact_gateway: OmnigentArtifactGateway,
         config: OmnigentBridgeConfig | None = None,
         default_agent_name: str = "",
     ) -> None:
         self._run_store = run_store
         self._client = client
+        self._artifact_gateway = artifact_gateway
         self._config = config or OmnigentBridgeConfig()
         default_name = (default_agent_name or "").strip()
         self._default_agent = (
@@ -732,21 +743,24 @@ class OmnigentBridgeSessionProxy:
                 status_code=409,
                 code="omnigent_bridge_capability_unavailable",
             )
-        row = await self._run_store.get_session_by_provider_session_id(session_id)
-        metadata = dict(getattr(row, "metadata_", None) or {}) if row else {}
-        if not metadata.get(RESOURCE_HARVEST_COMPLETED_KEY):
+        try:
+            return await delete_captured_session(
+                store=self._run_store,
+                client=self._client,
+                artifact_gateway=self._artifact_gateway,
+                session_id=session_id,
+            )
+        except SessionDeletionRefused as exc:
             raise OmnigentBridgeError(
-                "Provider session cannot be deleted before resource harvest completes",
+                "Provider session cannot be deleted before resource harvest "
+                f"completes. {exc}",
                 failure_class="user_error",
                 status_code=409,
                 code="omnigent_bridge_harvest_required",
-            )
-        try:
-            response = await self._client.delete_session(session_id)
+                public_details={"reason": exc.reason},
+            ) from exc
         except OmnigentClientError as exc:
             raise _bridge_client_error(exc) from exc
-        await self._run_store.record_provider_session_deleted(session_id)
-        return response
 
     async def get_resource(
         self, operation: str, session_id: str, value: str | None = None
@@ -850,35 +864,80 @@ class OmnigentBridgeSessionProxy:
             ) from exc
 
     async def harvest_session(self, session_id: str) -> dict[str, Any]:
-        """Run a bridge-local resource harvest probe without pretending it is native."""
+        """Save the session's evidence as artifacts and commit its receipt.
+
+        This is a bridge-local action over the host's resource APIs, not a
+        native host control. The receipt is what later permits a deletion.
+        """
 
         self._require_proxy_mode()
-        diagnostics: list[dict[str, Any]] = []
-        resources: dict[str, Any] = {}
-        changed_items = await self._harvest_changed_files(
-            session_id=session_id,
-            resources=resources,
-            diagnostics=diagnostics,
+        row = await self._run_store.get_session_by_provider_session_id(session_id)
+        if row is None:
+            raise OmnigentBridgeError(
+                "No durable MoonMind binding exists for this provider session",
+                failure_class="user_error",
+                status_code=404,
+                code="omnigent_bridge_session_unknown",
+            )
+        try:
+            snapshot = await self._client.get_session(session_id)
+            bundle = await _build_capture_bundle(
+                client=self._client,
+                artifact_gateway=self._artifact_gateway,
+                request=_harvest_request(row),
+                session_id=session_id,
+                agent_id=row.omnigent_agent_id,
+                initial_snapshot=None,
+                final_snapshot=snapshot,
+                first_message_request=None,
+                first_message_response=None,
+                first_message_posted=False,
+                first_message_response_identifiers=None,
+                raw_events=[],
+                normalized_events=[],
+                terminal_status=row.status,
+                diagnostics={"bridgeHarvest": True},
+                harvest_resources=True,
+                # The run's own journal holds its events; this request saw none.
+                capture_policy={"stream": False},
+                before_deletion=True,
+            )
+        except OmnigentClientError as exc:
+            raise _bridge_client_error(exc) from exc
+        except (OmnigentArtifactError, TemporalArtifactError) as exc:
+            raise OmnigentBridgeError(
+                "Session evidence could not be saved",
+                failure_class="system_error",
+                status_code=503,
+                code="omnigent_bridge_evidence_unavailable",
+            ) from exc
+        receipt = build_capture_receipt(session_id, bundle)
+        await self._run_store.record_capture_receipt(
+            row.bridge_session_id,
+            receipt,
+            diagnostics_ref=bundle.diagnostics_ref,
+            resource_projection=bundle.resource_projection,
         )
-        await self._harvest_workspace_files(
-            session_id=session_id,
-            resources=resources,
-            diagnostics=diagnostics,
-        )
-        await self._harvest_workspace_diffs(
-            session_id=session_id,
-            changed_items=changed_items,
-            resources=resources,
-            diagnostics=diagnostics,
-        )
-        await self._harvest_session_files(
-            session_id=session_id,
-            resources=resources,
-            diagnostics=diagnostics,
-        )
-        result = {
+        unavailable = bundle.resource_projection["unavailableReasons"]
+        diagnostics = [
+            {"code": code, "requiredForDeletion": True}
+            for code in receipt.missing_evidence
+        ]
+        if "workspaceDiffsUnavailable" in unavailable and receipt.complete:
+            diagnostics.append(
+                {
+                    "code": "workspaceDiffs_unavailable",
+                    "message": unavailable["workspaceDiffsUnavailable"],
+                    "requiredForDeletion": False,
+                }
+            )
+        if not receipt.complete:
+            status = "incomplete"
+        else:
+            status = "completed_with_diagnostics" if diagnostics else "completed"
+        return {
             "type": "harvest_session",
-            "status": "completed_with_diagnostics" if diagnostics else "completed",
+            "status": status,
             "moonmind": {
                 "bridgeLocal": True,
                 "hostNativeEquivalent": False,
@@ -889,130 +948,9 @@ class OmnigentBridgeSessionProxy:
                 ),
                 "diagnostics": diagnostics,
             },
-            "resources": resources,
+            "captureManifestRef": bundle.capture_manifest_ref,
+            "resources": bundle.resource_projection,
         }
-        if not diagnostics:
-            await self._run_store.record_resource_harvest_completed(session_id)
-        return result
-
-    async def _harvest_changed_files(
-        self,
-        *,
-        session_id: str,
-        resources: dict[str, Any],
-        diagnostics: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        try:
-            index = await self._client.list_changed_files(session_id)
-        except OmnigentClientError as exc:
-            diagnostics.append(_harvest_diagnostic("changedFiles", exc))
-            return []
-        resources["changedFilesIndex"] = index
-        harvested: list[dict[str, Any]] = []
-        items = _resource_items(index)[:_MAX_BRIDGE_HARVEST_ITEMS]
-        for item in items:
-            path = _resource_path(item)
-            if not path:
-                continue
-            entry = {"path": path}
-            try:
-                entry["content"] = _content_payload(
-                    await self._client.get_workspace_file(session_id, path)
-                )
-            except OmnigentClientError as exc:
-                entry["unavailable"] = _harvest_error_payload(exc)
-            harvested.append(entry)
-        resources["changedFiles"] = harvested
-        return items
-
-    async def _harvest_workspace_files(
-        self,
-        *,
-        session_id: str,
-        resources: dict[str, Any],
-        diagnostics: list[dict[str, Any]],
-    ) -> None:
-        try:
-            index = await self._client.list_workspace_files(session_id)
-        except OmnigentClientError as exc:
-            diagnostics.append(_harvest_diagnostic("workspaceFiles", exc))
-            return
-        resources["workspaceFilesIndex"] = index
-        harvested: list[dict[str, Any]] = []
-        for item in _resource_items(index)[:_MAX_BRIDGE_HARVEST_ITEMS]:
-            path = _resource_path(item)
-            if not path:
-                continue
-            if str(item.get("type") or item.get("kind") or "").strip().lower() in {
-                "dir",
-                "directory",
-                "folder",
-            }:
-                harvested.append({"path": path, "skipped": "directory"})
-                continue
-            entry = {"path": path}
-            try:
-                entry["content"] = _content_payload(
-                    await self._client.get_workspace_file(session_id, path)
-                )
-            except OmnigentClientError as exc:
-                entry["unavailable"] = _harvest_error_payload(exc)
-            harvested.append(entry)
-        resources["workspaceFiles"] = harvested
-
-    async def _harvest_workspace_diffs(
-        self,
-        *,
-        session_id: str,
-        changed_items: list[dict[str, Any]],
-        resources: dict[str, Any],
-        diagnostics: list[dict[str, Any]],
-    ) -> None:
-        diffs: list[dict[str, Any]] = []
-        for path in [
-            path for path in (_resource_path(item) for item in changed_items) if path
-        ][:_MAX_BRIDGE_HARVEST_ITEMS]:
-            entry = {"path": path}
-            try:
-                entry["content"] = _content_payload(
-                    await self._client.get_workspace_diff(session_id, path)
-                )
-            except OmnigentClientError as exc:
-                entry["unavailable"] = _harvest_error_payload(exc)
-                diagnostics.append(_harvest_diagnostic("workspaceDiffs", exc))
-            diffs.append(entry)
-        resources["workspaceDiffs"] = diffs
-
-    async def _harvest_session_files(
-        self,
-        *,
-        session_id: str,
-        resources: dict[str, Any],
-        diagnostics: list[dict[str, Any]],
-    ) -> None:
-        try:
-            index = await self._client.list_session_files(session_id)
-        except OmnigentClientError as exc:
-            diagnostics.append(_harvest_diagnostic("sessionFiles", exc))
-            return
-        resources["sessionFilesIndex"] = index
-        harvested: list[dict[str, Any]] = []
-        for item in _resource_items(index)[:_MAX_BRIDGE_HARVEST_ITEMS]:
-            file_id = str(
-                item.get("id") or item.get("file_id") or item.get("fileId") or ""
-            ).strip()
-            if not file_id:
-                continue
-            filename = str(item.get("filename") or item.get("name") or file_id).strip()
-            entry = {"fileId": file_id, "filename": filename}
-            try:
-                entry["content"] = _content_payload(
-                    await self._client.get_session_file_content(session_id, file_id)
-                )
-            except OmnigentClientError as exc:
-                entry["unavailable"] = _harvest_error_payload(exc)
-            harvested.append(entry)
-        resources["sessionFiles"] = harvested
 
     def clear_session_policy(self, session_id: str) -> dict[str, Any]:
         """Return the explicit clear/reset policy for unchanged Omnigent hosts."""
@@ -1165,23 +1103,37 @@ def _build_execution_request(
     )
 
 
+def _harvest_request(row: Any) -> AgentExecutionRequest:
+    """Attribute harvested artifacts to the execution that owns the session.
+
+    Saved history is read with that execution's access, so evidence without
+    this link would be unreadable once the provider session is gone.
+    """
+
+    workflow_id = row.moonmind_workflow_id
+    run_id = row.moonmind_run_id or row.moonmind_agent_run_id
+    step_id = "bridge-harvest"
+    return AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId=row.moonmind_agent_run_id,
+        idempotencyKey=row.idempotency_key,
+        stepExecution=AgentRuntimeStepExecutionLaunch(
+            workflowId=workflow_id,
+            runId=run_id,
+            logicalStepId=step_id,
+            executionOrdinal=1,
+            stepExecutionId=f"{workflow_id}:{run_id}:{step_id}:execution:1",
+            runtimeContextPolicy="fresh_agent_run",
+        ),
+    )
+
+
 def _selection(exec_request: AgentExecutionRequest) -> OmnigentExecutionSelection:
     try:
         return build_omnigent_selection(exec_request)
     except OmnigentAdapterError as exc:
         raise OmnigentBridgeError(str(exc), failure_class=exc.failure_class) from exc
-
-
-def _resource_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    for key in ("items", "files", "changes", "data"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, dict)]
-        if isinstance(value, dict):
-            nested = _resource_items(value)
-            if nested:
-                return nested
-    return []
 
 
 def _safe_resource_identifier(value: str) -> str:
@@ -1244,51 +1196,6 @@ def _bridge_client_error(
         status_code=facade_status,
         code=code,
     )
-
-
-def _resource_path(item: dict[str, Any]) -> str:
-    return (
-        str(
-            item.get("path")
-            or item.get("file_path")
-            or item.get("filePath")
-            or item.get("relativePath")
-            or item.get("name")
-            or ""
-        )
-        .strip()
-        .strip("/")
-    )
-
-
-def _content_payload(content: bytes) -> dict[str, Any]:
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        return {
-            "encoding": "base64",
-            "bytes": len(content),
-            "data": base64.b64encode(content).decode("ascii"),
-        }
-    return {
-        "encoding": "utf-8",
-        "bytes": len(content),
-        "text": text,
-    }
-
-
-def _harvest_error_payload(exc: OmnigentClientError) -> dict[str, Any]:
-    return {
-        "message": str(exc),
-        "failureClass": exc.failure_class,
-        "statusCode": exc.status_code,
-    }
-
-
-def _harvest_diagnostic(key: str, exc: OmnigentClientError) -> dict[str, Any]:
-    payload = _harvest_error_payload(exc)
-    payload["code"] = f"{key}_unavailable"
-    return payload
 
 
 def _session_id(payload: dict[str, Any]) -> str:

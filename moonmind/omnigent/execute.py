@@ -25,6 +25,7 @@ from moonmind.omnigent.bridge_artifacts import (
     LocalOmnigentArtifactGateway,
     OmnigentArtifactError,
     OmnigentArtifactGateway,
+    OmnigentCaptureBundle,
     OmnigentContractError,
     _build_capture_bundle,
     _compact_summary,
@@ -65,6 +66,11 @@ from moonmind.omnigent.failure_classification import (
 )
 from moonmind.omnigent.harness_platform.failures import remediation_for
 from moonmind.omnigent.native_account_usage import NativeAccountUsagePublisher
+from moonmind.omnigent.session_deletion import (
+    SessionDeletionRefused,
+    build_capture_receipt,
+    delete_captured_session,
+)
 from moonmind.omnigent.session_launch import (
     OmnigentLaunchReconciliationError,
     prepare_workflow_session_create,
@@ -2882,10 +2888,13 @@ async def _capture_cancelled_omnigent_session(
     normalized_events: list[dict[str, Any]],
     capture_policy: dict[str, Any] | None,
     external_state: dict[str, Any] | None = None,
-) -> None:
-    with suppress(Exception):
+    before_deletion: bool = False,
+) -> OmnigentCaptureBundle | None:
+    """Save a cancelled session's evidence, or log why it could not be saved."""
+
+    try:
         final_snapshot = await client.get_session(session_id)
-        await _build_capture_bundle(
+        return await _build_capture_bundle(
             client=client,
             artifact_gateway=artifact_gateway,
             request=request,
@@ -2907,6 +2916,86 @@ async def _capture_cancelled_omnigent_session(
             harvest_resources=True,
             capture_policy=capture_policy,
             external_state=external_state,
+            before_deletion=before_deletion,
+        )
+    except Exception as exc:
+        _logger.warning(
+            "Evidence of cancelled Omnigent session %s could not be saved: %s: %s",
+            session_id,
+            type(exc).__name__,
+            redact_sensitive_text(str(exc))[:512],
+        )
+        return None
+
+
+async def _delete_cancelled_omnigent_session(
+    *,
+    client: OmnigentHttpClient,
+    artifact_gateway: OmnigentArtifactGateway,
+    run_store: OmnigentBridgeSessionStore | None,
+    request: AgentExecutionRequest,
+    session_id: str,
+    bundle: OmnigentCaptureBundle | None,
+) -> None:
+    """Delete a cancelled session once its saved copy is proven.
+
+    A failure before the delete keeps the provider's copy. Every failure is
+    recorded on the bridge row and none is raised: the caller's cancellation is
+    the outcome of this run.
+    """
+
+    if run_store is None:
+        _logger.warning(
+            "Kept cancelled Omnigent session %s: there is no durable store to "
+            "commit a capture receipt to",
+            session_id,
+        )
+        return
+    code = "capture_receipt_uncommitted"
+    try:
+        terminal_refs = None
+        if bundle is not None:
+            terminal_refs = build_omnigent_terminal_refs(
+                bundle,
+                terminal_status="canceled",
+                final_snapshot={"summary": "Omnigent session canceled"},
+            )
+            # A cancellation can land while a reattached turn is still reloading
+            # its journal. The row's own journal refs are the complete ones.
+            for key in ("rawSseStreamRef", "normalizedEventStreamRef"):
+                terminal_refs["metadataRefs"].pop(key, None)
+        await run_store.mark_terminal(
+            request.idempotency_key,
+            status="canceled",
+            terminal_refs=terminal_refs,
+            capture_receipt=build_capture_receipt(session_id, bundle),
+        )
+        code = "deletion_unconfirmed"
+        await delete_captured_session(
+            store=run_store,
+            client=client,
+            artifact_gateway=artifact_gateway,
+            session_id=session_id,
+        )
+        return
+    except SessionDeletionRefused as exc:
+        code, failure = exc.reason, exc
+    except Exception as exc:
+        failure = exc
+    summary = f"{type(failure).__name__}: {redact_sensitive_text(str(failure))}"[:512]
+    _logger.warning(
+        "Cancelled Omnigent session %s has no confirmed deletion (%s): %s",
+        session_id,
+        code,
+        summary,
+    )
+    with suppress(Exception):
+        await run_store.record_lifecycle_event(
+            request.idempotency_key,
+            event_type="provider_session_deletion",
+            status="failed",
+            code=code,
+            summary=summary,
         )
 
 
@@ -4807,7 +4896,7 @@ async def run_omnigent_execution(
                     upstream_header_allowlist=resolved_proxy_forward_headers(),
                 )
                 await _cancel_omnigent_session(cleanup_client, session_id)
-                await _capture_cancelled_omnigent_session(
+                cancelled_bundle = await _capture_cancelled_omnigent_session(
                     client=cleanup_client,
                     artifact_gateway=artifact_gateway,
                     request=request,
@@ -4822,10 +4911,17 @@ async def run_omnigent_execution(
                     normalized_events=normalized_events,
                     capture_policy=capture_policy,
                     external_state=external_state,
+                    before_deletion=delete_after_harvest,
                 )
                 if delete_after_harvest:
-                    with suppress(Exception):
-                        await cleanup_client.delete_session(session_id)
+                    await _delete_cancelled_omnigent_session(
+                        client=cleanup_client,
+                        artifact_gateway=artifact_gateway,
+                        run_store=run_store,
+                        request=request,
+                        session_id=session_id,
+                        bundle=cancelled_bundle,
+                    )
         raise
     except OmnigentArtifactError as exc:
         # §17: required artifact-persistence failure -> system_error

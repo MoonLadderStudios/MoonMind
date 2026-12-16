@@ -8,6 +8,7 @@ binding, and a degraded pass is distinguishable from a clean one.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,7 @@ from moonmind.omnigent.runtime_bindings import (
     RuntimeBindingState,
     record_cleanup_failure,
 )
+from moonmind.omnigent.session_deletion import SessionDeletionRefused
 
 _JANITOR_LOGGER = "moonmind.omnigent.generic_host_janitor"
 
@@ -928,3 +930,72 @@ async def test_bridge_owner_closure_checks_exact_run_and_latest_execution(
     described = list(temporal.described)
     assert await temporal_bridge_owner_closure(unowned) is None
     assert temporal.described == described
+
+
+class _UnconfirmedDeletions:
+    """Two sessions whose deletion was requested but never acknowledged."""
+
+    def __init__(self, *, error=None):
+        self.windows = []
+        self._error = error
+
+    async def list_stale_open_generic_sessions(self, **_kwargs):
+        return []
+
+    async def list_unconfirmed_session_deletions(self, *, requested_after):
+        if self._error is not None:
+            raise self._error
+        self.windows.append(datetime.now(UTC) - requested_after)
+        return ["sess-kept", "sess-unreachable", "sess-deleted"]
+
+
+def _deletion_janitor(bridge_sessions, delete_session):
+    return GenericOmnigentHostJanitor(
+        host_leases=_NoLeases(),
+        runtime_bindings=_AbandonedBindings(),
+        realizer=SimpleNamespace(),
+        bridge_sessions=bridge_sessions,
+        delete_session=delete_session,
+    )
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_session_deletions_are_settled_independently(caplog):
+    bridge = _UnconfirmedDeletions()
+    attempts = []
+
+    async def delete_session(session_id):
+        attempts.append(session_id)
+        if session_id == "sess-kept":
+            raise SessionDeletionRefused("session_changed_after_capture")
+        if session_id == "sess-unreachable":
+            raise ConnectionError("omnigent is restarting")
+
+    with caplog.at_level("WARNING", logger=_JANITOR_LOGGER):
+        summary = await _deletion_janitor(bridge, delete_session).run()
+
+    assert attempts == ["sess-kept", "sess-unreachable", "sess-deleted"]
+    assert summary["sessionDeletionsConfirmed"] == 1
+    assert summary["sessionDeletionsRefused"] == 1
+    assert summary["failures"] == [
+        {"omnigentSessionId": "sess-unreachable", "reason": "ConnectionError"}
+    ]
+    # Only recent requests are retried, so an unreachable server cannot keep a
+    # request alive forever.
+    [window] = bridge.windows
+    assert timedelta(hours=23) < window < timedelta(hours=25)
+
+
+@pytest.mark.asyncio
+async def test_unlisted_session_deletions_degrade_the_pass():
+    async def delete_session(_session_id):
+        raise AssertionError("nothing was listed")
+
+    summary = await _deletion_janitor(
+        _UnconfirmedDeletions(error=ConnectionError("database restarting")),
+        delete_session,
+    ).run()
+
+    assert summary["failures"] == [
+        {"stage": "sessionDeletions", "reason": "ConnectionError"}
+    ]

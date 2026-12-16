@@ -369,7 +369,7 @@ a session, repost the accepted message, or repeat provider effects.
 
 ## 11. Cancellation, cleanup, and reconciliation
 
-Cancellation is typed and evidence-producing. Depending on runtime state, MoonMind may interrupt the active turn, stop the session, harvest available evidence, drain the host, and remove lease-owned resources.
+Cancellation is typed and evidence-producing. Depending on runtime state, MoonMind may interrupt the active turn, stop the session, harvest available evidence, drain the host, and remove lease-owned resources. When `deleteOmnigentSessionAfterHarvest` is set, it then deletes the provider session only if that harvest is proven complete ([receipt rules](./OmnigentBridge.md#12-resource-harvesting-and-artifacts)). A failed or unconfirmed deletion is recorded on the bridge row and never changes the cancellation.
 
 Cleanup is idempotent across activity retry and worker failure:
 

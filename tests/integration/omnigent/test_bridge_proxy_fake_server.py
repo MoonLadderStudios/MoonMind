@@ -8,6 +8,8 @@ first message, and durable ``session.created`` emission.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
@@ -16,6 +18,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from api_service.db.models import OmnigentBridgeSession
+from moonmind.omnigent.bridge_artifacts import (
+    LocalOmnigentArtifactGateway,
+    OmnigentArtifactGateway,
+)
+from moonmind.omnigent.bridge_config import parse_bridge_config
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -74,12 +81,20 @@ async def _row(session_maker, idempotency_key: str) -> OmnigentBridgeSession:
 
 
 def _proxy(
-    run_store: OmnigentBridgeSessionStore, base_url: str
+    run_store: OmnigentBridgeSessionStore,
+    base_url: str,
+    artifact_gateway: OmnigentArtifactGateway | None = None,
+    *,
+    delete: bool = False,
 ) -> OmnigentBridgeSessionProxy:
     return OmnigentBridgeSessionProxy(
         run_store=run_store,
         client=OmnigentHttpClient(base_url=base_url),
+        artifact_gateway=artifact_gateway or OmnigentArtifactGateway(),
         default_agent_name="codex",
+        config=parse_bridge_config(
+            {"sessionDefaults": {"deleteProviderSessionAfterHarvest": delete}}
+        ),
     )
 
 
@@ -192,3 +207,42 @@ async def test_bridge_proxy_optional_diff_capability_and_delete_policy(fake_serv
     with pytest.raises(OmnigentBridgeError) as excinfo:
         await proxy.delete_session("session-1")
     assert getattr(excinfo.value, "code") == "omnigent_bridge_capability_unavailable"
+
+
+async def test_bridge_proxy_harvest_then_delete_over_http(
+    fake_server, store, tmp_path
+) -> None:
+    """The real client, store and artifacts prove the save before the delete."""
+
+    server, base_url = fake_server
+    run_store, session_maker = store
+    proxy = _proxy(
+        run_store, base_url, LocalOmnigentArtifactGateway(root=tmp_path), delete=True
+    )
+    created = await proxy.create_session(
+        request=BridgeSessionCreateRequest(agent_id="agent-1", host_type="managed"),
+        binding=BridgePrincipalBinding(
+            workflow_id="mm:w3", correlation_id="corr-3", idempotency_key="idem-3"
+        ),
+    )
+    session_id = created["id"]
+    server.items = [{"id": f"item-{i}", "type": "message"} for i in range(130)]
+
+    with pytest.raises(OmnigentBridgeError) as refused:
+        await proxy.delete_session(session_id)
+    assert refused.value.code == "omnigent_bridge_harvest_required"
+    assert server.deleted_session_ids == []
+
+    harvested = await proxy.harvest_session(session_id)
+    assert harvested["status"] == "completed"
+    await proxy.delete_session(session_id)
+
+    assert server.deleted_session_ids == [session_id]
+    row = await _row(session_maker, "idem-3")
+    assert row.omnigent_session_id is None
+    saved = json.loads(
+        await LocalOmnigentArtifactGateway(root=tmp_path).read_text(
+            row.final_snapshot_ref
+        )
+    )
+    assert len(saved["items"]) == 130
