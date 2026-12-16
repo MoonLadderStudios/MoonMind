@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from moonmind.omnigent import execute
+from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
+from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 
 MARKER = "MoonMind-Omnigent-Run: current-turn"
 RESPONSE_ID = "codex_turn_current"
@@ -335,12 +339,8 @@ async def test_native_finalization_must_settle_before_fast_path(monkeypatch):
 async def test_execution_requires_live_same_turn_lifecycle_edges(
     monkeypatch, tmp_path, scenario, expected_status, fast
 ):
-    import asyncio
-
     import httpx
 
-    from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
-    from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
     from moonmind.workflows.adapters.omnigent_client import OmnigentClientError
 
     terminal = _terminal()
@@ -384,6 +384,7 @@ async def test_execution_requires_live_same_turn_lifecycle_edges(
                 diagnostics.append({"code": "omnigent_stream_read_interrupted"})
             if scenario == "new-input-during-child-read":
                 terminal["pending_inputs"] = [{"content": "new work"}]
+                self.reads_until_consumed = 3
             if scenario == "failure-during-child-read":
                 terminal["status"] = "failed"
             if scenario in {"active-child", "interrupted-child", "completed-child"}:
@@ -394,6 +395,10 @@ async def test_execution_requires_live_same_turn_lifecycle_edges(
             return {"data": [], "has_more": False}
 
         async def get_session(self, session_id):
+            if terminal["pending_inputs"]:
+                self.reads_until_consumed -= 1
+                if not self.reads_until_consumed:
+                    terminal["pending_inputs"] = []
             return (
                 copy.deepcopy(terminal)
                 if self.posted.is_set()
@@ -478,7 +483,11 @@ async def test_execution_requires_live_same_turn_lifecycle_edges(
         awaited.append(kwargs.get("native_terminal_response_id"))
         if scenario == "observation-gap-during-child-read":
             kwargs["observation_diagnostics"] = diagnostics
-        kwargs.update(quiet_period_seconds=0, tool_only_quiet_period_seconds=0)
+        kwargs.update(
+            quiet_period_seconds=0,
+            tool_only_quiet_period_seconds=0,
+            interval_seconds=0.1,
+        )
         return await real_wait(**kwargs)
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -555,3 +564,443 @@ async def test_child_catalog_read_uses_encoded_session_and_one_row_limit():
         "data": [],
         "has_more": False,
     }
+
+
+def _stale_idle(evidence=None):
+    """Project ``idle`` after a preamble, with the named live evidence beside it."""
+
+    snapshot = _terminal()
+    snapshot["items"][-1] = _message("assistant", "I will inspect the repository")
+    if evidence in {"active-response", "ended-response"}:
+        snapshot["active_response_id"] = RESPONSE_ID
+    elif evidence == "pending-approval":
+        snapshot["pending_elicitations"] = [
+            {"elicitation_id": "approval-1", "params": {"message": "Run the build?"}}
+        ]
+    elif evidence == "queued-input":
+        snapshot["pending_inputs"] = [
+            {"pending_id": "pending-2", "content": [{"text": "Also run the tests"}]}
+        ]
+    else:
+        assert evidence is None
+    return snapshot
+
+
+def _watchdog(*, terminal_response_ids=(), **kwargs):
+    watchdog = execute._MarkedTurnStartWatchdog(
+        loop=SimpleNamespace(time=lambda: 0.0), timeout_seconds=300, **kwargs
+    )
+    watchdog.restore_terminal_response_ids(list(terminal_response_ids))
+    return watchdog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "evidence,reported",
+    [
+        ("active-response", "active_response"),
+        ("pending-approval", "pending_elicitation"),
+        ("queued-input", "pending_input"),
+    ],
+)
+async def test_quiet_period_starts_only_after_live_evidence_clears(
+    monkeypatch, evidence, reported
+):
+    held = _stale_idle(evidence)
+    # 150 seconds of an unchanged transcript, well past the 60-second window.
+    result, elapsed, _, heartbeats = await _poll(
+        monkeypatch, [held] * 75 + [_stale_idle()]
+    )
+    assert result[0] == "completed"
+    assert elapsed == 150 + 60
+    assert heartbeats[0]["turnUnsettledWork"] == reported
+    assert heartbeats[-1]["turnUnsettledWork"] is None
+
+
+@pytest.mark.asyncio
+async def test_live_evidence_at_the_final_read_withholds_success(monkeypatch):
+    # The read that would end the quiet period is the one that shows new work.
+    result, elapsed, _, _ = await _poll(
+        monkeypatch,
+        [_stale_idle()] * 30 + [_stale_idle("queued-input"), _stale_idle()],
+    )
+    assert result[0] == "completed"
+    assert elapsed == 62 + 60
+
+
+@pytest.mark.asyncio
+async def test_response_known_to_have_ended_does_not_hold_the_turn(monkeypatch):
+    result, elapsed, _, _ = await _poll(
+        monkeypatch,
+        [_stale_idle("ended-response")],
+        start_watchdog=_watchdog(terminal_response_ids=[RESPONSE_ID]),
+    )
+    assert result[0] == "completed"
+    assert elapsed == 60
+
+
+@pytest.mark.asyncio
+async def test_another_response_ending_does_not_settle_the_active_one(monkeypatch):
+    with pytest.raises(execute.OmnigentSessionStillRunningError):
+        await _poll(
+            monkeypatch,
+            [_stale_idle("active-response")],
+            start_watchdog=_watchdog(terminal_response_ids=["injection-response"]),
+            timeout_seconds=600,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "canceled", "timed_out"])
+@pytest.mark.parametrize(
+    "evidence", ["active-response", "pending-approval", "queued-input"]
+)
+async def test_live_evidence_never_delays_a_nonsuccess_outcome(
+    monkeypatch, evidence, status
+):
+    _, elapsed, _, _ = await _poll(
+        monkeypatch, [_stale_idle(evidence)], terminal_status=status
+    )
+    assert elapsed == 60
+
+    snapshot = {**_stale_idle(evidence), "status": status}
+    result, elapsed, _, _ = await _poll(monkeypatch, [snapshot])
+    assert result[0] == status
+    assert elapsed == 0
+
+
+@pytest.mark.parametrize(
+    "evidence", ["active-response", "pending-approval", "queued-input"]
+)
+def test_lost_host_ends_a_held_turn_within_its_grace(evidence):
+    snapshot = {
+        **_stale_idle(evidence),
+        "runner_online": False,
+        "host_online": False,
+        "host_resumable": False,
+    }
+    state = execute._marked_turn_item_state(snapshot, marker=MARKER)
+    # A preamble looks like a final answer; the live evidence says otherwise.
+    assert state["terminalAssistantAfterWork"]
+    watchdog = _watchdog()
+    watchdog.observe(snapshot, state, observation_started_at=0)
+    watchdog.observe(snapshot, state, observation_started_at=179)
+    with pytest.raises(execute.OmnigentSessionHostLostError):
+        watchdog.observe(snapshot, state, observation_started_at=180)
+
+
+def test_input_nobody_consumes_is_bounded_by_the_stall_budget():
+    snapshot = _stale_idle("queued-input")
+    state = execute._marked_turn_item_state(snapshot, marker=MARKER)
+    watchdog = _watchdog(stall_timeout_seconds=900)
+    watchdog.observe(snapshot, state, observation_started_at=0)
+    watchdog.observe(snapshot, state, observation_started_at=899)
+    with pytest.raises(execute._MarkedTurnStalledError):
+        watchdog.observe(snapshot, state, observation_started_at=900)
+
+
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """Advance straight to the next timer, so real time budgets run instantly."""
+
+    _now = 0.0
+
+    def time(self):
+        return self._now
+
+    def _run_once(self):
+        if not self._ready and self._scheduled:
+            self._now = max(self._now, self._scheduled[0]._when)
+        super()._run_once()
+
+
+def _run_step(
+    monkeypatch, tmp_path, *, frames, snapshots, reattached, stream_ends=False
+):
+    """Run one step on a scripted provider, with every production time budget.
+
+    ``frames`` and ``snapshots`` map seconds after dispatch (or reattachment) to
+    the stream frame sent, or the session projection that applies, from then on.
+    """
+
+    posts = []
+    effects = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.started = asyncio.Event()
+            self.start = None
+            if reattached:
+                self._begin()
+
+        def _begin(self):
+            self.start = asyncio.get_running_loop().time()
+            self.started.set()
+
+        def _elapsed(self):
+            return asyncio.get_running_loop().time() - self.start
+
+        async def list_agents(self):
+            return {"items": [{"id": "agent-1", "name": "codex-native-ui"}]}
+
+        async def create_session(self, payload):
+            assert not reattached
+            return {"id": "session-1"}
+
+        async def post_event(self, session_id, payload):
+            posts.append(payload)
+            self.marked = _message("user", execute._first_message_text(payload))
+            self._begin()
+            return {}
+
+        async def list_session_child_sessions(self, session_id):
+            return {"data": [], "has_more": False}
+
+        async def get_session(self, session_id):
+            if self.start is None:
+                return {"id": "session-1", "items": []}
+            now = self._elapsed()
+            snapshot = copy.deepcopy(
+                snapshots[max(at for at in snapshots if at <= now)]
+            )
+            if not reattached:
+                snapshot["items"][0] = self.marked
+            return snapshot
+
+        async def interrupt(self, session_id):
+            effects.append(("interrupt", self._elapsed()))
+
+        async def stop_session(self, session_id):
+            effects.append(("stop", self._elapsed()))
+
+        async def stream_events(self, session_id):
+            await self.started.wait()
+            for at, frame in sorted(frames.items()):
+                await asyncio.sleep(max(0.0, at - self._elapsed()))
+                yield frame
+            if not stream_ends:
+                await asyncio.Future()
+
+    async def step():
+        real_capture = execute._build_capture_bundle
+
+        async def capture(**kwargs):
+            effects.append(("capture", asyncio.get_running_loop().time()))
+            return await real_capture(**kwargs)
+
+        with monkeypatch.context() as scoped:
+            scoped.setenv("OMNIGENT_ENABLED", "true")
+            scoped.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+            scoped.setattr(execute, "OmnigentHttpClient", Client)
+            scoped.setattr(execute, "_build_capture_bundle", capture)
+            if reattached:
+                scoped.setattr(
+                    execute,
+                    "_heartbeat_state",
+                    lambda: {
+                        "omnigentSessionId": "session-1",
+                        "firstMessagePosted": True,
+                        "preDispatchItemIds": ["prior-item"],
+                        **reattached,
+                    },
+                )
+            return await execute.run_omnigent_execution(
+                AgentExecutionRequest(
+                    agentKind="external",
+                    agentId="omnigent",
+                    correlationId="corr-stale-idle",
+                    idempotencyKey="idem-stale-idle",
+                    timeoutPolicy={
+                        "timeout_seconds": 3600,
+                        "progress_stall_seconds": 300,
+                    },
+                    parameters={
+                        "omnigent": {
+                            "agent": {"agentName": "codex-native-ui"},
+                            "session": {"allowEmptyWorkspace": True},
+                            "prompt": {"text": "Do the task"},
+                        }
+                    },
+                ),
+                artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
+            )
+
+    with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
+        result = runner.run(step())
+    # A held or reattached turn is watched, never prompted again.
+    assert len(posts) == (0 if reattached else 1)
+    return result, effects
+
+
+def _edge(status, **extra):
+    return {
+        "type": "session.status",
+        "status": status,
+        "conversation_id": "session-1",
+        "response_id": RESPONSE_ID,
+        **extra,
+    }
+
+
+# Reattachment opens a new live tail: the idle edge sent before it is not replayed.
+_ATTACHMENTS = pytest.mark.parametrize(
+    "reattached", [None, {"eventsCaptured": 2}], ids=["live", "reattached"]
+)
+
+
+def _frames(reattached, **later):
+    first = {} if reattached else {0.5: _edge("running"), 1: _edge("idle")}
+    return {**first, **{float(at.lstrip("t")): frame for at, frame in later.items()}}
+
+
+@_ATTACHMENTS
+@pytest.mark.parametrize(
+    "evidence", ["active-response", "pending-approval", "queued-input"]
+)
+def test_step_waits_for_the_tool_call_behind_a_stale_idle(
+    monkeypatch, tmp_path, reattached, evidence
+):
+    working = _stale_idle()
+    working.update(status="running", active_response_id=RESPONSE_ID)
+    working["items"].append(_tool())
+    answered = copy.deepcopy(working)
+    answered.update(status="idle", active_response_id=None)
+    answered["items"] += [
+        _tool(output=True),
+        _message("assistant", "The actual answer"),
+    ]
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle(evidence), 200: working, 260: answered},
+        frames=_frames(reattached, t200=_edge("running"), t260=_edge("idle")),
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert [name for name, _ in effects] == ["capture"]
+    assert effects[0][1] >= 260 + 60
+
+
+@_ATTACHMENTS
+def test_step_reports_the_failure_behind_a_stale_idle(
+    monkeypatch, tmp_path, reattached
+):
+    failed = {**_stale_idle(), "status": "failed"}
+    failed["last_task_error"] = {"code": "boom", "message": "The provider failed"}
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle("active-response"), 200: failed},
+        frames=_frames(
+            reattached,
+            t200=_edge(
+                "failed", error={"code": "boom", "message": "The provider failed"}
+            ),
+        ),
+    )
+    assert result.metadata["normalizedStatus"] == "failed"
+    assert result.summary == "The provider failed"
+    assert [name for name, _ in effects] == ["capture"]
+    assert 200 <= effects[0][1] < 260
+
+
+@_ATTACHMENTS
+def test_step_reads_an_interruption_behind_a_stale_idle(
+    monkeypatch, tmp_path, reattached
+):
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle("active-response"), 200: _stale_idle()},
+        frames=_frames(
+            reattached,
+            t200={
+                "type": "session.interrupted",
+                "conversation_id": "session-1",
+                "response_id": RESPONSE_ID,
+            },
+        ),
+    )
+    assert result.metadata["normalizedStatus"] == "canceled"
+    assert effects[0][1] >= 200
+
+
+@_ATTACHMENTS
+def test_unanswered_approval_behind_a_stale_idle_ends_at_its_window(
+    monkeypatch, tmp_path, reattached
+):
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle("pending-approval")},
+        frames=_frames(reattached),
+    )
+    assert result.provider_error_code == "OMNIGENT_APPROVAL_UNANSWERED"
+    assert "Run the build?" in result.summary
+    # The 300-second window, plus at most one 30-second observation interval.
+    assert 300 <= effects[0][1] <= 335
+
+
+@_ATTACHMENTS
+@pytest.mark.parametrize("evidence", [None, "ended-response"])
+def test_finished_idle_step_completes_after_one_quiet_period(
+    monkeypatch, tmp_path, reattached, evidence
+):
+    frames = _frames(reattached)
+    if evidence and reattached:
+        reattached = {**reattached, "turnTerminalResponseIds": [RESPONSE_ID]}
+    elif evidence:
+        frames[0.75] = {"type": "response.completed", "response_id": RESPONSE_ID}
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle(evidence)},
+        frames=frames,
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert 60 <= effects[0][1] <= 65
+
+
+@_ATTACHMENTS
+def test_terminal_event_that_arrives_late_releases_a_held_turn(
+    monkeypatch, tmp_path, reattached
+):
+    # The projection stays stale; only the stream says the response ended.
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _stale_idle("ended-response")},
+        frames=_frames(
+            reattached,
+            t200={"type": "response.completed", "response_id": RESPONSE_ID},
+        ),
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert 260 <= effects[0][1] <= 265
+
+
+def test_stream_that_closes_behind_a_held_idle_edge_keeps_the_turn(
+    monkeypatch, tmp_path
+):
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: _stale_idle("active-response"), 200: _stale_idle()},
+        frames=_frames(None),
+        stream_ends=True,
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert effects[0][1] >= 260
+    journal = asyncio.run(
+        LocalOmnigentArtifactGateway(root=tmp_path).read_text(
+            result.metadata["normalizedEventStreamRef"]
+        )
+    )
+    closing = json.loads(journal.splitlines()[-1])
+    assert closing["type"] == "session.final_snapshot"
+    assert closing["normalizedStatus"] == "completed"
