@@ -168,7 +168,7 @@ Desktop table columns:
 | --- | --- |
 | Schedule | Schedule name linked to detail; column filter. |
 | State | Active, Paused, or Needs attention; column filter. |
-| Provider Profile | Saved target's Provider Profile reference. |
+| Provider Profile | Saved target's Provider Profile reference; column filter and server sorting. |
 | Repository | Saved repository name; column filter. |
 | Model | Saved admitted model, falling back to authored runtime model or tier. |
 | Effort | Saved admitted effort, falling back to authored runtime effort. |
@@ -182,7 +182,7 @@ Rules:
 2. Column order keeps identity and state before saved runtime metadata and next timing.
 3. The `State` column uses the dashboard status pill style family; `Needs attention` is visually distinct without relying on color alone.
 4. Dispatch errors remain on detail, with overview attention indicated by State.
-5. Provider Profile, repository, model, and effort use separate columns. Prefer the admitted snapshot Provider Profile reference or top-level provider identity; do not confuse the agent-profile identity with its Provider Profile.
+5. Provider Profile, repository, model, and effort use separate columns. The API resolves each schedule's `providerProfile`, so the column shows exactly what its filter and sort use. It prefers the admitted snapshot reference or top-level provider identity, and never reports an agent-profile identity as a Provider Profile.
 6. Raw target payload belongs in detail, not the table.
 7. The table uses the same density, header, border, hover, focus, loading, empty, and error visual language as Workflows.
 8. The empty state explains that schedules can be created from the workflow page; the shell retains its create action.
@@ -192,11 +192,11 @@ Rules:
 
 ## 10. Filters, sorting, pagination, and URL state
 
-Filter fields are Schedule, State, Target, Repository, Cadence / Timezone, Next run, Last scheduled, Dispatch, and Updated (`RECURRING_FILTER_LABELS` in `schedules.tsx`).
+Filter fields are Schedule, State, Provider Profile, Target, Repository, Cadence / Timezone, Next run, Last scheduled, Dispatch, and Updated (`RECURRING_FILTER_LABELS` in `schedules.tsx`).
 
 Rules:
 
-1. Filter controls belong to columns where possible; Schedule, State, Repository, and Cadence / Timezone have desktop column filters.
+1. Filter controls belong to columns where possible; Schedule, State, Provider Profile, Repository, and Cadence / Timezone have desktop column filters.
 2. There is no standalone desktop Filters button. On the mobile card layout, an icon-only filter entry opens the filter sheet even before a filter is applied. Existing active chips can also reopen their filter sheet, including filters retained in older URLs.
 3. Active filter chips summarize applied filters and reopen the corresponding filter section.
 4. Filter and page-size changes reset pagination to the first page.

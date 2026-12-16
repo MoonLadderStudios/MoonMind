@@ -228,6 +228,7 @@ describe("SchedulesPage", () => {
   it("shows authored runtime columns without the old overview controls", async () => {
     fetchSpy.mockResolvedValue({ ok: true, json: async () => ({ items: [{
       ...detailSchedule,
+      providerProfile: 'codex-primary',
       target: { kind: 'queue_task', job: { payload: {
         repository: { repository: { name: 'MoonLadderStudios/MoonMind' }, branch: { name: 'main' } },
         task: { runtime: { profileId: 'codex-primary', model: 'gpt-6', effort: 'high' } },
@@ -269,6 +270,7 @@ describe("SchedulesPage", () => {
   it.each(['initialParameters', 'initial_parameters'])('reads %s without confusing an agent profile with its provider', async (key) => {
     fetchSpy.mockResolvedValue({ ok: true, json: async () => ({ items: [{
       ...detailSchedule,
+      providerProfile: 'claude-primary',
       target: { [key]: {
         repository: 'MoonLadderStudios/MoonMind',
         agentProfile: { profileId: 'workflow-agent', providerProfileRef: 'claude-primary' },
@@ -291,6 +293,7 @@ describe("SchedulesPage", () => {
   ])('shows admitted provider/model/effort without depending on nested runtime: %j', async (parameters) => {
     fetchSpy.mockResolvedValue({ ok: true, json: async () => ({ items: [{
       ...detailSchedule,
+      providerProfile: 'admitted-provider',
       target: { initialParameters: {
         ...parameters,
         agentProfile: { profileId: 'agent-profile', version: 1, digest: 'digest' },
@@ -950,6 +953,55 @@ describe("SchedulesPage", () => {
     });
     expect(screen.queryByText(/server-authoritative/)).toBeNull();
     expect(document.querySelector('[title*="server-authoritative"]')).toBeNull();
+  });
+
+  it("filters by the Provider Profile column and keeps it in the URL", async () => {
+    window.history.pushState({}, "Test", "/schedules?cursor=opaque-cursor");
+    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    await screen.findByText("Daily repository sweep");
+
+    fireEvent.click(screen.getByRole("button", { name: "Provider Profile filter. No filter applied." }));
+    fireEvent.change(screen.getByLabelText("Provider Profile filter value"), { target: { value: "claude" } });
+
+    await waitFor(() => {
+      const latest = String(fetchSpy.mock.calls.at(-1)?.[0]);
+      expect(latest).toContain("providerProfile=claude");
+      expect(latest).not.toContain("cursor=");
+    });
+    await waitFor(() => {
+      expect(String(vi.mocked(navigateTo).mock.calls.at(-1)?.[0])).toContain("providerProfile=claude");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Provider Profile filter" }));
+    await waitFor(() => {
+      expect(String(vi.mocked(navigateTo).mock.calls.at(-1)?.[0])).not.toContain("providerProfile");
+    });
+  });
+
+  it("sorts by the Provider Profile column through the server", async () => {
+    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    await screen.findByText("Daily repository sweep");
+    const sort = screen.getByRole("button", { name: "Provider Profile. Server sorted not active." });
+    const header = sort.closest("th");
+    expect(header?.getAttribute("aria-sort")).toBe("none");
+
+    for (const [direction, announced] of [["asc", "ascending"], ["desc", "descending"]]) {
+      fireEvent.click(sort);
+      expect(header?.getAttribute("aria-sort")).toBe(announced);
+      await waitFor(() => {
+        expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain(`sort=providerProfile&sortDir=${direction}`);
+      });
+    }
+  });
+
+  it("restores a Provider Profile filter and sort from a shared URL", async () => {
+    window.history.pushState({}, "Test", "/schedules?sort=providerProfile&sortDir=asc&providerProfile=claude");
+    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    await screen.findByText("Daily repository sweep");
+
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("sort=providerProfile&sortDir=asc&providerProfile=claude");
+    expect(screen.getAllByRole("button", { name: "Provider Profile filter: claude" }).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole("button", { name: "Filter recurring schedules" }));
+    expect((screen.getByRole("textbox", { name: "Provider Profile filter value" }) as HTMLInputElement).value).toBe("claude");
   });
 
   it("loads the recurring schedule detail route by the routed definition id", async () => {

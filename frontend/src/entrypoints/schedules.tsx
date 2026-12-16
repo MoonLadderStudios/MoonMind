@@ -57,6 +57,8 @@ const ScheduleSchema = z.object({
   lastScheduledFor: z.string().nullable().optional(),
   scopeType: z.string().optional(),
   scopeRef: z.string().nullable().optional(),
+  // Resolved by the server, which filters and sorts the list by this value.
+  providerProfile: z.string().nullable().optional(),
   target: z.record(z.string(), z.unknown()).optional(),
   policy: z.record(z.string(), z.unknown()).optional(),
   temporalScheduleId: z.string().nullable().optional(),
@@ -105,6 +107,7 @@ type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
 const EMPTY_RECURRING_FILTERS: RecurringFilters = {
   schedule: '',
   state: '',
+  providerProfile: '',
   target: '',
   repository: '',
   cadence: '',
@@ -117,6 +120,7 @@ const EMPTY_RECURRING_FILTERS: RecurringFilters = {
 const RECURRING_FILTER_LABELS: Record<RecurringFilterKey, string> = {
   schedule: 'Schedule',
   state: 'State',
+  providerProfile: 'Provider Profile',
   target: 'Target',
   repository: 'Repository',
   cadence: 'Cadence / Timezone',
@@ -380,6 +384,7 @@ function hasActiveScheduleListFilters(endpoint: string): boolean {
         normalizedKey === 'q'
         || normalizedKey === 'search'
         || normalizedKey === 'state'
+        || normalizedKey === 'providerprofile'
         || normalizedKey === 'target'
         || normalizedKey === 'repository'
         || normalizedKey === 'repo'
@@ -564,19 +569,6 @@ function targetRuntime(schedule: Schedule): Record<string, unknown> | null {
   const parameters = targetParameters(schedule);
   const workflow = asRecord(parameters?.workflow) ?? asRecord(parameters?.task);
   return asRecord(workflow?.runtime);
-}
-
-function targetProviderProfile(schedule: Schedule): string {
-  const parameters = targetParameters(schedule);
-  const runtime = targetRuntime(schedule);
-  const profileKeys = ['providerProfileRef', 'profileId', 'providerProfile', 'executionProfileRef', 'execution_profile_ref', 'profile_id', 'provider_profile'];
-  return stringValue(asRecord(parameters?.agentProfileSnapshot), ['providerProfileRef'])
-    || stringValue(parameters, ['profileId'])
-    || stringValue(runtime, profileKeys)
-    || stringValue(asRecord(runtime?.agentProfile), ['providerProfileRef'])
-    || stringValue(asRecord(parameters?.agentProfile), ['providerProfileRef'])
-    || stringValue(parameters, ['providerProfileRef', 'providerProfile', 'executionProfileRef'])
-    || '-';
 }
 
 function targetModel(schedule: Schedule): string {
@@ -1799,7 +1791,7 @@ function RecurringScheduleMobileList({
             </div>
             <div>
               <dt>Provider Profile</dt>
-              <dd>{targetProviderProfile(schedule)}</dd>
+              <dd>{displayValue(schedule.providerProfile)}</dd>
             </div>
             <div>
               <dt>Repository</dt>
@@ -1970,12 +1962,15 @@ function RecurringFilterForm({
 }
 
 function RecurringColumnFilter({
+  header,
   filterKey,
   filters,
   openFilter,
   setOpenFilter,
   setFilter,
 }: {
+  /** Replaces the plain label, e.g. with a sort button. */
+  header?: ReactNode;
   filterKey: RecurringFilterKey;
   filters: RecurringFilters;
   openFilter: RecurringFilterKey | null;
@@ -1987,7 +1982,7 @@ function RecurringColumnFilter({
   const expanded = openFilter === filterKey;
   return (
     <WorkflowColumnHeader
-      label={label}
+      label={header ?? label}
       filterButton={
         <WorkflowColumnFilterButton
           active={active}
@@ -2134,6 +2129,10 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
     setCursor('');
     setCursorStack([]);
   };
+
+  const columnAriaSort = (key: RecurringSortKey) => (
+    sort === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'
+  );
 
   const sortableHeader = (key: RecurringSortKey, label: string) => (
     <button
@@ -2320,8 +2319,18 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
               },
               {
                 key: 'providerProfile',
-                header: 'Provider Profile',
-                render: targetProviderProfile,
+                header: (
+                  <RecurringColumnFilter
+                    header={sortableHeader('providerProfile', 'Provider Profile')}
+                    filterKey="providerProfile"
+                    filters={filters}
+                    openFilter={openFilter}
+                    setOpenFilter={setOpenFilter}
+                    setFilter={setFilter}
+                  />
+                ),
+                ariaSort: columnAriaSort('providerProfile'),
+                render: (item) => displayValue(item.providerProfile),
               },
               {
                 key: 'repository',
@@ -2359,7 +2368,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
               {
                 key: 'nextRunAt',
                 header: sortableHeader('nextRunAt', 'Next Run'),
-                ariaSort: sort === 'nextRunAt' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none',
+                ariaSort: columnAriaSort('nextRunAt'),
                 render: (item) => formatWhen(item.nextRunAt),
               },
             ]}

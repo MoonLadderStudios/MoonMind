@@ -12,6 +12,7 @@ const schedules = [
     id: 'nightly', name: 'Nightly repository sweep', description: 'Keep the repository current.',
     enabled: true, version: 1, cron: '0 2 * * *', timezone: 'UTC',
     nextRunAt: '2026-11-19T02:00:00Z',
+    providerProfile: 'codex-primary',
     target: { workflowType: 'MoonMind.UserWorkflow', initialParameters: {
       repository: { repository: { name: 'MoonLadderStudios/MoonMind' }, branch: { name: 'main' } },
       workflow: { runtime: { profileId: 'codex-primary', model: 'gpt-6', effort: 'high' } },
@@ -20,6 +21,7 @@ const schedules = [
   {
     id: 'weekly', name: 'Weekly dependency audit', enabled: false, version: 1,
     cron: '0 4 * * 1', timezone: 'America/New_York',
+    providerProfile: 'claude-review',
     target: { initialParameters: { repository: 'MoonLadderStudios/MoonMind', task: {
       runtime: { profileId: 'claude-review', modelTier: 2 },
     } } },

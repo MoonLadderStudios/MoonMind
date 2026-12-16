@@ -11080,6 +11080,8 @@ export interface components {
             scopeType: string;
             /** Scoperef */
             scopeRef?: string | null;
+            /** Providerprofile */
+            providerProfile?: string | null;
             /** Target */
             target?: {
                 [key: string]: unknown;
@@ -18004,10 +18006,11 @@ export interface operations {
                 scope?: "personal" | "global";
                 limit?: number;
                 cursor?: string | null;
-                sort?: "updatedAt" | "name" | "state" | "target" | "repository" | "cron" | "timezone" | "nextRunAt" | "lastScheduledFor" | "dispatch";
+                sort?: "updatedAt" | "name" | "state" | "providerProfile" | "target" | "repository" | "cron" | "timezone" | "nextRunAt" | "lastScheduledFor" | "dispatch";
                 sortDir?: "asc" | "desc";
                 schedule?: string;
                 state?: string;
+                providerProfile?: string;
                 target?: string;
                 repository?: string;
                 cadence?: string;

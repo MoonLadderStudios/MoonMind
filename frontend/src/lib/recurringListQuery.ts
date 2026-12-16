@@ -4,13 +4,14 @@ import { parsePageSize } from '../components/PageSizeSelector';
 // the same list from a URL. The table rewrites its URL to this canonical form
 // after mount; the shell treats that rewrite as the same list.
 
-export type RecurringSortKey = 'updatedAt' | 'name' | 'state' | 'target' | 'repository' | 'cron' | 'timezone' | 'nextRunAt' | 'lastScheduledFor' | 'dispatch';
+export type RecurringSortKey = 'updatedAt' | 'name' | 'state' | 'providerProfile' | 'target' | 'repository' | 'cron' | 'timezone' | 'nextRunAt' | 'lastScheduledFor' | 'dispatch';
 export type RecurringSortDirection = 'asc' | 'desc';
-export type RecurringFilterKey = 'schedule' | 'state' | 'target' | 'repository' | 'cadence' | 'nextRun' | 'lastScheduled' | 'dispatch' | 'updated';
+export type RecurringFilterKey = 'schedule' | 'state' | 'providerProfile' | 'target' | 'repository' | 'cadence' | 'nextRun' | 'lastScheduled' | 'dispatch' | 'updated';
 
 export type RecurringFilters = {
   schedule: string;
   state: string;
+  providerProfile: string;
   target: string;
   repository: string;
   cadence: string;
@@ -24,6 +25,7 @@ export type RecurringFilters = {
 export const RECURRING_FILTER_KEYS: readonly RecurringFilterKey[] = [
   'schedule',
   'state',
+  'providerProfile',
   'target',
   'repository',
   'cadence',
@@ -45,6 +47,7 @@ export function parseRecurringFilters(params: URLSearchParams): RecurringFilters
   return {
     schedule: cleanQueryText(params.get('schedule')),
     state: cleanQueryText(params.get('state')),
+    providerProfile: cleanQueryText(params.get('providerProfile')),
     target: cleanQueryText(params.get('target')),
     repository: cleanQueryText(params.get('repository')),
     cadence: cleanQueryText(params.get('cadence')),
@@ -60,6 +63,7 @@ export function parseRecurringSortKey(raw: string | null): RecurringSortKey {
   return (
     value === 'name'
     || value === 'state'
+    || value === 'providerProfile'
     || value === 'target'
     || value === 'repository'
     || value === 'cron'
