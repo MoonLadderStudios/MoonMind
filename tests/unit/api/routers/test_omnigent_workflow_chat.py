@@ -2715,6 +2715,44 @@ def test_stream_excludes_non_visible_lifecycle_rows() -> None:
     assert "id: 2" not in response.text
 
 
+def test_stream_shows_informational_frames_without_the_side_chat() -> None:
+    from moonmind.omnigent.bridge_events import build_omnigent_bridge_event
+    from moonmind.omnigent.bridge_store import _build_event_rows
+    from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+    from tests.helpers.omnigent_informational_frames import (
+        PRIVATE_TEXT,
+        informational_frames,
+    )
+
+    request = AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="mm:w1",
+        idempotencyKey="idem-1",
+    )
+    events = [
+        build_omnigent_bridge_event(
+            payload=frame,
+            sequence=sequence,
+            request=request,
+            omnigent_session_id=_PROVIDER_SESSION_ID,
+            bridge_session_id=_BRIDGE_SESSION_ID,
+        ).event
+        for sequence, frame in enumerate(informational_frames(), start=1)
+    ]
+    rows = _build_event_rows(_BRIDGE_SESSION_ID, events)
+    store = _FakeStore(row=_row(status="completed"), events=rows)
+    client, _proxy, _store = _build(store=store)
+
+    response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
+
+    assert response.status_code == 200
+    assert "session.title" in response.text
+    assert "session.journal.appended" in response.text
+    assert "btw_sidechat" not in response.text
+    assert not [text for text in PRIVATE_TEXT if text in response.text]
+
+
 # --- Retained embedded transport history -------------------------------------
 
 

@@ -12,6 +12,11 @@ import pytest
 from moonmind.omnigent import execute
 from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from tests.helpers.omnigent_informational_frames import (
+    PRIVATE_TEXT,
+    informational_frames,
+    side_chat_frame,
+)
 
 MARKER = "MoonMind-Omnigent-Run: current-turn"
 RESPONSE_ID = "codex_turn_current"
@@ -1016,3 +1021,130 @@ def test_stream_that_closes_behind_a_held_turn_keeps_the_turn(
     closing = json.loads(journal.splitlines()[-1])
     assert closing["type"] == "session.final_snapshot"
     assert closing["normalizedStatus"] == "completed"
+
+
+def _working():
+    working = _stale_idle()
+    working.update(status="running", active_response_id=RESPONSE_ID)
+    return working
+
+
+def _recorded_events(tmp_path, result, ref):
+    journal = asyncio.run(
+        LocalOmnigentArtifactGateway(root=tmp_path).read_text(result.metadata[ref])
+    )
+    return [json.loads(line) for line in journal.splitlines()]
+
+
+def _assert_no_private_text(tmp_path, result):
+    recorded = [path.read_text() for path in tmp_path.rglob("*") if path.is_file()]
+    recorded.append(result.model_dump_json())
+    assert len(recorded) > 1
+    assert not [text for text in PRIVATE_TEXT if any(text in r for r in recorded)]
+
+
+def _with_informational_frames(first, last):
+    """Put every informational frame between two lifecycle frames."""
+
+    middle = informational_frames()
+    times = [1 + index for index in range(len(middle))]
+    return {0.5: first, **dict(zip(times, middle, strict=True)), 100: last}
+
+
+@_ATTACHMENTS
+def test_informational_frames_leave_the_turn_to_settle_once(
+    monkeypatch, tmp_path, reattached
+):
+    frames = _with_informational_frames(_edge("running"), _edge("idle"))
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _working(), 100: _terminal()},
+        frames=frames,
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert result.failure_class is None
+    # One capture, and only once the idle edge arrived.
+    assert [name for name, _ in effects] == ["capture"]
+    assert effects[0][1] >= 100
+
+    raw = _recorded_events(tmp_path, result, "rawSseStreamRef")
+    normalized = _recorded_events(tmp_path, result, "normalizedEventStreamRef")
+    sent = [frame["type"] for _, frame in sorted(frames.items())]
+    # ``postDispatchRawEventIndex`` points into the raw journal, so every frame
+    # keeps its position there.
+    assert [event["type"] for event in raw] == sent
+    assert [
+        (event["type"], event["normalizedStatus"])
+        for event in normalized
+        if event["normalizedStatus"] != "running"
+    ] == [("session.status", "idle"), ("session.final_snapshot", "completed")]
+    assert [
+        event["background_task_count"]
+        for event in raw
+        if event["type"] == "session.background_tasks"
+    ] == [1, 0]
+    assert [
+        event["entry"]["content"]["status"]
+        for event in raw
+        if event["type"] == "session.journal.appended"
+    ] == ["done", "failed"]
+    _assert_no_private_text(tmp_path, result)
+
+
+@_ATTACHMENTS
+def test_provider_failure_after_informational_frames_still_wins(
+    monkeypatch, tmp_path, reattached
+):
+    failed = {**_working(), "status": "failed", "active_response_id": None}
+    failed["last_task_error"] = {"code": "boom", "message": "The provider failed"}
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots={0: _working(), 100: failed},
+        frames=_with_informational_frames(
+            _edge("running"),
+            _edge("failed", error={"code": "boom", "message": "The provider failed"}),
+        ),
+    )
+    assert result.metadata["normalizedStatus"] == "failed"
+    assert result.summary == "The provider failed"
+    assert result.provider_error_code != "omnigent_contract_error"
+    assert [name for name, _ in effects] == ["capture"]
+    _assert_no_private_text(tmp_path, result)
+
+
+@pytest.mark.parametrize(
+    "last,reported",
+    [
+        (
+            {"type": "session.future_mutation", "conversation_id": "session-1"},
+            "Unsupported Omnigent event type: session.future_mutation",
+        ),
+        (
+            {**side_chat_frame(), "answer": None},
+            "Malformed Omnigent session.btw_sidechat event: answer",
+        ),
+    ],
+    ids=["unsupported", "malformed"],
+)
+def test_contract_drift_after_informational_frames_still_fails(
+    monkeypatch, tmp_path, last, reported
+):
+    result, _ = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: _working()},
+        frames=_with_informational_frames(_edge("running"), last),
+    )
+    assert result.metadata["normalizedStatus"] == "failed"
+    assert result.provider_error_code == "omnigent_contract_error"
+    assert reported in result.summary
+    assert (
+        _recorded_events(tmp_path, result, "rawSseStreamRef")[-1]["type"]
+        == last["type"]
+    )
+    _assert_no_private_text(tmp_path, result)

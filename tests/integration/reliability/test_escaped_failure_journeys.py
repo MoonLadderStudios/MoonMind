@@ -4601,7 +4601,10 @@ async def test_omnigent_stock_sse_event_catalog_is_normalized() -> None:
         for event_type in event_types:
             sequence += 1
             result = build_omnigent_bridge_event(
-                payload={"type": event_type},
+                payload={
+                    "type": event_type,
+                    **expected["requiredFields"].get(event_type, {}),
+                },
                 sequence=sequence,
                 request=request,
                 omnigent_session_id=manifest["omnigentSessionId"],
