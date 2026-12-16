@@ -15157,6 +15157,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                                     max_attempts_override=max_attempts_override,
                                 )
                             )
+                            self._record_issue_search_explanation(
+                                tool_name=tool_name,
+                                execution_result=execution_result,
+                            )
                         except Exception as exc:
                             if self._is_run_cancellation(exc):
                                 raise
@@ -18244,6 +18248,28 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "summary": diagnostic["message"],
                 },
             }
+
+    def _record_issue_search_explanation(
+        self, *, tool_name: str, execution_result: Any
+    ) -> None:
+        """Save why an issue search selected nothing with the run's summary.
+
+        Needs no workflow patch: it issues no command, and a result recorded
+        before the search explained itself leaves the saved context unchanged.
+        """
+        if tool_name != "github.load_issue_preset_brief":
+            return
+        outputs = self._get_from_result(execution_result, "outputs")
+        explanation = (
+            outputs.get("issueSearchExplanation")
+            if isinstance(outputs, Mapping)
+            else None
+        )
+        if isinstance(explanation, Mapping):
+            self._publish_context["issueSearch"] = dict(explanation)
+        else:
+            # A later attempt that selected an issue supersedes the explanation.
+            self._publish_context.pop("issueSearch", None)
 
     async def _wait_for_issue_search_capacity(
         self,

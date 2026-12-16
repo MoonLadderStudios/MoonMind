@@ -95,6 +95,7 @@ from moonmind.workflows.temporal.github_issue_lifecycle import (
     should_abandon_retry,
 )
 from moonmind.workflows.temporal.github_issue_search import (
+    GITHUB_MANUAL_ONLY_LABEL,
     PrerequisiteLookup,
     check_prerequisites,
     has_in_progress_status,
@@ -102,6 +103,7 @@ from moonmind.workflows.temporal.github_issue_search import (
     is_lifecycle_selectable_candidate,
     resolve_issue,
 )
+from moonmind.workflows.temporal.github_issue_search_explanation import explain_search
 from moonmind.workflows.temporal.issue_claim_store import (
     ActiveIssueClaimConflict,
     ClaimReceipt,
@@ -117,10 +119,6 @@ ISSUE_BRIEF_LOADER_TOOL_NAMES = frozenset(
     {JIRA_LOAD_PRESET_BRIEF_TOOL_NAME, GITHUB_LOAD_ISSUE_PRESET_BRIEF_TOOL_NAME}
 )
 GITHUB_RESOLVE_PULL_REQUEST_TARGET_TOOL_NAME = "github.resolve_pull_request_target"
-# People, not automation, must finish an issue carrying this label: its
-# remaining work needs Windows, special hardware, or another action no Linux
-# container can perform. Selection skips it until a person removes the label.
-GITHUB_MANUAL_ONLY_LABEL = "manual-only"
 # The status tool runs inside a 60-second activity. One fetch plus the targeted
 # label operations and optional comment must leave enough time for the activity
 # to classify results.
@@ -5467,13 +5465,30 @@ async def _load_github_issue_preset_brief(
                 include_all_authors=bool(include_all_authors),
                 newest_first=newest_first,
                 project_source=project_source or None,
+                evidence=search_evidence,
             )
         except ValueError as exc:
-            return ToolResult(status="FAILED", outputs={"error": str(exc)})
-        if issue_number is None:
+            issue_number = None
+            search_evidence["error"] = str(exc)
+            # Claim reads raise "code: detail"; plain sentences carry no code.
+            reason = getattr(exc, "reason_code", None) or str(exc).split(":")[0]
+            if re.fullmatch(r"[a-z_]+", reason):
+                search_evidence["reasonCode"] = reason
+        explanation = (
+            explain_search(search_evidence, repository)
+            if issue_number is None
+            else None
+        )
+        # Up to 500 rows that only the verdict needs; the samples stay.
+        (search_evidence.get("searchEvidence") or {}).pop("skippedIssues", None)
+        if explanation is not None:
             return ToolResult(
                 status="COMPLETED" if search_evidence.get("disposition") == "idle" else "FAILED",
-                outputs={"repository": repository, **search_evidence},
+                outputs={
+                    "repository": repository,
+                    **search_evidence,
+                    "issueSearchExplanation": explanation,
+                },
                 completion_disposition="idle" if search_evidence.get("disposition") == "idle" else None,
             )
     else:

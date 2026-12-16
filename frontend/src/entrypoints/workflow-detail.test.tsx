@@ -2179,6 +2179,65 @@ describe('Workflow Detail Entrypoint', () => {
     expect(summaryArtifact.lastStep.summary).toBe(recordedSummary);
   });
 
+  async function renderSavedIssueSearch(issueSearch: unknown) {
+    window.history.pushState({}, 'Issue Search Test', '/workflows/test-123/details?source=temporal');
+    mockWorkflowDetailSubrouteFetch();
+    const originalFetch = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/artifacts/art-issue-search/download')) {
+        return { ok: true, text: async () => JSON.stringify({
+          finishOutcome: { code: 'PUBLISH_DISABLED' },
+          publishContext: { objectiveOutcome: 'idle', issueSearch },
+        }) } as Response;
+      }
+      const response = await originalFetch(input) as Response;
+      if (/^\/api\/executions\/test-123(?:\?|$)/.test(String(input))) {
+        return { ok: true, json: async () => ({ ...await response.json(), status: 'completed', state: 'completed',
+          rawState: 'completed', objectiveOutcome: 'idle', summaryArtifactRef: 'art-issue-search' }) } as Response;
+      }
+      return response;
+    });
+    renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
+    await screen.findByRole('heading', { name: 'Run Summary' });
+    await screen.findByText('PUBLISH_DISABLED');
+  }
+
+  it('shows which issues a search skipped and why', async () => {
+    await renderSavedIssueSearch({
+      outcome: 'excluded',
+      headline: 'Every matching issue is excluded, or waits for one that is.',
+      skippedCount: 25,
+      truncated: true,
+      reasonCode: 'no_eligible_self_authored_issue',
+      issues: [
+        { issue: 'example/repo#9', category: 'labeled_done', reasonCode: 'lifecycle_ineligible', detail: 'Labeled done but still open, for example a tracker, so it is excluded.' },
+        { issue: 'example/repo#10', category: 'manual_hold', reasonCode: 'manual_hold', detail: 'On a manual hold until a person releases it.' },
+        { issue: 'example/repo#11', category: 'incomplete_prerequisite', reasonCode: 'blocked_prerequisite', prerequisite: 'example/repo#10', detail: 'Waiting for example/repo#10, which is not complete.' },
+        { issue: 'example/repo#12', category: 'retry_cooldown', reasonCode: 'cooling_down', retryAt: '2026-12-16T17:55:44+00:00', detail: 'Cooling down after an earlier attempt. It can be retried after 2026-12-16 17:55:44 UTC.' },
+      ],
+    });
+
+    const explanation = within(screen.getByRole('region', { name: 'Issue search explanation' }));
+    expect(explanation.getByText('Every matching issue is excluded, or waits for one that is.')).toBeTruthy();
+    expect(explanation.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'example/repo#9: Labeled done but still open, for example a tracker, so it is excluded.',
+      'example/repo#10: On a manual hold until a person releases it.',
+      'example/repo#11: Waiting for example/repo#10, which is not complete.',
+      'example/repo#12: Cooling down after an earlier attempt. It can be retried after 2026-12-16 17:55:44 UTC.',
+    ]);
+    expect(explanation.getByRole('link', { name: 'example/repo#10' }).getAttribute('href'))
+      .toBe('https://github.com/example/repo/issues/10');
+    expect(explanation.getByText('Showing 4 of 25 skipped issues.')).toBeTruthy();
+  });
+
+  it.each([
+    ['a run saved before searches explained themselves', undefined],
+    ['an explanation this dashboard cannot read', { outcome: 'excluded' }],
+  ])('keeps the run summary for %s', async (_case, issueSearch) => {
+    await renderSavedIssueSearch(issueSearch);
+    expect(screen.queryByRole('region', { name: 'Issue search explanation' })).toBeNull();
+  });
+
   it.each(['idle', 'failed', 'verification_blocked', 'cancelled'])('preserves gated %s handoff presentation and recorded explanation', async (objectiveOutcome) => {
     window.history.pushState({}, 'Gated Outcome Test', '/workflows/test-123/details?source=temporal');
     mockWorkflowDetailSubrouteFetch();

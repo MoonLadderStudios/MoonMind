@@ -67,6 +67,7 @@ import {
 } from '../components/workflows/WorkflowWorkspaceSidebar';
 import { WorkflowActionsMenu } from '../components/WorkflowActionsMenu';
 import { IssueLifecyclePanel, issueLifecycleEvidenceFromExecution } from '../components/IssueLifecyclePanel';
+import { IssueSearchExplanation, IssueSearchExplanationSchema } from '../components/workflows/IssueSearchExplanation';
 import {
   buildWorkflowActionMenuItems,
   selectPrimaryWorkflowActions,
@@ -1809,6 +1810,7 @@ const RunSummaryArtifactSchema = z
         baseRef: z.string().nullable().optional(),
         commitCount: z.union([z.number(), z.string()]).nullable().optional(),
         pullRequestUrl: z.string().nullable().optional(),
+        issueSearch: IssueSearchExplanationSchema.optional().catch(undefined),
         remediationLoop: z
           .object({
             loopId: z.string(),
@@ -10409,6 +10411,9 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
                     Publication retry only retries the publication handoff; it does not accept the work.
                   </p>
                 </div>
+              ) : null}
+              {runSummary.publishContext?.issueSearch ? (
+                <IssueSearchExplanation explanation={runSummary.publishContext.issueSearch} />
               ) : null}
               <FlatFactGrid>
                 {runSummary.finishOutcome ? (
