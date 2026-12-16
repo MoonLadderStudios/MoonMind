@@ -6,15 +6,17 @@ import asyncio
 import contextlib
 import threading
 from collections.abc import Callable
-from typing import TypeVar
+from functools import partial
+from typing import Any, TypeVar
 
 _T = TypeVar("_T")
 
 
 async def run_sync_until_stopped(
-    call: Callable[[], _T],
-    *,
+    call: Callable[..., _T],
+    *args: Any,
     cancellation_requested: threading.Event | None = None,
+    **kwargs: Any,
 ) -> _T:
     """Run ``call`` in a thread and keep ownership until the thread exits.
 
@@ -27,7 +29,7 @@ async def run_sync_until_stopped(
     can stop cooperatively.
     """
 
-    worker = asyncio.get_running_loop().run_in_executor(None, call)
+    worker = asyncio.get_running_loop().run_in_executor(None, partial(call, *args, **kwargs))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

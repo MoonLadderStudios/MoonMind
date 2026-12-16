@@ -221,9 +221,10 @@ Omnigent's launch token works for one host id and is renewed while that host
 stays connected. The backend registers each host, receives its token once, and
 revokes it after the step.
 
-The pinned Omnigent issues these tokens only for hosts it starts. The missing
-registration endpoint is tested here as a
-[reference patch](../../tests/integration/omnigent/fixtures/omnigent-host-registration.patch).
+The pinned Omnigent issues tokens only for hosts it starts. The
+[reference patch](../../tests/integration/omnigent/fixtures/omnigent-host-registration.patch)
+tests external host registration. At the 60-second minimum lifetime, each
+30-second heartbeat renews the token so the host can reconnect after a restart.
 MoonMind's launcher could instead become an Omnigent sandbox provider, but
 Omnigent would then own step restarts.
 

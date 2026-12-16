@@ -185,7 +185,7 @@ Worktree capture streams tar bytes through the configured secret scan and determ
 
 Capture and recovery target a child workspace, never the shared `temporal_sandbox` store. Capture refuses replaced directories, unpreserved contents and concurrent changes. Each repository excludes credential stores while allowing source packages named `credentials`. A selected commit touching a credential-sensitive path blocks export even with heuristic scanning disabled, because removing it would rewrite history.
 
-Resuming finalization validates a surviving directory against saved file digests, HEAD, index, and Git status, because a directory's existence does not prove candidate identity. After cleanup releases provider authority, durable turn receipts can resume verification and publication without another provider turn.
+Checkpoint restore runs Git, extraction, verification and tree cleanup off the shared worker event loop so other activities can keep sending heartbeats. Cancellation retains the restore lock until in-flight writes stop. A surviving workspace must still match saved file digests, HEAD, index and Git status. After cleanup releases provider authority, durable turn receipts let verification and publication resume without another provider turn.
 
 ### 8.3 Policy requirements and validation
 

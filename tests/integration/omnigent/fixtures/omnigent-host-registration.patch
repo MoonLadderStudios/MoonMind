@@ -75,7 +75,7 @@ index b5490ab..5029b2c 100644
  class HostLaunchTarget:
      """A host + session pair the caller is authorized to launch on.
 diff --git a/omnigent/server/routes/host_tunnel.py b/omnigent/server/routes/host_tunnel.py
-index 64cb6a4..cd28670 100644
+index 64cb6a4..c126f9d 100644
 --- a/omnigent/server/routes/host_tunnel.py
 +++ b/omnigent/server/routes/host_tunnel.py
 @@ -94,6 +94,7 @@ from omnigent.server.host_registry import (
@@ -130,6 +130,16 @@ index 64cb6a4..cd28670 100644
              )
              # Delivered on the handshake, never persisted: a replica that just
              # started learns the host's gateway backing here, so a server
+@@ -1388,5 +1395,8 @@ async def _heartbeat_loop(
+-        if renewal_ttl_s is not None:
++        # At the minimum lifetime, renew on every heartbeat. A ping just
++        # shy of half-life would otherwise skip renewal until expiry,
++        # leaving no time to reconnect during a server restart.
++        if renewal_ttl_s is not None and renewal_ttl_s > 2 * PING_INTERVAL_S:
+             next_token_renewal_at = renewal_started_at + renewal_ttl_s / 2
+         if failure_count:
+             _logger.info(
+                 "Host %s heartbeat persistence recovered after %d failure(s)",
 diff --git a/omnigent/server/routes/hosts.py b/omnigent/server/routes/hosts.py
 index 7bf9880..0ec30a6 100644
 --- a/omnigent/server/routes/hosts.py

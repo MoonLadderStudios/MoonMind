@@ -1137,6 +1137,50 @@ async def _capture_ref(
     return checkpoint_ref, capture
 
 
+@pytest.mark.asyncio
+async def test_cold_restore_keeps_worker_responsive_during_clone_and_verification(
+    tmp_path, monkeypatch
+):
+    origin, base = _repo(tmp_path / "origin")
+    source = tmp_path / "temporal_sandbox/source"
+    source.parent.mkdir()
+    await asyncio.to_thread(
+        subprocess.run, ["git", "clone", str(origin), str(source)], check=True
+    )
+    (source / "tracked.txt").write_text("saved edit\n")
+    store = InMemoryArtifactStore()
+    ref, capture = await _capture_ref(tmp_path, store, source, base)
+    request = _request(checkpoint_ref=ref, capture=capture, base=base)
+    service = ManagedCheckpointRestoreService(
+        authority_root=tmp_path, artifact_store=store, repository_source_root=origin
+    )
+    loop = asyncio.get_running_loop()
+    observed = set()
+
+    def check_progress(operation, call, *args, **kwargs):
+        heartbeat = threading.Event()
+        loop.call_soon_threadsafe(heartbeat.set)
+        assert heartbeat.wait(timeout=3), f"{operation} blocked the worker loop"
+        observed.add(operation)
+        return call(*args, **kwargs)
+
+    run = subprocess.run
+
+    def run_git(command, **kwargs):
+        return check_progress(command[1], run, command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_git)
+    monkeypatch.setattr(
+        service, "_extract", partial(check_progress, "extract", service._extract)
+    )
+    first = await service.restore(request, access=access_for_test("workflow:source"))
+    assert {"clone", "extract", "status"} <= observed
+    assert (tmp_path / "new-run/repo/tracked.txt").read_text() == "saved edit\n"
+    assert first == await service.restore(
+        request, access=access_for_test("workflow:source")
+    )
+
+
 async def _hostless_restore(tmp_path, source, base):
     store = InMemoryArtifactStore()
     ref, capture = await _capture_ref(tmp_path, store, source, base)
@@ -1146,6 +1190,44 @@ async def _hostless_restore(tmp_path, source, base):
         authority_root=tmp_path, artifact_store=store
     )
     return service, request
+
+
+@pytest.mark.asyncio
+async def test_cancelled_restore_keeps_staging_and_lock_until_extraction_stops(
+    tmp_path, monkeypatch
+):
+    source, base = _repo(tmp_path / "temporal_sandbox/source")
+    service, request = await _hostless_restore(tmp_path, source, base)
+    other = ManagedCheckpointRestoreService(
+        authority_root=tmp_path, artifact_store=service.artifact_store
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.create_future()
+    release = threading.Event()
+    extract = service._extract
+
+    def hold_extraction(archive, staging, *args, **kwargs):
+        loop.call_soon_threadsafe(started.set_result, staging)
+        assert release.wait(timeout=5)
+        return extract(archive, staging, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_extract", hold_extraction)
+    access = access_for_test("workflow:source")
+    first = asyncio.create_task(service.restore(request, access=access))
+    try:
+        staging = await asyncio.wait_for(started, timeout=5)
+        first.cancel()
+        await asyncio.sleep(0)
+        retry = asyncio.create_task(other.restore(request, access=access))
+        await asyncio.sleep(0)
+        assert not first.done() and not retry.done()
+        assert staging.exists()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert not staging.exists()
+    assert (await retry)["baseCommit"] == base
 
 
 @pytest.mark.asyncio

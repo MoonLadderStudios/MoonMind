@@ -1619,9 +1619,24 @@ def _never_started_client(
     "agent_name", ["opencode-native-ui", "codex-native-ui", "claude-native-ui"]
 )
 @pytest.mark.parametrize("crash_at", [None, "journal", "harvest"])
-@pytest.mark.parametrize("native_failure", ["reauth", "quota"])
+@pytest.mark.parametrize(
+    ("quota_message", "reset_at"),
+    [
+        pytest.param(None, None, id="reauth"),
+        pytest.param(
+            "You've hit your session limit · resets 12:30pm (UTC)",
+            "2026-12-02T12:30:00+00:00",
+            id="quota",
+        ),
+        pytest.param(
+            "You've hit your 5-hour limit · resets 11:10pm (UTC)",
+            "2026-12-02T23:10:00+00:00",
+            id="five_hour",
+        ),
+    ],
+)
 async def test_provider_rejection_after_injection_completion(
-    monkeypatch, tmp_path, agent_name, crash_at, native_failure
+    monkeypatch, tmp_path, agent_name, crash_at, quota_message, reset_at
 ):
     """The injection response must not hide a later native failure behind polling."""
     replay = json.loads(
@@ -1630,11 +1645,11 @@ async def test_provider_rejection_after_injection_completion(
             / "fixtures/omnigent/provider_rejection_after_injection.json"
         ).read_text()
     )
-    if native_failure == "quota":
+    if quota_message:
         replay["events"][2]["timestamp"] = "2026-12-02T09:05:30Z"
         replay["events"][2]["error"] = {
             "code": "native_turn_error",
-            "message": "You've hit your session limit · resets 12:30pm (UTC)",
+            "message": quota_message,
         }
     marker = "MoonMind-Omnigent-Run:\n  correlationId: corr-1\n  idempotencyKey: idem-1"
     base = _never_started_client(marker, stream_shape="silent", streamed={"value": 0})
@@ -1741,16 +1756,16 @@ async def test_provider_rejection_after_injection_completion(
     )
     assert posts == ["session-1"]
     assert result.failure_class == "integration_error"
-    if native_failure == "quota":
+    if quota_message:
         assert result.retry_recommendation == "retry_after_cooldown"
         assert result.provider_error_code == "native_turn_error"
         assert result.provider_failure["providerErrorClass"] == "rate_limit"
-        assert result.provider_failure["resetAt"] == "2026-12-02T12:30:00+00:00"
+        assert result.provider_failure["resetAt"] == reset_at
         assert result.retry_disposition == "wait"
         from moonmind.workflows.temporal.workflows.agent_run import MoonMindAgentRun
 
         assert MoonMindAgentRun._result_requires_provider_cooldown(result)
-        assert "hit your session limit" in result.summary
+        assert quota_message in result.summary
     else:
         assert result.retry_recommendation == "reauthenticate"
         assert result.provider_error_code == "codex_reauth_required"
@@ -1758,11 +1773,9 @@ async def test_provider_rejection_after_injection_completion(
     assert "never started" not in result.summary
     assert result.diagnostics_ref and result.output_refs
     assert store.terminal_calls[-1]["status"] == "failed"
-    assert (
-        "hit your session limit"
-        if native_failure == "quota"
-        else "requires explicit opt in"
-    ) in store.terminal_calls[-1]["terminalRefs"]["summary"]
+    assert (quota_message or "requires explicit opt in") in store.terminal_calls[-1][
+        "terminalRefs"
+    ]["summary"]
 
 
 @pytest.mark.parametrize(
