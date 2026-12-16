@@ -701,9 +701,11 @@ def _record_rejection(
     """Retain bounded diagnostic samples without changing admission authority."""
     reasons = counts.setdefault("rejectionCounts", {})
     reasons[reason] = reasons.get(reason, 0) + 1
-    categories = counts.setdefault("skipCategories", {})
-    category = skip_category(reason, details.get("lifecycleState"))
-    categories[category] = categories.get(category, 0) + 1
+    # Every skip, for the verdict only: the tool drops it before saving evidence.
+    counts.setdefault("skippedIssues", {})[issue_number] = (
+        skip_category(reason, details.get("lifecycleState")),
+        details.get("prerequisite"),
+    )
     if reason == "cooling_down":
         claim = details.get("claimEvidence") or {}
         retry = claim.get("retry") or {}

@@ -336,6 +336,26 @@ async def test_queue_waits_only_if_something_can_clear_without_a_person(
     assert explanation["outcome"] == outcome
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [1, 60], ids=["hold-first", "hold-past-the-sample"])
+@pytest.mark.parametrize("other_work, outcome", [(1, "excluded"), (99, "waiting")])
+async def test_verdict_covers_prerequisites_past_the_listed_issues(
+    http_plan, hold, other_work, outcome
+):
+    """Sixty issues behind one hold are stuck even though only 20 are listed."""
+    dependents = [n for n in range(1, 61) if n != hold]
+    blockers = {n: _open_prerequisite(hold) for n in dependents}
+    blockers[hold] = _blocked_by(source="label", label="manual-only")
+    if outcome == "waiting":
+        blockers[dependents[-1]] = _open_prerequisite(other_work)
+    explanation = await _explained(
+        http_plan, [_candidate(n, SELF) for n in range(1, 61)], blockers=blockers
+    )
+    assert len(explanation["issues"]) == 20
+    assert explanation["skippedCount"] == 60
+    assert explanation["outcome"] == outcome
+
+
 @pytest.mark.parametrize(
     "result, outcome",
     [

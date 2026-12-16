@@ -219,6 +219,8 @@ async def test_a_budget_rejection_names_the_charged_attempts(journey):
     assert result.completion_disposition == "idle", result.outputs
     evidence = result.outputs["searchEvidence"]
     assert evidence["rejectionCounts"] == {"budget_exhausted": 1}
+    # The scan's own row per skipped issue decides the verdict; it is not saved.
+    assert "skippedIssues" not in evidence
     assert evidence.get("unfinishedAttemptAccounting", 0) == 0
     sample = evidence["rejectedCandidates"][0]
     assert sample["issueNumber"] == ISSUE

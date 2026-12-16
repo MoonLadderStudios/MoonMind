@@ -5474,13 +5474,20 @@ async def _load_github_issue_preset_brief(
             reason = getattr(exc, "reason_code", None) or str(exc).split(":")[0]
             if re.fullmatch(r"[a-z_]+", reason):
                 search_evidence["reasonCode"] = reason
-        if issue_number is None:
+        explanation = (
+            explain_search(search_evidence, repository)
+            if issue_number is None
+            else None
+        )
+        # Up to 500 rows that only the verdict needs; the samples stay.
+        (search_evidence.get("searchEvidence") or {}).pop("skippedIssues", None)
+        if explanation is not None:
             return ToolResult(
                 status="COMPLETED" if search_evidence.get("disposition") == "idle" else "FAILED",
                 outputs={
                     "repository": repository,
                     **search_evidence,
-                    "issueSearchExplanation": explain_search(search_evidence, repository),
+                    "issueSearchExplanation": explanation,
                 },
                 completion_disposition="idle" if search_evidence.get("disposition") == "idle" else None,
             )

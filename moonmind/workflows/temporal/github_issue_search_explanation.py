@@ -147,24 +147,20 @@ def _explained_issue(sample: Mapping[str, Any], repository: str) -> dict[str, An
     return item
 
 
-def _can_clear(
-    item: Mapping[str, Any], by_issue: Mapping[str, Mapping[str, Any]]
-) -> bool:
+def _can_clear(issue: str, skipped: Mapping[str, tuple[str, str | None]]) -> bool:
     """Whether a waiting issue can become ready without a person stepping in.
 
     A prerequisite chain that ends at an issue this same search found excluded
     cannot: that is the queue where retrying never helps.
     """
     seen = set()
-    current: Mapping[str, Any] | None = item
-    while (
-        current is not None
-        and current["category"] == "incomplete_prerequisite"
-        and current["issue"] not in seen
-    ):
-        seen.add(current["issue"])
-        current = by_issue.get(str(current.get("prerequisite")).casefold())
-    return current is None or current["category"] in {*_WAITING_CATEGORIES, "closed"}
+    while issue in skipped and issue not in seen:
+        seen.add(issue)
+        category, prerequisite = skipped[issue]
+        if category != "incomplete_prerequisite":
+            return category in {*_WAITING_CATEGORIES, "closed"}
+        issue = str(prerequisite).casefold()
+    return True
 
 
 def explain_search(result: Mapping[str, Any], repository: str) -> dict[str, Any]:
@@ -174,21 +170,20 @@ def explain_search(result: Mapping[str, Any], repository: str) -> dict[str, Any]
         _explained_issue(sample, repository)
         for sample in evidence.get("rejectedCandidates") or []
     ]
-    counts = Counter(evidence.get("skipCategories") or {})
+    # The whole scan, because an issue past the samples can decide the verdict.
+    skipped = {
+        f"{repository}#{number}".casefold(): skip
+        for number, skip in (evidence.get("skippedIssues") or {}).items()
+    }
+    counts = Counter(category for category, _prerequisite in skipped.values())
     reason = result.get("reasonCode")
-    by_issue = {item["issue"].casefold(): item for item in issues}
-    sampled = Counter(item["category"] for item in issues)
     if reason in _LOOKUP_FAILURES or counts["evidence_unavailable"]:
         outcome = "lookup_unavailable"
     elif result.get("disposition") != "idle":
         outcome = "incomplete"
     elif any(
-        item["category"] in _WAITING_CATEGORIES and _can_clear(item, by_issue)
-        for item in issues
-    ) or any(
-        # Past the sample the prerequisite is not kept, so assume it can clear.
-        counts[category] > sampled[category]
-        for category in _WAITING_CATEGORIES
+        category in _WAITING_CATEGORIES and _can_clear(issue, skipped)
+        for issue, (category, _prerequisite) in skipped.items()
     ):
         outcome = "waiting"
     elif counts.total() > counts["closed"]:
