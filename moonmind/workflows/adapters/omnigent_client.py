@@ -629,12 +629,14 @@ class OmnigentHttpClient:
         return await self._request("POST", "/v1/agents", files=files)
 
     async def list_sessions(
-        self, *, agent_id: str | None = None, after: str | None = None
+        self,
+        *,
+        agent_id: str | None = None,
+        after: str | None = None,
+        kind: str = "any",
     ) -> dict[str, Any]:
         """Read one complete provider page, including archived workflow sessions."""
-        path = (
-            "/v1/sessions?limit=1000&kind=any&include_archived=true"
-        )
+        path = f"/v1/sessions?limit=1000&kind={kind}&include_archived=true"
         if agent_id is not None:
             path += f"&agent_id={quote(agent_id, safe='')}"
         if after:

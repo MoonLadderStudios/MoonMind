@@ -71,6 +71,9 @@ class _Omnigent:
         self.more_files = False
         self.children: dict[str, list[dict[str, Any]]] = {}
         self.child_files: list[dict[str, Any]] = []
+        # Children whose parent is not the session itself, and closed children.
+        self.parents: dict[str, str] = {}
+        self.archived: set[str] = set()
         self.snapshot_id = SESSION
         self.failures: dict[str, Exception] = {}
         self.diff_error: Exception | None = None
@@ -139,8 +142,30 @@ class _Omnigent:
     async def list_session_child_sessions(
         self, session_id: str, **_: Any
     ) -> dict[str, Any]:
+        # The stock route hides an archived child and everything below it.
         self._read("list_session_child_sessions")
-        return {"data": [{"id": child} for child in self.children], "has_more": False}
+        shown = [
+            {"id": child}
+            for child in self.children
+            if child not in self.archived and child not in self.parents
+        ]
+        return {"data": shown, "has_more": False}
+
+    async def list_sessions(
+        self, *, kind: str = "any", after: str | None = None
+    ) -> dict[str, Any]:
+        self._read("list_sessions")
+        rows = [{"id": "unrelated-child", "parent_session_id": "unrelated"}] + [
+            {"id": child, "parent_session_id": self.parents.get(child, SESSION)}
+            for child in self.children
+        ]
+        start = [row["id"] for row in rows].index(after) + 1 if after else 0
+        page = rows[start : start + 1]
+        return {
+            "data": page,
+            "last_id": page[-1]["id"],
+            "has_more": start + 1 < len(rows),
+        }
 
     async def list_changed_files(self, session_id: str) -> dict[str, Any]:
         self._read("list_changed_files")
@@ -216,21 +241,24 @@ async def _row(maker, key: str = "idem-1") -> OmnigentBridgeSession:
         ).scalar_one()
 
 
-async def _seed(store, key: str = "idem-1", **create: Any) -> None:
+def _request(key: str = "idem-1") -> AgentExecutionRequest:
+    return AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="corr-1",
+        idempotencyKey=key,
+    )
+
+
+async def _seed(store, key: str = "idem-1", workflow_id: str = "mm:w1") -> None:
     await store.get_or_create(
-        request=AgentExecutionRequest(
-            agentKind="external",
-            agentId="omnigent",
-            correlationId="corr-1",
-            idempotencyKey=key,
-        ),
+        request=_request(key),
         endpoint_ref="default",
         agent_id="agent-1",
         agent_name="codex",
         target_metadata={},
-        workflow_id="mm:w1",
+        workflow_id=workflow_id,
         agent_run_id="ar-1",
-        **create,
     )
     await store.attach_session(key, SESSION)
     await store.record_session_created(key, session_id=SESSION)
@@ -320,8 +348,17 @@ SAVE_FAILURES = {
     "unidentified_entry": ({"files": [{"filename": "no-id.log"}]}, None),
     "diff_read": ({"diff_error": _error(503)}, None),
     "child_listing": ({"failures": {"list_session_child_sessions": _error(503)}}, None),
+    "session_listing": ({"failures": {"list_sessions": _error(503)}}, None),
     "child_files": (
         {"children": {"child-1": []}, "child_files": [{"id": "child-file"}]},
+        None,
+    ),
+    "archived_child_files": (
+        {
+            "children": {"child-1": []},
+            "archived": {"child-1"},
+            "child_files": [{"id": "child-file"}],
+        },
         None,
     ),
     "other_session": ({"snapshot_id": "session-2"}, None),
@@ -634,28 +671,69 @@ async def test_bridge_keeps_session_whose_saved_copy_is_gone(db, tmp_path) -> No
     assert "delete_session" not in provider.calls
 
 
+async def test_bridge_saves_archived_children_before_deletion(db, tmp_path) -> None:
+    """Agents archive the children they close, and deletion removes those too."""
+
+    store, maker = db
+    await _seed(store)
+    provider = _Omnigent(
+        children={"closed": [{"id": "c-1"}], "nested": [{"id": "n-1"}]},
+        parents={"nested": "closed"},
+        archived={"closed"},
+    )
+    proxy = _proxy(store, provider, _Gateway(tmp_path / "a"))
+    assert (await proxy.harvest_session(SESSION))["status"] == "completed"
+
+    gateway = LocalOmnigentArtifactGateway(root=tmp_path / "a")
+    row = await _row(maker)
+    manifest = json.loads(await gateway.read_text(row.capture_manifest_ref))
+    assert {entry["childSessionId"] for entry in manifest["childSessionEvidence"]} == {
+        "closed",
+        "nested",
+    }
+    await proxy.delete_session(SESSION)
+    assert provider.deletions == 1
+
+
+@pytest.mark.parametrize("earlier_snapshot", [False, True])
 async def test_bridge_deletes_shared_session_once_and_keeps_history(
-    db, monkeypatch, tmp_path
+    earlier_snapshot, db, monkeypatch, tmp_path
 ) -> None:
-    """Continuation turns give one provider session several bridge rows."""
+    """Continuation turns give one provider session several bridge rows.
+
+    Chat reads whichever row is newest, not the one the harvest wrote to.
+    """
 
     store, maker = db
     await _seed(store)
     await _seed(store, "idem-1:terminal-contract:1")
-    await store.mark_terminal("idem-1:terminal-contract:1", status="completed")
+    gateway = _Gateway(tmp_path / "a")
+    if earlier_snapshot:
+        ref = await gateway.write_json(
+            request=_request(),
+            name="earlier.json",
+            payload={"id": SESSION, "items": []},
+            link_type="output.omnigent.snapshot.final",
+        )
+        async with maker() as session:
+            for row in await session.scalars(select(OmnigentBridgeSession)):
+                row.final_snapshot_ref = ref
+            await session.commit()
     provider = _Omnigent()
-    proxy = _proxy(store, provider, _Gateway(tmp_path / "a"))
+    proxy = _proxy(store, provider, gateway)
 
     assert (await proxy.harvest_session(SESSION))["status"] == "completed"
     assert await proxy.delete_session(SESSION) == {"ok": True}
 
     assert provider.deletions == 1
-    rows = [await _row(maker), await _row(maker, "idem-1:terminal-contract:1")]
-    assert [row.omnigent_session_id for row in rows] == [None, None]
-    assert all(row.metadata_[PROVIDER_SESSION_DELETED_KEY] for row in rows)
-    saved = next(row for row in rows if row.final_snapshot_ref)
-    history = await _history(monkeypatch, saved, tmp_path / "a")
-    assert [item["id"] for item in history] == ["item-1"]
+    for key in ("idem-1", "idem-1:terminal-contract:1"):
+        row = await _row(maker, key)
+        assert row.omnigent_session_id is None
+        assert row.metadata_[PROVIDER_SESSION_DELETED_KEY]
+        history = await _history(monkeypatch, row, tmp_path / "a")
+        assert [item["id"] for item in history] == ["item-1"]
+    binding = await store.resolve_chat_binding(workflow_id="mm:w1")
+    assert binding.state == CHAT_BINDING_STATE_ENDED
 
 
 async def test_bridge_history_resolves_as_ended_after_deletion(db, tmp_path) -> None:
@@ -808,6 +886,24 @@ async def test_session_is_kept_when_its_workflow_cannot_read_the_saved_copy(
     assert row.omnigent_session_id == SESSION
     events = await store.list_events(row.bridge_session_id)
     assert "saved_copy_unreadable" in {event.metadata_.get("code") for event in events}
+
+
+async def test_session_is_kept_when_another_owner_would_lose_its_history(
+    db, durable_gateway
+) -> None:
+    """Every workflow sharing the session must be able to read the saved copy."""
+
+    store, _maker = db
+    await _seed(store)
+    await _seed(store, "idem-2", workflow_id="mm:w2")
+    provider = _Omnigent()
+    proxy = _proxy(store, provider, durable_gateway)
+    await proxy.harvest_session(SESSION)
+
+    with pytest.raises(OmnigentBridgeError) as refused:
+        await proxy.delete_session(SESSION)
+    assert refused.value.public_details["reason"] == "saved_copy_unreadable"
+    assert provider.deletions == 0
 
 
 async def test_unconfirmed_deletion_query_runs_on_postgresql() -> None:

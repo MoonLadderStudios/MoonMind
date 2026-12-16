@@ -103,7 +103,7 @@ async def delete_captured_session(
     recorded = await store.get_capture_receipt(session_id)
     if recorded is None:
         raise SessionDeletionRefused("capture_receipt_missing")
-    workflow_id, receipt = recorded
+    workflow_ids, receipt = recorded
     if not receipt.complete:
         raise SessionDeletionRefused(
             "capture_incomplete", ", ".join(receipt.missing_evidence)
@@ -115,9 +115,12 @@ async def delete_captured_session(
         # session is our own deletion only after we asked for one.
         if exc.status_code != 404 or receipt.deletion_requested_at is None:
             raise
-        await store.record_provider_session_deleted(session_id)
+        await store.record_provider_session_deleted(
+            session_id, final_snapshot_ref=receipt.final_snapshot_ref
+        )
         return {"ok": True}
-    await _require_saved_copy(artifact_gateway, receipt, workflow_id=workflow_id)
+    for workflow_id in sorted(workflow_ids):
+        await _require_saved_copy(artifact_gateway, receipt, workflow_id=workflow_id)
     if last_session_item_id(snapshot) != receipt.last_item_id:
         raise SessionDeletionRefused("session_changed_after_capture")
     if not await store.request_provider_session_deletion(receipt):
@@ -128,7 +131,9 @@ async def delete_captured_session(
         if exc.status_code != 404 and not await _is_gone(client, session_id):
             raise
         response = {"ok": True}
-    await store.record_provider_session_deleted(session_id)
+    await store.record_provider_session_deleted(
+        session_id, final_snapshot_ref=receipt.final_snapshot_ref
+    )
     return response
 
 

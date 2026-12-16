@@ -3076,7 +3076,12 @@ async def _read_full_transcript(
 async def _list_child_session_ids(
     client: OmnigentHttpClient, session_id: str, *, deadline: float
 ) -> list[str]:
-    """List the subtree that deleting this session would delete with it."""
+    """List the subtree that deleting this session would delete with it.
+
+    The child route hides an archived child and everything below it, and agents
+    archive the children they close. The session list still names them, but only
+    where the caller has a grant of its own, so both are read.
+    """
 
     page = await _capture_read(
         partial(
@@ -3091,7 +3096,34 @@ async def _list_child_session_ids(
     ids = [str(item.get("id") or "") for item in entries or [] if isinstance(item, dict)]
     if entries is None or more or len(ids) < len(entries) or not all(ids):
         raise OmnigentContractError("Omnigent child-session listing is incomplete")
-    return ids
+    parents: dict[str, str] = {}
+    after: str | None = None
+    while True:
+        page = await _capture_read(
+            partial(client.list_sessions, kind="sub_agent", after=after),
+            deadline=deadline,
+        )
+        entries, more = _listing_entries(page)
+        if entries is None or not all(
+            isinstance(item, dict) and item.get("id") and item.get("parent_session_id")
+            for item in entries
+        ):
+            raise OmnigentContractError("Omnigent session listing is incomplete")
+        known = len(parents)
+        parents.update((str(i["id"]), str(i["parent_session_id"])) for i in entries)
+        if not more:
+            break
+        after = str(page.get("last_id") or "")
+        if not after or len(parents) == known:
+            raise OmnigentContractError("Omnigent session listing did not advance")
+    subtree = dict.fromkeys([session_id, *ids])
+    while found := [
+        child
+        for child, parent in parents.items()
+        if parent in subtree and child not in subtree
+    ]:
+        subtree.update(dict.fromkeys(found))
+    return [child for child in subtree if child != session_id]
 
 
 async def _complete_child_snapshot(
@@ -3596,8 +3628,7 @@ async def _build_capture_bundle_impl(
     harvest_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
     child_session_ids = _child_session_ids(raw_events, parent_session_id=session_id)
     if before_deletion and evidence_enabled:
-        # Events name archived children that the listing omits, and the listing
-        # names children whose events this process never saw.
+        # The listings name children whose events this process never saw.
         try:
             listed = await _list_child_session_ids(
                 client, session_id, deadline=harvest_deadline

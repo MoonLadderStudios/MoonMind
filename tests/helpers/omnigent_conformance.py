@@ -133,6 +133,7 @@ class FakeOmnigentServer:
         app = web.Application()
         app.router.add_get("/v1/agents", self.list_agents)
         app.router.add_get("/v1/hosts", self.list_hosts)
+        app.router.add_get("/v1/sessions", self.list_sessions)
         app.router.add_post("/v1/sessions", self.create_session)
         app.router.add_get("/v1/sessions/{session_id}", self.get_session)
         app.router.add_post("/v1/sessions/{session_id}/events", self.post_event)
@@ -244,6 +245,9 @@ class FakeOmnigentServer:
                 "has_more": end < len(items),
             }
         )
+
+    async def list_sessions(self, request: web.Request) -> web.Response:
+        return web.json_response({"object": "list", "data": [], "has_more": False})
 
     async def list_child_sessions(self, request: web.Request) -> web.Response:
         return web.json_response({"object": "list", "data": [], "has_more": False})

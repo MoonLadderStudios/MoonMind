@@ -3756,17 +3756,18 @@ class OmnigentBridgeSessionStore:
 
     async def get_capture_receipt(
         self, session_id: str
-    ) -> tuple[str, CaptureReceipt] | None:
-        """Return a provider session's newest receipt and its owner workflow.
+    ) -> tuple[set[str], CaptureReceipt] | None:
+        """Return a provider session's newest receipt and its owner workflows.
 
         Continuation turns share one provider session across several rows.
         """
 
         async with self._session_factory() as session:
-            newest = _newest_capture_receipt(
-                await _provider_session_rows(session, session_id), session_id
-            )
-            return (newest[0].moonmind_workflow_id, newest[1]) if newest else None
+            rows = await _provider_session_rows(session, session_id)
+            newest = _newest_capture_receipt(rows, session_id)
+            if newest is None:
+                return None
+            return {row.moonmind_workflow_id for row in rows}, newest[1]
 
     async def request_provider_session_deletion(self, receipt: CaptureReceipt) -> bool:
         """Record that a deletion is about to be sent, unless ``receipt`` is stale."""
@@ -3820,11 +3821,15 @@ class OmnigentBridgeSessionStore:
                     session_ids[receipt.session_id] = None
             return list(session_ids)
 
-    async def record_provider_session_deleted(self, session_id: str) -> None:
+    async def record_provider_session_deleted(
+        self, session_id: str, *, final_snapshot_ref: str | None = None
+    ) -> None:
         """Clear a deleted provider binding so create retries cannot reuse it.
 
-        A row that was still open can no longer receive its own ending, so it
-        ends here and its saved history resolves as ended.
+        Chat reads history from the newest row sharing the session, so every
+        row gets the transcript that replaced the provider's copy. A row that
+        was still open can no longer receive its own ending, so it ends here
+        and its saved history resolves as ended.
         """
 
         async with self._session_factory() as session:
@@ -3836,6 +3841,7 @@ class OmnigentBridgeSessionStore:
                     PROVIDER_SESSION_DELETED_KEY: deleted_at,
                 }
                 row.omnigent_session_id = None
+                row.final_snapshot_ref = final_snapshot_ref or row.final_snapshot_ref
                 if row.status not in _TERMINAL_STATUSES:
                     row.status = coalesce_bridge_status("canceled")
             await session.commit()

@@ -5167,6 +5167,9 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
         ) -> dict[str, object]:
             return {"data": [], "has_more": False}
 
+        async def list_sessions(self, **_kwargs: object) -> dict[str, object]:
+            return {"data": [], "has_more": False}
+
         async def list_changed_files(self, session_id: str) -> dict[str, object]:
             calls.append(("list_changed_files", session_id))
             cleanup_harvest_client_ids.append(id(self.httpx_client))
