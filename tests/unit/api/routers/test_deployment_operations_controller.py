@@ -432,6 +432,7 @@ def test_readiness_completion_time_is_separate_from_the_installed_checkpoint(
     controller_factory: Callable[..., InProcessController],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    installed = threading.Event()
     release = threading.Event()
     installed_at = "2026-10-19T23:06:00+00:00"
     finished_at = "2026-10-19T23:15:40+00:00"
@@ -443,11 +444,21 @@ def test_readiness_completion_time_is_separate_from_the_installed_checkpoint(
             image=operation["desired"]["image"],
             verification_pending=True,
         )
+        installed.set()
         assert release.wait(timeout=30)
         clock["now"] = finished_at
         controller.store.finish_verification(operation["operationId"], complete=True)
 
+    # The submission timeout can expire while the controller is still queued.
+    # Read the real operation between installation and readiness verification.
+    observe = controller_client.observe_controller_operation
+
+    def observe_installed(endpoint, operation_id):
+        assert installed.wait(timeout=10)
+        return observe(endpoint, operation_id)
+
     controller = controller_factory(await_readiness)
+    monkeypatch.setattr(controller_client, "observe_controller_operation", observe_installed)
     monkeypatch.setattr(controller.record, "_utc_now", lambda: clock["now"])
     monkeypatch.setattr(controller_client, "CONTROLLER_SUBMIT_TIMEOUT_SECONDS", 0.5)
     client, _temporal = _client()
