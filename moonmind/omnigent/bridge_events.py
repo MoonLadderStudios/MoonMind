@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_serializer
+
 from moonmind.omnigent.bridge_artifacts import OmnigentContractError
 from moonmind.omnigent.bridge_security import redact_raw_events
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
@@ -128,6 +130,77 @@ _RECOGNIZED_EVENT_PREFIXES = (
     "session.input",
     "session.item",
 )
+_RETAINED_TEXT_MAX_LENGTH = 500
+
+
+class _InformationalFrame(BaseModel):
+    """An Omnigent notification that says nothing about the turn's outcome.
+
+    Omnigent always sends the required fields, so a frame without them is
+    contract drift. Serializing a frame yields the evidence the journals keep.
+    """
+
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    conversation_id: str
+
+
+class _BackgroundTasksFrame(_InformationalFrame):
+    background_task_count: int = Field(ge=0)
+    # The count is the evidence; the entries carry whole command lines.
+    background_tasks: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
+
+
+class _TitleFrame(_InformationalFrame):
+    title: str
+
+    @field_serializer("title")
+    def _bound_title(self, title: str) -> str:
+        return title[:_RETAINED_TEXT_MAX_LENGTH]
+
+
+class _SideChatFrame(_InformationalFrame):
+    question: str
+    answer: str
+    truncated: bool = False
+
+    @field_serializer("question", "answer")
+    def _withhold_text(self, _text: str) -> str:
+        # Omnigent shows a side chat to live viewers and never stores it.
+        return "[REDACTED]"
+
+
+class _JournalEntry(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    id: str
+    position: int
+    created_at: int
+    step: str | None = None
+    kind: str
+    content: dict[str, Any]
+
+    @field_serializer("content")
+    def _keep_task_status(self, content: dict[str, Any]) -> dict[str, str]:
+        # Notes and plans stay in Omnigent's journal, which is their source.
+        status = content.get("status")
+        if not isinstance(status, str):
+            return {}
+        return {"status": status[:_RETAINED_TEXT_MAX_LENGTH]}
+
+
+class _JournalAppendedFrame(_InformationalFrame):
+    """A task journal entry: its status is the plan step's, never the turn's."""
+
+    entry: _JournalEntry
+
+
+_INFORMATIONAL_FRAMES: dict[str, type[_InformationalFrame]] = {
+    "session.background_tasks": _BackgroundTasksFrame,
+    "session.title": _TitleFrame,
+    "session.btw_sidechat": _SideChatFrame,
+    "session.journal.appended": _JournalAppendedFrame,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +238,23 @@ def normalize_omnigent_observation(payload: dict[str, Any]) -> str | None:
     return _normalize_status(payload, allow_optional_resource_drift=False)
 
 
+def retained_omnigent_event(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the part of one provider event that the raw journal may keep.
+
+    Informational frames keep only their evidence fields. A malformed one keeps
+    only its type: the contract error already names what is wrong with it.
+    """
+
+    event_type = _event_type(payload)
+    if event_type not in _INFORMATIONAL_FRAMES:
+        return dict(payload)
+    try:
+        frame = _parse_informational_frame(event_type, payload)
+    except OmnigentContractError:
+        return {"type": event_type}
+    return {"type": event_type, **frame.model_dump(exclude_none=True)}
+
+
 def build_omnigent_bridge_event(
     *,
     payload: dict[str, Any],
@@ -191,6 +281,7 @@ def build_omnigent_bridge_event(
             "sequence": sequence,
             "severity": "degraded",
         }
+    payload = retained_omnigent_event(payload)
 
     event = {
         "schemaVersion": BRIDGE_EVENT_SCHEMA_VERSION,
@@ -264,6 +355,21 @@ class _OptionalResourceDrift(RuntimeError):
     """Raised internally when optional resource drift should degrade."""
 
 
+def _parse_informational_frame(
+    event_type: str, payload: dict[str, Any]
+) -> _InformationalFrame:
+    try:
+        return _INFORMATIONAL_FRAMES[event_type].model_validate(payload)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_input=False)
+        )
+    # Raised outside the handler: the validation error quotes the payload, and
+    # a chained exception would carry that text into tracebacks and logs.
+    raise OmnigentContractError(f"Malformed Omnigent {event_type} event: {problems}")
+
+
 def _normalize_status(
     payload: dict[str, Any],
     *,
@@ -271,6 +377,9 @@ def _normalize_status(
 ) -> str | None:
     event_type = _event_type(payload)
     if event_type == "stream.done":
+        return None
+    if event_type in _INFORMATIONAL_FRAMES:
+        _parse_informational_frame(event_type, payload)
         return None
     if event_type in _COMPLETED_RESPONSE_EVENT_TYPES | {
         "turn.completed",
@@ -436,7 +545,7 @@ def _text_preview(payload: dict[str, Any]) -> str | None:
 
 
 def _workflow_chat_visible(event_type: str) -> bool:
-    return not event_type.startswith("host.")
+    return not event_type.startswith("host.") and event_type != "session.btw_sidechat"
 
 
 def _workflow_id(request: AgentExecutionRequest) -> str:
@@ -458,4 +567,5 @@ __all__ = [
     "BridgeEventNormalization",
     "build_omnigent_bridge_event",
     "normalize_omnigent_observation",
+    "retained_omnigent_event",
 ]

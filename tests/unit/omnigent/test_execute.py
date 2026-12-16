@@ -60,6 +60,10 @@ from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
     RuntimeCommandInvocation,
 )
+from tests.helpers.omnigent_informational_frames import (
+    PRIVATE_TEXT,
+    informational_frames,
+)
 
 
 def _captured_path(root, name):
@@ -3975,6 +3979,84 @@ async def test_stream_failure_commits_every_delivered_event(
         if event.event_type == "response.output_text.delta"
     ] == [f"token-{index}" for index in range(10)]
     assert missing_evidence == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
+async def test_live_journal_and_index_keep_no_informational_content(
+    monkeypatch, tmp_path
+) -> None:
+    """Batches committed while the turn still runs are already free of it."""
+
+    from moonmind.omnigent.bridge_store import STATUS_ACTIVE
+
+    frames = informational_frames()
+    live: dict[str, Any] = {}
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+
+    class ObservedClient(
+        _streamed_turn_client(
+            [
+                [
+                    {"type": "session.status", "status": "running"},
+                    *frames,
+                    {"type": "session.status", "status": "idle"},
+                ]
+            ]
+        )
+    ):
+        async def stream_events(self, session_id):
+            async for frame in super().stream_events(session_id):
+                if frame.get("status") == "idle":
+                    while True:
+                        row = await harness.store.get_existing("idem-informational")
+                        rows = await harness.store.list_events(row.bridge_session_id)
+                        if len(rows) > len(frames):
+                            break
+                        await asyncio.sleep(0.01)
+                    live["status"] = row.status
+                    live["batches"] = await harness.store.read_journal_batches(
+                        row.bridge_session_id
+                    )
+                yield frame
+
+    monkeypatch.setenv("OMNIGENT_ENABLED", "true")
+    monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+    monkeypatch.setattr("moonmind.omnigent.execute.OmnigentHttpClient", ObservedClient)
+    monkeypatch.setattr(
+        "moonmind.omnigent.execute._await_marked_turn_terminal", _settle_completed
+    )
+    try:
+        result = await run_omnigent_execution(
+            _stream_request("informational"),
+            artifact_gateway=harness.gateway,
+            run_store=harness.store,
+        )
+        row = await harness.store.get_existing("idem-informational")
+        indexed = await harness.store.list_events(row.bridge_session_id)
+        missing_evidence = await _index_rows_without_evidence(
+            harness, row.bridge_session_id
+        )
+    finally:
+        await harness.engine.dispose()
+
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert live["status"] == STATUS_ACTIVE
+    assert missing_evidence == []
+    informational = {frame["type"] for frame in frames}
+    rows = [event for event in indexed if event.event_type in informational]
+    assert [event.event_type for event in rows] == [frame["type"] for frame in frames]
+    assert {event.normalized_status for event in rows} == {"running"}
+    assert {event.text_preview for event in rows} == {None}
+    recorded = [f"{batch.raw}{batch.normalized}" for batch in live["batches"]]
+    assert "session.btw_sidechat" in "".join(recorded)
+    recorded += [json.dumps(event.metadata_) for event in indexed]
+    recorded += [
+        path.read_bytes().decode(errors="replace")
+        for path in (tmp_path / "blobs").rglob("*")
+        if path.is_file()
+    ]
+    assert not [text for text in PRIVATE_TEXT if any(text in r for r in recorded)]
 
 
 def _full_disk_journal_writes(monkeypatch, gateway, *, failures: int | None):

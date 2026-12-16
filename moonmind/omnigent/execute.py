@@ -35,6 +35,7 @@ from moonmind.omnigent.bridge_events import (
     TERMINAL_RESPONSE_EVENT_TYPES,
     build_omnigent_bridge_event,
     normalize_omnigent_observation,
+    retained_omnigent_event,
 )
 from moonmind.omnigent.bridge_security import (
     BridgeSessionBinding,
@@ -4116,7 +4117,7 @@ async def run_omnigent_execution(
                         continue
                     event, arrived_after_message_post = stream_item
                     event_count["value"] += 1
-                    raw_events.append(dict(event))
+                    raw_events.append(retained_omnigent_event(event))
                     normalized_bridge_event = build_omnigent_bridge_event(
                         payload=event,
                         sequence=event_count["value"],

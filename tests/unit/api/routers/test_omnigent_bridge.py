@@ -855,6 +855,33 @@ def test_provider_stream_authorizes_and_proxies_sse() -> None:
     assert "id:" not in resp.text
 
 
+@pytest.mark.parametrize("admitted", [True, False])
+def test_live_side_chat_reaches_only_callers_who_may_read_the_session(
+    admitted: bool,
+) -> None:
+    from tests.helpers.omnigent_informational_frames import (
+        SIDE_CHAT_ANSWER,
+        SIDE_CHAT_QUESTION,
+        side_chat_frame,
+    )
+
+    opened: list[str] = []
+
+    class SideChatProxy(_FakeProxy):
+        async def stream_events(self, session_id: str, *, after: int = 0):
+            opened.append(session_id)
+            yield side_chat_frame()
+
+    proxy = SideChatProxy() if admitted else SideChatProxy(session_owner=None)
+    client, _, _ = _build(proxy=proxy)
+    response = client.get(f"{_CREATE_PATH}/sess-77/stream")
+
+    assert response.status_code == (200 if admitted else 404)
+    assert opened == (["sess-77"] if admitted else [])
+    assert (SIDE_CHAT_ANSWER in response.text) is admitted
+    assert (SIDE_CHAT_QUESTION in response.text) is admitted
+
+
 @pytest.mark.parametrize(
     "method,suffix,body",
     [

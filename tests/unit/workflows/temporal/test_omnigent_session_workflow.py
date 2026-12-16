@@ -57,6 +57,10 @@ from moonmind.workflows.temporal.workflows.omnigent_session import (
     canonical_omnigent_session_id,
     omnigent_session_workflow_id,
 )
+from tests.helpers.omnigent_informational_frames import (
+    PRIVATE_TEXT,
+    informational_frames,
+)
 
 
 def _workflow_input(**updates: object) -> OmnigentSessionWorkflowInput:
@@ -1665,6 +1669,94 @@ async def test_snapshot_requires_stable_marked_turn_before_idle_terminal(
     assert unavailable["readStatus"] == "unavailable"
     assert resource_index["host"]["runnerReady"] is False
     assert resource_index["profileLease"]["consumerActive"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last,terminal",
+    [
+        ({"type": "session.status", "status": "idle"}, False),
+        ({"type": "response.failed", "response_id": "r-1"}, True),
+        ({"type": "session.future_mutation"}, None),
+    ],
+    ids=["idle", "provider-failure", "unsupported"],
+)
+async def test_event_batch_reads_past_informational_frames(
+    monkeypatch: pytest.MonkeyPatch, last, terminal
+) -> None:
+    import moonmind.omnigent.control_plane as control_plane_module
+    from moonmind.omnigent.bridge_artifacts import OmnigentContractError
+
+    frames = [
+        {"type": "session.status", "status": "running"},
+        *informational_frames(),
+        last,
+    ]
+    session = SimpleNamespace(
+        provider_session_ref="session-1", provider_event_cursor=None, revision=7
+    )
+    writes: list[dict[str, object]] = []
+
+    class FakeSessions:
+        async def get(self, _session_id: str) -> object:
+            return session
+
+        async def advance_observation_frontier(self, *_args, **_kwargs) -> object:
+            return session
+
+    class FakeObservations:
+        async def append(self, **kwargs: object) -> None:
+            writes.append(kwargs)
+
+    class FakeStore:
+        @asynccontextmanager
+        async def transaction(self):
+            yield SimpleNamespace(
+                sessions=FakeSessions(), observations=FakeObservations()
+            )
+
+    class FakeClient:
+        async def stream_events(self, _session_id: str):
+            for frame in frames:
+                yield frame
+
+    async def client_context() -> tuple[object, object]:
+        return SimpleNamespace(aclose=AsyncMock()), FakeClient()
+
+    monkeypatch.setattr(
+        control_plane_module,
+        "OmnigentControlPlaneStore",
+        lambda _session_maker: FakeStore(),
+    )
+    monkeypatch.setattr(
+        omnigent_session_activities, "_omnigent_client_context", client_context
+    )
+    read = omnigent_session_activities.omnigent_read_event_batch_activity(
+        {
+            "sessionId": "oms_123",
+            "compiledExecutionIntentRef": "art_intent_123",
+            "compiledExecutionIntentDigest": "sha256:" + "a" * 64,
+            "expectedRevision": 7,
+            "fencingGeneration": 1,
+        }
+    )
+    if terminal is None:
+        with pytest.raises(OmnigentContractError, match="session.future_mutation"):
+            await read
+        return
+    assert (await read)["observationCount"] == len(frames)
+    frontiers = [write["bounded_index"]["eventFrontier"] for write in writes]
+    assert [frontier["terminalEventSeen"] for frontier in frontiers] == [
+        *[False] * (len(frames) - 1),
+        terminal,
+    ]
+    # Only the lifecycle frame says the turn is running.
+    assert [frontier["runningEventAfterCursor"] for frontier in frontiers] == [
+        True,
+        *[False] * (len(frames) - 1),
+    ]
+    recorded = json.dumps(writes, default=str)
+    assert not [text for text in PRIVATE_TEXT if text in recorded]
 
 
 def test_every_reconciler_command_routes_to_bounded_activity_phases() -> None:
