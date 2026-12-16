@@ -35,6 +35,7 @@ from moonmind.omnigent.bridge_events import (
     TERMINAL_RESPONSE_EVENT_TYPES,
     build_omnigent_bridge_event,
     normalize_omnigent_observation,
+    reports_permission_prompt,
     retained_omnigent_event,
 )
 from moonmind.omnigent.bridge_security import (
@@ -84,6 +85,8 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunResult,
     resolve_execution_budget,
 )
+from moonmind.security.secret_shapes import redact_provider_tokens
+from moonmind.utils.logging import redact_sensitive_text
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentAdapterError,
     OmnigentAgentSelection,
@@ -399,10 +402,16 @@ class OmnigentApprovalUnansweredError(OmnigentTurnUnrecoverableError):
         }
 
 
+def _safe_prompt_text(text: str) -> str:
+    """Redact, then bound, provider text that names a prompt in a failure."""
+
+    return redact_provider_tokens(redact_sensitive_text(text))[:500]
+
+
 def _pending_approval_prompt(
     snapshot: Mapping[str, Any],
 ) -> tuple[str, str] | None:
-    """Return the oldest pending prompt's id and description, if one waits."""
+    """Return the oldest mirrored prompt's id and description, if one waits."""
 
     pending = snapshot.get("pending_elicitations")
     if not isinstance(pending, list) or not pending:
@@ -414,8 +423,67 @@ def _pending_approval_prompt(
         for value in (params.get("message"), first.get("reason"))
         if isinstance(value, str) and value.strip()
     ]
-    description = " — ".join(parts)[:500] or "an approval prompt"
+    description = _safe_prompt_text(" — ".join(parts)) or "an approval prompt"
     return str(first.get("elicitation_id") or description), description
+
+
+# Stands in for an elicitation id, which a terminal-only prompt does not have.
+_NATIVE_PROMPT_ID = "native-permission-prompt"
+
+
+class _NativePermissionPrompt:
+    """Track a permission prompt that only the harness's terminal shows.
+
+    Omnigent mirrors most prompts in ``pending_elicitations``. Any other is named
+    by ``blocked_on``: each ``session.status`` edge sets or clears it, and newer
+    servers also project it in the snapshot. Edges are read as they arrive rather
+    than when the journal consumes them, because a slow read or a completion poll
+    can leave a prompt, or its answer, waiting in the queue.
+    """
+
+    def __init__(self) -> None:
+        self.pending_since: float | None = None
+        # While the stream that reported a status stays open, it also reports the
+        # edge that clears the prompt.
+        self.stream_reports_status = False
+
+    def _record(self, pending: bool, observed_at: float) -> None:
+        if not pending:
+            self.pending_since = None
+        elif self.pending_since is None:
+            self.pending_since = observed_at
+
+    def restore(self, pending_since: float | None) -> None:
+        if not self.stream_reports_status:
+            self.pending_since = pending_since
+
+    def observe_event(
+        self, event: Mapping[str, Any], *, session_id: str, observed_at: float
+    ) -> None:
+        if (
+            event.get("type") == "session.status"
+            and event.get("conversation_id") == session_id
+        ):
+            self.stream_reports_status = True
+            self._record(reports_permission_prompt(event), observed_at)
+
+    def observe_stream_end(self) -> None:
+        self.stream_reports_status = False
+
+    def observe_snapshot(
+        self,
+        snapshot: Mapping[str, Any],
+        *,
+        transcript_moved: bool,
+        observed_at: float,
+    ) -> None:
+        running = str(snapshot.get("status") or "").strip().lower() == "running"
+        if running and "blocked_on" in snapshot:
+            self._record(reports_permission_prompt(snapshot), observed_at)
+        elif not self.stream_reports_status and (transcript_moved or not running):
+            # The edge that cleared the prompt may have been missed. Never end
+            # working steps on it: later work shows that somebody answered.
+            self.pending_since = None
 
 
 def _snapshot_projects_lost_host(snapshot: Mapping[str, Any]) -> bool:
@@ -457,6 +525,9 @@ class _MarkedTurnStartWatchdog:
     runner and host offline and not resumable, progress (or its absence) no
     longer matters and :class:`OmnigentSessionHostLostError` is raised. Any
     observation that does not project a lost host restarts that grace.
+
+    A pending approval, mirrored or shown only in the terminal, proves the turn
+    started and is bounded by ``approval_wait_timeout_seconds`` instead.
     """
 
     def __init__(
@@ -468,6 +539,7 @@ class _MarkedTurnStartWatchdog:
         host_loss_grace_seconds: float | None = None,
         stall_timeout_seconds: float | None = None,
         approval_wait_timeout_seconds: float | None = None,
+        native_prompt: _NativePermissionPrompt | None = None,
     ):
         self._loop = loop
         self.started_at = loop.time() if started_at is None else float(started_at)
@@ -485,6 +557,8 @@ class _MarkedTurnStartWatchdog:
         self.approval_wait_timeout_seconds = approval_wait_timeout_seconds
         self.approval_pending_since: float | None = None
         self.approval_pending_id: str | None = None
+        self.native_prompt = native_prompt or _NativePermissionPrompt()
+        self._approval_restored_from = 0.0
         self.ever_active = False
         self.currently_active = False
         self.active_response_known_terminal = False
@@ -527,10 +601,47 @@ class _MarkedTurnStartWatchdog:
                 state = metadata.get("reconciliation")
                 if isinstance(state, Mapping):
                     self.restore_progress(state)
+                    self.restore_approval_wait(state)
+
+    def restore_approval_wait(self, state: Mapping[str, Any]) -> None:
+        """Keep an unanswered prompt's window across a retry or reattachment.
+
+        Both the heartbeat and the journal carry this state, and either can be
+        the older one, so the latest record wins.
+        """
+
+        recorded_at = state.get("turnApprovalObservedAt")
+        if (
+            not isinstance(recorded_at, (int, float))
+            or recorded_at < self._approval_restored_from
+        ):
+            return
+        self._approval_restored_from = recorded_at
+        self.approval_pending_since = self._restored_time(
+            state.get("turnApprovalPendingSince")
+        )
+        self.approval_pending_id = (
+            state.get("turnApprovalPromptId")
+            if self.approval_pending_since is not None
+            else None
+        )
+        self.native_prompt.restore(
+            self._restored_time(state.get("turnNativePromptSince"))
+        )
+
+    def _wall_time(self, observed_at: float | None) -> float | None:
+        if observed_at is None:
+            return None
+        return time.time() - (self._loop.time() - observed_at)
+
+    def _restored_time(self, wall_time: Any) -> float | None:
+        if not isinstance(wall_time, (int, float)):
+            return None
+        return self._loop.time() - max(0.0, time.time() - wall_time)
 
     def _record_progress(self, observed_at: float) -> None:
         self.last_progress_at = observed_at
-        self.last_progress_wall_time = time.time() - (self._loop.time() - observed_at)
+        self.last_progress_wall_time = self._wall_time(observed_at)
 
     def observe_progress_event(self, event: Mapping[str, Any]) -> None:
         if str(event.get("type") or event.get("eventType") or "") in {
@@ -541,14 +652,18 @@ class _MarkedTurnStartWatchdog:
         }:
             self._record_progress(self._loop.time())
 
+    @staticmethod
+    def _progress_signature(turn_state: Mapping[str, Any]) -> str:
+        return hashlib.sha256(
+            json.dumps(turn_state.get("signature"), sort_keys=True).encode()
+        ).hexdigest()
+
     def _observe_progress(
         self, snapshot, turn_state, *, started_at, completed_at
     ) -> None:
         if turn_state.get("boundarySource") is None:
             return
-        signature = hashlib.sha256(
-            json.dumps(turn_state.get("signature"), sort_keys=True).encode()
-        ).hexdigest()
+        signature = self._progress_signature(turn_state)
         if signature != self.progress_signature:
             self.progress_signature = signature
             self._record_progress(completed_at)
@@ -624,9 +739,6 @@ class _MarkedTurnStartWatchdog:
         )
         if self.currently_active:
             self.ever_active = True
-        self.unsettled_work = _snapshot_unsettled_work(
-            snapshot, terminal_response_ids=self._terminal_response_ids
-        )
         if bool(turn_state.get("progress")):
             self.progress = True
         # Host liveness is observed when the snapshot arrives: a slow read
@@ -639,18 +751,38 @@ class _MarkedTurnStartWatchdog:
             if observation_completed_at is not None
             else float(observation_started_at)
         )
+        self.native_prompt.observe_snapshot(
+            snapshot,
+            transcript_moved=(
+                self.progress_signature is not None
+                and turn_state.get("boundarySource") is not None
+                and self._progress_signature(turn_state) != self.progress_signature
+            ),
+            observed_at=observation_observed_at,
+        )
+        self.unsettled_work = _snapshot_unsettled_work(
+            snapshot, terminal_response_ids=self._terminal_response_ids
+        ) or (
+            "pending_permission_prompt"
+            if self.native_prompt.pending_since is not None
+            else None
+        )
         self._observe_host_liveness(
             snapshot,
             turn_state,
             observation_started_at=observation_observed_at,
         )
-        self._observe_approval_wait(snapshot, observed_at=observation_observed_at)
+        self._observe_approval_wait(
+            snapshot, turn_state, observed_at=observation_observed_at
+        )
         self._observe_progress(
             snapshot,
             turn_state,
             started_at=observation_started_at,
             completed_at=observation_observed_at,
         )
+        if self.approval_pending_since is not None:
+            self.deadline = observation_observed_at + self.timeout_seconds
         if not self.armed or turn_state.get("boundarySource") is None:
             return
         if observation_started_at < self.deadline:
@@ -672,18 +804,46 @@ class _MarkedTurnStartWatchdog:
         )
 
     def _observe_approval_wait(
-        self, snapshot: Mapping[str, Any], *, observed_at: float
+        self,
+        snapshot: Mapping[str, Any],
+        turn_state: Mapping[str, Any],
+        *,
+        observed_at: float,
     ) -> None:
-        pending = _pending_approval_prompt(snapshot)
-        if pending is None or self.approval_wait_timeout_seconds is None:
+        mirrored = _pending_approval_prompt(snapshot)
+        # A terminal prompt ends with its runner; host loss owns that turn.
+        native_since = (
+            None
+            if snapshot.get("runner_online") is False
+            else self.native_prompt.pending_since
+        )
+        if self.approval_wait_timeout_seconds is None or (
+            mirrored is None and native_since is None
+        ):
             self.approval_pending_since = self.approval_pending_id = None
             return
-        prompt_id, prompt = pending
-        if prompt_id != self.approval_pending_id:
+        if mirrored is None:
+            tool_name = str(turn_state.get("unfinishedToolName") or "").strip()
+            prompt_id = _NATIVE_PROMPT_ID
+            prompt = "a permission prompt shown only in the session's terminal" + (
+                f" (unfinished tool call: {_safe_prompt_text(tool_name)})"
+                if tool_name
+                else ""
+            )
+        else:
+            prompt_id, prompt = mirrored
+        if native_since is not None and self.approval_pending_id in {
+            None,
+            _NATIVE_PROMPT_ID,
+        }:
+            # A terminal prompt that Omnigent mirrors later is still the same one.
+            self.approval_pending_since = max(
+                native_since, self.approval_pending_since or native_since
+            )
+        elif prompt_id != self.approval_pending_id:
             # An answered prompt restarts the window for the next one.
-            self.approval_pending_id = prompt_id
             self.approval_pending_since = observed_at
-            return
+        self.approval_pending_id = prompt_id
         waited_seconds = round(observed_at - self.approval_pending_since, 3)
         if waited_seconds < self.approval_wait_timeout_seconds:
             return
@@ -736,6 +896,10 @@ class _MarkedTurnStartWatchdog:
             "turnTerminalResponseIds": list(self._terminal_response_ids),
             "turnProgressSignature": self.progress_signature,
             "turnLastProgressAt": self.last_progress_wall_time,
+            "turnApprovalObservedAt": time.time(),
+            "turnApprovalPromptId": self.approval_pending_id,
+            "turnApprovalPendingSince": self._wall_time(self.approval_pending_since),
+            "turnNativePromptSince": self._wall_time(self.native_prompt.pending_since),
             "turnStartWaitSeconds": (
                 round(self._loop.time() - self.started_at, 3)
                 if not self.progress
@@ -1792,7 +1956,8 @@ def _snapshot_projects_inactive_turn(snapshot: Mapping[str, Any]) -> bool:
     normalized = normalize_omnigent_observation(dict(snapshot))
     if normalized in {"completed", "failed", "canceled", "timed_out", "idle"}:
         return True
-    if _snapshot_projects_live_native_turn(snapshot):
+    if normalized == "waiting" or _snapshot_projects_live_native_turn(snapshot):
+        # Background work that is still running can continue a waiting turn.
         return False
     active_response_is_projected = (
         "active_response_id" in snapshot or "activeResponseId" in snapshot
@@ -2570,6 +2735,7 @@ async def _enqueue_stream_events(
     message_posted: asyncio.Event,
     admitted: asyncio.Event | None = None,
     observation_diagnostics: list[dict[str, Any]] | None = None,
+    native_prompt: _NativePermissionPrompt | None = None,
 ) -> None:
     try:
         if admitted is not None:
@@ -2585,8 +2751,18 @@ async def _enqueue_stream_events(
                 stream = client.stream_events(session_id)
         else:
             stream = client.stream_events(session_id)
-        async for event in stream:
-            await queue.put((event, message_posted.is_set()))
+        try:
+            async for event in stream:
+                if native_prompt is not None:
+                    native_prompt.observe_event(
+                        event,
+                        session_id=session_id,
+                        observed_at=asyncio.get_running_loop().time(),
+                    )
+                await queue.put((event, message_posted.is_set()))
+        finally:
+            if native_prompt is not None:
+                native_prompt.observe_stream_end()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -3164,6 +3340,7 @@ async def run_omnigent_execution(
             idempotency_key=request.idempotency_key,
         )
         observation_diagnostics: list[dict[str, Any]] = []
+        native_prompt = _NativePermissionPrompt()
         profile_authorization = _profile_authorization_evidence(request)
         external_state.update(profile_authorization)
         delete_after_harvest = bool(
@@ -3732,6 +3909,7 @@ async def run_omnigent_execution(
                         message_posted=message_posted_gate,
                         admitted=stream_admitted,
                         observation_diagnostics=observation_diagnostics,
+                        native_prompt=native_prompt,
                     )
                 )
                 # Reserve observation capacity before mutating provider
@@ -3923,8 +4101,10 @@ async def run_omnigent_execution(
                 # the over-base progress-extension grace is not an early kill.
                 stall_timeout_seconds=marked_turn_timeout_seconds,
                 approval_wait_timeout_seconds=_approval_wait_timeout_seconds(request),
+                native_prompt=native_prompt,
             )
             start_watchdog.restore_progress(retry_state)
+            start_watchdog.restore_approval_wait(retry_state)
             start_watchdog.restore_progress_events(normalized_events)
             start_watchdog.restore_terminal_response_ids(
                 retry_state.get("turnTerminalResponseIds")
@@ -4006,6 +4186,7 @@ async def run_omnigent_execution(
                             queue=stream_queue,
                             message_posted=live_stream_gate,
                             observation_diagnostics=observation_diagnostics,
+                            native_prompt=native_prompt,
                         )
                     )
                 stream_events = _queued_stream_events(

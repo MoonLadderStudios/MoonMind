@@ -829,8 +829,9 @@ def _run_step(
                 artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
             )
 
+    # Temporal ends a real Activity; a step that outlives its budget fails here.
     with asyncio.Runner(loop_factory=_VirtualTimeLoop) as runner:
-        result = runner.run(step())
+        result = runner.run(asyncio.wait_for(step(), timeout=3600))
     # A held or reattached turn is watched, never prompted again.
     assert len(posts) == (0 if reattached else 1)
     return result, effects
@@ -946,6 +947,176 @@ def test_unanswered_approval_behind_a_stale_idle_ends_at_its_window(
     assert "Run the build?" in result.summary
     # The 300-second window, plus at most one 30-second observation interval.
     assert 300 <= effects[0][1] <= 335
+
+
+def _claude_running(*work, **fields):
+    """Project a running Claude turn, which never names an active response."""
+
+    return {
+        **_terminal(),
+        "harness": "claude-native",
+        "status": "running",
+        "items": [
+            _message("user", MARKER),
+            _message("assistant", "I will inspect the repository"),
+            *work,
+        ],
+        **fields,
+    }
+
+
+def _repaints(first, last):
+    return {
+        float(at): {"type": "session.terminal.activity", "conversation_id": "session-1"}
+        for at in range(first, last, 5)
+    }
+
+
+def _approval_wait_before_reattachment(waited):
+    """The state an earlier attempt recorded after ``waited`` seconds of a prompt."""
+
+    prompt = execute._NativePermissionPrompt()
+    prompt.observe_event(
+        _edge("running", blocked_on="permission prompt"),
+        session_id="session-1",
+        observed_at=0.0,
+    )
+    watchdog = execute._MarkedTurnStartWatchdog(
+        loop=SimpleNamespace(time=lambda: float(waited)),
+        timeout_seconds=300,
+        approval_wait_timeout_seconds=300,
+        native_prompt=prompt,
+    )
+    snapshot = _claude_running(_tool("Bash"))
+    watchdog.observe(
+        snapshot,
+        # A reattached step finds its turn by the item frontier ``_run_step`` saved.
+        execute._marked_turn_item_state(
+            snapshot,
+            marker="not shown",
+            baseline_item_ids=frozenset({"prior-item"}),
+        ),
+        observation_started_at=waited,
+    )
+    return watchdog.heartbeat_fields()
+
+
+@pytest.mark.parametrize("reattached", [False, True], ids=["live", "reattached"])
+@pytest.mark.parametrize("in_snapshot", [False, True], ids=["status-edge", "snapshot"])
+def test_native_permission_prompt_ends_the_step_at_its_window(
+    monkeypatch, tmp_path, reattached, in_snapshot
+):
+    # The terminal repaints behind the prompt throughout.
+    frames = _repaints(5, 400)
+    waiting = _claude_running(_tool("Bash"))
+    if in_snapshot:
+        waiting["blocked_on"] = "permission prompt"
+    elif not reattached:
+        frames[2.5] = _edge("running", blocked_on="permission prompt")
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=_approval_wait_before_reattachment(100) if reattached else None,
+        snapshots={0: waiting},
+        frames=frames,
+    )
+    assert result.provider_error_code == "OMNIGENT_APPROVAL_UNANSWERED"
+    assert result.retry_recommendation == "do_not_retry"
+    assert "permission prompt" in result.summary
+    assert "Bash" in result.summary
+    # The 300-second window, plus at most one 30-second observation interval.
+    expected = 200 if reattached else 300
+    assert expected <= effects[0][1] <= expected + 35
+
+
+def test_answered_native_prompt_keeps_the_step_running(monkeypatch, tmp_path):
+    working = _claude_running(_tool("Bash"))
+    done = _claude_running(
+        _tool("Bash"),
+        _tool("Bash", output=True),
+        _message("assistant", "Built"),
+        status="idle",
+    )
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: working, 700: done},
+        frames={
+            **_repaints(5, 700),
+            2: _edge("running", blocked_on="permission prompt"),
+            251: _edge("running"),
+            # A second prompt gets its own window.
+            402: _edge("running", blocked_on="permission prompt"),
+            651: _edge("running"),
+            700: _edge("idle"),
+        },
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert effects[0][1] >= 760
+
+
+def test_native_prompt_raised_during_the_quiet_wait_stops_a_completion(
+    monkeypatch, tmp_path
+):
+    # The preamble looks like a final answer and the snapshot omits the reason,
+    # so only the edge behind the completion event shows that Claude is waiting.
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: _claude_running()},
+        frames={
+            1: _edge("running"),
+            2: {"type": "response.completed", "response_id": "injection"},
+            30: _edge("running", blocked_on="permission prompt"),
+        },
+    )
+    assert result.provider_error_code == "OMNIGENT_APPROVAL_UNANSWERED"
+    assert 330 <= effects[0][1] <= 365
+
+
+@pytest.mark.parametrize(
+    "edge,projection",
+    [
+        (
+            {"status": "waiting", "background_agents": [{"id": "agent-1"}]},
+            {"background_agents": [{"id": "agent-1"}]},
+        ),
+        (
+            {"status": "running"},
+            {"pending_inputs": [{"pending_id": "p-1", "content": []}]},
+        ),
+        (
+            {"status": "running", "blocked_on": "Retrying (attempt 2): Overloaded"},
+            {"blocked_on": "Retrying (attempt 2): Overloaded"},
+        ),
+    ],
+    ids=["background-agents", "queued-input", "provider-retry"],
+)
+def test_other_waits_ask_no_operator_and_outlast_the_approval_window(
+    monkeypatch, tmp_path, edge, projection
+):
+    done = _claude_running(
+        _tool("Task"),
+        _tool("Task", output=True),
+        _message("assistant", "Built"),
+        status="idle",
+    )
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: _claude_running(_tool("Task"), **projection), 500: done},
+        frames={**_repaints(5, 500), 2: _edge(**edge), 500: _edge("idle")},
+    )
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert effects[0][1] >= 560
+    statuses = {
+        event["normalizedStatus"]
+        for event in _recorded_events(tmp_path, result, "normalizedEventStreamRef")
+    }
+    assert not statuses & {"awaiting_approval", "intervention_requested"}
 
 
 @_ATTACHMENTS

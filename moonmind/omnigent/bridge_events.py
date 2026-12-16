@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -59,6 +60,11 @@ _NON_TERMINAL_STATUSES = {
     "waiting",
     "idle",
 }
+# Omnigent names why a running native session is parked in ``blocked_on``. Only
+# this reason confirms a permission prompt. The others (a provider retry, a
+# question, an unclassified dialog) keep the turn's ordinary budgets, as does
+# free text from the terminal itself, which no longer says what kind it is.
+_PERMISSION_PROMPT_REASON = "permission prompt"
 _RECOGNIZED_EXACT_EVENT_TYPES = {
     "",
     "browser.action_request",
@@ -236,6 +242,16 @@ def normalize_omnigent_observation(payload: dict[str, Any]) -> str | None:
     """
 
     return _normalize_status(payload, allow_optional_resource_drift=False)
+
+
+def reports_permission_prompt(observation: Mapping[str, Any]) -> bool:
+    """Whether a status edge or snapshot confirms an open terminal permission prompt."""
+
+    return (
+        str(observation.get("status") or "").strip().lower() == "running"
+        and str(observation.get("blocked_on") or "").strip().lower()
+        == _PERMISSION_PROMPT_REASON
+    )
 
 
 def retained_omnigent_event(payload: dict[str, Any]) -> dict[str, Any]:
@@ -440,12 +456,8 @@ def _normalize_status(
         return {"cancelled": "canceled", "timeout": "timed_out"}[raw]
     if raw in _TERMINAL_STATUSES:
         return raw
-    if raw == "waiting":
-        return (
-            "awaiting_approval"
-            if _has_active_elicitation(payload)
-            else "intervention_requested"
-        )
+    if raw == "waiting" and _has_pending_elicitation(payload):
+        return "awaiting_approval"
     if raw in _NON_TERMINAL_STATUSES:
         return raw
     message = f"Unsupported Omnigent status: {raw}"
@@ -468,11 +480,21 @@ def _is_optional_resource_event(event_type: str) -> bool:
     return event_type.startswith("resource.")
 
 
-def _has_active_elicitation(payload: dict[str, Any]) -> bool:
-    pending = payload.get("pending_inputs") or payload.get("pendingInputs") or []
-    if isinstance(pending, list) and pending:
-        return True
-    return bool(payload.get("elicitation") or payload.get("elicitation_request"))
+def _has_pending_elicitation(payload: dict[str, Any]) -> bool:
+    """Whether an approval is recorded beside a ``waiting`` status.
+
+    ``waiting`` alone means that only background work is left, and
+    ``pending_inputs`` are messages the agent has not consumed yet. Neither
+    asks an operator for anything.
+    """
+
+    session = payload.get("session")
+    return any(
+        source.get(key)
+        for source in (payload, session)
+        if isinstance(source, dict)
+        for key in ("pending_elicitations", "elicitation", "elicitation_request")
+    )
 
 
 def _timestamp(payload: dict[str, Any]) -> str:
@@ -567,5 +589,6 @@ __all__ = [
     "BridgeEventNormalization",
     "build_omnigent_bridge_event",
     "normalize_omnigent_observation",
+    "reports_permission_prompt",
     "retained_omnigent_event",
 ]
