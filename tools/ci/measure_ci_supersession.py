@@ -44,6 +44,9 @@ FAST_CHECK_STEPS = (
     "Audit status token domains",
     "Reject task-specific GitHub workflow names",
 )
+# Removed from the selector, but saved runs of earlier revisions still spent
+# this time. Move a name here when its step is removed.
+RETIRED_FAST_CHECK_STEPS = ("Check removed capability semantics",)
 # The selected hermetic, journey, reliability, exact-artifact and host-recovery
 # tier, plus the image builds that exist only to feed it.
 HEAVY_JOB_PREFIXES = (
@@ -151,15 +154,15 @@ def _observe_run(
         gated = all(_time(job["created_at"]) >= _time(preflight_done) for job in heavy)
     selector = next((job for job in evidence_jobs if job["name"] == SELECTION_JOB), {})
     fast_steps = [
-        step for step in selector.get("steps", []) if step["name"] in FAST_CHECK_STEPS
+        step
+        for step in selector.get("steps", [])
+        if step["name"] in FAST_CHECK_STEPS + RETIRED_FAST_CHECK_STEPS
     ]
-    fast_complete = len(
-        {
-            step["name"]
-            for step in fast_steps
-            if step.get("conclusion") == "success" and step.get("completed_at")
-        }
-    ) == len(FAST_CHECK_STEPS)
+    fast_complete = {
+        step["name"]
+        for step in fast_steps
+        if step.get("conclusion") == "success" and step.get("completed_at")
+    }.issuperset(FAST_CHECK_STEPS)
     fast_end = max(
         (step["completed_at"] for step in fast_steps if step.get("completed_at")),
         default=None,
