@@ -42,9 +42,9 @@ The four canonical open-issue status labels are:
 
 Labels such as bug, feature, priority and component do not alter lifecycle. Scope and prerequisite checks still apply: issue dependencies resolve on closure, explicit PR dependencies on merge. PR references cannot be tracked child issues. The `manual-only` label blocks automated implementation (section 5.4).
 
-Search distinguishes empty backlog from lifecycle, dependency, author-scope, ownership, budget, and cooldown exclusions. `searchEvidence` reports counts and bounded samples (20 candidates, up to 10 attempt/comment identities per ownership conflict), with explicit truncation. Ownership blocks report `unresolved_issue_attempts`; IDs are diagnostics, not writer proof. `selectedIssueAuthor` appears only after reservation succeeds.
+`searchEvidence` reports exclusion counts and bounded samples (20 candidates, up to 10 attempt/comment identities per ownership conflict). Ownership blocks report `unresolved_issue_attempts`; IDs are diagnostics, not writer proof. `selectedIssueAuthor` appears only after reservation succeeds.
 
-Idle summaries rank blocker counts. Budget/cooldown samples precede bare label exclusions and explain allowance, charged outcomes, and unfinished accounting. Author filtering happens first: retry-history exclusion is not `no_eligible_self_authored_issue`. See [selection diagnostics](../../moonmind/workflows/temporal/github_issue_search.py) for the bounded projection.
+A search selecting nothing saves an [explanation](../../moonmind/workflows/temporal/github_issue_search_explanation.py) with the run: each sampled issue's reason, open prerequisite or retry time, and whether the queue was empty, waiting, excluded, or unreadable. Waiting only on held issues counts as excluded: rerunning cannot help. Unreadable evidence fails the run: that issue may be ready.
 
 A verified completion adds `status: done`. If the PR already closed the issue, the handoff still retires ordinary In progress or Code review labels and preserves holds. A not-planned closure does not establish implementation. An open issue carrying `status: done` is inconsistent and stays unavailable.
 

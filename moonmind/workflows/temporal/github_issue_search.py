@@ -29,8 +29,13 @@ from moonmind.workflows.temporal.github_issue_lifecycle import (
     attempt_evidence_blocks_admission,
     interpret_issue,
 )
+from moonmind.workflows.temporal.github_issue_search_explanation import skip_category
 from moonmind.workflows.temporal.issue_claim_store import ActiveIssueClaimConflict
 
+# People, not automation, must finish an issue carrying this label: its
+# remaining work needs Windows, special hardware, or another action no Linux
+# container can perform. Selection skips it until a person removes the label.
+GITHUB_MANUAL_ONLY_LABEL = "manual-only"
 
 #: An explicit, declared dependency convention. "Blocked from starting" means
 #: no useful implementation can begin; "blocked from completing" means the work
@@ -268,6 +273,12 @@ def _observed_prerequisite_state(payload: Mapping[str, Any]) -> str:
     return github_state
 
 
+class PrerequisiteUnavailable(ValueError):
+    """A prerequisite could not be read, so nothing is known about its state."""
+
+    reason_code = "prerequisite_unavailable"
+
+
 _PREREQUISITE_REQUEST_BUDGET = 100
 _PREREQUISITE_RETRY_DELAY_SECONDS = 0.5
 _PREREQUISITE_TRANSIENT_HTTP = {500, 502, 503, 504}
@@ -312,7 +323,7 @@ async def _read_prerequisite(
             ):
                 # Do not include raw response bodies, URLs, or headers.
                 suffix = "attempt" if attempts == 1 else "attempts"
-                raise ValueError(
+                raise PrerequisiteUnavailable(
                     f"GitHub prerequisite lookup failed for {repository}#{number}: "
                     f"{reason} after {attempts} {suffix}."
                 ) from exc
@@ -372,7 +383,7 @@ async def check_prerequisites(
                         repo=dependency_repo, operations=ISSUE_OPERATIONS
                     )
                     if not token:
-                        raise ValueError(
+                        raise PrerequisiteUnavailable(
                             f"GitHub prerequisite lookup is unavailable for {dependency_repo}#{number}: "
                             f"{error or 'No authorized GitHub credential.'}"
                         )
@@ -690,6 +701,9 @@ def _record_rejection(
     """Retain bounded diagnostic samples without changing admission authority."""
     reasons = counts.setdefault("rejectionCounts", {})
     reasons[reason] = reasons.get(reason, 0) + 1
+    categories = counts.setdefault("skipCategories", {})
+    category = skip_category(reason, details.get("lifecycleState"))
+    categories[category] = categories.get(category, 0) + 1
     if reason == "cooling_down":
         claim = details.get("claimEvidence") or {}
         retry = claim.get("retry") or {}
@@ -716,6 +730,30 @@ def _record_rejection(
     counts["rejectedCandidatesTruncated"] = sum(reasons.values()) > len(samples)
 
 
+def _record_blocked(
+    counts: dict[str, Any], issue_number: int, blockers: Sequence[Mapping[str, Any]]
+) -> None:
+    """Record what blocks a candidate without copying any issue text.
+
+    Admission treats every blocker alike. The operator cannot: a hold needs a
+    person, while a prerequisite needs the other issue to finish.
+    """
+    blocker = blockers[0]
+    if any(item.get("label") == GITHUB_MANUAL_ONLY_LABEL for item in blockers):
+        _record_rejection(counts, issue_number, "manual_hold")
+    elif blocker.get("source") in {"label", "body"}:
+        _record_rejection(counts, issue_number, "declared_blocker")
+    elif blocker.get("repository") and blocker.get("number"):
+        _record_rejection(
+            counts,
+            issue_number,
+            "blocked_prerequisite",
+            prerequisite=f"{blocker['repository']}#{blocker['number']}",
+        )
+    else:
+        _record_rejection(counts, issue_number, "blocked_prerequisite")
+
+
 #: Actionable distinctions for a candidate that still carries an advisory
 #: in-progress label after reassessment. Diagnostics only; never GitHub labels.
 _RESERVATION_EXCLUSION_REASONS = {
@@ -727,7 +765,8 @@ _RESERVATION_EXCLUSION_REASONS = {
     "claim_read_failure": "github_evidence_unavailable",
     "claim_actor_unavailable": "github_evidence_unavailable",
     "untrusted_claim_poster": "untrusted_claim_evidence",
-    "claim_evidence_incomplete": "github_evidence_unavailable",
+    # The comments were read; one just cannot be parsed, so it still reserves.
+    "claim_evidence_incomplete": "claim_evidence_incomplete",
     "conflicting_attempt_copies": "conflicting_attempt_copies",
 }
 
@@ -777,6 +816,12 @@ _EXCLUSION_PHRASES = {
     "budget_exhausted": ("historical attempt limits", "historical attempt limits"),
     "lifecycle_ineligible": ("lifecycle status", "lifecycle status"),
     "blocked_prerequisite": ("a prerequisite", "prerequisites"),
+    "manual_hold": ("a manual hold", "manual holds"),
+    "declared_blocker": ("a declared blocker", "declared blockers"),
+    "github_evidence_unavailable": (
+        "GitHub evidence that could not be read",
+        "GitHub evidence that could not be read",
+    ),
     "cooling_down": ("cooldown", "cooldown"),
     "author_mismatch": ("author scope", "author scope"),
     "recovery_handoff_missing": ("a missing recovery handoff", "missing recovery handoffs"),
@@ -877,6 +922,7 @@ async def resolve_issue(
     include_all_authors: bool = False,
     newest_first: bool = False,
     project_source: Mapping[str, Any] | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> tuple[int | None, dict[str, Any]]:
     """Select the first eligible open issue by creation date within 500 rows.
 
@@ -903,6 +949,9 @@ async def resolve_issue(
     through when the caller supplies them. Incomplete pagination or failed
     reads remain unknown evidence upstream of this function and never an
     empty owner set.
+
+    ``evidence`` is filled in place, so a caller still has the decisions made
+    before a raised read failure ended the scan.
     """
 
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -939,16 +988,14 @@ async def resolve_issue(
                 },
                 "error": gate["summary"],
             }
-    evidence: dict[str, Any] = {
-        "searchEvidence": {
-            "authorScope": "all" if include_all_authors else "authenticated_user",
-            "fallbackScanning": is_blank_search,
-            "pagesExamined": 0,
-            "candidatesExamined": 0,
-            "authorMismatchesSkipped": 0,
-        }
+    evidence = evidence if evidence is not None else {}
+    counts = evidence["searchEvidence"] = {
+        "authorScope": "all" if include_all_authors else "authenticated_user",
+        "fallbackScanning": is_blank_search,
+        "pagesExamined": 0,
+        "candidatesExamined": 0,
+        "authorMismatchesSkipped": 0,
     }
-    counts = evidence["searchEvidence"]
     if not project_source:
         counts["issueOrder"] = "newest_first" if newest_first else "oldest_first"
     project_queue = None
@@ -969,6 +1016,7 @@ async def resolve_issue(
         return None, {
             **evidence,
             "error": error or "GitHub issue search is unavailable.",
+            "reasonCode": "search_credential_unavailable",
         }
 
     authenticated_user: dict[str, Any] | None = None
@@ -1254,12 +1302,15 @@ async def resolve_issue(
                             "error": shared.summary,
                             "reasonCode": "read_failure",
                         }
-                    _record_rejection(counts, candidate["number"], shared.reason_code)
+                    if shared.reason_code == "blocked_prerequisite":
+                        _record_blocked(counts, candidate["number"], candidate_blockers)
+                    else:
+                        _record_rejection(
+                            counts, candidate["number"], shared.reason_code
+                        )
                     continue
                 if candidate_blockers:
-                    _record_rejection(
-                        counts, candidate["number"], "blocked_prerequisite"
-                    )
+                    _record_blocked(counts, candidate["number"], candidate_blockers)
                     continue
                 # Confirm current identity/lifecycle inside the bounded scan so
                 # a stale first candidate does not fail the whole scheduled tick.
@@ -1274,6 +1325,7 @@ async def resolve_issue(
                     return None, {
                         **evidence,
                         "error": f"Candidate confirmation failed: {type(exc).__name__}.",
+                        "reasonCode": "provider_unavailable",
                     }
                 if (
                     not isinstance(current, Mapping)
@@ -1282,6 +1334,7 @@ async def resolve_issue(
                     return None, {
                         **evidence,
                         "error": "Candidate confirmation returned a different or malformed issue.",
+                        "reasonCode": "incomplete_evidence",
                     }
                 if current.get("state") == "closed":
                     _record_rejection(counts, candidate["number"], "candidate_closed")
@@ -1290,6 +1343,7 @@ async def resolve_issue(
                     return None, {
                         **evidence,
                         "error": "Candidate confirmation evidence is incomplete.",
+                        "reasonCode": "incomplete_evidence",
                     }
                 if not is_lifecycle_selectable_candidate(current):
                     _record_rejection(
@@ -1299,10 +1353,8 @@ async def resolve_issue(
                         lifecycleState=interpret_issue(current).settled,
                     )
                     continue
-                if await blockers_from_issue(current):
-                    _record_rejection(
-                        counts, candidate["number"], "blocked_prerequisite"
-                    )
+                if current_blockers := await blockers_from_issue(current):
+                    _record_blocked(counts, candidate["number"], current_blockers)
                     continue
                 if interpret_issue(
                     current
@@ -1385,6 +1437,21 @@ async def resolve_issue(
                     idle = "Project scan completed without selecting an issue."
                     if skipped:
                         idle += " Excluded project items: " + ", ".join(f"{reason}={count}" for reason, count in sorted(skipped.items())) + "."
+                if unread := counts.get("rejectionCounts", {}).get(
+                    "github_evidence_unavailable"
+                ):
+                    # An unread candidate may have been ready, so this is an
+                    # unfinished lookup rather than a search that found nothing.
+                    return None, {
+                        **evidence,
+                        "error": (
+                            f"GitHub evidence for {unread} matching issue(s) could "
+                            "not be read, so the search cannot tell whether one was "
+                            "ready. No issue was selected."
+                        )
+                        + _exclusion_summary(counts),
+                        "reasonCode": "github_evidence_unavailable",
+                    }
                 if any(
                     counts.get("rejectionCounts", {}).get(reason)
                     for reason in RESERVATION_EXCLUSIONS
