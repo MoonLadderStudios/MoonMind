@@ -408,6 +408,26 @@ def test_fast_checks_classify_actual_admission_separately_from_slow_gate():
     assert report["revisionCohorts"]["abc/fast-policy"]["runs"] == 1
 
 
+def test_retired_fast_check_still_counts_for_the_revisions_that_ran_it():
+    from tools.ci.measure_ci_supersession import FAST_CHECK_STEPS
+
+    jobs = _ungated_jobs()
+    names = [*FAST_CHECK_STEPS, "Check removed capability semantics"]
+    jobs[0]["steps"] += [
+        dict(
+            name=name,
+            conclusion="success",
+            started_at="2026-11-18T10:00:02Z",
+            completed_at="2026-11-18T10:00:03Z",
+        )
+        for name in names
+    ]
+    row = measure([_run(1, "10:00:00", "10:05:00")], {1: jobs})["runs"][0]
+    assert row["admissionDesign"] == "fast-policy"
+    assert row["fastChecksSeconds"] == len(names)
+    assert {step["name"] for step in row["fastChecks"]} == set(names)
+
+
 def test_missing_retry_is_explicitly_incomplete_not_zero_cost():
     run = _run(1, "10:00:00", "10:05:00", latest_run_attempt=2)
     row = measure([run], {1: _ungated_jobs()})["runs"][0]
