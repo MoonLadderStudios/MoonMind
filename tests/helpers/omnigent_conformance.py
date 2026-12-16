@@ -232,7 +232,9 @@ class FakeOmnigentServer:
         return web.json_response(payload)
 
     async def list_items(self, request: web.Request) -> web.Response:
-        items = self.items or []
+        items = list(self.items or [])
+        if request.query.get("order") == "desc":
+            items.reverse()
         after = request.query.get("after")
         start = [item["id"] for item in items].index(after) + 1 if after else 0
         end = start + min(int(request.query.get("limit", "100")), 100)

@@ -719,12 +719,21 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
 
 
 def _run_step(
-    monkeypatch, tmp_path, *, frames, snapshots, reattached, stream_ends=False
+    monkeypatch,
+    tmp_path,
+    *,
+    frames,
+    snapshots,
+    reattached,
+    stream_ends=False,
+    transcript=(),
+    parameters=None,
 ):
     """Run one step on a scripted provider, with every production time budget.
 
     ``frames`` and ``snapshots`` map seconds after dispatch (or reattachment) to
     the stream frame sent, or the session projection that applies, from then on.
+    ``transcript`` is what the paged items route returns, oldest first.
     """
 
     posts = []
@@ -770,6 +779,10 @@ def _run_step(
             if not reattached:
                 snapshot["items"][0] = self.marked
             return snapshot
+
+        async def list_session_items(self, session_id, *, after=None):
+            page = list(transcript)[::-1]
+            return {"data": page, "last_id": page[-1]["id"], "has_more": False}
 
         async def interrupt(self, session_id):
             effects.append(("interrupt", self._elapsed()))
@@ -823,7 +836,8 @@ def _run_step(
                             "agent": {"agentName": "codex-native-ui"},
                             "session": {"allowEmptyWorkspace": True},
                             "prompt": {"text": "Do the task"},
-                        }
+                        },
+                        **(parameters or {}),
                     },
                 ),
                 artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
@@ -1319,3 +1333,42 @@ def test_contract_drift_after_informational_frames_still_fails(
         == last["type"]
     )
     _assert_no_private_text(tmp_path, result)
+
+
+def test_step_is_judged_by_the_snapshot_while_the_whole_transcript_is_saved(
+    monkeypatch, tmp_path
+):
+    """Paged items have another shape, which the turn detector must never see."""
+
+    latest = [_message("assistant", f"Note {index}") for index in range(98)]
+    done = {**_terminal(), "items": _terminal()["items"]}
+    done["items"][1:1] = latest
+    assert len(done["items"]) == 100
+    flat = [
+        {**{k: v for k, v in item.items() if k != "data"}, **item["data"]}
+        for item in [
+            _message("user", "An earlier request"),
+            _message("assistant", "An earlier answer", phase="final_answer"),
+            *done["items"],
+        ]
+    ]
+
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=None,
+        snapshots={0: done},
+        frames=_frames(None),
+        transcript=flat,
+        parameters={"reportOutput": {"enabled": True}},
+    )
+
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert result.metadata["lastAssistantText"] == "Done"
+    assert [name for name, _ in effects] == ["capture"]
+    saved = [
+        json.loads(path.read_text())
+        for path in tmp_path.rglob("*output.omnigent.snapshot.final.json*")
+        if path.is_file()
+    ]
+    assert [item["id"] for item in saved[0]["items"]] == [item["id"] for item in flat]

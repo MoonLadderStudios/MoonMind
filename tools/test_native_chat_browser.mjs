@@ -13,8 +13,12 @@ assert.ok(existsSync(path.join(fixture, 'index.html')), 'Set MOONMIND_NATIVE_CHA
 const binding = 'chatb_browser_fixture';
 const uiBase = `/omnigent-ui/workflow-chat/${binding}`;
 const apiBase = `/api/workflow-chat-bindings/${binding}/omnigent`;
-const render = (mode) => {
-  const rendered = spawnSync(process.env.MOONMIND_TEST_PYTHON || 'python3', ['-c', `
+const runPython = (script, ...args) => {
+  const run = spawnSync(process.env.MOONMIND_TEST_PYTHON || 'python3', ['-c', script, ...args], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout;
+};
+const render = (mode) => runPython(`
 import asyncio, sys
 from pathlib import Path
 from api_service.api.routers.omnigent_native_ui import NativeUiUpstream
@@ -24,10 +28,35 @@ document=asyncio.run(source.fetch("/")).content.decode("utf-8")
 b=build_chat_bootstrap(chat_binding_id="${binding}", mode=sys.argv[2], read_only=True,
  capabilities={"viewTranscript":True,"sendMessage":False}, state="ended")
 print(render_native_ui_document(document,bootstrap=b,scoped_base=b["uiBase"]))
-`, path.join(fixture, 'index.html'), mode], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-  assert.equal(rendered.status, 0, rendered.stderr);
-  return rendered.stdout;
-};
+`, path.join(fixture, 'index.html'), mode);
+// Capture a 252-item session, remove it, and answer each page the native UI
+// asks for with MoonMind's own terminal reader. "gap" loses the older page.
+const history = (kind) => JSON.parse(runPython(`
+import asyncio, json, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from api_service.api.routers import omnigent_bridge as bridge
+from tests.helpers.omnigent_transcript import TranscriptProvider, capture_finished_session
+async def main(root):
+    provider = TranscriptProvider("provider-session", 252)
+    if sys.argv[2] == "gap":
+        provider.pages_before_failure = 0
+    bundle = await capture_finished_session(provider, root)
+    gateway = bridge.LocalOmnigentArtifactGateway(root=root)
+    bridge.LocalOmnigentArtifactGateway = lambda: gateway
+    row = SimpleNamespace(final_snapshot_ref=bundle.metadata_refs["finalSnapshotRef"],
+     metadata_={"capabilityAuthority": {"providerSessionId": provider.session_id}})
+    pages, after = {}, ""
+    while after not in pages:
+        page = await bridge._durable_terminal_items_page(row, chat_binding_id="${binding}",
+         query_params={"order": "desc", "limit": "100", "after": after})
+        pages[after] = page
+        after = page["last_id"] if page["has_more"] else after
+    print(json.dumps(pages))
+with tempfile.TemporaryDirectory() as root:
+    asyncio.run(main(Path(root)))
+`, 'history', kind));
+const histories = { complete: history('complete'), gap: history('gap') };
 const documents = { embedded: render('embedded'), full_page: render('full_page') };
 let scenario = {};
 let apiReads = [];
@@ -92,6 +121,11 @@ const server = createServer(async (req, res) => {
       if (scenario.denied) return reply({ detail: { code: 'omnigent_chat_operation_denied' } }, 403);
       if (scenario.transient && !scenario.retried) { scenario.retried = true; return reply({}, 503); }
       if (route.endsWith('/items') && scenario.slow) await delay(scenario.slow);
+      if (route.endsWith('/items') && scenario.history) {
+        const page = histories[scenario.history][url.searchParams.get('after') || ''];
+        const supported = page && url.searchParams.get('order') === 'desc' && url.searchParams.get('limit') === '100';
+        return supported ? reply(page) : reply({ error: { code: 'stale_cursor' } }, 400);
+      }
       return reply(route.endsWith('/items') ? { object: 'list', data: transcript, has_more: false } : session);
     }
     if (route === `/v1/sessions/${binding}/children`) return reply({ data: [], has_more: false });
@@ -211,6 +245,51 @@ try {
       await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await page.getByRole('log').waitFor();
     }
+    console.log(`native compiled app: ${test.name} passed`);
+    await context.close();
+  }
+  for (const test of [
+    { name: 'scroll-back', history: 'complete', oldest: 0 },
+    { name: 'scroll-back-gap', history: 'gap', oldest: 152 },
+  ]) {
+    scenario = { ...test };
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    context.setDefaultTimeout(30000);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`${origin}${uiBase}/c/${binding}?sidebar=closed`);
+    const userMessage = (index) => page.locator(`[data-user-message-id="item-${index}"]`);
+    await userMessage(248).waitFor({ timeout: 55000 });
+    const notice = page.getByTestId('error-pill');
+    const top = test.history === 'gap' ? notice : userMessage(test.oldest);
+    assert.equal(await top.count(), 0, 'Older history loads on scroll');
+    await page.getByRole('log').hover();
+    // Every turn says the same words; none may be merged, dropped or doubled.
+    // The UI keeps only the rows near the viewport, so read them on the way up.
+    const seen = new Set();
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const rows = await page.locator('[data-user-message-id]').evaluateAll((nodes) => nodes.map((node) => Number(node.dataset.userMessageId.slice('item-'.length))));
+      assert.deepEqual(rows, [...new Set(rows)].sort((left, right) => left - right), 'Rows are unique and in order');
+      rows.forEach((row) => seen.add(row));
+      if (await top.count() && await top.isVisible() && seen.has(test.oldest)) break;
+      await page.mouse.wheel(0, -300);
+      await delay(50);
+    }
+    assert.deepEqual([...seen].sort((left, right) => left - right), Array.from({ length: (252 - test.oldest) / 4 }, (_, turn) => test.oldest + turn * 4));
+    await top.scrollIntoViewIfNeeded();
+    if (test.history === 'gap') {
+      assert.equal(await notice.count(), 1);
+      assert.equal(await notice.getAttribute('data-level'), 'info');
+      assert.match(await notice.innerText(), /Earlier messages in this conversation were not saved/);
+      await notice.click();
+      await page.getByText(/could not save this conversation's oldest messages/).waitFor();
+    } else {
+      assert.equal(await notice.count(), 0, 'A whole transcript shows no gap');
+    }
+    mkdirSync('artifacts/native-chat-sidebar', { recursive: true });
+    await page.screenshot({ path: `artifacts/native-chat-sidebar/${test.name}.png` });
+    assert.deepEqual(errors, []);
     console.log(`native compiled app: ${test.name} passed`);
     await context.close();
   }

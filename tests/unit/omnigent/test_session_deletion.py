@@ -132,13 +132,14 @@ class _Omnigent:
         self, session_id: str, *, after: str | None = None
     ) -> dict[str, Any]:
         self._read("list_session_items")
-        ids = [item["id"] for item in self.items]
+        newest_first = self.items[::-1]
+        ids = [item["id"] for item in newest_first]
         start = ids.index(after) + 1 if after else 0
-        page = self.items[start : start + 60]
+        page = newest_first[start : start + 60]
         return {
             "data": page,
             "last_id": page[-1]["id"] if page else None,
-            "has_more": start + 60 < len(self.items),
+            "has_more": start + 60 < len(newest_first),
         }
 
     async def list_session_child_sessions(
@@ -914,6 +915,44 @@ async def test_durable_history_is_readable_by_its_workflow_after_deletion(
     assert provider.deletions == 1
     captured = await bridge_router._captured_terminal_snapshot(await _row(maker))
     assert [item["id"] for item in captured["items"]] == ["item-1"]
+
+
+async def test_transcript_too_large_for_the_store_keeps_the_session(
+    db, durable_gateway, monkeypatch
+) -> None:
+    """The latest items are still saved when the store refuses all of them."""
+
+    store, maker = db
+    monkeypatch.setattr(
+        settings.workflow, "temporal_artifact_direct_upload_max_bytes", 300_000
+    )
+    items = [{"id": f"item-{i}", "type": "message"} for i in range(130)]
+    for item in items[:30]:
+        item["content"] = "long tool output " * 1000
+    provider = _Omnigent(items=items)
+    await _cancel_run(
+        monkeypatch,
+        provider,
+        durable_gateway,
+        store,
+        step=AgentRuntimeStepExecutionLaunch(
+            workflowId="mm:w1",
+            runId="run-1",
+            logicalStepId="implement",
+            executionOrdinal=1,
+            stepExecutionId="mm:w1:run-1:implement:execution:1",
+            runtimeContextPolicy="fresh_agent_run",
+        ),
+    )
+
+    row = await _row(maker)
+    assert "delete_session" not in provider.calls
+    assert row.omnigent_session_id == SESSION
+    assert "transcript_too_large" in json.dumps(row.metadata_["capture_receipt"])
+    captured = await bridge_router._captured_terminal_snapshot(row)
+    notice, *saved = captured["items"]
+    assert notice["code"] == "moonmind_transcript_incomplete"
+    assert [item["id"] for item in saved] == [f"item-{i}" for i in range(30, 130)]
 
 
 async def test_session_is_kept_when_its_workflow_cannot_read_the_saved_copy(

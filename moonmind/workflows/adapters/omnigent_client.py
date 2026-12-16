@@ -690,8 +690,8 @@ class OmnigentHttpClient:
     async def list_session_items(
         self, session_id: str, *, after: str | None = None
     ) -> dict[str, Any]:
-        """Read one transcript page, oldest first."""
-        params: dict[str, Any] = {"limit": 1000, "order": "asc"}
+        """Read one transcript page, newest first."""
+        params: dict[str, Any] = {"limit": 1000, "order": "desc"}
         if after:
             params["after"] = after
         return await self._request(

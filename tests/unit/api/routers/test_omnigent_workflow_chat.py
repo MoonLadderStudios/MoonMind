@@ -10,7 +10,9 @@ credentials, and forwards only to the server-resolved provider session.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -38,6 +40,7 @@ from api_service.api.routers.omnigent_bridge import (
 )
 from api_service.api.workflow_chat_access import get_workflow_chat_access
 from moonmind.omnigent import native_ui_compat
+from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_config import (
     HOST_PROTOCOL_MODE_EMBEDDED,
     HOST_PROTOCOL_MODE_PROXY,
@@ -64,6 +67,10 @@ from moonmind.omnigent.workflow_chat_facade import (
     required_capability_for_event,
 )
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from tests.helpers.omnigent_transcript import (
+    TranscriptProvider,
+    capture_finished_session,
+)
 
 _USER_ID = uuid4()
 _UNSET = object()
@@ -2640,6 +2647,270 @@ def test_terminal_transcript_preserves_native_item_shape_after_cleanup(
         assert snapshot["readOnly"] is True
         assert _PROVIDER_SESSION_ID not in response.text
     assert proxy.sessions == []
+
+
+# --- Transcripts longer than one session snapshot ----------------------------
+
+
+def _saved_row(final_snapshot_ref: str | None, **overrides: Any) -> SimpleNamespace:
+    """A finished binding whose provider session is gone unless overridden."""
+
+    row = _row(
+        **{
+            "status": "completed",
+            "omnigent_session_id": "",
+            "final_snapshot_ref": final_snapshot_ref,
+            **overrides,
+        }
+    )
+    row.metadata_["capabilityAuthority"]["providerSessionId"] = _PROVIDER_SESSION_ID
+    return row
+
+
+def _save_transcript(provider: TranscriptProvider, root: Path) -> str:
+    """Run the ordinary terminal capture and return its final snapshot ref."""
+
+    bundle = asyncio.run(capture_finished_session(provider, root))
+    return bundle.metadata_refs["finalSnapshotRef"]
+
+
+def _live_chat(monkeypatch, provider: TranscriptProvider) -> TestClient:
+    """Open the chat of a running session, relayed to ``provider``."""
+
+    class _Response:
+        def __init__(self, status: int, body: dict[str, Any]) -> None:
+            self.status = status
+            self.headers = {"content-type": "application/json"}
+            self.content = self
+            self._body = json.dumps(body).encode()
+
+        async def iter_chunked(self, _limit: int):
+            yield self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _Upstream:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def request(self, _method: str, url: str, **_kwargs: Any) -> _Response:
+            return _Response(*provider.answer(url))
+
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.aiohttp.ClientSession", _Upstream
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.resolved_server_url",
+        lambda: "https://stock-omnigent.invalid",
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.resolved_api_token",
+        lambda: "upstream-only",
+    )
+    return _build(store=_FakeStore(row=_row(status="active")))[0]
+
+
+def _saved_chat(monkeypatch, root: Path, row: SimpleNamespace) -> TestClient:
+    """Open the chat of a finished session, with no provider to ask."""
+
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.LocalOmnigentArtifactGateway",
+        lambda: LocalOmnigentArtifactGateway(root=root),
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.aiohttp.ClientSession",
+        Mock(side_effect=AssertionError("saved history must not ask the provider")),
+    )
+    return _build(store=_FakeStore(row=row))[0]
+
+
+def _items_page(client: TestClient, **params: Any) -> Any:
+    return client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/items"), params=params)
+
+
+def _read_every_page(client: TestClient, *, order: str, limit: int) -> list[Any]:
+    """Follow each cursor to the end, as the native UI and its export do."""
+
+    items: list[Any] = []
+    params: dict[str, Any] = {"order": order, "limit": limit}
+    for _page in range(200):
+        response = _items_page(client, **params)
+        assert response.status_code == 200, response.text
+        assert _PROVIDER_SESSION_ID not in response.text
+        page = response.json()
+        assert len(page["data"]) <= limit
+        assert page["first_id"] == (page["data"][0]["id"] if page["data"] else None)
+        assert page["last_id"] == (page["data"][-1]["id"] if page["data"] else None)
+        items += page["data"]
+        if not page["has_more"]:
+            return items
+        params["after"] = page["last_id"]
+    raise AssertionError("pagination did not end")
+
+
+_GAP_CODE = "moonmind_transcript_incomplete"
+
+
+@pytest.mark.parametrize("count", [0, 99, 100, 101, 250, 2500])
+def test_saved_transcript_pages_like_the_live_session(
+    monkeypatch, tmp_path, count: int
+) -> None:
+    provider = TranscriptProvider(_PROVIDER_SESSION_ID, count)
+    walks = [("desc", 100), ("desc", 20), ("asc", 500), ("asc", 37)]
+    if count > 1000:
+        walks = walks[:1]
+    live_chat = _live_chat(monkeypatch, provider)
+    live = [_read_every_page(live_chat, order=o, limit=n) for o, n in walks]
+    ids = [f"item-{index}" for index in range(count)]
+    assert [item["id"] for item in live[0]] == ids[::-1]
+
+    ref = _save_transcript(provider, tmp_path)
+    provider.removed = True
+    # The saved copy serves a finished chat even before the provider is cleaned.
+    for session_id in (_PROVIDER_SESSION_ID, ""):
+        row = _saved_row(ref, omnigent_session_id=session_id)
+        chat = _saved_chat(monkeypatch, tmp_path, row)
+        saved = [_read_every_page(chat, order=o, limit=n) for o, n in walks]
+        assert saved == live
+
+
+def test_saved_session_metadata_keeps_the_live_snapshot_bound(
+    monkeypatch, tmp_path
+) -> None:
+    ref = _save_transcript(TranscriptProvider(_PROVIDER_SESSION_ID, 250), tmp_path)
+    chat = _saved_chat(monkeypatch, tmp_path, _saved_row(ref))
+
+    session = chat.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}")).json()
+    listed = chat.get(_path("v1/sessions")).json()["data"][0]
+
+    newest = [f"item-{index}" for index in range(150, 250)]
+    assert [item["id"] for item in session["items"]] == newest
+    assert [item["id"] for item in listed["items"]] == newest
+
+
+def _assert_gap(items: list[Any], *, oldest_saved: str) -> dict[str, Any]:
+    """Require a visible native notice exactly where the saved items stop."""
+
+    *saved, notice = items
+    assert saved[-1]["id"] == oldest_saved
+    assert not [item for item in saved if item.get("code") == _GAP_CODE]
+    assert notice["type"] == "error"
+    assert notice["code"] == _GAP_CODE
+    # A neutral notice in the native UI, which skips items without a response id.
+    assert notice["level"] == "info"
+    assert notice["source"] in {"llm", "execution", "tool", "harness"}
+    assert notice["id"] and notice["response_id"]
+    assert notice["response_id"] not in {item["response_id"] for item in saved}
+    assert notice["created_at"] == saved[-1]["created_at"]
+    assert notice["title"] and notice["message"]
+    return notice
+
+
+@pytest.mark.parametrize(
+    ("pages_before_failure", "oldest_saved"),
+    [(0, "item-2400"), (1, "item-1500")],
+    ids=["first-page", "middle-page"],
+)
+def test_failed_transcript_page_keeps_the_newer_items_and_shows_a_gap(
+    monkeypatch, tmp_path, pages_before_failure: int, oldest_saved: str
+) -> None:
+    provider = TranscriptProvider(_PROVIDER_SESSION_ID, 2500)
+    provider.pages_before_failure = pages_before_failure
+    ref = _save_transcript(provider, tmp_path)
+    chat = _saved_chat(monkeypatch, tmp_path, _saved_row(ref))
+
+    newest_first = _read_every_page(chat, order="desc", limit=100)
+    notice = _assert_gap(newest_first, oldest_saved=oldest_saved)
+    first = int(oldest_saved.removeprefix("item-"))
+    assert [item["id"] for item in newest_first[:-1]] == [
+        f"item-{index}" for index in range(2499, first - 1, -1)
+    ]
+    # The notice is an ordinary item: it can be paged from in either direction.
+    assert _read_every_page(chat, order="asc", limit=100) == newest_first[::-1]
+    after_notice = _items_page(chat, order="asc", limit=1, after=notice["id"])
+    assert [item["id"] for item in after_notice.json()["data"]] == [oldest_saved]
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("cursor", ["after", "before"])
+@pytest.mark.parametrize("value", ["item-deleted", _PROVIDER_SESSION_ID])
+def test_unknown_saved_cursor_is_refused_like_the_live_route(
+    monkeypatch, tmp_path, order: str, cursor: str, value: str
+) -> None:
+    provider = TranscriptProvider(_PROVIDER_SESSION_ID, 3)
+    query = {"order": order, cursor: value}
+    live = _items_page(_live_chat(monkeypatch, provider), **query)
+    ref = _save_transcript(provider, tmp_path)
+
+    saved = _items_page(_saved_chat(monkeypatch, tmp_path, _saved_row(ref)), **query)
+
+    assert saved.status_code == live.status_code == 400
+    # The native UI reads the code from this body, not from ``detail``.
+    assert saved.json()["error"]["code"] == live.json()["error"]["code"]
+    assert saved.json()["error"]["code"] == "stale_cursor"
+    assert saved.json()["error"]["message"]
+    assert _PROVIDER_SESSION_ID not in saved.text
+
+
+@pytest.mark.parametrize("count", [0, 99, 100, 150])
+def test_snapshot_only_capture_shows_a_gap_when_it_may_be_cut(
+    monkeypatch, tmp_path, count: int
+) -> None:
+    """Captures from before full transcripts were saved carry no verdict."""
+
+    provider = TranscriptProvider(_PROVIDER_SESSION_ID, count)
+    old_capture = tmp_path / "corr-old" / "final.json"
+    old_capture.parent.mkdir()
+    old_capture.write_text(json.dumps(provider.snapshot()))
+    row = _saved_row("artifact://omnigent/corr-old/final.json")
+
+    items = _read_every_page(
+        _saved_chat(monkeypatch, tmp_path, row), order="desc", limit=100
+    )
+
+    if count < 100:
+        assert len(items) == count
+        assert not [item for item in items if item.get("code") == _GAP_CODE]
+    else:
+        assert len(items) == 101
+        notice = _assert_gap(items, oldest_saved=f"item-{count - 100}")
+        # Exactly 100 items may be the whole conversation, so this only warns.
+        assert "may" in notice["title"]
+
+
+def test_denied_transcript_read_is_not_replaced_by_the_provider(
+    monkeypatch, tmp_path
+) -> None:
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactAuthorizationError
+
+    chat = _saved_chat(
+        monkeypatch,
+        tmp_path,
+        _saved_row("artifact:art_final", omnigent_session_id=_PROVIDER_SESSION_ID),
+    )
+    read = AsyncMock(side_effect=TemporalArtifactAuthorizationError("denied"))
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge.TemporalOmnigentArtifactGateway",
+        Mock(return_value=SimpleNamespace(read_text=read)),
+    )
+
+    response = _items_page(chat, order="desc", limit=100)
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == (
+        "omnigent_bridge_terminal_evidence_unavailable"
+    )
+    read.assert_awaited_once_with("artifact:art_final")
 
 
 # --- Strict stream cursors ---------------------------------------------------

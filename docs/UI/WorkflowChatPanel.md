@@ -263,6 +263,8 @@ A future workflow-level chat-steering product must use a separately labeled acti
 When the bound Omnigent session is terminal:
 
 - authorized captured transcripts survive host and provider-lease cleanup through their owning store and execution scope; diagnostic-only captures retain authorized provider reads while that session exists,
+- scrolling back reaches the first message. An Omnigent session snapshot holds only its latest 100 items, so capture also reads the paged items, up to 10,000, and saves them with it; turn detection keeps using the bounded snapshot,
+- a known gap is visible. If older pages could not be read or stored, the saved items end at a notice in the conversation. A snapshot-only capture that may have been cut gets the same notice, worded as a possibility. The gap is an item because the native UI hides a failed older page,
 - the native composer is read-only or absent,
 - mutating native controls fail closed,
 - MoonMind shows terminal Workflow and session context,
