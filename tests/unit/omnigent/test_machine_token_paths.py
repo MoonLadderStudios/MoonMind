@@ -75,6 +75,7 @@ _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "launch_runner": (("h",), {"session_id": "s", "workspace": "/w"}),
     "get_session": (("s",), {}),
     "list_session_child_sessions": (("s",), {}),
+    "list_session_items": (("s",), {"after": "i"}),
     "post_event": (("s", {"type": "message"}), {}),
     "stream_events": (("s",), {}),
     "resolve_elicitation": (("s", "e", {}), {}),

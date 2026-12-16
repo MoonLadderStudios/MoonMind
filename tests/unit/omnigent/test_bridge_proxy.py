@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from moonmind.omnigent.bridge_artifacts import OmnigentArtifactGateway
 from moonmind.omnigent.bridge_config import parse_bridge_config
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.bridge_proxy import (
@@ -80,15 +81,6 @@ class _FakeStore:
             ),
             None,
         )
-
-    async def record_resource_harvest_completed(self, session_id: str) -> None:
-        row = await self.get_session_by_provider_session_id(session_id)
-        row.metadata_["resource_harvest_completed_at"] = "now"
-
-    async def record_provider_session_deleted(self, session_id: str) -> None:
-        row = await self.get_session_by_provider_session_id(session_id)
-        row.metadata_["provider_session_deleted_at"] = "now"
-        row.omnigent_session_id = None
 
     async def get_or_create(
         self,
@@ -196,27 +188,6 @@ class _FakeClient:
         self.resolved_elicitations.append((session_id, elicitation_id, payload))
         return {"ok": True, "elicitationId": elicitation_id}
 
-    async def list_changed_files(self, session_id: str) -> dict[str, Any]:
-        return {"items": [{"path": "src/app.py"}]}
-
-    async def list_workspace_files(self, session_id: str) -> dict[str, Any]:
-        return {"items": [{"path": "README.md"}]}
-
-    async def get_workspace_file(self, session_id: str, path: str) -> bytes:
-        return f"contents:{path}\n".encode()
-
-    async def get_workspace_diff(self, session_id: str, path: str) -> bytes:
-        return f"diff -- {path}\n".encode()
-
-    async def list_session_files(self, session_id: str) -> dict[str, Any]:
-        return {"items": [{"id": "file-1", "filename": "session.log"}]}
-
-    async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:
-        return f"session:{file_id}\n".encode()
-
-    async def delete_session(self, session_id: str) -> dict[str, Any]:
-        return {"ok": True}
-
     async def stream_events(self, session_id: str):
         yield {"type": "status", "status": "running"}
 
@@ -236,6 +207,7 @@ def _proxy(
     return OmnigentBridgeSessionProxy(
         run_store=store,
         client=client,
+        artifact_gateway=OmnigentArtifactGateway(),
         default_agent_name="codex",
         **kwargs,
     )
@@ -693,34 +665,29 @@ async def test_post_event_forwards_native_control() -> None:
 
 async def test_harvest_session_is_bridge_local_policy() -> None:
     client = _FakeClient()
-    store = _FakeStore()
-    store.rows["idem-1"] = _FakeRow(session_id="sess-1")
-    proxy = _proxy(store, client)
+    proxy = _proxy(_FakeStore(), client)
+    harvested: list[str] = []
 
+    async def harvest(session_id: str) -> dict[str, Any]:
+        harvested.append(session_id)
+        return {"status": "completed"}
+
+    proxy.harvest_session = harvest  # type: ignore[method-assign]
     response = await proxy.post_event(
         session_id="sess-1",
         event=BridgeSessionEventRequest(type="harvest_session"),
     )
 
-    assert response["status"] == "completed"
-    assert response["moonmind"]["bridgeLocal"] is True
-    assert response["moonmind"]["hostNativeEquivalent"] is False
-    assert response["resources"]["changedFiles"][0]["path"] == "src/app.py"
-    assert (
-        response["resources"]["changedFiles"][0]["content"]["text"]
-        == "contents:src/app.py\n"
-    )
-    assert response["resources"]["workspaceFiles"][0]["path"] == "README.md"
-    assert (
-        response["resources"]["workspaceDiffs"][0]["content"]["text"]
-        == "diff -- src/app.py\n"
-    )
-    assert response["resources"]["sessionFiles"][0]["filename"] == "session.log"
-    assert (
-        response["resources"]["sessionFiles"][0]["content"]["text"]
-        == "session:file-1\n"
-    )
+    assert response == {"status": "completed"}
+    assert harvested == ["sess-1"]
     assert client.posted_events == []
+
+
+async def test_harvest_requires_a_bridge_bound_session() -> None:
+    with pytest.raises(OmnigentBridgeError) as excinfo:
+        await _proxy(_FakeStore(), _FakeClient()).harvest_session("sess-unknown")
+    assert excinfo.value.code == "omnigent_bridge_session_unknown"
+    assert excinfo.value.status_code == 404
 
 
 async def test_clear_session_returns_explicit_new_session_policy() -> None:
@@ -878,25 +845,6 @@ async def test_attach_rejects_malformed_labels() -> None:
     assert excinfo.value.code == "omnigent_bridge_upstream_payload"
 
 
-async def test_delete_requires_harvest_and_clears_durable_binding() -> None:
-    store, client = _FakeStore(), _FakeClient()
-    row = _FakeRow(session_id="sess-9", workflow_id="mm:w1", agent_run_id="ar-1")
-    store.rows["idem-1"] = row
-    config = parse_bridge_config(
-        {"sessionDefaults": {"deleteProviderSessionAfterHarvest": True}}
-    )
-    proxy = _proxy(store, client, config=config)
-
-    with pytest.raises(OmnigentBridgeError) as excinfo:
-        await proxy.delete_session("sess-9")
-    assert excinfo.value.code == "omnigent_bridge_harvest_required"
-
-    row.metadata_["resource_harvest_completed_at"] = "now"
-    assert await proxy.delete_session("sess-9") == {"ok": True}
-    assert row.omnigent_session_id is None
-    assert row.metadata_["provider_session_deleted_at"] == "now"
-
-
 async def test_stream_timed_out_snapshot_is_terminal() -> None:
     class _DisconnectedClient(_FakeClient):
         async def stream_events(self, session_id: str):
@@ -943,7 +891,10 @@ async def test_durable_default_agent_id_override_takes_precedence() -> None:
     # baked-in fallback when the request carries no explicit agent.
     store, client = _FakeStore(), _FakeClient()
     proxy = OmnigentBridgeSessionProxy(
-        run_store=store, client=client, default_agent_name="does-not-exist"
+        run_store=store,
+        client=client,
+        artifact_gateway=OmnigentArtifactGateway(),
+        default_agent_name="does-not-exist",
     )
     req = BridgeSessionCreateRequest(
         host_type="managed",

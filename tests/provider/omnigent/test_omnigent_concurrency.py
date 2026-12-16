@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from api_service.db.models import OmnigentBridgeSession
+from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -180,7 +181,7 @@ async def bridge_store(tmp_path):
         await engine.dispose()
 
 
-async def test_live_protected_concurrency_row(bridge_store) -> None:
+async def test_live_protected_concurrency_row(bridge_store, tmp_path) -> None:
     """Run ``N`` bounded concurrent live sessions and publish observed overlap."""
 
     env = _live_env()
@@ -198,6 +199,7 @@ async def test_live_protected_concurrency_row(bridge_store) -> None:
         proxy = OmnigentBridgeSessionProxy(
             run_store=bridge_store,
             client=client,
+            artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
             default_agent_name=env["OMNIGENT_DEFAULT_AGENT_NAME"],
         )
         run_ref = f"mm-3885-live-concurrency-{index}"

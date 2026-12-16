@@ -39,6 +39,7 @@ from api_service.db.models import (
     TemporalArtifactLink,
 )
 from api_service.services.single_user_conversion import run_guarded_upgrade
+from moonmind.omnigent.bridge_artifacts import OmnigentArtifactGateway
 from moonmind.omnigent.bridge_proxy import OmnigentBridgeSessionProxy
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from moonmind.omnigent.control_plane.identities import canonical_turn_command_key
@@ -64,6 +65,7 @@ def _application(store, base_url, *, account_free=False, caller=None):
     proxy = OmnigentBridgeSessionProxy(
         run_store=store,
         client=OmnigentHttpClient(base_url=base_url),
+        artifact_gateway=OmnigentArtifactGateway(),
         default_agent_name="unused",
     )
     app = FastAPI()

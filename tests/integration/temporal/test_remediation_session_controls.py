@@ -11,6 +11,7 @@ from api_service.services.remediation_actions import TemporalRemediationControlP
 from api_service.services.remediation_session_controls import (
     RemediationSessionControlService,
 )
+from moonmind.omnigent.bridge_artifacts import OmnigentArtifactGateway
 from moonmind.omnigent.bridge_config import HOST_PROTOCOL_MODE_EMBEDDED, OmnigentBridgeConfig
 from moonmind.omnigent.bridge_proxy import OmnigentBridgeSessionProxy
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
@@ -124,7 +125,10 @@ async def _fixture(
 
     provider = Provider()
     proxy = OmnigentBridgeSessionProxy(
-        run_store=store, client=provider, config=OmnigentBridgeConfig()
+        run_store=store,
+        client=provider,
+        artifact_gateway=OmnigentArtifactGateway(),
+        config=OmnigentBridgeConfig(),
     )
     # The registry owns only retired capability drainage. A fixture supplies its
     # empty scoped registry interface; session/command/receipt persistence is real.

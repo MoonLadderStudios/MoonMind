@@ -72,7 +72,7 @@ MoonMind services and compatibility clients use Omnigent-shaped routes. Every se
 | Snapshot / items | `GET /v1/sessions/{id}[/items]` | Bound sessions only; strict cursor pagination; identity virtualization |
 | Attach | `POST /v1/sessions/{id}/attach` | Existing owned binding; conflicts fail closed |
 | Message/interrupt/stop | `POST /v1/sessions/{id}/events` | Capability, expected state, audit, outbound scan |
-| Delete | `DELETE /v1/sessions/{id}` | Terminal cleanup capability and lease ownership |
+| Delete | `DELETE /v1/sessions/{id}` | Cleanup capability; complete capture receipt (§12) |
 | Stream | `GET /v1/sessions/{id}/stream` | Authorization on every connect and reconnect |
 | Resolve elicitation | `POST /v1/sessions/{id}/elicitations/{eid}/resolve` | Approval authority, expected state, idempotency, audit |
 | Files and diffs | `GET .../resources/environments/default/{changes,filesystem[/{path}],diff/{path}}`, `.../resources/files*` | Bounded, path-safe, traversal rejection, read capability |
@@ -89,7 +89,7 @@ Route and transport coverage is one versioned map pinned to `omnigent.server.v1`
 
 #### Browser transport API preservation
 
-An adapter that rebases native browser requests preserves the browser API the pinned application uses, not just the URL. An adapted `WebSocket` keeps constructor arguments, subprotocols, instance/prototype behavior, events, and the static constants `CONNECTING = 0`, `OPEN = 1`, `CLOSING = 2`, `CLOSED = 3`; an adapted `EventSource` keeps its options, behavior, and constants. Copying an instance prototype alone is not constructor compatibility. Verification runs the served adapter with its real native consumer: null or non-open sockets cannot send and authorized open sockets send normally, so a failed guard cannot be hidden by swallowing exceptions. Rebasing is idempotent and binding-scoped across fetch, XHR, SSE, and WebSocket.
+An adapter that rebases native browser requests preserves the browser API the pinned application uses, not just the URL. An adapted `WebSocket` keeps constructor arguments, subprotocols, instance/prototype behavior, events, and the static constants `CONNECTING = 0`, `OPEN = 1`, `CLOSING = 2`, `CLOSED = 3`; an adapted `EventSource` keeps its options, behavior, and constants. Verification runs the served adapter with its real native consumer: null or non-open sockets cannot send and authorized open sockets send normally, so a failed guard cannot be hidden by swallowing exceptions. Rebasing is idempotent and binding-scoped across fetch, XHR, SSE, and WebSocket.
 
 #### Scoped bootstrap and compiled assets
 
@@ -187,11 +187,13 @@ Effective capabilities intersect upstream support, immutable launch policy, sess
 
 ## 12. Resource harvesting and artifacts
 
-The harvester copies changed files (`output.omnigent.changed_files*`), workspace files (`output.omnigent.workspace_files*`), diffs (`output.omnigent.workspace_diffs/<path>.diff`), session files (`output.omnigent.session_files*`), and child sessions (`runtime.omnigent.child_sessions*`) into artifacts. Complete previews are decoded; truncated previews remain unavailable. These per-file preview limits do not apply to the independent durable workspace archive. Diff capture publishes `output.omnigent.patch_unavailable.json` when unsupported or when only a lossy before/after comparison is available. Live resource browsing in Chat is non-authoritative.
+The harvester copies changed, workspace and session files, diffs, and child sessions into `output.omnigent.*` and `runtime.omnigent.child_sessions*` artifacts. Truncated previews count as unavailable. Diff capture publishes `output.omnigent.patch_unavailable.json` when the server has no complete patch. Live resource browsing in Chat is non-authoritative.
+
+Deleting the provider session afterwards is opt-in, separately for operator cancellation and the delete route. It removes the only other copy, so it needs a complete receipt on the bridge row: the full transcript, child sessions and every enabled file listing were saved, the owning workflow can read them back, and the session has not continued since. Unsupported diffs are optional. Otherwise the provider copy stays, with the reason recorded. A lost acknowledgement is settled by looking for the session; the janitor retries for a day. Revoked delivery never deletes.
 
 ## 13. Artifact outputs
 
-Each terminal session produces the raw and normalized journals, initial and final snapshots, `output.omnigent.capture_manifest.json`, `runtime.omnigent.diagnostics.json`, `checkpoint.omnigent.external_state.json`, and `runtime.omnigent.control_audit.jsonl`. Artifact references keep their content across attempts even when a new admission reuses a filename. Generic-host runs also publish `generic-host-cleanup.json` with fenced cleanup results (skipped, never blocking cleanup, while artifact storage is unavailable) and, captured before the host container is removed, a redacted output tail (last 2000 lines, final 64 KiB) as `generic-host-logs.txt`, because the runner and harness inside that container are the only source for why a provider dropped or rejected a turn. Capture failures are recorded as `hostLogsCaptureError` and never block cleanup. If session drain fails, confirmed generation-fenced removal of the bound host can establish consumer shutdown; the failed drain stays in cleanup evidence. Unconfirmed removal keeps credentials and capacity held. Janitor recovery of a stale binding publishes no evidence. A failed cleanup is logged with its original exception and leaves its code in the binding's `failureCode`. The janitor gives each binding its own budget within a pass, so one slow drain, workspace save, or stalled failure write cannot stop the rest.
+Each terminal session produces the raw and normalized journals, initial and final snapshots, `output.omnigent.capture_manifest.json`, `runtime.omnigent.diagnostics.json`, `checkpoint.omnigent.external_state.json`, and `runtime.omnigent.control_audit.jsonl`. Artifact references keep their content across attempts even when a new admission reuses a filename. Generic-host runs also publish `generic-host-cleanup.json` with fenced cleanup results (skipped, never blocking cleanup, while artifact storage is unavailable) and, captured before the host container is removed, a redacted output tail (last 2000 lines, final 64 KiB) as `generic-host-logs.txt`, because the runner and harness inside that container are the only source for why a provider dropped or rejected a turn. Capture failures become `hostLogsCaptureError` and never block cleanup. If session drain fails, confirmed generation-fenced removal of the bound host can establish consumer shutdown; the failed drain stays in cleanup evidence. Unconfirmed removal keeps credentials and capacity held. Janitor recovery of a stale binding publishes no evidence. A failed cleanup logs its original exception and leaves its code in the binding's `failureCode`. Each binding has its own budget within a janitor pass.
 
 ---
 
@@ -272,7 +274,7 @@ Authentication is layered: the MoonMind user is authorized by MoonMind, the scop
 
 ## 18. Module boundaries
 
-Bridge code lives in `moonmind/omnigent/` rather than a parallel package: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), and `native_ui_compat.py` (compatibility map). Its request and response models are defined in the router. When a native binding exists, the native application replaces the custom MoonMind transcript and composer as the primary Chat; the MoonMind projection serves diagnostics, history, and compatibility fallback.
+Bridge code lives in `moonmind/omnigent/`: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), `session_deletion.py` (receipt-gated deletion), and `native_ui_compat.py` (compatibility map). When a native binding exists, the native application replaces the custom MoonMind transcript and composer as the primary Chat; the MoonMind projection serves diagnostics, history, and compatibility fallback.
 
 ## 19. Non-goals
 

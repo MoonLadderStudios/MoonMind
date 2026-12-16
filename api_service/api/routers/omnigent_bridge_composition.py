@@ -20,6 +20,7 @@ from api_service.services.omnigent_agent_profile_service import (
     synchronize_upstream_inventory,
 )
 from api_service.services.omnigent_policies import OmnigentPolicyService
+from moonmind.omnigent.bridge_artifacts import TemporalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_config import (
     HOST_PROTOCOL_MODE_EMBEDDED,
     HOST_PROTOCOL_MODE_PROXY,
@@ -99,6 +100,7 @@ def build_bridge_session_proxy(
     return OmnigentBridgeSessionProxy(
         run_store=build_bridge_session_store(),
         client=client,
+        artifact_gateway=TemporalOmnigentArtifactGateway(async_session_maker),
         config=config,
         default_agent_name=resolved_default_agent_name(),
     )

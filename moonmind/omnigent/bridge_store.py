@@ -48,6 +48,7 @@ from moonmind.omnigent.control_plane.identities import (
     EGRESS_CLEANUP_AUTHORITY_VERSION,
 )
 from moonmind.omnigent.control_plane.repositories import OmnigentControlPlaneStore
+from moonmind.omnigent.session_deletion import CaptureReceipt
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.utils.logging import redact_sensitive_payload
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
@@ -138,7 +139,7 @@ BRIDGE_EVENT_JOURNAL_KEY = "bridge_event_journal"
 SEALED_JOURNAL_CHUNKS_KEY = "sealedJournalChunks"
 JOURNAL_TAIL_KEY = "journalTailStart"
 SESSION_CREATED_EVENT_TYPE = "session.created"
-RESOURCE_HARVEST_COMPLETED_KEY = "resource_harvest_completed_at"
+CAPTURE_RECEIPT_KEY = "capture_receipt"
 PROVIDER_SESSION_DELETED_KEY = "provider_session_deleted_at"
 EMBEDDED_LAUNCH_KEY = "embedded_runner_launch"
 EMBEDDED_LIFECYCLE_KEY = "embedded_runner_lifecycle"
@@ -3722,39 +3723,127 @@ class OmnigentBridgeSessionStore:
                 await session.refresh(row)
             return _detached(session, row)
 
-    async def record_resource_harvest_completed(self, session_id: str) -> None:
-        """Persist authority that provider resources were harvested successfully."""
+    async def record_capture_receipt(
+        self,
+        bridge_session_id: str,
+        receipt: CaptureReceipt,
+        *,
+        diagnostics_ref: str = "",
+        resource_projection: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Commit what a harvest saved, with its evidence refs when complete."""
 
         async with self._session_factory() as session:
-            result = await session.execute(
-                select(OmnigentBridgeSession).where(
-                    OmnigentBridgeSession.omnigent_session_id == session_id
+            row = (
+                await session.scalars(
+                    select(OmnigentBridgeSession)
+                    .where(OmnigentBridgeSession.bridge_session_id == bridge_session_id)
+                    .with_for_update()
                 )
-            )
-            row = result.scalars().one_or_none()
-            if row is None:
+            ).one()
+            if row.omnigent_session_id != receipt.session_id:
                 raise OmnigentIdempotencyError("provider session is not bridge-bound")
-            metadata = dict(row.metadata_ or {})
-            metadata[RESOURCE_HARVEST_COMPLETED_KEY] = datetime.now(tz=UTC).isoformat()
-            row.metadata_ = metadata
+            _set_capture_receipt(row, receipt)
+            if receipt.complete:
+                row.capture_manifest_ref = receipt.capture_manifest_ref
+                row.final_snapshot_ref = receipt.final_snapshot_ref
+                row.diagnostics_ref = diagnostics_ref or row.diagnostics_ref
+                row.terminal_refs = {
+                    **(row.terminal_refs or {}),
+                    "resourceProjection": dict(resource_projection or {}),
+                }
             await session.commit()
 
-    async def record_provider_session_deleted(self, session_id: str) -> None:
-        """Clear a deleted provider binding so create retries cannot reuse it."""
+    async def get_capture_receipt(
+        self, session_id: str
+    ) -> tuple[set[str], CaptureReceipt] | None:
+        """Return a provider session's newest receipt and its owner workflows.
+
+        Continuation turns share one provider session across several rows.
+        """
 
         async with self._session_factory() as session:
-            result = await session.execute(
-                select(OmnigentBridgeSession).where(
-                    OmnigentBridgeSession.omnigent_session_id == session_id
-                )
+            rows = await _provider_session_rows(session, session_id)
+            newest = _newest_capture_receipt(rows, session_id)
+            if newest is None:
+                return None
+            return {row.moonmind_workflow_id for row in rows}, newest[1]
+
+    async def request_provider_session_deletion(self, receipt: CaptureReceipt) -> bool:
+        """Record that a deletion is about to be sent, unless ``receipt`` is stale."""
+
+        async with self._session_factory() as session:
+            newest = _newest_capture_receipt(
+                await _provider_session_rows(session, receipt.session_id, lock=True),
+                receipt.session_id,
             )
-            row = result.scalars().one_or_none()
-            if row is None:
-                raise OmnigentIdempotencyError("provider session is not bridge-bound")
-            metadata = dict(row.metadata_ or {})
-            metadata[PROVIDER_SESSION_DELETED_KEY] = datetime.now(tz=UTC).isoformat()
-            row.metadata_ = metadata
-            row.omnigent_session_id = None
+            if newest is None or newest[1].captured_at != receipt.captured_at:
+                return False
+            row, current = newest
+            if current.deletion_requested_at is None:
+                _set_capture_receipt(
+                    row,
+                    current.model_copy(
+                        update={"deletion_requested_at": datetime.now(tz=UTC)}
+                    ),
+                )
+                await session.commit()
+            return True
+
+    async def list_unconfirmed_session_deletions(
+        self, *, requested_after: datetime, limit: int = 100
+    ) -> list[str]:
+        """Return sessions whose requested deletion was never confirmed."""
+
+        requested_at = OmnigentBridgeSession.metadata_[
+            (CAPTURE_RECEIPT_KEY, "deletionRequestedAt")
+        ].as_string()
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(OmnigentBridgeSession)
+                .where(
+                    OmnigentBridgeSession.omnigent_session_id.is_not(None),
+                    OmnigentBridgeSession.updated_at >= requested_after,
+                    requested_at.is_not(None),
+                )
+                .order_by(OmnigentBridgeSession.updated_at)
+                .limit(limit)
+            )
+            session_ids: dict[str, None] = {}
+            for row in rows:
+                receipt = _capture_receipt(row)
+                if (
+                    receipt is not None
+                    and receipt.session_id == row.omnigent_session_id
+                    and receipt.deletion_requested_at is not None
+                    and receipt.deletion_requested_at >= requested_after
+                ):
+                    session_ids[receipt.session_id] = None
+            return list(session_ids)
+
+    async def record_provider_session_deleted(
+        self, session_id: str, *, final_snapshot_ref: str | None = None
+    ) -> None:
+        """Clear a deleted provider binding so create retries cannot reuse it.
+
+        Chat reads history from the newest row sharing the session, so every
+        row gets the transcript that replaced the provider's copy. A row that
+        was still open can no longer receive its own ending, so it ends here
+        and its saved history resolves as ended.
+        """
+
+        async with self._session_factory() as session:
+            rows = await _provider_session_rows(session, session_id, lock=True)
+            deleted_at = datetime.now(tz=UTC).isoformat()
+            for row in rows:
+                row.metadata_ = {
+                    **(row.metadata_ or {}),
+                    PROVIDER_SESSION_DELETED_KEY: deleted_at,
+                }
+                row.omnigent_session_id = None
+                row.final_snapshot_ref = final_snapshot_ref or row.final_snapshot_ref
+                if row.status not in _TERMINAL_STATUSES:
+                    row.status = coalesce_bridge_status("canceled")
             await session.commit()
 
     async def mark_prepared(
@@ -3966,6 +4055,7 @@ class OmnigentBridgeSessionStore:
         status: str,
         terminal_refs: dict[str, Any] | None = None,
         events: Sequence[dict[str, Any]] | None = None,
+        capture_receipt: CaptureReceipt | None = None,
     ) -> OmnigentBridgeSession:
         async with self._session_factory() as session:
             result = await session.execute(
@@ -4075,6 +4165,8 @@ class OmnigentBridgeSessionStore:
                     )
                     .values(artifact_ref=terminal_normalized_ref)
                 )
+            if capture_receipt is not None:
+                _set_capture_receipt(row, capture_receipt)
             await session.commit()
             await session.refresh(row)
             return _detached(session, row)
@@ -4970,34 +5062,6 @@ class OmnigentBridgeSessionStore:
                 artifact_id=old_id, principal="service:omnigent-journal-maintenance"
             )
 
-    async def attach_capture_evidence(
-        self,
-        bridge_session_id: str,
-        *,
-        capture_manifest_ref: str,
-        resource_projection_ref: str,
-        evidence_completeness: str,
-    ) -> None:
-        """Attach MoonMind-owned embedded harvest evidence without terminalizing."""
-        async with self._session_factory() as session:
-            result = await session.execute(
-                select(OmnigentBridgeSession)
-                .where(OmnigentBridgeSession.bridge_session_id == bridge_session_id)
-                .with_for_update()
-            )
-            row = result.scalar_one()
-            row.capture_manifest_ref = str(capture_manifest_ref)[:1024]
-            refs = dict(row.terminal_refs or {})
-            refs.update(
-                {
-                    "captureManifestRef": str(capture_manifest_ref)[:1024],
-                    "resourceProjectionRef": str(resource_projection_ref)[:1024],
-                    "evidenceCompleteness": str(evidence_completeness)[:64],
-                }
-            )
-            row.terminal_refs = refs
-            await session.commit()
-
     async def _get(
         self, session: AsyncSession, idempotency_key: str
     ) -> OmnigentBridgeSession | None:
@@ -5051,6 +5115,67 @@ def _canonical_ref_columns(terminal_refs: dict[str, Any] | None) -> dict[str, st
     if diagnostics_ref is not None:
         columns["diagnostics_ref"] = diagnostics_ref
     return columns
+
+
+async def _provider_session_rows(
+    session: AsyncSession, session_id: str, *, lock: bool = False
+) -> list[OmnigentBridgeSession]:
+    """Return every row sharing one provider session, in a stable lock order."""
+
+    statement = (
+        select(OmnigentBridgeSession)
+        .where(OmnigentBridgeSession.omnigent_session_id == session_id)
+        .order_by(OmnigentBridgeSession.bridge_session_id)
+    )
+    return list(
+        await session.scalars(statement.with_for_update() if lock else statement)
+    )
+
+
+def _capture_receipt(row: OmnigentBridgeSession) -> CaptureReceipt | None:
+    raw = (row.metadata_ or {}).get(CAPTURE_RECEIPT_KEY)
+    try:
+        return CaptureReceipt.model_validate(raw) if raw else None
+    except ValueError:
+        logger.warning(
+            "Bridge session %s has an unreadable capture receipt",
+            row.bridge_session_id,
+        )
+        return None
+
+
+def _set_capture_receipt(row: OmnigentBridgeSession, receipt: CaptureReceipt) -> None:
+    """Store a receipt, keeping an earlier deletion request for its session."""
+
+    previous = _capture_receipt(row)
+    if (
+        previous is not None
+        and previous.session_id == receipt.session_id
+        and receipt.deletion_requested_at is None
+    ):
+        receipt = receipt.model_copy(
+            update={"deletion_requested_at": previous.deletion_requested_at}
+        )
+    row.metadata_ = {
+        **(row.metadata_ or {}),
+        CAPTURE_RECEIPT_KEY: receipt.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        ),
+    }
+
+
+def _newest_capture_receipt(
+    rows: Iterable[OmnigentBridgeSession], session_id: str
+) -> tuple[OmnigentBridgeSession, CaptureReceipt] | None:
+    """Pick the latest receipt, so an older complete one cannot hide a failure."""
+
+    receipts = [
+        (row, receipt)
+        for row in rows
+        if (receipt := _capture_receipt(row)) is not None
+        and receipt.session_id == session_id
+    ]
+    return max(receipts, key=lambda item: item[1].captured_at, default=None)
 
 
 def _build_event_rows(

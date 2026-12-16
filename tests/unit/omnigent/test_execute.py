@@ -5105,12 +5105,23 @@ async def test_run_omnigent_execution_preserves_session_after_transport_error(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revoked", [False, True])
+@pytest.mark.parametrize(
+    ("revoked", "durable"),
+    [(False, True), (True, True), (False, False)],
+    ids=["durable", "revoked", "no_durable_store"],
+)
 async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
     monkeypatch,
     tmp_path,
     revoked,
+    durable,
 ) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from api_service.db.models import Base
+    from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
+
     calls: list[tuple[str, object]] = []
     httpx_clients: list[object] = []
     cleanup_harvest_client_ids: list[int] = []
@@ -5141,7 +5152,7 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
 
         async def get_session(self, session_id: str) -> dict[str, object]:
             calls.append(("get_session", session_id))
-            return {"status": "running"}
+            return {"id": session_id, "status": "running", "items": []}
 
         async def interrupt(self, session_id: str) -> dict[str, object]:
             calls.append(("interrupt", session_id))
@@ -5151,12 +5162,22 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
             calls.append(("stop_session", session_id))
             return {}
 
+        async def list_session_child_sessions(
+            self, session_id: str, **_kwargs: object
+        ) -> dict[str, object]:
+            return {"data": [], "has_more": False}
+
+        async def list_sessions(self, **_kwargs: object) -> dict[str, object]:
+            return {"data": [], "has_more": False}
+
         async def list_changed_files(self, session_id: str) -> dict[str, object]:
             calls.append(("list_changed_files", session_id))
             cleanup_harvest_client_ids.append(id(self.httpx_client))
             return {"items": [{"path": "src/app.py"}]}
 
-        async def list_workspace_files(self, session_id: str) -> dict[str, object]:
+        async def list_workspace_files(
+            self, session_id: str, *, limit: int | None = None
+        ) -> dict[str, object]:
             calls.append(("list_workspace_files", session_id))
             return {"items": [{"path": "src/app.py", "type": "file"}]}
 
@@ -5168,7 +5189,9 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
             calls.append(("get_workspace_diff", path))
             return b"diff --git a/src/app.py b/src/app.py\n"
 
-        async def list_session_files(self, session_id: str) -> dict[str, object]:
+        async def list_session_files(
+            self, session_id: str, *, limit: int | None = None
+        ) -> dict[str, object]:
             calls.append(("list_session_files", session_id))
             return {"items": []}
 
@@ -5194,26 +5217,47 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
         lambda: {"omnigentSessionId": "session-1"},
     )
 
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/bridge.db")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    store = OmnigentBridgeSessionStore(
+        sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    )
+
+    request = AgentExecutionRequest(
+        agentKind="external",
+        agentId="omnigent",
+        correlationId="corr-1",
+        idempotencyKey="idem-1",
+        parameters={
+            "omnigent": {
+                "endpointRef": "omnigent:endpoint:retry",
+                "agent": {"agentName": "codex-native-ui"},
+                "session": {"allowEmptyWorkspace": True},
+                "prompt": {"text": "Do the task"},
+                "capture": {"deleteOmnigentSessionAfterHarvest": True},
+            },
+        },
+    )
+    # The earlier delivery that left this heartbeat had bound its session.
+    await store.get_or_create(
+        request=request,
+        endpoint_ref="omnigent:endpoint:retry",
+        agent_id="agent-1",
+        agent_name="codex-native-ui",
+        target_metadata={},
+    )
+    await store.attach_session("idem-1", "session-1")
+
     with pytest.raises(asyncio.CancelledError):
         await run_omnigent_execution(
-            AgentExecutionRequest(
-                agentKind="external",
-                agentId="omnigent",
-                correlationId="corr-1",
-                idempotencyKey="idem-1",
-                parameters={
-                    "omnigent": {
-                        "endpointRef": "omnigent:endpoint:retry",
-                        "agent": {"agentName": "codex-native-ui"},
-                        "session": {"allowEmptyWorkspace": True},
-                        "prompt": {"text": "Do the task"},
-                        "capture": {"deleteOmnigentSessionAfterHarvest": True},
-                    },
-                },
-            ),
+            request,
             artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
-            run_store=_RecordingBridgeStore() if revoked else None,
+            run_store=(
+                _RecordingBridgeStore() if revoked else store if durable else None
+            ),
         )
+    await engine.dispose()
 
     if revoked:
         assert not any(name in {"interrupt", "stop_session", "delete_session", "list_changed_files"} for name, _ in calls)
@@ -5222,12 +5266,14 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
     assert ("interrupt", "session-1") in calls
     assert ("stop_session", "session-1") in calls
     assert ("list_changed_files", "session-1") in calls
-    assert ("delete_session", "session-1") in calls
+    # Without a durable store there is nowhere to commit proof of the save.
+    assert (("delete_session", "session-1") in calls) is durable
     assert len(httpx_clients) == 2
     assert cleanup_harvest_client_ids == [id(httpx_clients[1])]
-    assert calls.index(("list_changed_files", "session-1")) < calls.index(
-        ("delete_session", "session-1")
-    )
+    if durable:
+        assert calls.index(("list_changed_files", "session-1")) < calls.index(
+            ("delete_session", "session-1")
+        )
     manifest_path = _captured_path(tmp_path, "output.omnigent.capture_manifest.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schemaVersion"] == "moonmind.omnigent.capture_manifest.v1"
@@ -5257,7 +5303,9 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
     assert external_state["endpointRef"] == "omnigent:endpoint:retry"
     assert external_state["retry"]["sessionResolution"] == "attached"
     assert external_state["retry"]["attached"] is True
-    assert external_state["retry"]["attachSource"] == "activity_heartbeat"
+    assert external_state["retry"]["attachSource"] == (
+        "bridge_session_store" if durable else "activity_heartbeat"
+    )
     assert external_state["retry"]["firstMessageOutcome"] == "pending"
     assert external_state["firstMessage"]["idempotencyMarkerPresent"] is True
     assert external_state["firstMessage"]["posted"] is False

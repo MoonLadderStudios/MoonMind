@@ -86,6 +86,8 @@ class FakeOmnigentServer:
         self.include_child_session_event = include_child_session_event
         self.scenario = scenario or FakeOmnigentScenario()
         self.session_ids: list[str] = []
+        self.deleted_session_ids: list[str] = []
+        self.items: list[dict[str, Any]] | None = None
         self.create_payloads: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.first_message_posted = asyncio.Event()
@@ -131,6 +133,7 @@ class FakeOmnigentServer:
         app = web.Application()
         app.router.add_get("/v1/agents", self.list_agents)
         app.router.add_get("/v1/hosts", self.list_hosts)
+        app.router.add_get("/v1/sessions", self.list_sessions)
         app.router.add_post("/v1/sessions", self.create_session)
         app.router.add_get("/v1/sessions/{session_id}", self.get_session)
         app.router.add_post("/v1/sessions/{session_id}/events", self.post_event)
@@ -139,6 +142,10 @@ class FakeOmnigentServer:
             self.resolve_elicitation,
         )
         app.router.add_delete("/v1/sessions/{session_id}", self.delete_session)
+        app.router.add_get("/v1/sessions/{session_id}/items", self.list_items)
+        app.router.add_get(
+            "/v1/sessions/{session_id}/child_sessions", self.list_child_sessions
+        )
         app.router.add_get("/v1/sessions/{session_id}/stream", self.stream)
         app.router.add_get(
             "/v1/sessions/{session_id}/resources/environments/default/changes",
@@ -215,11 +222,35 @@ class FakeOmnigentServer:
             ),
             "githubPrUrl": "https://github.example/org/repo/pull/42",
         }
+        if self.items is not None:
+            # Like the stock server, a snapshot holds only the latest items.
+            payload["items"] = self.items[-100:]
         if status == "failed":
             payload["diagnostics"] = [
                 {"code": "fake_failure", "message": "fake diagnostics"}
             ]
         return web.json_response(payload)
+
+    async def list_items(self, request: web.Request) -> web.Response:
+        items = self.items or []
+        after = request.query.get("after")
+        start = [item["id"] for item in items].index(after) + 1 if after else 0
+        end = start + min(int(request.query.get("limit", "100")), 100)
+        page = items[start:end]
+        return web.json_response(
+            {
+                "object": "list",
+                "data": page,
+                "last_id": page[-1]["id"] if page else None,
+                "has_more": end < len(items),
+            }
+        )
+
+    async def list_sessions(self, request: web.Request) -> web.Response:
+        return web.json_response({"object": "list", "data": [], "has_more": False})
+
+    async def list_child_sessions(self, request: web.Request) -> web.Response:
+        return web.json_response({"object": "list", "data": [], "has_more": False})
 
     async def post_event(self, request: web.Request) -> web.Response:
         if (fault := await self._fault(request, "sessions.events")) is not None:
@@ -250,6 +281,7 @@ class FakeOmnigentServer:
         return web.json_response({"ok": True})
 
     async def delete_session(self, request: web.Request) -> web.Response:
+        self.deleted_session_ids.append(request.match_info["session_id"])
         self.events.append(
             {
                 "type": "delete_session",

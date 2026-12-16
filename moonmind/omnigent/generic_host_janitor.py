@@ -10,10 +10,12 @@ closed also gets the failure code, written within a short allowance so a
 stalled store cannot hold up the pass. A bridge row still marked open after its
 exact owner run closed, and after its binding is cleaned, is then given a
 terminal status, so its journals expire through the ordinary artifact
-lifecycle. It never reconciles whether a calculated
-machine resource budget is trustworthy: there is no automatic resource
-accounting, only fixed per-container limits enforced directly by Docker and the
-host-count admission in ``moonmind.omnigent.host_capacity``.
+lifecycle. A provider-session deletion that was requested but never confirmed is
+finished for up to a day, by the same checks that first allowed it. The janitor
+never reconciles whether a calculated machine resource budget is trustworthy:
+there is no automatic resource accounting, only fixed per-container limits
+enforced directly by Docker and the host-count admission in
+``moonmind.omnigent.host_capacity``.
 """
 
 from __future__ import annotations
@@ -29,11 +31,13 @@ from moonmind.omnigent.runtime_bindings import (
     cleanup_failure_code,
     record_cleanup_failure,
 )
+from moonmind.omnigent.session_deletion import SessionDeletionRefused
 
 logger = logging.getLogger(__name__)
 
 _RUNTIME_BINDING_CONFLICT = "OMNIGENT_RUNTIME_BINDING_CONFLICT"
 _WORKSPACE_SAVE_DEFERRED = "OMNIGENT_WORKSPACE_SAVE_DEFERRED"
+_SESSION_DELETION_RETRY_WINDOW = timedelta(days=1)
 
 
 async def temporal_owner_has_closed(binding):
@@ -137,6 +141,7 @@ class GenericOmnigentHostJanitor:
         failure_record_budget_seconds: float = 10,
         bridge_sessions: Any = None,
         bridge_owner_closure: Any = temporal_bridge_owner_closure,
+        delete_session: Any = None,
     ) -> None:
         self._host_leases = host_leases
         self._runtime_bindings = runtime_bindings
@@ -148,6 +153,7 @@ class GenericOmnigentHostJanitor:
         self._failure_record_budget = failure_record_budget_seconds
         self._bridge_sessions = bridge_sessions
         self._bridge_owner_closure = bridge_owner_closure
+        self._delete_session = delete_session
 
     async def run(self) -> dict[str, Any]:
         deadline = asyncio.get_running_loop().time() + self._pass_budget
@@ -200,6 +206,9 @@ class GenericOmnigentHostJanitor:
         bridge = await self._reconcile_bridge_sessions(
             stale_before, deadline=deadline, failures=failures
         )
+        deletions = await self._finish_session_deletions(
+            deadline=deadline, failures=failures
+        )
         return {
             "examined": len(bindings) + len(leases),
             "runtimeBindingsExamined": len(bindings),
@@ -210,8 +219,60 @@ class GenericOmnigentHostJanitor:
             "bridgeSessionsExamined": sum(bridge.values()),
             "bridgeSessionsReconciled": bridge["reconciled"],
             "bridgeSessionsBlocked": bridge["blocked"],
+            "sessionDeletionsConfirmed": deletions["confirmed"],
+            "sessionDeletionsRefused": deletions["refused"],
             "failures": failures,
         }
+
+    async def _finish_session_deletions(
+        self, *, deadline: float, failures: list[dict[str, str]]
+    ) -> Counter[str]:
+        """Settle requested deletions whose outcome was never confirmed."""
+
+        outcomes: Counter[str] = Counter()
+        if self._bridge_sessions is None or self._delete_session is None:
+            return outcomes
+        try:
+            async with asyncio.timeout_at(deadline):
+                session_ids = (
+                    await self._bridge_sessions.list_unconfirmed_session_deletions(
+                        requested_after=datetime.now(UTC)
+                        - _SESSION_DELETION_RETRY_WINDOW
+                    )
+                )
+        except Exception as exc:
+            logger.warning(
+                "Generic host janitor could not list unconfirmed session deletions",
+                exc_info=exc,
+            )
+            failures.append(
+                {"stage": "sessionDeletions", "reason": cleanup_failure_code(exc)}
+            )
+            return outcomes
+        for session_id in session_ids:
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self._delete_session(session_id)
+            except SessionDeletionRefused as exc:
+                # The provider copy is safe; only a new harvest can change this.
+                logger.info(
+                    "Generic host janitor kept session %s: %s", session_id, exc.reason
+                )
+                outcomes["refused"] += 1
+            except Exception as exc:
+                code = cleanup_failure_code(exc)
+                logger.warning(
+                    "Generic host janitor could not confirm deletion of session %s (%s)",
+                    session_id,
+                    code,
+                    exc_info=exc,
+                )
+                failures.append({"omnigentSessionId": session_id, "reason": code})
+            else:
+                outcomes["confirmed"] += 1
+        return outcomes
 
     async def _reconcile_bridge_sessions(
         self,
