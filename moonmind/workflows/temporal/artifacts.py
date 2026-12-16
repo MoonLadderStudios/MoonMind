@@ -84,7 +84,7 @@ from moonmind.workflows.temporal.storage_io import (
     storage_io_scope,
 )
 from moonmind.provider_profiles.ownership import REQUESTER_OWNER_KEY
-from moonmind.security.acting_owner import current_owner_id
+from moonmind.security.acting_owner import current_owner_id, recorded_execution_owner
 from moonmind.security.resource_owner import (
     OPERATOR_OWNER_ID,
     names_owner,
@@ -1886,9 +1886,14 @@ class TemporalArtifactRepository:
                 f"{storage_key!r} has a pending deletion intent; "
                 "retry creation after sweeper reconciliation"
             )
+        # Container-job evidence names its owner's type as well as their id.
+        owner = await recorded_execution_owner(
+            self._session, "user", str(created_by_principal or "").removeprefix("user:")
+        )
         artifact = db_models.TemporalArtifact(
             artifact_id=artifact_id,
             created_by_principal=created_by_principal,
+            created_by_owner=owner != OPERATOR_OWNER_ID,
             content_type=content_type,
             size_bytes=size_bytes,
             sha256=sha256,

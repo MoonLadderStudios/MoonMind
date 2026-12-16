@@ -472,6 +472,7 @@ async def _has_pending_artifact_recovery(session: AsyncSession) -> bool:
                     select(TemporalArtifact.artifact_id)
                     .where(
                         TemporalArtifact.operator_recovery_granted.is_not(True),
+                        TemporalArtifact.created_by_owner.is_not(True),
                         artifact_recovery_owner_class(
                             TemporalArtifact.created_by_principal
                         ).in_(pending_classes),

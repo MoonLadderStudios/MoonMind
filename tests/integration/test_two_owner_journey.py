@@ -86,6 +86,16 @@ async def stack(control_plane_postgres_url, tmp_path, monkeypatch):
     async def resolve_image(image):
         return _SERVER_IMAGE_REF if "server" in image else _OPENCODE_HOST_IMAGE_REF
 
+    # Publish the conversion as startup does. Every request rechecks it, so the
+    # work each owner saves must keep the instance admitted.
+    monkeypatch.setenv("AUTH_PROVIDER", "disabled")
+    monkeypatch.delenv("DEFAULT_USER_ID", raising=False)
+    async with maker() as session:
+        conversion = await single_user_conversion.run_guarded_upgrade(
+            session, operator_authorized=True
+        )
+        assert conversion.published, conversion.to_sanitized_dict()
+
     async with maker() as session:
         await _seed_default_deployment(session, monkeypatch)
         await seed_bootstrap_policies(session, image_resolver=resolve_image)
@@ -93,10 +103,6 @@ async def stack(control_plane_postgres_url, tmp_path, monkeypatch):
     _configure_ready_host_image_pair(monkeypatch)
     monkeypatch.setenv("OMNIGENT_IMAGE_REF", _SERVER_IMAGE_REF)
 
-    async def converted(_session):
-        return SimpleNamespace()
-
-    monkeypatch.setattr(single_user_conversion, "completed_guarded_upgrade", converted)
     monkeypatch.setattr(
         auth_providers,
         "require_operator",
