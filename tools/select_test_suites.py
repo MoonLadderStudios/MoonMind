@@ -74,6 +74,9 @@ INTEGRATION_LANE_EXACT = {
     "tools/single_user_journey_provider.py": ("fresh-journey", "upgrade-journey"),
     "tools/host_network_reach.py": ("fresh-journey",),
     "tools/single_user_journey_cutover.py": ("upgrade-journey",),
+    # The two-owner rehearsal runs after the account-era upgrade, in its lane.
+    "tools/two_owner_journey_api.py": ("upgrade-journey",),
+    "tools/two_owner_journey_launches.py": ("upgrade-journey",),
     # Assessment admission across API, MCP, CLI, and security.assess: the
     # scoped-capability journeys in tests/integration/security/ are hermetic.
     "api_service/services/container_jobs.py": ("hermetic",),
@@ -250,6 +253,8 @@ INTEGRATION_CI_EXACT = {
     "tools/host_network_reach.py",
     "tools/single_user_journey_cutover.py",
     "tools/single_user_journey_browser.mjs",
+    "tools/two_owner_journey_api.py",
+    "tools/two_owner_journey_launches.py",
     "api_service/api/routers/executions.py",
     "api_service/api/routers/temporal_artifacts.py",
     "api_service/api/routers/recurring_workflows.py",

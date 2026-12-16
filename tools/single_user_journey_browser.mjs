@@ -13,6 +13,11 @@
  *           `single_user_journey_checks.py canceled` then confirms it came
  *           before the deferred start and that the API reports canceled.
  *
+ *   owner   open the dashboard as the second person in the state file's
+ *           "owners", whom only an API started through
+ *           tools/two_owner_journey_api.py recognizes. It must show their
+ *           schedule and run, and nothing of the operator's.
+ *
  *   controller-submit
  *           MoonLadderStudios/MoonMind#4502: on Settings Operations with an
  *           installed controller, submit the recorded target as an operator
@@ -34,12 +39,12 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 
 const [apiBase, stateFile, mode = "view"] = process.argv.slice(2);
-const MODES = ["view", "cancel", "controller-submit", "controller-reconnect"];
+const MODES = ["view", "cancel", "owner", "controller-submit", "controller-reconnect"];
 if (!apiBase || !stateFile || !MODES.includes(mode)) {
   console.error(`usage: single_user_journey_browser.mjs <api-base> <state-file> [${MODES.join("|")}]`);
   process.exit(2);
 }
-const writesState = mode !== "view";
+const writesState = !["view", "owner"].includes(mode);
 const base = apiBase.replace(/\/$/, "");
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 const timeout = Number(process.env.SINGLE_USER_JOURNEY_BROWSER_TIMEOUT_MS || "60000");
@@ -149,6 +154,34 @@ try {
     });
     if (hostileOrigin.status() !== 403) {
       throw new Error(`foreign Origin reached operator settings: ${hostileOrigin.status()}`);
+    }
+  } else if (mode === "owner") {
+    const { ownerId, work } = state.owners.second;
+    const operator = state.ownedWork;
+    const schedulePath = (owned) => `/schedules/${encodeURIComponent(owned.definitionId)}`;
+    const scheduleLink = (owned) => page.locator(`a[href="${schedulePath(owned)}"]`);
+    await page.context().addCookies([{ name: "moonmind-journey-owner", value: ownerId, url: base }]);
+    await visit("/schedules", async () => {
+      await scheduleLink(work).first().waitFor({ state: "attached" });
+      if (await scheduleLink(operator).count()) {
+        throw new Error("the second owner's dashboard lists the operator's schedule");
+      }
+    });
+    await visit(schedulePath(work), () =>
+      page.getByText(work.name).first().waitFor({ state: "visible" }),
+    );
+    await visit(`${workflowPath(work.runs[0])}/details`, () =>
+      scheduleLink(work).filter({ hasText: work.name }).first().waitFor({ state: "visible" }),
+    );
+    for (const [path, expected] of [
+      [`/api/recurring-workflows/${encodeURIComponent(work.definitionId)}`, 200],
+      [`/api/recurring-workflows/${encodeURIComponent(operator.definitionId)}`, 404],
+      [`/api/executions/${encodeURIComponent(operator.runs[0].workflowId)}`, 404],
+    ]) {
+      const status = await page.evaluate(async (url) => (await fetch(url)).status, path);
+      if (status !== expected) {
+        throw new Error(`the second owner's dashboard got ${status} from ${path}, expected ${expected}`);
+      }
     }
   } else if (mode.startsWith("controller-")) {
     await controllerJourney(page, visit, mode === "controller-submit");

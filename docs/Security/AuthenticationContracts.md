@@ -27,7 +27,10 @@ handler waiting on GitHub or Temporal.
 Each admission checks current pending recovery work through an indexed owner
 classification, rather than scanning retained artifact history or caching a
 successful readiness result. Restored human/ambiguous owners and revoked grants
-are visible immediately. The reserved disabled-mode scope is a separate index
+are visible immediately. An artifact records when a current owner creates it and
+then never counts as recovery work: both kinds of person are UUIDs, so without
+that record a second owner's first artifact would stop admission for everyone.
+The reserved disabled-mode scope is a separate index
 class, so changing that deployment configuration does not require a data rewrite.
 
 | Deployment | Admission |

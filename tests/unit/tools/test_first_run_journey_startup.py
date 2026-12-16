@@ -53,6 +53,13 @@ if args[:1] != ["compose"]:
         print("127.0.0.1:17321")
     elif args[:2] == ["image", "inspect"]:
         print("sha256:" + "a" * 64)
+    elif args[:2] == ["volume", "ls"]:
+        history = calls.with_suffix(".host.jsonl").read_text().splitlines()
+        removed = {name for line in history for name in json.loads(line)[2:]
+                   if json.loads(line)[:2] == ["volume", "rm"]}
+        kept = config.get("leftover_volumes", [])
+        print("\n".join(name for name in kept
+                        if name not in removed or config.get("volumes_in_use")))
     else:
         print(footprint.get(args[0], ""))
     raise SystemExit(footprint.get("host_status", 0))
@@ -70,6 +77,7 @@ entry = {
     "env_exists": (Path(os.environ["STARTUP_TEST_REPO"]) / ".env").exists(),
     "credentials": [key for key in config["credential_keys"] if key in os.environ],
     "workspace_volume": os.environ.get("MOONMIND_AGENT_WORKSPACES_VOLUME_NAME"),
+    "environment": {key: value for key, value in os.environ.items() if key.endswith("_VOLUME_NAME")},
     "control_network": os.environ.get("MOONMIND_CONTROL_PLANE_NETWORK"),
     "overrides": [json.loads(Path(args[index + 1]).read_text())
                   for index, item in enumerate(args[:-1])
@@ -131,7 +139,8 @@ with call.open("a") as output:
     output.write(json.dumps(sys.argv[1:]) + "\n")
 state = Path(sys.argv[sys.argv.index("--state-file") + 1])
 state.parent.mkdir(parents=True, exist_ok=True)
-state.write_text("{}")
+run = {"workflowId": "mm:scheduled", "temporalRunId": "first-run"}
+state.write_text(json.dumps({"ownedWork": {"runs": [run]}}))
 """
 
 
@@ -151,7 +160,12 @@ class Journey:
     source_revision: str
 
     def run(
-        self, *, upgrade: bool = False, controller: bool = False, **config: object
+        self,
+        *,
+        upgrade: bool = False,
+        controller: bool = False,
+        two_owners: bool = False,
+        **config: object,
     ) -> subprocess.CompletedProcess:
         self.config.write_text(
             json.dumps({"credential_keys": CREDENTIAL_KEYS, **config})
@@ -160,7 +174,15 @@ class Journey:
             [
                 "bash",
                 str(self.repo / "tools/first_run_journey_3938.sh"),
-                *(["--upgrade"] if upgrade else ["--controller"] if controller else []),
+                *(
+                    ["--upgrade"]
+                    if upgrade
+                    else (
+                        ["--controller"]
+                        if controller
+                        else ["--two-owners"] if two_owners else []
+                    )
+                ),
             ],
             cwd=self.repo,
             env=self.env,
@@ -252,6 +274,8 @@ raise SystemExit(0 if result['passed'] else 1)
     (tools / "single_user_journey_browser.mjs").write_text(
         "// External browser counterpart.\n"
     )
+    for helper in ("two_owner_journey_api.py", "two_owner_journey_launches.py"):
+        (tools / helper).write_text("# Runs only inside the API container.\n")
     (repo / "docker-compose.yaml").write_text("services: {}\n")
     (repo / "fixture-release").write_text("source\n")
     for command in (
@@ -898,19 +922,181 @@ def test_upgrade_isolation_uses_each_releases_actual_workers(journey):
     journey.assert_cleaned()
 
 
-@pytest.mark.parametrize("mode", ["fresh", "upgrade", "controller"])
+@pytest.mark.parametrize("mode", ["fresh", "upgrade", "controller", "two-owners"])
 def test_only_missing_controller_fixture_disables_integrated_service(journey, mode):
     result = journey.run(
-        upgrade=mode == "upgrade", controller=mode == "controller",
-        candidate_statuses=[7], source_statuses=[7], lines=1,
-        compose_config={"services": {"api": {}, "controller": {}, "minio": {"image": "test-minio"}}},
+        upgrade=mode == "upgrade",
+        controller=mode == "controller",
+        two_owners=mode == "two-owners",
+        candidate_statuses=[7],
+        source_statuses=[7],
+        lines=1,
+        compose_config={
+            "services": {"api": {}, "controller": {}, "minio": {"image": "test-minio"}}
+        },
     )
     assert result.returncode != 0  # Stop after observing real startup arguments.
     startups = journey.startups()
     assert startups
     isolation = startups[0]["overrides"][0]["services"]
-    if mode == "controller":
+    # The cutover helper is the controller of the two-owner upgrade, so the old
+    # release must not run its own against the same state.
+    if mode in {"controller", "two-owners"}:
         assert isolation["controller"]["profiles"] == ["journey-controller-intentionally-absent"]
     else:
         assert "controller" not in isolation
     journey.assert_cleaned()
+
+
+def _host_calls(journey: Journey) -> list[list[str]]:
+    log = journey.docker_calls.with_suffix(".host.jsonl")
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def _command(call: dict) -> str | None:
+    """The command an API container is given, when an override replaces it."""
+
+    for overlay in reversed(call["overrides"]):
+        command = overlay.get("services", {}).get("api", {}).get("command")
+        if command:
+            return " ".join(command)
+    return None
+
+
+def test_two_owner_journey_saves_upgrades_and_only_then_adds_owners(
+    journey: Journey,
+) -> None:
+    result = journey.run(two_owners=True, lines=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in journey.api_calls.read_text().splitlines()]
+    phases = [(call[0], call[call.index("--label") + 1]) for call in calls]
+    upgraded = phases.index(("controller_conversion", "before-upgrade"))
+    assert [name for name, _ in phases[:upgraded]] == [
+        "populate",
+        "canceled",
+        "credential",
+        "verify",
+        "owned_work",
+        "owned_launches",
+        "generate",
+        "generated_verify",
+    ]
+    after = phases.index(("populate", "after-upgrade"))
+    assert [name for name, _ in phases[upgraded:after]] == [
+        "controller_conversion",
+        "verify",
+        "generated_verify",
+        "owned_work_retained",
+        "owned_schedule",
+        "owned_launches",
+        "two_owners",
+        "owned_launches",
+        "owner_selection_off",
+        "release",
+    ]
+    # The ordinary journey then passes on the same stack.
+    assert [name for name, _ in phases[after:]][-2:] == ["generate", "generated_verify"]
+    check = calls[upgraded]
+    assert check[check.index("--expect") + 1] == "fresh_init"
+    # Both releases accept the same requests; nothing is sent in an old shape.
+    assert not any("--pre-upgrade-release" in call for call in calls)
+
+    # The runner boots only the old release; the controller installs the new one.
+    assert [call["phase"] for call in journey.startups()] == ["source"]
+    receipt = json.loads(
+        (journey.logs / "two-owners/state/routing-cutover.json").read_text()
+    )
+    assert receipt["passed"] and not receipt["candidate_work_started"]
+    journey.assert_cleaned()
+
+
+def test_owner_selection_runs_only_while_the_owners_are_checked(
+    journey: Journey,
+) -> None:
+    result = journey.run(two_owners=True, lines=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    recreated = [
+        call
+        for call in journey.calls()
+        if call["command"][:1] == ["up"] and call["command"][-1] == "api"
+    ]
+    launcher = "python /opt/moonmind-journey/two_owner_journey_api.py"
+    assert [_command(call) for call in recreated] == [launcher, None]
+    (mount,) = [
+        volume
+        for overlay in recreated[0]["overrides"]
+        for volume in overlay.get("services", {}).get("api", {}).get("volumes", [])
+    ]
+    assert mount["source"] == str(journey.repo / "tools/two_owner_journey_api.py")
+    assert mount["read_only"] is True
+    for mode in ("upgrade", "controller", "fresh"):
+        journey.docker_calls.unlink()
+        journey.run(
+            **{"upgrade": mode == "upgrade", "controller": mode == "controller"}
+        )
+        assert "two_owner_journey_api" not in journey.docker_calls.read_text()
+
+
+def test_scheduled_runs_are_read_from_inside_the_api_container(
+    journey: Journey,
+) -> None:
+    result = journey.run(two_owners=True, lines=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    read = ["exec", "-T", "api", "python", "-", "mm:scheduled", "first-run"]
+    assert sum(call["command"] == read for call in journey.calls()) == 3
+    assert (
+        journey.logs / "two-owners/state/before-upgrade-launches.json"
+    ).read_text().strip() == "external Docker observation"
+
+
+def test_two_owner_journey_starts_without_an_earlier_runs_volumes(
+    journey: Journey,
+) -> None:
+    leftovers = [
+        "moonmind-test-startup-unit_postgres-data",
+        "moonmind-test-startup-unit-secrets",
+    ]
+    result = journey.run(two_owners=True, lines=1, leftover_volumes=leftovers)
+    assert result.returncode == 0, result.stdout + result.stderr
+    label = "label=com.docker.compose.project=moonmind-test-startup-unit"
+    hosts = _host_calls(journey)
+    listings = [call for call in hosts if call[:2] == ["volume", "ls"]]
+    # Only this project's own volumes are ever looked at, so only they can go.
+    assert listings and all(label in call for call in listings)
+    assert [call for call in hosts if call[:2] == ["volume", "rm"]] == [
+        ["volume", "rm", *leftovers]
+    ]
+
+
+def test_two_owner_journey_refuses_volumes_it_could_not_remove(
+    journey: Journey,
+) -> None:
+    result = journey.run(
+        two_owners=True, leftover_volumes=["in-use"], volumes_in_use=True
+    )
+    assert result.returncode != 0
+    assert "in-use" in result.stderr
+    assert not journey.docker_calls.exists() or not journey.startups()
+
+
+@pytest.mark.parametrize("mode", ["fresh", "upgrade", "controller", "two-owners"])
+def test_every_named_volume_belongs_to_the_disposable_project(
+    journey: Journey, mode: str
+) -> None:
+    compose = (SCRIPT.parents[1] / "docker-compose.yaml").read_text()
+    named = set(re.findall(r"name: \$\{(\w+_VOLUME_NAME):-", compose))
+    assert "MOONMIND_RETRIEVAL_STATE_VOLUME_NAME" in named
+    journey.run(
+        upgrade=mode == "upgrade",
+        controller=mode == "controller",
+        two_owners=mode == "two-owners",
+        candidate_statuses=[7],
+        source_statuses=[7],
+        lines=1,
+    )
+    environment = journey.startups()[0]["environment"]
+    assert {
+        name
+        for name in named
+        if not environment.get(name, "").startswith("moonmind-test-startup-unit-")
+    } == set()

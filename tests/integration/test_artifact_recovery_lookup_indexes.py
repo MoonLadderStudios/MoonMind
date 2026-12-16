@@ -22,6 +22,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.integration_ci, pytest.mark.a
 MIGRATION = importlib.import_module(
     "api_service.migrations.versions.401_artifact_recovery_lookup_indexes"
 )
+OWNER_MIGRATION = importlib.import_module(
+    "api_service.migrations.versions.427_artifact_owner_marks"
+)
 RECOVERY_INDEX = "ix_temporal_artifacts_recovery_owner"
 JOURNAL_INDEX = "ix_omnigent_bridge_session_events_artifact_ref"
 
@@ -174,6 +177,62 @@ async def test_negative_recovery_probe_uses_migrated_index_with_generic_plans(
         )
         await restarted.commit()
         assert not await conversion._has_pending_artifact_recovery(restarted)
+
+
+async def test_owners_saved_work_neither_blocks_nor_slows_admission(
+    lookup_database, monkeypatch
+):
+    monkeypatch.setenv("AUTH_PROVIDER", "disabled")
+    monkeypatch.delenv("DEFAULT_USER_ID", raising=False)
+    person = str(uuid4())
+    columns = [
+        column
+        for column in TemporalArtifact.__table__.c
+        if column.name != "created_by_owner"
+    ]
+    async with lookup_database.begin() as connection:
+        await migrate(connection, "downgrade", OWNER_MIGRATION)
+        await connection.execute(
+            text(
+                "INSERT INTO temporal_artifacts "
+                "(artifact_id, storage_key, created_by_principal, metadata) "
+                "VALUES ('retained', 'retained', :person, '{}')"
+            ),
+            {"person": person},
+        )
+        before = (await connection.execute(select(*columns))).all()
+        await migrate(connection, "upgrade", OWNER_MIGRATION)
+        assert (await connection.execute(select(*columns))).all() == before
+    async with AsyncSession(lookup_database) as session:
+        # Upgrading never mistakes a retained person's work for a current owner's.
+        assert await conversion._has_pending_artifact_recovery(session)
+        await session.execute(
+            update(TemporalArtifact).values(operator_recovery_granted=True)
+        )
+        await session.execute(
+            insert(TemporalArtifact),
+            [
+                {
+                    "artifact_id": f"owned-{number}",
+                    "storage_key": f"owned-{number}",
+                    "created_by_principal": person,
+                    "created_by_owner": True,
+                    "metadata_json": {"saved": "x" * 128},
+                }
+                for number in range(12000)
+            ],
+        )
+        await session.commit()
+        await session.execute(text("ANALYZE temporal_artifacts"))
+        pending, (statement, parameters) = await recovery_statement(
+            session, lookup_database
+        )
+        assert not pending
+        plan = await generic_plan(await session.connection(), statement, parameters)
+        assert_indexed(plan, RECOVERY_INDEX)
+        assert (
+            plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"] < 32
+        )
 
 
 async def test_journal_reference_lookup_uses_migrated_index(lookup_database):

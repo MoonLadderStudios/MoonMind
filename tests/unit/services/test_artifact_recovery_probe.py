@@ -1,14 +1,16 @@
 """Admission probes stay indexed while observing new recovery work immediately."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, insert, update
+from sqlalchemy import Column, MetaData, Table, Uuid, event, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from api_service.db.models import TemporalArtifact
+from api_service.db import models
+from api_service.db.models import TemporalArtifact, TemporalArtifactDeletionIntent
 from api_service.services import single_user_conversion as conversion
+from moonmind.workflows.temporal.artifacts import TemporalArtifactRepository
 
 pytestmark = pytest.mark.asyncio
 
@@ -18,6 +20,7 @@ async def artifact_database(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/artifacts.db")
     async with engine.begin() as connection:
         await connection.run_sync(TemporalArtifact.__table__.create)
+        await connection.run_sync(TemporalArtifactDeletionIntent.__table__.create)
     try:
         yield engine
     finally:
@@ -104,6 +107,66 @@ async def test_recovery_probe_preserves_machine_and_ambiguous_owner_boundaries(
         )
         await session.commit()
         assert await conversion._has_pending_artifact_recovery(session) is pending
+
+
+RETIRED_PERSON = UUID("22222222-2222-4222-8222-222222222222")
+
+
+@pytest.mark.parametrize(
+    ("principal", "pending"),
+    [
+        ("11111111-1111-4111-8111-111111111111", False),
+        # Container-job evidence names its owner's type too.
+        ("user:11111111-1111-4111-8111-111111111111", False),
+        ("operator", False),
+        # Their work may still be running after the upgrade that retired them.
+        (str(RETIRED_PERSON), True),
+        (f"user:{RETIRED_PERSON}", True),
+        ("unknown-owner", True),
+        ("user:unknown-owner", True),
+        ("user:" + conversion.DEPLOYMENT_SUBJECT_ID, True),
+    ],
+)
+async def test_work_an_owner_saves_now_is_not_unconverted_history(
+    artifact_database, monkeypatch, principal, pending
+):
+    monkeypatch.setenv("AUTH_PROVIDER", "oidc")
+    accounts = Table("retired_user", MetaData(), Column("id", Uuid))
+    async with AsyncSession(artifact_database) as session:
+        await (await session.connection()).run_sync(accounts.create)
+        await session.execute(insert(accounts).values(id=RETIRED_PERSON))
+        created = await TemporalArtifactRepository(session).create_artifact(
+            artifact_id="saved-now",
+            created_by_principal=principal,
+            content_type="text/plain",
+            size_bytes=1,
+            sha256=None,
+            storage_backend=models.TemporalArtifactStorageBackend.LOCAL_FS,
+            storage_key="saved-now",
+            encryption=models.TemporalArtifactEncryption.NONE,
+            retention_class=models.TemporalArtifactRetentionClass.STANDARD,
+            redaction_level=models.TemporalArtifactRedactionLevel.NONE,
+            metadata_json=None,
+            expires_at=None,
+            upload_mode=models.TemporalArtifactUploadMode.SINGLE_PUT,
+            upload_id=None,
+            upload_expires_at=None,
+        )
+        # The operator gains no recovery access to another owner's bytes.
+        assert created.operator_recovery_granted is False
+        await session.commit()
+        assert await conversion._has_pending_artifact_recovery(session) is pending
+
+        # A restored row of the same person is history, and still blocks.
+        session.add(
+            TemporalArtifact(
+                artifact_id="restored",
+                storage_key="restored",
+                created_by_principal="11111111-1111-4111-8111-111111111111",
+            )
+        )
+        await session.commit()
+        assert await conversion._has_pending_artifact_recovery(session)
 
 
 @pytest.mark.parametrize("auth_provider", ["disabled", "oidc"])

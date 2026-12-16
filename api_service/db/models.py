@@ -3051,6 +3051,11 @@ class TemporalArtifact(Base):
     operator_recovery_granted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"),
     )
+    # Set when a current owner other than the operator creates the artifact.
+    # Account-era people are UUIDs too, but their work needs the conversion.
+    created_by_owner: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+    )
     dependency_request_sha256: Mapped[str | None] = mapped_column(
         String(64), nullable=True
     )
@@ -3185,8 +3190,14 @@ class TemporalArtifact(Base):
 Index(
     "ix_temporal_artifacts_recovery_owner",
     Grouping(artifact_recovery_owner_class(TemporalArtifact.created_by_principal)),
-    postgresql_where=TemporalArtifact.operator_recovery_granted.is_not(True),
-    sqlite_where=TemporalArtifact.operator_recovery_granted.is_not(True),
+    postgresql_where=and_(
+        TemporalArtifact.operator_recovery_granted.is_not(True),
+        TemporalArtifact.created_by_owner.is_not(True),
+    ),
+    sqlite_where=and_(
+        TemporalArtifact.operator_recovery_granted.is_not(True),
+        TemporalArtifact.created_by_owner.is_not(True),
+    ),
 )
 
 

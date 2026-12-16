@@ -1005,6 +1005,14 @@ def test_single_user_integration_never_selects_reliability_journey() -> None:
         ("tools/single_user_journey_provider.py", {"fresh-journey", "upgrade-journey"}),
         ("tools/host_network_reach.py", {"fresh-journey"}),
         ("tools/single_user_journey_cutover.py", {"upgrade-journey"}),
+        # The hermetic two-owner test runs these against the real API as well.
+        (
+            "tools/single_user_journey_checks.py",
+            set(select_test_suites.INTEGRATION_LANES),
+        ),
+        ("tools/two_owner_journey_api.py", {"hermetic", "upgrade-journey"}),
+        ("tools/two_owner_journey_launches.py", {"hermetic", "upgrade-journey"}),
+        ("tests/integration/test_two_owner_journey.py", {"hermetic"}),
         (
             "tests/integration/reliability/test_checkpoint_cold_resume.py",
             set(select_test_suites.INTEGRATION_LANES),
