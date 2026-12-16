@@ -10,7 +10,7 @@ import logging
 import math
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -487,6 +487,10 @@ class _MarkedTurnStartWatchdog:
         self.ever_active = False
         self.currently_active = False
         self.active_response_known_terminal = False
+        self.unsettled_work: str | None = None
+        # A completion was withheld for unsettled work. The evidence that offered
+        # it may not be sent again, so a closed stream must not end the turn.
+        self.completion_held = False
         self.progress = False
         self._terminal_response_ids: dict[str, None] = {}
         self.stall_timeout_seconds = stall_timeout_seconds
@@ -549,7 +553,7 @@ class _MarkedTurnStartWatchdog:
             self._record_progress(completed_at)
         if (
             self.stall_timeout_seconds is not None
-            and self.currently_active
+            and (self.currently_active or self.unsettled_work)
             and normalize_omnigent_observation(snapshot)
             not in {"awaiting_approval", "intervention_requested"}
             and started_at - self.last_progress_at >= self.stall_timeout_seconds
@@ -619,6 +623,9 @@ class _MarkedTurnStartWatchdog:
         )
         if self.currently_active:
             self.ever_active = True
+        self.unsettled_work = _snapshot_unsettled_work(
+            snapshot, terminal_response_ids=self._terminal_response_ids
+        )
         if bool(turn_state.get("progress")):
             self.progress = True
         # Host liveness is observed when the snapshot arrives: a slow read
@@ -696,10 +703,11 @@ class _MarkedTurnStartWatchdog:
         *,
         observation_started_at: float,
     ) -> None:
-        if not _snapshot_projects_lost_host(snapshot) or turn_state.get(
-            "terminalAssistantAfterWork"
+        if not _snapshot_projects_lost_host(snapshot) or (
+            turn_state.get("terminalAssistantAfterWork") and not self.unsettled_work
         ):
-            # A finished turn no longer needs its host.
+            # A finished turn no longer needs its host. A preamble with work
+            # still outstanding is not finished, whatever its last item is.
             self.host_offline_since = None
             return
         if self.host_offline_since is None:
@@ -723,6 +731,7 @@ class _MarkedTurnStartWatchdog:
             "turnEverActive": self.ever_active,
             "turnCurrentlyActive": self.currently_active,
             "turnActiveResponseKnownTerminal": self.active_response_known_terminal,
+            "turnUnsettledWork": self.unsettled_work,
             "turnTerminalResponseIds": list(self._terminal_response_ids),
             "turnProgressSignature": self.progress_signature,
             "turnLastProgressAt": self.last_progress_wall_time,
@@ -1742,6 +1751,27 @@ def _snapshot_projects_active_response(snapshot: Mapping[str, Any]) -> bool:
     return _snapshot_active_response_id(snapshot) is not None
 
 
+def _snapshot_unsettled_work(
+    snapshot: Mapping[str, Any], *, terminal_response_ids: Collection[str]
+) -> str | None:
+    """Name the live evidence that contradicts an idle projection, if any.
+
+    Omnigent clears the active response on its own idle edge, so one projected
+    beside ``idle`` began after that edge, unless the stream already reported
+    that exact response ended. An unanswered prompt or an unconsumed message is
+    work the provider still owes whatever its status says.
+    """
+
+    response_id = _snapshot_active_response_id(snapshot)
+    if response_id and response_id not in terminal_response_ids:
+        return "active_response"
+    if snapshot.get("pending_elicitations"):
+        return "pending_elicitation"
+    if snapshot.get("pending_inputs"):
+        return "pending_input"
+    return None
+
+
 def _snapshot_projects_live_native_turn(snapshot: Mapping[str, Any]) -> bool:
     """Return whether a native harness reports its own turn as still running.
 
@@ -2147,7 +2177,8 @@ async def _await_marked_turn_terminal(
     turn_start_timeout_seconds: float = _MARKED_TURN_START_TIMEOUT_SECONDS,
     start_watchdog: _MarkedTurnStartWatchdog | None = None,
     allow_same_session_continuation: bool = False,
-) -> tuple[str, dict[str, Any]]:
+    stream_open: bool = False,
+) -> tuple[str, dict[str, Any]] | None:
     """Wait until a terminal event is stably projected into the marked turn.
 
     Omnigent sessions are interactive and normally return to ``idle`` after a
@@ -2158,6 +2189,14 @@ async def _await_marked_turn_terminal(
     decision. A live, response-correlated native running/idle pair may skip that
     wait only when the marked snapshot also proves a completed final answer.
     Generic terminal frames and transient last assistants remain candidates.
+
+    An idle projection beside unsettled work (see :func:`_snapshot_unsettled_work`)
+    is stale and never completes, however long the transcript stays quiet. This
+    poll does not read the event stream, so a caller that still has one passes
+    ``stream_open`` and gets ``None`` back: the frames that say how the work
+    ends must be consumed, and its periodic observations re-enter this poll.
+    Without a stream the poll itself waits. Either way the watchdog's stall,
+    approval and host-loss budgets bound the wait.
 
     OpenCode can leave the interactive session status at ``running`` after a
     post-dispatch terminal event when the bounded transcript ends with a tool
@@ -2294,6 +2333,12 @@ async def _await_marked_turn_terminal(
         elif native_children_absent:
             # The corroborating read changed or is no longer trustworthy.
             native_terminal_response_id = None
+        held = bool(
+            inactive and terminal_status == "completed" and watchdog.unsettled_work
+        )
+        if held and stream_open:
+            watchdog.completion_held = True
+            return None
         terminal_event_tool_only_candidate = bool(
             not inactive
             and not _snapshot_projects_live_native_turn(snapshot)
@@ -2304,6 +2349,7 @@ async def _await_marked_turn_terminal(
         )
         stable_candidate = bool(
             progress
+            and not held
             and not turn_state["unfinishedToolCall"]
             and (
                 inactive
@@ -2458,7 +2504,8 @@ async def _reconcile_inactive_marked_turn(
     consume the Activity's entire ScheduleToClose budget. Reconcile only when
     the provider snapshot is inactive and the marked turn has completed tool
     structure; the existing bounded quiet-period poll remains the terminal
-    authority and prevents stale idle projections from ending active work.
+    authority and prevents stale idle projections from ending active work. Its
+    callers own a stream, so a turn it finds unsettled returns ``None``.
 
     When a ``start_watchdog`` is supplied, every candidate snapshot is observed
     by it *before* terminal eligibility is tested, so an active projection seen
@@ -2510,6 +2557,7 @@ async def _reconcile_inactive_marked_turn(
         quiet_period_seconds=quiet_period_seconds,
         tool_only_quiet_period_seconds=tool_only_quiet_period_seconds,
         start_watchdog=start_watchdog,
+        stream_open=True,
     )
 
 
@@ -4250,10 +4298,7 @@ async def run_omnigent_execution(
                             # stream open for the current turn's terminal event
                             # instead of accepting stale completion.
                             continue
-                        (
-                            terminal_status,
-                            terminal_snapshot_override,
-                        ) = await _await_marked_turn_terminal(
+                        settled = await _await_marked_turn_terminal(
                             client=client,
                             session_id=session_id,
                             marker=marker,
@@ -4273,7 +4318,11 @@ async def run_omnigent_execution(
                             timeout_seconds=marked_turn_timeout_seconds,
                             start_watchdog=start_watchdog,
                             allow_same_session_continuation=allow_same_session_continuation,
+                            stream_open=True,
                         )
+                        if settled is None:
+                            continue
+                        terminal_status, terminal_snapshot_override = settled
                         if normalized == "idle" and terminal_status == "completed":
                             completed_snapshot = dict(
                                 terminal_snapshot_override or terminal_snapshot
@@ -4351,7 +4400,7 @@ async def run_omnigent_execution(
                         observation_started_at=final_snapshot_observed_at,
                         observation_completed_at=final_snapshot_completed_at,
                     )
-                if (
+                if start_watchdog.completion_held or (
                     closed_turn_state is not None
                     and closed_turn_state["boundarySource"] is not None
                     and not closed_turn_state["progress"]
@@ -4364,7 +4413,7 @@ async def run_omnigent_execution(
                     # it rather than an immediate ambiguous failure. Keep
                     # polling the ordered snapshot; the watchdog fails with the
                     # typed code at its deadline, or the poll follows the turn
-                    # to its terminal if work appears.
+                    # to its terminal if work appears. A held turn polls too.
                     terminal_status, final_snapshot = await _await_marked_turn_terminal(
                         client=client,
                         session_id=session_id,
@@ -4452,10 +4501,11 @@ async def run_omnigent_execution(
                     # derived from the snapshot so the durable event index records
                     # how the run ended; otherwise diagnostics/Workflow Chat would
                     # see a terminal session row with no terminal event (§7.2).
+                    # An interactive session that finished still projects idle.
                     normalized_bridge_event = build_omnigent_bridge_event(
                         payload={
                             "type": "session.final_snapshot",
-                            "session": final_snapshot,
+                            "session": {**final_snapshot, "status": terminal_status},
                         },
                         sequence=event_count["value"] + 1,
                         request=request,
