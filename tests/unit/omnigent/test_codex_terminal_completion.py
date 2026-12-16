@@ -983,15 +983,27 @@ def test_terminal_event_that_arrives_late_releases_a_held_turn(
     assert 260 <= effects[0][1] <= 265
 
 
-def test_stream_that_closes_behind_a_held_idle_edge_keeps_the_turn(
-    monkeypatch, tmp_path
+@_ATTACHMENTS
+@pytest.mark.parametrize("held_from", [0, 50])
+def test_stream_that_closes_behind_a_held_turn_keeps_the_turn(
+    monkeypatch, tmp_path, reattached, held_from
 ):
+    # The hold is found on the idle edge, on reattachment, or (from 50 seconds)
+    # only by a periodic observation, because that idle edge was never delivered.
+    working = _stale_idle()
+    working.update(status="running", active_response_id=RESPONSE_ID)
     result, effects = _run_step(
         monkeypatch,
         tmp_path,
-        reattached=None,
-        snapshots={0: _stale_idle("active-response"), 200: _stale_idle()},
-        frames=_frames(None),
+        reattached=reattached,
+        snapshots={
+            0: working,
+            held_from: _stale_idle("active-response"),
+            200: _stale_idle(),
+        },
+        frames=(
+            {100: {"type": "session.heartbeat"}} if held_from else _frames(reattached)
+        ),
         stream_ends=True,
     )
     assert result.metadata["normalizedStatus"] == "completed"

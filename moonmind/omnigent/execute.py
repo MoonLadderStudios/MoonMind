@@ -488,6 +488,9 @@ class _MarkedTurnStartWatchdog:
         self.currently_active = False
         self.active_response_known_terminal = False
         self.unsettled_work: str | None = None
+        # A completion was withheld for unsettled work. The evidence that offered
+        # it may not be sent again, so a closed stream must not end the turn.
+        self.completion_held = False
         self.progress = False
         self._terminal_response_ids: dict[str, None] = {}
         self.stall_timeout_seconds = stall_timeout_seconds
@@ -2334,6 +2337,7 @@ async def _await_marked_turn_terminal(
             inactive and terminal_status == "completed" and watchdog.unsettled_work
         )
         if held and stream_open:
+            watchdog.completion_held = True
             return None
         terminal_event_tool_only_candidate = bool(
             not inactive
@@ -4009,8 +4013,6 @@ async def run_omnigent_execution(
                     idle_tick_seconds=_TERMINAL_RECONCILIATION_INTERVAL_SECONDS,
                 )
             next_terminal_reconciliation_at = 0.0
-            # A completion edge was observed while work was still outstanding.
-            completion_held = False
             native_account_usage = NativeAccountUsagePublisher(
                 profile_authorization=profile_authorization, session_id=session_id
             )
@@ -4319,7 +4321,6 @@ async def run_omnigent_execution(
                             stream_open=True,
                         )
                         if settled is None:
-                            completion_held = True
                             continue
                         terminal_status, terminal_snapshot_override = settled
                         if normalized == "idle" and terminal_status == "completed":
@@ -4399,7 +4400,7 @@ async def run_omnigent_execution(
                         observation_started_at=final_snapshot_observed_at,
                         observation_completed_at=final_snapshot_completed_at,
                     )
-                if completion_held or (
+                if start_watchdog.completion_held or (
                     closed_turn_state is not None
                     and closed_turn_state["boundarySource"] is not None
                     and not closed_turn_state["progress"]
@@ -4412,8 +4413,7 @@ async def run_omnigent_execution(
                     # it rather than an immediate ambiguous failure. Keep
                     # polling the ordered snapshot; the watchdog fails with the
                     # typed code at its deadline, or the poll follows the turn
-                    # to its terminal if work appears. A held completion edge
-                    # polls too: that edge will not be sent again.
+                    # to its terminal if work appears. A held turn polls too.
                     terminal_status, final_snapshot = await _await_marked_turn_terminal(
                         client=client,
                         session_id=session_id,
