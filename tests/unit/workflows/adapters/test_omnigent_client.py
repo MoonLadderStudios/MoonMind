@@ -1257,6 +1257,8 @@ async def test_deletion_evidence_reads_ask_for_more_than_the_server_default() ->
     )
     await client.list_workspace_files("sess_1", limit=100)
     await client.list_session_files("sess_1", limit=100)
+    await client.list_workspace_files("sess_1", limit=100, after="docs/a b.md")
+    await client.list_session_files("sess_1", limit=100, after="file-9")
     await client.list_session_child_sessions("sess_1", limit=1000, descendants=True)
     await client.list_sessions(kind="sub_agent")
     await client.list_session_items("sess_1")
@@ -1266,6 +1268,11 @@ async def test_deletion_evidence_reads_ask_for_more_than_the_server_default() ->
     assert requests == [
         (f"{session}/resources/environments/default/filesystem", {"limit": "100"}),
         (f"{session}/resources/files", {"limit": "100"}),
+        (
+            f"{session}/resources/environments/default/filesystem",
+            {"limit": "100", "after": "docs/a b.md"},
+        ),
+        (f"{session}/resources/files", {"limit": "100", "after": "file-9"}),
         (f"{session}/child_sessions", {"limit": "1000", "descendants": "true"}),
         (
             "/v1/sessions",

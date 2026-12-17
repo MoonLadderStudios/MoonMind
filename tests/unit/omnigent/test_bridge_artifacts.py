@@ -13,7 +13,6 @@ import pytest
 
 from moonmind.omnigent import bridge_artifacts
 from moonmind.omnigent.bridge_artifacts import (
-    BridgeResourceHarvester,
     LocalOmnigentArtifactGateway,
     OmnigentArtifactError,
     OmnigentCaptureBundle,
@@ -125,7 +124,7 @@ class FakeHarvestClient:
     async def list_changed_files(self, _session_id: str) -> dict[str, Any]:
         return {"items": [{"path": "src/app.py"}]}
 
-    async def list_workspace_files(self, _session_id: str) -> dict[str, Any]:
+    async def list_workspace_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
         return {
             "items": [
                 {"path": "README.md", "type": "file"},
@@ -142,7 +141,7 @@ class FakeHarvestClient:
     async def get_workspace_diff(self, _session_id: str, path: str) -> bytes:
         return f"diff --git a/{path} b/{path}\n".encode("utf-8")
 
-    async def list_session_files(self, _session_id: str) -> dict[str, Any]:
+    async def list_session_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
         return {"items": [{"id": "file-1", "filename": "session.log"}]}
 
     async def get_session_file_content(self, _session_id: str, _file_id: str) -> bytes:
@@ -161,6 +160,33 @@ class OversizedHarvestClient(FakeHarvestClient):
 
     async def get_session_file_content(self, _session_id: str, _file_id: str) -> bytes:
         return b"too large"
+
+
+async def _harvest(
+    client: Any, root: Path, *, raw_events: list[dict[str, Any]] | None = None
+) -> tuple[dict[str, Any], LocalOmnigentArtifactGateway]:
+    """Capture a finished session's resources and return the saved manifest."""
+
+    gateway = LocalOmnigentArtifactGateway(root=root)
+    bundle = await _build_capture_bundle_impl(
+        client=client,
+        artifact_gateway=gateway,
+        request=_request(),
+        session_id="session-1",
+        agent_id="agent-1",
+        initial_snapshot=None,
+        final_snapshot={"id": "session-1", "status": "completed"},
+        first_message_request=None,
+        first_message_response=None,
+        first_message_posted=True,
+        first_message_response_identifiers=None,
+        raw_events=raw_events or [],
+        normalized_events=[],
+        terminal_status="completed",
+        diagnostics={},
+        harvest_resources=True,
+    )
+    return json.loads(await gateway.read_text(bundle.capture_manifest_ref)), gateway
 
 
 @pytest.mark.asyncio
@@ -214,18 +240,7 @@ async def test_resource_harvester_preserves_download_or_records_preview_unavaila
     client = OmnigentHttpClient(
         base_url="https://omnigent.test", transport=httpx.MockTransport(handler)
     )
-    refs = {}
-    manifest = {"patchUnavailable": True, "artifactRefs": refs}
-    gateway = LocalOmnigentArtifactGateway(root=tmp_path)
-    harvester = BridgeResourceHarvester(
-        client=client,
-        artifact_gateway=gateway,
-        request=_request(),
-        session_id="session",
-        manifest=manifest,
-        refs=refs,
-    )
-    await harvester.harvest_resources(capture_policy=None)
+    manifest, gateway = await _harvest(client, tmp_path)
     for group in ("changedFiles", "workspaceFiles"):
         item = manifest[group][0]
         if provider_contract == "download":
@@ -542,18 +557,7 @@ async def test_resource_harvester_does_not_persist_content_over_byte_limit(
     monkeypatch.setattr(
         "moonmind.omnigent.bridge_artifacts._MAX_OMNIGENT_CONTENT_BYTES", 1
     )
-    refs: dict[str, str] = {}
-    manifest: dict[str, Any] = {"artifactRefs": refs}
-    harvester = BridgeResourceHarvester(
-        client=OversizedHarvestClient(),
-        artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
-        request=_request(),
-        session_id="session-1",
-        manifest=manifest,
-        refs=refs,
-    )
-
-    await harvester.harvest_resources(capture_policy=None)
+    manifest, _gateway = await _harvest(OversizedHarvestClient(), tmp_path)
 
     for group in ("changedFiles", "workspaceFiles", "workspaceDiffs", "sessionFiles"):
         assert any(
@@ -565,22 +569,12 @@ async def test_resource_harvester_does_not_persist_content_over_byte_limit(
 
 @pytest.mark.asyncio
 async def test_bridge_resource_harvester_writes_section_12_artifacts(tmp_path) -> None:
-    refs: dict[str, str] = {}
-    manifest: dict[str, Any] = {"patchUnavailable": True, "artifactRefs": refs}
-    gateway = LocalOmnigentArtifactGateway(root=tmp_path)
-    harvester = BridgeResourceHarvester(
-        client=FakeHarvestClient(),
-        artifact_gateway=gateway,
-        request=_request(),
-        session_id="session-1",
-        manifest=manifest,
-        refs=refs,
+    manifest, gateway = await _harvest(
+        FakeHarvestClient(),
+        tmp_path,
+        raw_events=[{"type": "session.child.created", "childSessionId": "child-1"}],
     )
-
-    await harvester.harvest_child_sessions(
-        [{"type": "session.child.created", "childSessionId": "child-1"}]
-    )
-    await harvester.harvest_resources(capture_policy=None)
+    refs = manifest["artifactRefs"]
 
     assert manifest["childSessions"] == 1
     assert manifest["changedFiles"][0]["path"] == "src/app.py"

@@ -5176,7 +5176,7 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
             return {"items": [{"path": "src/app.py"}]}
 
         async def list_workspace_files(
-            self, session_id: str, *, limit: int | None = None
+            self, session_id: str, **_: object
         ) -> dict[str, object]:
             calls.append(("list_workspace_files", session_id))
             return {"items": [{"path": "src/app.py", "type": "file"}]}
@@ -5190,7 +5190,7 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
             return b"diff --git a/src/app.py b/src/app.py\n"
 
         async def list_session_files(
-            self, session_id: str, *, limit: int | None = None
+            self, session_id: str, **_: object
         ) -> dict[str, object]:
             calls.append(("list_session_files", session_id))
             return {"items": []}
@@ -6763,7 +6763,9 @@ async def test_run_omnigent_execution_harvests_changed_and_session_files(
                 "src/app.py": b"print('changed')\n",
             }[path]
 
-        async def list_workspace_files(self, session_id: str) -> dict[str, object]:
+        async def list_workspace_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             return {
                 "items": [
                     {"path": "README.md", "type": "file"},
@@ -6775,7 +6777,9 @@ async def test_run_omnigent_execution_harvests_changed_and_session_files(
             assert path == "src/app.py"
             return b"diff --git a/src/app.py b/src/app.py\n"
 
-        async def list_session_files(self, session_id: str) -> dict[str, object]:
+        async def list_session_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             return {"items": [{"id": "file-1", "filename": "session.log"}]}
 
         async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:
@@ -6872,14 +6876,18 @@ async def test_run_omnigent_execution_honors_workspace_files_capture_opt_out(
             assert path == "src/app.py"
             return b"print('changed')\n"
 
-        async def list_workspace_files(self, session_id: str) -> dict[str, object]:
+        async def list_workspace_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             raise AssertionError("workspaceFiles=false must skip workspace file harvest")
 
         async def get_workspace_diff(self, session_id: str, path: str) -> bytes:
             assert path == "src/app.py"
             return b"diff --git a/src/app.py b/src/app.py\n"
 
-        async def list_session_files(self, session_id: str) -> dict[str, object]:
+        async def list_session_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             return {"items": []}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -6952,7 +6960,9 @@ async def test_run_omnigent_execution_caps_resource_harvest(
             changed_fetches.append(path)
             return b"changed\n"
 
-        async def list_session_files(self, session_id: str) -> dict[str, object]:
+        async def list_session_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             return {
                 "items": [
                     {"id": f"file-{index}", "filename": f"session-{index}.log"}
@@ -7029,7 +7039,9 @@ async def test_run_omnigent_execution_records_missing_resource_harvest_and_child
         async def list_changed_files(self, session_id: str) -> dict[str, object]:
             raise RuntimeError("diff endpoint missing")
 
-        async def list_session_files(self, session_id: str) -> dict[str, object]:
+        async def list_session_files(
+            self, session_id: str, **_: object
+        ) -> dict[str, object]:
             raise RuntimeError("session file endpoint missing")
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -7097,10 +7109,14 @@ class _HarvestFailureClient:
     async def list_changed_files(self, session_id: str) -> dict[str, object]:
         raise RuntimeError("changed-file endpoint missing")
 
-    async def list_workspace_files(self, session_id: str) -> dict[str, object]:
+    async def list_workspace_files(
+        self, session_id: str, **_: object
+    ) -> dict[str, object]:
         raise RuntimeError("workspace-file endpoint missing")
 
-    async def list_session_files(self, session_id: str) -> dict[str, object]:
+    async def list_session_files(
+        self, session_id: str, **_: object
+    ) -> dict[str, object]:
         raise RuntimeError("session-file endpoint missing")
 
 
