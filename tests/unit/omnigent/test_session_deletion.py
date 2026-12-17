@@ -172,7 +172,7 @@ class _Omnigent:
             "has_more": start + 1 < len(rows),
         }
 
-    async def list_changed_files(self, session_id: str) -> dict[str, Any]:
+    async def list_changed_files(self, session_id: str, **_: Any) -> dict[str, Any]:
         self._read("list_changed_files")
         return {"data": self.changed, "has_more": False}
 
@@ -180,13 +180,13 @@ class _Omnigent:
         self._read("list_workspace_files")
         return {"data": [{"path": "src", "type": "directory"}], "has_more": False}
 
-    async def get_workspace_file(self, session_id: str, path: str) -> bytes:
+    async def get_workspace_file(self, session_id: str, path: str, **_: Any) -> bytes:
         self._read("get_workspace_file")
         if any(e["path"] == path and e.get("status") == "deleted" for e in self.changed):
             raise _error(404, "file not found")
         return b"print('saved')\n"
 
-    async def get_workspace_diff(self, session_id: str, path: str) -> bytes:
+    async def get_workspace_diff(self, session_id: str, path: str, **_: Any) -> bytes:
         self._read("get_workspace_diff")
         if self.diff_error is not None:
             raise self.diff_error
@@ -198,7 +198,9 @@ class _Omnigent:
         self._read("list_session_files")
         return {"data": self.files, "has_more": self.more_files}
 
-    async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:
+    async def get_session_file_content(
+        self, session_id: str, file_id: str, **_: Any
+    ) -> bytes:
         self._read("get_session_file_content")
         return b"log\n"
 

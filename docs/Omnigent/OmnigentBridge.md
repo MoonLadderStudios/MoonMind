@@ -187,7 +187,7 @@ Effective capabilities intersect upstream support, immutable launch policy, sess
 
 ## 12. Resource harvesting and artifacts
 
-The harvester copies changed, workspace and session files, diffs, and child sessions into `output.omnigent.*` and `runtime.omnigent.child_sessions*` artifacts. It pages through file listings, up to 100 entries each and 30 seconds in all; index artifacts keep every page. One cut short is `degraded` evidence, with the reason. Truncated previews count as unavailable; missing patches are optional. Live resource browsing in Chat is non-authoritative.
+The harvester copies changed, workspace and session files, diffs, and child sessions into `output.omnigent.*` and `runtime.omnigent.child_sessions*` artifacts. Limits: 30 seconds, 100 entries per listing, 10 MiB per listing or file, 256 MiB of contents. Decoded bytes count on arrival; listed sizes only rule downloads out. Once a session settles, a file whose size and time match in both listings is downloaded once for both. Indexes keep every page; anything left out is `degraded`, with reasons. Truncated previews count as unavailable; missing patches are optional. Live browsing in Chat is non-authoritative.
 
 Deleting the provider session afterwards is opt-in, separately for operator cancellation and the delete route. It removes the only other copy, so the bridge row needs a complete receipt: transcript, child sessions and enabled file listings were saved in full, the owning workflow can read them back, and the session has not continued since. Otherwise the provider copy stays, with the reason. A lost acknowledgement is settled by looking for the session; the janitor retries for a day. Revoked delivery never deletes.
 
@@ -274,7 +274,7 @@ Authentication is layered: the MoonMind user is authorized by MoonMind, the scop
 
 ## 18. Module boundaries
 
-Bridge code lives in `moonmind/omnigent/`: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), `session_deletion.py` (receipt-gated deletion), and `native_ui_compat.py` (compatibility map). When a native binding exists, the native application replaces the custom MoonMind transcript and composer as the primary Chat; the MoonMind projection serves diagnostics, history, and compatibility fallback.
+Bridge code lives in `moonmind/omnigent/`: `bridge_config.py` (configuration), `bridge_store.py` (binding and idempotency store), `bridge_proxy.py` with `api_service/api/routers/omnigent_bridge.py` (facades), `bridge_events.py` (normalizer), `bridge_artifacts.py` (harvest and publication), `session_deletion.py` (receipt-gated deletion), and `native_ui_compat.py` (compatibility map).
 
 ## 19. Non-goals
 

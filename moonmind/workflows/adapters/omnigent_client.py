@@ -8,8 +8,9 @@ import binascii
 import json
 import os
 import time
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 from urllib.parse import quote
 
@@ -47,6 +48,9 @@ _DEFAULT_EVENT_TIMEOUT_SECONDS = 150.0
 # six bytes; reserve bounded notice and event-envelope headroom as well.
 _MAX_SSE_LINE_BYTES = 6 * (1024 * 1024 + 200) + 64 * 1024
 _SSE_PROCESS_CHUNK_BYTES = 64 * 1024
+# No resource read is unbounded: callers can only choose another limit.
+_MAX_RESOURCE_BYTES = 10 * 1024 * 1024
+_MAX_RESOURCE_ERROR_BYTES = 64 * 1024
 # A refused or timed-out connect never delivered the request, so a client
 # opted into an outage grace re-sends it on this interval until the grace ends.
 _CONNECT_OUTAGE_RETRY_INTERVAL_SECONDS = 2.0
@@ -125,7 +129,7 @@ async def aclose_shared_pool_client() -> None:
 #: unbounded streams can starve control/cleanup operations that share the
 #: pool. A larger fixed global maximum alone is not a reservation: instead,
 #: streams are admitted through this process-wide bound while ordinary
-#: control requests (``_request``/``_request_bytes``) never wait on it. That
+#: control requests (``_request``/``_request_resource``) never wait on it. That
 #: is the provable control budget — at most ``limit`` connections are ever
 #: stream-held, and the remainder of the pool is always available for
 #: registration, attestation, session, readiness, cancellation, and cleanup
@@ -339,6 +343,16 @@ class OmnigentClientError(RuntimeError):
 
 class OmnigentPatchUnsupportedError(OmnigentClientError):
     """The server compares files but cannot return a complete patch."""
+
+
+class OmnigentResourceTooLargeError(OmnigentClientError):
+    """A resource was abandoned because it is larger than its reader accepts."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(
+            f"Omnigent response exceeds its {max_bytes}-byte read limit",
+            failure_class="integration_error",
+        )
 
 
 def _preserve_public_harness_auth(
@@ -945,30 +959,65 @@ class OmnigentHttpClient:
             json=dict(payload),
         )
 
-    async def list_changed_files(self, session_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
+    # The resource readers below stop at ``max_bytes`` of content while a response
+    # arrives. ``on_read`` learns of every byte count as it is received, so that
+    # a caller can also account for reads that are retried, cut off or refused. It
+    # can stop a read by raising ``OmnigentResourceTooLargeError``.
+
+    async def list_changed_files(
+        self,
+        session_id: str,
+        *,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
+    ) -> dict[str, Any]:
+        return await self._request_listing(
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/changes",
+            max_bytes=max_bytes,
+            on_read=on_read,
         )
 
     async def list_workspace_files(
-        self, session_id: str, *, limit: int | None = None, after: str | None = None
+        self,
+        session_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
         """Read one page of the workspace root, 20 entries unless asked for more."""
-        return await self._request(
-            "GET",
+        return await self._request_listing(
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/filesystem",
+            max_bytes=max_bytes,
+            on_read=on_read,
             **_page_params(limit, after),
         )
 
-    async def get_workspace_file(self, session_id: str, path: str) -> bytes:
+    async def get_workspace_file(
+        self,
+        session_id: str,
+        path: str,
+        *,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
+    ) -> bytes:
+        def body_limit(response: httpx.Response) -> int:
+            if not _is_json_resource_response(response):
+                return max_bytes
+            # A JSON preview is larger than the content it carries: base64 adds
+            # a third, and an escape such as \u0001 takes six bytes for one.
+            # The rest is room for its other fields.
+            return 6 * max_bytes + 64 * 1024
+
         response = await self._request_resource(
-            "GET",
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/filesystem/"
             f"{quote(path, safe='')}?download=true",
+            body_limit=body_limit,
+            on_read=on_read,
         )
 
         # Attachments (including JSON files) and legacy byte resources are
@@ -1003,41 +1052,70 @@ class OmnigentHttpClient:
                 "Omnigent workspace file envelope is malformed or truncated",
                 failure_class="integration_error",
             ) from exc
+        if len(decoded) > max_bytes:
+            raise OmnigentResourceTooLargeError(max_bytes)
         return decoded
 
-    async def get_workspace_diff(self, session_id: str, path: str) -> bytes:
+    async def get_workspace_diff(
+        self,
+        session_id: str,
+        path: str,
+        *,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
+    ) -> bytes:
+        def body_limit(response: httpx.Response) -> int:
+            if _is_json_resource_response(response):
+                # Stock before/after is a bounded, lossy comparison with no
+                # complete patch guarantee, so its body is not worth reading.
+                # Existing capture records this as unavailable.
+                raise OmnigentPatchUnsupportedError(
+                    "Omnigent workspace comparison is not a complete patch",
+                    failure_class="integration_error",
+                )
+            return max_bytes
+
         response = await self._request_resource(
-            "GET",
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/diff/"
             f"{quote(path, safe='')}",
+            body_limit=body_limit,
+            on_read=on_read,
         )
-
-        if _is_json_resource_response(response):
-            # Stock before/after is a bounded, lossy comparison with no complete
-            # patch guarantee. Existing capture records this as unavailable.
-            raise OmnigentPatchUnsupportedError(
-                "Omnigent workspace comparison is not a complete patch",
-                failure_class="integration_error",
-            )
         return response.content
 
     async def list_session_files(
-        self, session_id: str, *, limit: int | None = None, after: str | None = None
+        self,
+        session_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
         """Read one page of session files, 20 entries unless asked for more."""
-        return await self._request(
-            "GET",
+        return await self._request_listing(
             f"/v1/sessions/{quote(session_id, safe='')}/resources/files",
+            max_bytes=max_bytes,
+            on_read=on_read,
             **_page_params(limit, after),
         )
 
-    async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:
-        return await self._request_bytes(
-            "GET",
+    async def get_session_file_content(
+        self,
+        session_id: str,
+        file_id: str,
+        *,
+        max_bytes: int = _MAX_RESOURCE_BYTES,
+        on_read: Callable[[int], None] | None = None,
+    ) -> bytes:
+        response = await self._request_resource(
             f"/v1/sessions/{quote(session_id, safe='')}/resources/files/"
             f"{quote(file_id, safe='')}/content",
+            body_limit=lambda _response: max_bytes,
+            on_read=on_read,
         )
+        return response.content
 
     async def interrupt(self, session_id: str) -> dict[str, Any]:
         return await self.post_event(session_id, {"type": "interrupt"})
@@ -1185,33 +1263,102 @@ class OmnigentHttpClient:
             return dict(redact_sensitive_payload(parsed))
         return {"body": redact_sensitive_payload(parsed)}
 
-    async def _request_bytes(self, method: str, path: str) -> bytes:
-        return (await self._request_resource(method, path)).content
+    async def _request_listing(
+        self,
+        path: str,
+        *,
+        max_bytes: int,
+        on_read: Callable[[int], None] | None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self._parse_json_response(
+            await self._request_resource(
+                path,
+                body_limit=lambda _response: max_bytes,
+                on_read=on_read,
+                **kwargs,
+            )
+        )
 
-    async def _request_resource(self, method: str, path: str) -> httpx.Response:
+    async def _request_resource(self, path: str, **kwargs: Any) -> httpx.Response:
         window_started_at = time.monotonic()
         while True:
             try:
-                response = await self._request_resource_once(method, path)
+                response = await self._request_resource_once(path, **kwargs)
             except OmnigentClientError as exc:
                 if await self._await_transport_outage_retry(
-                    exc, window_started_at=window_started_at, method=method
+                    exc, window_started_at=window_started_at, method="GET"
                 ):
                     continue
                 raise
             self._connect_outage_deadline = None
             return response
 
-    async def _request_resource_once(self, method: str, path: str) -> httpx.Response:
-        if self._client is not None:
+    async def _request_resource_once(
+        self,
+        path: str,
+        *,
+        body_limit: Callable[[httpx.Response], int],
+        on_read: Callable[[int], None] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """Read one resource without holding more of it than ``body_limit`` allows.
+
+        The limit may depend on the response headers, and a ``body_limit`` that
+        raises refuses the body unread.
+        """
+
+        async with self._open_resource(path, **kwargs) as response:
+            if 200 <= response.status_code < 300:
+                body = await _read_bounded(response, body_limit(response), on_read)
+            else:
+                try:
+                    body = await _read_bounded(
+                        response, _MAX_RESOURCE_ERROR_BYTES, on_read
+                    )
+                except OmnigentClientError as exc:
+                    # The status still says what failed.
+                    body = str(exc).encode()
+            result = httpx.Response(
+                response.status_code,
+                headers=[
+                    (name, response.headers[name])
+                    for name in ("content-type", "content-disposition")
+                    if name in response.headers
+                ],
+                content=body,
+            )
+        if not result.is_success:
+            raise self._error_from_response(result.status_code, result.text)
+        return result
+
+    @asynccontextmanager
+    async def _open_resource(
+        self, path: str, **kwargs: Any
+    ) -> AsyncIterator[httpx.Response]:
+        """Yield a response with its body unread, and close it on the way out."""
+
+        # HTTPX offers compression by default, which hides a body's real size.
+        headers = httpx.Headers(self._headers())
+        headers["Accept-Encoding"] = "identity"
+        async with AsyncExitStack() as owned:
+            client = self._client
+            if client is None and self._transport is None:
+                client = shared_pool_client()
+            if client is None:
+                client = await owned.enter_async_context(
+                    httpx.AsyncClient(limits=self._limits, transport=self._transport)
+                )
             try:
-                response = await self._client.request(
-                    method,
+                async with client.stream(
+                    "GET",
                     f"{self._base}{path}",
-                    headers=self._headers(),
+                    headers=headers,
                     **self._auth_options,
                     timeout=self._timeout,
-                )
+                    **kwargs,
+                ) as response:
+                    yield response
             except httpx.PoolTimeout as exc:
                 raise OmnigentClientError(
                     self._redact(
@@ -1225,65 +1372,6 @@ class OmnigentHttpClient:
                     self._transport_error_message(exc),
                     failure_class="integration_error",
                 ) from exc
-            if response.status_code < 200 or response.status_code >= 300:
-                raise self._error_from_response(response.status_code, response.text)
-            return response
-
-        shared = shared_pool_client() if self._transport is None else None
-        if shared is not None:
-            try:
-                response = await shared.request(
-                    method,
-                    f"{self._base}{path}",
-                    headers=self._headers(),
-                    **self._auth_options,
-                    timeout=self._timeout,
-                )
-            except httpx.PoolTimeout as exc:
-                raise OmnigentClientError(
-                    self._redact(
-                        "Omnigent transport pool exhausted; "
-                        f"increase MOONMIND_OMNIGENT_HTTP_MAX_CONNECTIONS: {exc}"
-                    ),
-                    failure_class="integration_error",
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise OmnigentClientError(
-                    self._transport_error_message(exc),
-                    failure_class="integration_error",
-                ) from exc
-            if response.status_code < 200 or response.status_code >= 300:
-                raise self._error_from_response(response.status_code, response.text)
-            return response
-
-        async with httpx.AsyncClient(
-            timeout=self._timeout,
-            limits=self._limits,
-            transport=self._transport,
-        ) as client:
-            try:
-                response = await client.request(
-                    method,
-                    f"{self._base}{path}",
-                    headers=self._headers(),
-                    **self._auth_options,
-                )
-            except httpx.PoolTimeout as exc:
-                raise OmnigentClientError(
-                    self._redact(
-                        "Omnigent transport pool exhausted; "
-                        f"increase MOONMIND_OMNIGENT_HTTP_MAX_CONNECTIONS: {exc}"
-                    ),
-                    failure_class="integration_error",
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise OmnigentClientError(
-                    self._transport_error_message(exc),
-                    failure_class="integration_error",
-                ) from exc
-        if response.status_code < 200 or response.status_code >= 300:
-            raise self._error_from_response(response.status_code, response.text)
-        return response
 
     def _error_from_response(self, status_code: int, body: str) -> OmnigentClientError:
         response_body: Any
@@ -1359,6 +1447,52 @@ def _page_params(limit: int | None, after: str | None) -> dict[str, Any]:
     params = {"limit": limit, "after": after}
     params = {key: value for key, value in params.items() if value}
     return {"params": params} if params else {}
+
+
+async def _read_bounded(
+    response: httpx.Response,
+    max_bytes: int,
+    on_read: Callable[[int], None] | None = None,
+) -> bytes:
+    """Return the decoded body, or raise as soon as it exceeds ``max_bytes``.
+
+    This inflates compressed bodies itself. ``aiter_bytes`` inflates each network
+    chunk whole, so 64 KiB received can become 64 MiB before its length is seen.
+    """
+
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    inflater = None
+    if encoding in {"gzip", "x-gzip", "deflate"}:
+        inflater = zlib.decompressobj(zlib.MAX_WBITS | 32)
+    elif encoding not in {"", "identity"}:
+        raise OmnigentClientError(
+            "Omnigent answered with an unsupported content encoding",
+            failure_class="integration_error",
+        )
+    declared = response.headers.get("content-length", "")
+    if inflater is None and declared.isdecimal() and int(declared) > max_bytes:
+        raise OmnigentResourceTooLargeError(max_bytes)
+    body = bytearray()
+    try:
+        # ``aiter_raw`` would refuse a response that was built with its body.
+        async for chunk in response.stream:
+            if inflater is not None:
+                chunk = inflater.decompress(chunk, max_bytes + 1 - len(body))
+            if on_read is not None:
+                on_read(len(chunk))
+            if len(body) + len(chunk) > max_bytes:
+                raise OmnigentResourceTooLargeError(max_bytes)
+            body += chunk
+            if inflater is not None and inflater.unused_data:
+                raise zlib.error("data after the end of the compressed body")
+        if inflater is not None and not inflater.eof:
+            raise zlib.error("compressed body ended early")
+    except zlib.error as exc:
+        raise OmnigentClientError(
+            f"Omnigent sent a malformed compressed response: {exc}",
+            failure_class="integration_error",
+        ) from exc
+    return bytes(body)
 
 
 def _is_json_resource_response(response: httpx.Response) -> bool:

@@ -37,6 +37,7 @@ from moonmind.utils.logging import redact_sensitive_payload, redact_sensitive_te
 from moonmind.workflows.adapters.omnigent_client import (
     OmnigentHttpClient,
     OmnigentPatchUnsupportedError,
+    OmnigentResourceTooLargeError,
 )
 from moonmind.workflows.provider_failures import (
     ProviderFailureEvent,
@@ -56,6 +57,8 @@ _CHECKPOINT_LOCK_RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0)
 
 _MAX_OMNIGENT_HARVEST_ITEMS = 100
 _MAX_OMNIGENT_CONTENT_BYTES = 10 * 1024 * 1024
+# What one harvest downloads of all file contents and diffs, refused ones included.
+_MAX_OMNIGENT_HARVEST_BYTES = 256 * 1024 * 1024
 # Stock session snapshots carry only this many of the most recent items.
 OMNIGENT_SNAPSHOT_ITEM_LIMIT = 100
 _MAX_OMNIGENT_TRANSCRIPT_PAGES = 10
@@ -63,17 +66,6 @@ _MAX_OMNIGENT_TRANSCRIPT_PAGES = 10
 TRANSCRIPT_GAP_KEY = "moonmindTranscriptGap"
 TRANSCRIPT_UNVERIFIED = "transcript_unverified"
 _MAX_OMNIGENT_CHILD_SESSIONS = 1000
-
-
-def _content_limit_reason(content: bytes) -> str | None:
-    if len(content) <= _MAX_OMNIGENT_CONTENT_BYTES:
-        return None
-    return (
-        f"content exceeds the {_MAX_OMNIGENT_CONTENT_BYTES}-byte harvest limit "
-        f"({len(content)} bytes)"
-    )
-
-
 _MAX_OMNIGENT_PREVIEW_BYTES = 256 * 1024
 _OMNIGENT_HARVEST_TIMEOUT_SECONDS = 30
 _OMNIGENT_HARVEST_MAX_ATTEMPTS = 3
@@ -88,6 +80,10 @@ class OmnigentContractError(RuntimeError):
 
 class OmnigentArtifactError(RuntimeError):
     """Raised when Omnigent artifact evidence cannot be read or written."""
+
+
+class _HarvestLimitExceeded(RuntimeError):
+    """Says which harvest limit leaves a resource out."""
 
 
 async def link_verified_execution_plan_inputs(
@@ -2309,6 +2305,151 @@ async def _capture_read(
         raise TimeoutError("Omnigent resource harvest deadline exceeded") from exc
 
 
+@dataclass
+class _HarvestBudget:
+    """The time and bytes that a series of remote reads shares."""
+
+    deadline: float
+    total_bytes: int
+    spent_bytes: int = 0
+
+    def for_listing(self) -> _HarvestBudget:
+        """Allow a listing its own bytes, all pages together.
+
+        Contents that use up the harvest's total then still leave later groups
+        their listing, which names the files that are left out.
+        """
+
+        return _HarvestBudget(self.deadline, _MAX_OMNIGENT_CONTENT_BYTES)
+
+    def _spend(self, received: int) -> None:
+        """Count bytes as they arrive, and stop the read that exceeds the total.
+
+        One read can receive more than its content limit: a broken one starts
+        over, and a JSON preview is larger than its content.
+        """
+
+        self.spent_bytes += received
+        if received and self.spent_bytes > self.total_bytes:
+            raise OmnigentResourceTooLargeError(self.total_bytes)
+
+    async def read(
+        self,
+        read: Callable[..., Awaitable[Any]],
+        *args: Any,
+        listed_bytes: int | None = None,
+    ) -> Any:
+        """Read one resource, or raise the limit that leaves it out.
+
+        A listed size can only rule a download out. The bytes that arrive are
+        still counted, because the size may be missing or out of date.
+        """
+
+        remaining = max(0, self.total_bytes - self.spent_bytes)
+        limit = min(_MAX_OMNIGENT_CONTENT_BYTES, remaining)
+        over_total = (
+            f"needs more than the {remaining} bytes left of the "
+            f"{self.total_bytes}-byte total harvest limit"
+        )
+        too_large = (
+            f"content exceeds the {_MAX_OMNIGENT_CONTENT_BYTES}-byte harvest limit"
+            if limit == _MAX_OMNIGENT_CONTENT_BYTES
+            or (listed_bytes or 0) > _MAX_OMNIGENT_CONTENT_BYTES
+            else over_total
+        )
+        if listed_bytes is not None and listed_bytes > limit:
+            raise _HarvestLimitExceeded(
+                f"{too_large} (listed as {listed_bytes} bytes, not downloaded)"
+            )
+        try:
+            return await _capture_read(
+                partial(read, max_bytes=limit, on_read=self._spend),
+                *args,
+                deadline=self.deadline,
+            )
+        except OmnigentResourceTooLargeError as exc:
+            if remaining > limit and self.spent_bytes > self.total_bytes:
+                too_large = over_total
+            raise _HarvestLimitExceeded(f"{too_large} (download stopped)") from exc
+
+
+@dataclass(frozen=True)
+class _SavedFile:
+    """A downloaded workspace file, and the version its listing named."""
+
+    version: tuple[int, int]
+    artifact_ref: str
+    digest: str
+
+
+# Omnigent leaves a session "idle" after each turn; the others end it.
+_SETTLED_SESSION_STATUSES = frozenset(
+    {"idle", "completed", "failed", "canceled", "cancelled", "stopped", "timed_out"}
+)
+
+
+def _session_has_settled(
+    session_id: str, terminal_status: str, snapshot: Mapping[str, Any]
+) -> bool:
+    """Whether nothing is left running that could still write to the workspace.
+
+    The run's outcome alone does not tell: MoonMind can give up on a session
+    that still works. Only a snapshot with an ID came from the server.
+    """
+
+    return (
+        terminal_status in _SETTLED_SESSION_STATUSES - {"idle"}
+        and snapshot.get("id") == session_id
+        and snapshot.get("status") in _SETTLED_SESSION_STATUSES
+        and not snapshot.get("background_task_count")
+    )
+
+
+def _listed_number(item: Mapping[str, Any], key: str) -> int | None:
+    value = item.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _listed_bytes(item: Mapping[str, Any]) -> int | None:
+    """Return the size Omnigent lists for a workspace or session file."""
+
+    metadata = item.get("metadata")
+    return _listed_number(metadata if isinstance(metadata, Mapping) else item, "bytes")
+
+
+def _listed_version(item: Mapping[str, Any]) -> tuple[int, int] | None:
+    size, modified_at = _listed_bytes(item), _listed_number(item, "modified_at")
+    return None if size is None or modified_at is None else (size, modified_at)
+
+
+async def _reread_saved_file(
+    artifact_gateway: OmnigentArtifactGateway,
+    saved: _SavedFile | None,
+    item: Mapping[str, Any],
+) -> bytes | None:
+    """Return a file saved earlier in this harvest if ``item`` is the same version.
+
+    The changed listing precedes the download and the workspace listing follows
+    it, so a version named by both is the one that was downloaded. Reading it
+    back from its artifact means that no contents are kept in memory meanwhile.
+    """
+
+    if saved is None or saved.version != _listed_version(item):
+        return None
+    try:
+        content = await artifact_gateway.read_bytes(saved.artifact_ref)
+    except Exception as exc:
+        _LOGGER.warning(
+            "Saved Omnigent file %s could not be read back, downloading it again: %s",
+            saved.artifact_ref,
+            redact_sensitive_text(_compact_summary(exc, fallback="read failed")),
+        )
+        return None
+    return content if hashlib.sha256(content).hexdigest() == saved.digest else None
+
+
 async def _harvest_changed_files(
     *,
     client: OmnigentHttpClient,
@@ -2317,12 +2458,13 @@ async def _harvest_changed_files(
     session_id: str,
     manifest: dict[str, Any],
     refs: dict[str, str],
-    deadline: float,
+    budget: _HarvestBudget,
+    saved_files: dict[str, _SavedFile],
 ) -> list[dict[str, Any]]:
+    """Save the changed files, and note in ``saved_files`` which can be reused."""
+
     try:
-        changed = await _capture_read(
-            client.list_changed_files, session_id, deadline=deadline
-        )
+        changed = await budget.for_listing().read(client.list_changed_files, session_id)
     except Exception as exc:
         manifest["changedFilesUnavailable"] = _compact_summary(
             exc,
@@ -2352,8 +2494,11 @@ async def _harvest_changed_files(
         if not path:
             continue
         try:
-            content = await _capture_read(
-                client.get_workspace_file, session_id, path, deadline=deadline
+            content = await budget.read(
+                client.get_workspace_file,
+                session_id,
+                path,
+                listed_bytes=_listed_bytes(item),
             )
         except Exception as exc:
             entry = {
@@ -2363,13 +2508,11 @@ async def _harvest_changed_files(
                     fallback="changed file content unavailable",
                 ),
             }
-            if str(item.get("status") or "").strip().lower() == "deleted":
+            deleted = str(item.get("status") or "").strip().lower() == "deleted"
+            if deleted and not isinstance(exc, _HarvestLimitExceeded):
                 # The turn removed this file, so there is no content to save.
                 entry["changeStatus"] = "deleted"
             harvested.append(entry)
-            continue
-        if unavailable := _content_limit_reason(content):
-            harvested.append({"path": path, "unavailable": unavailable})
             continue
         ref = await artifact_gateway.write_bytes(
             request=request,
@@ -2378,6 +2521,10 @@ async def _harvest_changed_files(
             link_type="output.omnigent.changed_file",
         )
         harvested.append(_harvested_resource(path, ref, content))
+        version = _listed_version(item)
+        if version is not None and version[0] == len(content):
+            digest = hashlib.sha256(content).hexdigest()
+            saved_files[path] = _SavedFile(version, ref, digest)
     manifest["changedFiles"] = harvested
     _note_incomplete_listing(
         manifest, "changedFiles", _unpaged_listing_gap(changed, harvested)
@@ -2394,14 +2541,15 @@ async def _harvest_workspace_files(
     session_id: str,
     manifest: dict[str, Any],
     refs: dict[str, str],
-    deadline: float,
+    budget: _HarvestBudget,
+    saved_files: Mapping[str, _SavedFile],
 ) -> None:
     try:
         listing = await _read_listing(
             client.list_workspace_files,
             session_id,
             identify=_resource_path,
-            deadline=deadline,
+            budget=budget.for_listing(),
         )
     except Exception as exc:
         manifest["workspaceFilesUnavailable"] = _compact_summary(
@@ -2428,24 +2576,29 @@ async def _harvest_workspace_files(
         }:
             harvested.append({"path": path, "skipped": "directory"})
             continue
-        try:
-            content = await _capture_read(
-                client.get_workspace_file, session_id, path, deadline=deadline
-            )
-        except Exception as exc:
-            harvested.append(
-                {
-                    "path": path,
-                    "unavailable": _compact_summary(
-                        exc,
-                        fallback="workspace file content unavailable",
-                    ),
-                }
-            )
-            continue
-        if unavailable := _content_limit_reason(content):
-            harvested.append({"path": path, "unavailable": unavailable})
-            continue
+        content = await _reread_saved_file(
+            artifact_gateway, saved_files.get(path), item
+        )
+        reused = content is not None
+        if content is None:
+            try:
+                content = await budget.read(
+                    client.get_workspace_file,
+                    session_id,
+                    path,
+                    listed_bytes=_listed_bytes(item),
+                )
+            except Exception as exc:
+                harvested.append(
+                    {
+                        "path": path,
+                        "unavailable": _compact_summary(
+                            exc,
+                            fallback="workspace file content unavailable",
+                        ),
+                    }
+                )
+                continue
         ref = await artifact_gateway.write_bytes(
             request=request,
             name=f"output.omnigent.workspace_files/{path}",
@@ -2453,6 +2606,8 @@ async def _harvest_workspace_files(
             link_type="output.omnigent.workspace_file",
         )
         harvested.append(_harvested_resource(path, ref, content))
+        if reused:
+            harvested[-1]["reusedFrom"] = "changedFiles"
     manifest["workspaceFiles"] = harvested
     _note_incomplete_listing(
         manifest, "workspaceFiles", listing.incomplete, error=listing.error
@@ -2468,7 +2623,7 @@ async def _harvest_workspace_diffs(
     changed_items: list[dict[str, Any]],
     manifest: dict[str, Any],
     refs: dict[str, str],
-    deadline: float,
+    budget: _HarvestBudget,
 ) -> None:
     paths = [path for path in (_resource_path(item) for item in changed_items) if path][
         :_MAX_OMNIGENT_HARVEST_ITEMS
@@ -2480,9 +2635,10 @@ async def _harvest_workspace_diffs(
     harvested: list[dict[str, Any]] = []
     for path in paths:
         try:
-            diff = await _capture_read(
-                client.get_workspace_diff, session_id, path, deadline=deadline
-            )
+            diff = await budget.read(client.get_workspace_diff, session_id, path)
+        except _HarvestLimitExceeded as exc:
+            harvested.append({"path": path, "unavailable": str(exc)})
+            continue
         except Exception as exc:
             manifest["workspaceDiffs"] = harvested
             manifest["workspaceDiffsUnavailable"] = _compact_summary(
@@ -2497,9 +2653,6 @@ async def _harvest_workspace_diffs(
                     "workspaceDiffs"
                 ] = "read_failed"
             return
-        if unavailable := _content_limit_reason(diff):
-            harvested.append({"path": path, "unavailable": unavailable})
-            continue
         ref = await artifact_gateway.write_bytes(
             request=request,
             name=f"output.omnigent.workspace_diffs/{path}.diff",
@@ -2522,14 +2675,14 @@ async def _harvest_session_files(
     session_id: str,
     manifest: dict[str, Any],
     refs: dict[str, str],
-    deadline: float,
+    budget: _HarvestBudget,
 ) -> None:
     try:
         listing = await _read_listing(
             client.list_session_files,
             session_id,
             identify=_session_file_id,
-            deadline=deadline,
+            budget=budget.for_listing(),
         )
     except Exception as exc:
         manifest["sessionFilesUnavailable"] = _compact_summary(
@@ -2551,8 +2704,11 @@ async def _harvest_session_files(
     for file_id, item in listing.entries.items():
         filename = str(item.get("filename") or item.get("name") or file_id).strip()
         try:
-            content = await _capture_read(
-                client.get_session_file_content, session_id, file_id, deadline=deadline
+            content = await budget.read(
+                client.get_session_file_content,
+                session_id,
+                file_id,
+                listed_bytes=_listed_bytes(item),
             )
         except Exception as exc:
             harvested.append(
@@ -2563,15 +2719,6 @@ async def _harvest_session_files(
                         exc,
                         fallback="session file content unavailable",
                     ),
-                }
-            )
-            continue
-        if unavailable := _content_limit_reason(content):
-            harvested.append(
-                {
-                    "fileId": file_id,
-                    "filename": filename,
-                    "unavailable": unavailable,
                 }
             )
             continue
@@ -2679,7 +2826,7 @@ async def _read_listing(
     session_id: str,
     *,
     identify: Callable[[dict[str, Any]], str],
-    deadline: float,
+    budget: _HarvestBudget,
 ) -> _Listing:
     """Read a listing page by page until it ends, fills the cap or runs out of time.
 
@@ -2697,10 +2844,9 @@ async def _read_listing(
     unidentified = False
     while True:
         try:
-            page = await _capture_read(
+            page = await budget.read(
                 partial(read, limit=_MAX_OMNIGENT_HARVEST_ITEMS, after=after),
                 session_id,
-                deadline=deadline,
             )
         except Exception as exc:
             if not pages:
@@ -3437,6 +3583,7 @@ async def _build_capture_bundle_impl(
                 "maxListEntries": _MAX_OMNIGENT_HARVEST_ITEMS,
                 "maxHarvestedFiles": _MAX_OMNIGENT_HARVEST_ITEMS,
                 "maxContentBytes": _MAX_OMNIGENT_CONTENT_BYTES,
+                "maxTotalBytes": _MAX_OMNIGENT_HARVEST_BYTES,
                 "maxPreviewBytes": _MAX_OMNIGENT_PREVIEW_BYTES,
             },
             "supportedContentTypes": [
@@ -3543,6 +3690,8 @@ async def _build_capture_bundle_impl(
         evidence_enabled and harvest_resources and client is not None and session_id
     )
     if resources_harvested:
+        budget = _HarvestBudget(harvest_deadline, _MAX_OMNIGENT_HARVEST_BYTES)
+        saved_files: dict[str, _SavedFile] = {}
         changed_items: list[dict[str, Any]] = []
         if _capture_enabled(capture_policy, "changedFiles"):
             changed_items = await _harvest_changed_files(
@@ -3552,7 +3701,8 @@ async def _build_capture_bundle_impl(
                 session_id=session_id,
                 manifest=manifest,
                 refs=refs,
-                deadline=harvest_deadline,
+                budget=budget,
+                saved_files=saved_files,
             )
         if _capture_enabled(capture_policy, "workspaceFiles"):
             await _harvest_workspace_files(
@@ -3562,7 +3712,14 @@ async def _build_capture_bundle_impl(
                 session_id=session_id,
                 manifest=manifest,
                 refs=refs,
-                deadline=harvest_deadline,
+                budget=budget,
+                saved_files=(
+                    saved_files
+                    if _session_has_settled(
+                        session_id, terminal_status, bounded_snapshot
+                    )
+                    else {}
+                ),
             )
         await _harvest_workspace_diffs(
             client=client,
@@ -3572,7 +3729,7 @@ async def _build_capture_bundle_impl(
             changed_items=changed_items,
             manifest=manifest,
             refs=refs,
-            deadline=harvest_deadline,
+            budget=budget,
         )
         if _capture_enabled(capture_policy, "sessionFiles"):
             await _harvest_session_files(
@@ -3582,7 +3739,7 @@ async def _build_capture_bundle_impl(
                 session_id=session_id,
                 manifest=manifest,
                 refs=refs,
-                deadline=harvest_deadline,
+                budget=budget,
             )
     _associate_resource_events(manifest, normalized_events)
     _reconcile_changed_file_evidence(manifest)

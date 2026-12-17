@@ -25,7 +25,10 @@ from moonmind.omnigent.bridge_artifacts import (
     build_omnigent_terminal_refs,
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
-from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from moonmind.workflows.adapters.omnigent_client import (
+    OmnigentHttpClient,
+    OmnigentResourceTooLargeError,
+)
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -121,7 +124,7 @@ def test_durable_artifact_gateway_links_generic_evidence_to_step_execution() -> 
 
 
 class FakeHarvestClient:
-    async def list_changed_files(self, _session_id: str) -> dict[str, Any]:
+    async def list_changed_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
         return {"items": [{"path": "src/app.py"}]}
 
     async def list_workspace_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
@@ -132,19 +135,21 @@ class FakeHarvestClient:
             ]
         }
 
-    async def get_workspace_file(self, _session_id: str, path: str) -> bytes:
+    async def get_workspace_file(self, _session_id: str, path: str, **_: Any) -> bytes:
         return {
             "README.md": b"# Fake repo\n",
             "src/app.py": b"print('fake')\n",
         }[path]
 
-    async def get_workspace_diff(self, _session_id: str, path: str) -> bytes:
+    async def get_workspace_diff(self, _session_id: str, path: str, **_: Any) -> bytes:
         return f"diff --git a/{path} b/{path}\n".encode("utf-8")
 
     async def list_session_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
         return {"items": [{"id": "file-1", "filename": "session.log"}]}
 
-    async def get_session_file_content(self, _session_id: str, _file_id: str) -> bytes:
+    async def get_session_file_content(
+        self, _session_id: str, _file_id: str, **_: Any
+    ) -> bytes:
         return b"session file evidence\n"
 
     async def get_session(self, session_id: str) -> dict[str, Any]:
@@ -152,14 +157,10 @@ class FakeHarvestClient:
 
 
 class OversizedHarvestClient(FakeHarvestClient):
-    async def get_workspace_file(self, _session_id: str, _path: str) -> bytes:
-        return b"too large"
+    async def _refuse(self, *_: Any, max_bytes: int, **_kwargs: Any) -> bytes:
+        raise OmnigentResourceTooLargeError(max_bytes)
 
-    async def get_workspace_diff(self, _session_id: str, _path: str) -> bytes:
-        return b"too large"
-
-    async def get_session_file_content(self, _session_id: str, _file_id: str) -> bytes:
-        return b"too large"
+    get_workspace_file = get_workspace_diff = get_session_file_content = _refuse
 
 
 async def _harvest(
@@ -552,11 +553,8 @@ async def test_read_rejects_refs_escaping_artifact_root(
 
 @pytest.mark.asyncio
 async def test_resource_harvester_does_not_persist_content_over_byte_limit(
-    monkeypatch, tmp_path
+    tmp_path,
 ) -> None:
-    monkeypatch.setattr(
-        "moonmind.omnigent.bridge_artifacts._MAX_OMNIGENT_CONTENT_BYTES", 1
-    )
     manifest, _gateway = await _harvest(OversizedHarvestClient(), tmp_path)
 
     for group in ("changedFiles", "workspaceFiles", "workspaceDiffs", "sessionFiles"):
