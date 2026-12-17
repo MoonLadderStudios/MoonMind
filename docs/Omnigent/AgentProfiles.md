@@ -42,7 +42,7 @@ A stable `profileId` owns monotonically numbered immutable versions. Each versio
 
 The version document includes endpoint and bridge-mode refs; stable upstream or artifact-backed bundle identity; harness and capabilities; execution and allowed launch policies; credential-free Provider Profile compatibility requirements; legacy model and effort settings (new Profile launches resolve these from Profile tiers and explicit overrides); workspace mutation and capability constraints; Skills and tools; capture, retention, and evidence defaults and ceilings; continuation compatibility; publish default; and versioned policy ref.
 
-MoonMind does not provide native retrieval. An older recorded version may carry a `rag` section; it stays readable with its recorded digest but is never compiled into launch parameters. New authored versions drop an empty `rag` section and reject explicit retrieval values, and their write schemas allow only an absent or null `rag`. Clones and automatic policy-cutover successors omit historical retrieval settings and recompute their own digests; the source versions and in-flight usages remain unchanged. Selection rejects an explicit `rag` override.
+MoonMind does not provide native retrieval. An older recorded version may carry a `rag` section; it stays readable with its recorded digest but is never compiled into launch parameters. New versions reject explicit retrieval values, and selection rejects a `rag` override. Clones and automatic policy-cutover successors omit historical retrieval settings and recompute their own digests; the source versions and in-flight usages remain unchanged.
 
 Profiles never contain credentials, OAuth homes, registration secrets, Dockerfiles, host paths, volume names, host ids, or privileged launch settings.
 
@@ -87,8 +87,9 @@ required setup chain.
 
 Discovery freshness never filters Profile inventory. Submission persists the
 profile id/version/digest, upstream snapshot, Provider Profile id, execution and
-policy refs, and effective model/workspace/capture values. Overrides are
-accepted only after policy validation.
+policy refs, and effective model/workspace/capture values. [Capture
+settings](./OmnigentAdapter.md#4-canonical-request-contract) without an effect
+are refused in new versions and overrides.
 
 ## Native Workflow Chat capability authority
 
