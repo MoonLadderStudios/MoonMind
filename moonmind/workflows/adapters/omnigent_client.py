@@ -622,11 +622,18 @@ class OmnigentHttpClient:
         agent_id: str | None = None,
         after: str | None = None,
         kind: str = "any",
+        title_contains: str | None = None,
     ) -> dict[str, Any]:
-        """Read one complete provider page, including archived workflow sessions."""
+        """Read one complete provider page, including archived workflow sessions.
+
+        ``title_contains`` asks for titles holding that text in any letter case.
+        Servers without title search ignore it and return every session.
+        """
         path = f"/v1/sessions?limit=1000&kind={kind}&include_archived=true"
         if agent_id is not None:
             path += f"&agent_id={quote(agent_id, safe='')}"
+        if title_contains:
+            path += f"&search_query={quote(title_contains, safe='')}&search_scope=title"
         if after:
             path += f"&after={quote(after, safe='')}"
         return await self._request("GET", path)
