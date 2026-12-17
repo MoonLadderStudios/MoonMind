@@ -2323,7 +2323,15 @@ class _HarvestBudget:
         return _HarvestBudget(self.deadline, _MAX_OMNIGENT_CONTENT_BYTES)
 
     def _spend(self, received: int) -> None:
+        """Count bytes as they arrive, and stop the read that exceeds the total.
+
+        One read can receive more than its content limit: a broken one starts
+        over, and a JSON preview is larger than its content.
+        """
+
         self.spent_bytes += received
+        if received and self.spent_bytes > self.total_bytes:
+            raise OmnigentResourceTooLargeError(self.total_bytes)
 
     async def read(
         self,
@@ -2339,12 +2347,15 @@ class _HarvestBudget:
 
         remaining = max(0, self.total_bytes - self.spent_bytes)
         limit = min(_MAX_OMNIGENT_CONTENT_BYTES, remaining)
+        over_total = (
+            f"needs more than the {remaining} bytes left of the "
+            f"{self.total_bytes}-byte total harvest limit"
+        )
         too_large = (
             f"content exceeds the {_MAX_OMNIGENT_CONTENT_BYTES}-byte harvest limit"
             if limit == _MAX_OMNIGENT_CONTENT_BYTES
             or (listed_bytes or 0) > _MAX_OMNIGENT_CONTENT_BYTES
-            else f"content exceeds the {remaining} bytes left of the "
-            f"{self.total_bytes}-byte total harvest limit"
+            else over_total
         )
         if listed_bytes is not None and listed_bytes > limit:
             raise _HarvestLimitExceeded(
@@ -2357,6 +2368,8 @@ class _HarvestBudget:
                 deadline=self.deadline,
             )
         except OmnigentResourceTooLargeError as exc:
+            if remaining > limit and self.spent_bytes > self.total_bytes:
+                too_large = over_total
             raise _HarvestLimitExceeded(f"{too_large} (download stopped)") from exc
 
 

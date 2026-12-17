@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from itertools import repeat
 from math import ceil
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,16 @@ from moonmind.omnigent.bridge_proxy import (
 )
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from moonmind.workflows.adapters import omnigent_client
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
-from tests.helpers.omnigent_files import CHUNK, KINDS, SESSION, WORKSPACE, FileServer
+from tests.helpers.omnigent_files import (
+    CHUNK,
+    KINDS,
+    SESSION,
+    WORKSPACE,
+    FileServer,
+    WireBody,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -634,6 +643,101 @@ async def test_refused_downloads_count_toward_the_total(harvest, monkeypatch) ->
     reasons = [item["unavailable"] for item in manifest["changedFiles"]]
     assert "131072-byte harvest limit" in reasons[0]
     assert "0 bytes left of the 524288-byte total harvest limit" in reasons[-1]
+
+
+@pytest.mark.parametrize("size", [3, 6])
+async def test_retried_download_stays_within_the_total(
+    tmp_path, monkeypatch, size
+) -> None:
+    monkeypatch.setattr(omnigent_client, "_CONNECT_OUTAGE_RETRY_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_CONTENT_BYTES", 6 * CHUNK)
+    monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_HARVEST_BYTES", 10 * CHUNK)
+    server = FileServer(0)
+    server.add_file("first.bin", _content(2 * CHUNK), workspace=False)
+    retried = _content(size * CHUNK)
+    server.add_file("retried.bin", retried, workspace=False)
+
+    def cut_off():
+        yield from repeat(b"x" * CHUNK, 5)
+        raise httpx.ReadError("connection lost")
+
+    cut = WireBody(cut_off())
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("retried.bin") and not cut.sent:
+            attachment = {"Content-Disposition": "attachment"}
+            return httpx.Response(200, stream=cut, headers=attachment)
+        return await server.answer(request)
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test",
+        transport=httpx.MockTransport(answer),
+        connect_outage_grace_seconds=30.0,
+    )
+    bundle = await _capture_run(server, tmp_path, client=client)
+
+    # Two chunks for the first file, five before the cut, and three are left.
+    manifest = json.loads(await _read(tmp_path, bundle.capture_manifest_ref))
+    view = (await _views(tmp_path, manifest))["changedFiles", "retried.bin"]
+    if size == 3:
+        assert view == retried
+    else:
+        assert "bytes left of the 655360-byte total harvest limit" in view
+    assert cut.sent == 5 * CHUNK
+    assert cut.sent + server.sent <= 10 * CHUNK + CHUNK
+    assert all(body.closed for body in [cut, *server.bodies])
+
+
+async def test_preview_is_charged_for_all_that_it_downloads(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_HARVEST_BYTES", 10 * CHUNK)
+    server = FileServer(1)
+    content = "\x01" * (2 * CHUNK)
+    preview = {
+        "object": "session.environment.filesystem.file_content",
+        "path": "file-0",
+        "encoding": "utf-8",
+        "bytes": len(content),
+        "truncated": False,
+        "content": content,
+    }
+    body = WireBody.of(json.dumps(preview).encode())
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/filesystem/file-0"):
+            json_type = {"Content-Type": "application/json"}
+            return httpx.Response(200, stream=body, headers=json_type)
+        return await server.answer(request)
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test", transport=httpx.MockTransport(answer)
+    )
+    bundle = await _capture_run(server, tmp_path, client=client)
+
+    manifest = json.loads(await _read(tmp_path, bundle.capture_manifest_ref))
+    [item] = manifest["workspaceFiles"]
+    assert "of the 655360-byte total harvest limit" in item["unavailable"]
+    assert body.sent <= 10 * CHUNK + CHUNK
+    assert body.closed
+
+
+async def test_spent_total_still_tells_empty_and_deleted_files_apart(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_HARVEST_BYTES", CHUNK)
+    server = FileServer(0)
+    server.add_file("big.bin", bytes(3 * CHUNK), workspace=False, size=1)
+    server.add_file("empty.txt", b"", workspace=False)
+    server.changed.append({"path": "old.py", "status": "deleted", "bytes": None})
+
+    bundle = await _capture_run(server, tmp_path)
+
+    manifest = json.loads(await _read(tmp_path, bundle.capture_manifest_ref))
+    big, empty, old = manifest["changedFiles"]
+    assert "total harvest limit" in big["unavailable"]
+    assert empty["sizeBytes"] == 0
+    assert old["changeStatus"] == "deleted"
 
 
 @pytest.mark.parametrize("kind", [*KINDS, "changedFiles"])

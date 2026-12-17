@@ -961,7 +961,8 @@ class OmnigentHttpClient:
 
     # The resource readers below stop at ``max_bytes`` of content while a response
     # arrives. ``on_read`` learns of every byte count as it is received, so that
-    # a caller can also account for reads that are retried, cut off or refused.
+    # a caller can also account for reads that are retried, cut off or refused. It
+    # can stop a read by raising ``OmnigentResourceTooLargeError``.
 
     async def list_changed_files(
         self,
@@ -1007,9 +1008,9 @@ class OmnigentHttpClient:
             if not _is_json_resource_response(response):
                 return max_bytes
             # A JSON preview is larger than the content it carries: base64 adds
-            # a third, and escaping doubles text made only of quotes or newlines.
+            # a third, and an escape such as \u0001 takes six bytes for one.
             # The rest is room for its other fields.
-            return 2 * max_bytes + 64 * 1024
+            return 6 * max_bytes + 64 * 1024
 
         response = await self._request_resource(
             f"/v1/sessions/{quote(session_id, safe='')}"

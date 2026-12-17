@@ -131,8 +131,8 @@ async def test_oversized_preview_is_abandoned_before_it_is_parsed(truncated) -> 
 
     peak = await _refused("get_workspace_file", body, JSON)
 
-    assert body.sent <= 2 * LIMIT + 2 * CHUNK
-    assert peak < 6 * LIMIT
+    assert body.sent <= 6 * LIMIT + 2 * CHUNK
+    assert peak < 16 * LIMIT
 
 
 async def test_preview_content_has_the_same_limit_as_a_download() -> None:
@@ -140,6 +140,19 @@ async def test_preview_content_has_the_same_limit_as_a_download() -> None:
     body = WireBody.of(_envelope(os.urandom(LIMIT + 1)))
 
     await _refused("get_workspace_file", body, JSON)
+
+
+async def test_reader_can_stop_a_read_and_still_learn_why_it_failed() -> None:
+    def refuse(_received: int) -> None:
+        raise OmnigentResourceTooLargeError(LIMIT)
+
+    bodies = {200: _huge_body(), 503: _huge_body()}
+    for status, error in ((200, "read limit"), (503, "HTTP 503")):
+        body = bodies[status]
+        answer = httpx.Response(status, stream=body, headers=ATTACHMENT)
+        with pytest.raises(OmnigentClientError, match=error):
+            await _read(_client(lambda _: answer), "get_workspace_file", on_read=refuse)
+        assert (body.sent, body.closed) == (CHUNK, True)
 
 
 @pytest.mark.parametrize("size", [0, LIMIT - 1, LIMIT])
@@ -163,10 +176,11 @@ async def test_content_within_the_limit_keeps_its_exact_bytes(size, form) -> Non
     assert body.closed
 
 
-async def test_escaped_text_preview_up_to_the_limit_is_accepted() -> None:
-    content = b"\n" * LIMIT
+@pytest.mark.parametrize(("char", "growth"), [("\n", 2), ("\x01", 6)])
+async def test_escaped_text_preview_up_to_the_limit_is_accepted(char, growth) -> None:
+    content = char.encode() * LIMIT
     body = WireBody.of(_envelope(content, encoding="utf-8", content=content.decode()))
-    assert len(json.dumps(content.decode())) > 2 * LIMIT
+    assert len(json.dumps(content.decode())) > growth * LIMIT
     client = _client(lambda _: httpx.Response(200, stream=body, headers=JSON))
 
     assert await _read(client, "get_workspace_file", max_bytes=LIMIT) == content
