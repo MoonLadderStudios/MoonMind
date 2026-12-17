@@ -17,6 +17,15 @@ class MoonMindOmnigentOAuthHostJanitorWorkflow:
     @workflow.run
     async def run(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = dict(payload or {})
+        # The schedule hands each run the last completed run's result. Resuming
+        # from it lets a generic-host pass continue past rows that blocked the
+        # previous one, whichever worker runs it.
+        previous = workflow.get_last_completion_result()
+        generic_host = (
+            previous.get("genericHost") if isinstance(previous, dict) else None
+        )
+        if isinstance(generic_host, dict) and generic_host.get("resume"):
+            payload["genericHostResume"] = generic_host["resume"]
         route = build_default_activity_catalog().resolve_activity(
             "integration.omnigent.oauth_host_janitor"
         )

@@ -1515,6 +1515,7 @@ async def omnigent_oauth_host_janitor_activity(
             finally:
                 await http_client.aclose()
 
+        resume = (request or {}).get("genericHostResume")
         try:
             services = build_generic_omnigent_execution_services(
                 session_factory=async_session_maker
@@ -1527,13 +1528,14 @@ async def omnigent_oauth_host_janitor_activity(
                 pass_budget_seconds=deadline - loop.time(),
                 bridge_sessions=bridge_sessions,
                 delete_session=delete_session,
-            ).run()
+            ).run(resume=resume)
         except Exception as exc:
             logger.warning("Generic Omnigent host janitor pass failed", exc_info=exc)
             generic_result = {
                 "failures": [
                     {"reason": str(getattr(exc, "code", "") or type(exc).__name__)}
-                ]
+                ],
+                "resume": resume,
             }
         degraded = bool(generic_result.get("failures"))
         if degraded:
@@ -1542,8 +1544,8 @@ async def omnigent_oauth_host_janitor_activity(
                 "Generic Omnigent host janitor pass degraded: %s",
                 generic_result["failures"],
             )
-        # The workflow returns this result unread, so the metric is what makes a
-        # degraded pass visible.
+        # The workflow reads only the resume position from this result, so the
+        # metric is what makes a degraded pass visible.
         control_plane_metrics.increment(
             control_plane_metrics.JANITOR_OPERATIONS,
             janitor_outcome="failure" if degraded else "success",

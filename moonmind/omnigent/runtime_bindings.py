@@ -380,8 +380,21 @@ class StableRuntimeBindingStore(Protocol):
     ) -> "StableRuntimeBinding": ...
 
     async def list_recoverable(
-        self, *, stale_before: datetime
-    ) -> tuple["StableRuntimeBinding", ...]: ...
+        self, *, stale_before: datetime, after: str = "", limit: int | None = None
+    ) -> tuple["StableRuntimeBinding", ...]:
+        """Return stale uncleaned bindings, in ID order from just past ``after``.
+
+        The order wraps to the front, so a caller that resumes from its last row
+        reaches every row. Without ``limit`` every one is returned.
+        """
+
+
+def awaits_recovery(binding: StableRuntimeBinding, *, stale_before: datetime) -> bool:
+    """Whether ``list_recoverable`` includes this binding."""
+
+    return binding.state is not RuntimeBindingState.cleaned and (
+        binding.heartbeatAt is None or binding.heartbeatAt < stale_before
+    )
 
 
 def _validate_initial_binding(existing: StableRuntimeBinding, proposed: StableRuntimeBinding) -> None:
@@ -538,14 +551,17 @@ class InMemoryStableRuntimeBindingStore:
         return updated
 
     async def list_recoverable(
-        self, *, stale_before: datetime
+        self, *, stale_before: datetime, after: str = "", limit: int | None = None
     ) -> tuple[StableRuntimeBinding, ...]:
-        terminal = {RuntimeBindingState.cleaned}
         return tuple(
-            binding
-            for binding in self._bindings.values()
-            if binding.state not in terminal
-            and (binding.heartbeatAt is None or binding.heartbeatAt < stale_before)
+            sorted(
+                (
+                    binding
+                    for binding in self._bindings.values()
+                    if awaits_recovery(binding, stale_before=stale_before)
+                ),
+                key=lambda binding: (binding.bindingId <= after, binding.bindingId),
+            )[:limit]
         )
 
 
@@ -741,7 +757,7 @@ class DbRuntimeBindingStore:
         return evolved
 
     async def list_recoverable(
-        self, *, stale_before: datetime
+        self, *, stale_before: datetime, after: str = "", limit: int | None = None
     ) -> tuple[StableRuntimeBinding, ...]:
         from api_service.db.models import OmnigentRuntimeBindingRecord
 
@@ -749,7 +765,8 @@ class DbRuntimeBindingStore:
             rows = (
                 (
                     await session.execute(
-                        select(OmnigentRuntimeBindingRecord).where(
+                        select(OmnigentRuntimeBindingRecord)
+                        .where(
                             OmnigentRuntimeBindingRecord.state
                             != RuntimeBindingState.cleaned.value,
                             OmnigentRuntimeBindingRecord.binding_id.like(
@@ -770,6 +787,11 @@ class DbRuntimeBindingStore:
                                 )
                             ),
                         )
+                        .order_by(
+                            OmnigentRuntimeBindingRecord.binding_id <= after,
+                            OmnigentRuntimeBindingRecord.binding_id,
+                        )
+                        .limit(limit)
                     )
                 )
                 .scalars()
