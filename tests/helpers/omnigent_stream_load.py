@@ -232,10 +232,8 @@ async def measure(
             raise WorkerLost()
 
         monkeypatch.setattr(execute, "_build_capture_bundle", lose_worker)
-        try:
+        with pytest.raises(WorkerLost):
             await run()
-        except WorkerLost:
-            pass
         monkeypatch.setattr(execute, "_build_capture_bundle", capture)
 
     history = {"written": blobs.written, "read": blobs.read}
