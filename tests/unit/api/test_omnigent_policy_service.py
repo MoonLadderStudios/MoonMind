@@ -37,6 +37,7 @@ from moonmind.omnigent.execution_profiles import (
 from moonmind.omnigent.policies import PolicyDocument, PolicyState, document_digest
 from moonmind.security.egress import OMNIGENT_EGRESS_PROFILE
 from tests.unit.omnigent.test_policy_authority import (
+    current_policy_document,
     historical_retrieval_policy_document,
     on_demand_policy_document as policy_document,
 )
@@ -1417,7 +1418,10 @@ def test_policy_api_rejects_new_documents_carrying_retired_retrieval():
         )
 
     accepted = policy_router.NewVersion.model_validate(
-        {"expectedParentRef": "operator-policy@1", "document": policy_document()}
+        {
+            "expectedParentRef": "operator-policy@1",
+            "document": current_policy_document(),
+        }
     )
     assert accepted.document.rag is None
 

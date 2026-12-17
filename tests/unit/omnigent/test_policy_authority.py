@@ -53,7 +53,7 @@ def policy_document() -> dict:
 
 
 def on_demand_policy_document() -> dict:
-    """The executable shape new versions must use; ``policy_document`` is history."""
+    """A recorded version that still launches; ``policy_document`` no longer does."""
 
     document = policy_document()
     document["host"] = {
@@ -116,6 +116,8 @@ RECORDED_CAPTURE_POLICY_DIGEST = (
 
 
 def current_policy_document() -> dict:
+    """The shape a new version must use."""
+
     document = on_demand_policy_document()
     document["capture"] = {"required": True, "redaction": "required"}
     return document

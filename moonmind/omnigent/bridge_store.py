@@ -137,6 +137,8 @@ BRIDGE_EVENT_JOURNAL_KEY = "bridge_event_journal"
 # Completed live journal chunks, oldest first, as ``{"raw", "normalized"}`` ref
 # pairs. Recovery reads these, the current pair, then the unsealed batches.
 SEALED_JOURNAL_CHUNKS_KEY = "sealedJournalChunks"
+# The run's chosen journal period in days; absent means the standard one.
+JOURNAL_RETENTION_KEY = "journalRetentionDays"
 JOURNAL_TAIL_KEY = "journalTailStart"
 SESSION_CREATED_EVENT_TYPE = "session.created"
 CAPTURE_RECEIPT_KEY = "capture_receipt"
@@ -4705,6 +4707,7 @@ class OmnigentBridgeSessionStore:
                 count=count,
                 source_key=source_key,
                 payload=b"".join(payloads[kind]),
+                retention_days=(row.metadata_ or {}).get(JOURNAL_RETENTION_KEY),
             )
         async with self._session_factory() as session:
             row = await session.scalar(
@@ -4774,10 +4777,14 @@ class OmnigentBridgeSessionStore:
         count: int,
         source_key: str,
         payload: bytes,
+        retention_days: int | None,
     ) -> str:
         from api_service.db.models import TemporalArtifact, TemporalArtifactStatus
 
         key = f"{source_key}:{kind}"
+        # Only the store records a period, so a copy states its own.
+        metadata = dict(template["metadata_json"])
+        metadata.pop("retention_days", None)
         digest = hashlib.sha256(payload).hexdigest()
         async with self._session_factory() as session:
             artifacts = _journal_artifact_service(session)
@@ -4809,8 +4816,9 @@ class OmnigentBridgeSessionStore:
                     retention_class=template["retention_class"],
                     redaction_level=template["redaction_level"],
                     encryption=template["encryption"],
+                    retention_days=retention_days,
                     metadata_json={
-                        **template["metadata_json"],
+                        **metadata,
                         "name": f"runtime.omnigent.sse.{kind}.{count:08d}.jsonl",
                         "journalCompactionKey": key,
                     },
@@ -5307,6 +5315,7 @@ __all__ = [
     "OmnigentBridgeSessionStore",
     "OmnigentDigestMismatchError",
     "OmnigentIdempotencyError",
+    "JOURNAL_RETENTION_KEY",
     "SEALED_JOURNAL_CHUNKS_KEY",
     "bridge_failure_class",
     "coalesce_bridge_status",

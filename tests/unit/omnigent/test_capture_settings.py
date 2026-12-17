@@ -332,9 +332,10 @@ async def test_retention_days_set_the_expiry_of_saved_evidence(
 
     saved = await _saved(maker)
     kept = {kind: _days_kept(row) for kind, row in saved.items()}
-    assert {kept.pop(kind) for kind in JOURNALS} == {journals}
-    assert {kept.pop(kind) for kind in RECOVERY_RECORDS} == {recovery}
-    assert set(kept.values()) == {optional}
+    evidence = set(kept) - JOURNALS - RECOVERY_RECORDS
+    assert {kept[kind] for kind in JOURNALS} == {journals}
+    assert {kept[kind] for kind in RECOVERY_RECORDS} == {recovery}
+    assert {kept[kind] for kind in evidence} == {optional}
     policy = (await _manifest(durable_gateway, saved))["capturePolicy"]
     assert policy["effective"]["retentionDays"] == optional
     limited = capture.get("retentionDays", 0) > capture.get(

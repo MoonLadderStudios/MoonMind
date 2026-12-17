@@ -52,13 +52,17 @@ from moonmind.omnigent.bridge_store import (
     FIRST_MESSAGE_POSTED,
     FIRST_MESSAGE_POSTING,
     FIRST_MESSAGE_TERMINAL,
+    JOURNAL_RETENTION_KEY,
     JOURNAL_TAIL_KEY,
     SEALED_JOURNAL_CHUNKS_KEY,
     JournalBatch,
     OmnigentBridgeSessionStore,
     OmnigentDigestMismatchError,
 )
-from moonmind.omnigent.capture_settings import resolve_capture_settings
+from moonmind.omnigent.capture_settings import (
+    DEFAULT_RETENTION_DAYS,
+    resolve_capture_settings,
+)
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.failure_classification import (
     OmnigentFailureReason,
@@ -3433,9 +3437,19 @@ async def run_omnigent_execution(
         native_prompt = _NativePermissionPrompt()
         profile_authorization = _profile_authorization_evidence(request)
         external_state.update(profile_authorization)
-        delete_after_harvest = resolve_capture_settings(capture_policy).enabled(
+        capture_settings = resolve_capture_settings(capture_policy)
+        delete_after_harvest = capture_settings.enabled(
             "deleteOmnigentSessionAfterHarvest"
         )
+        # Live chunks hold the same events as the final journal, so a chosen
+        # period applies to both. The row carries it to deployment compaction.
+        journal_gateway = artifact_gateway
+        journal_metadata: dict[str, Any] = {}
+        if capture_settings.retention_days != DEFAULT_RETENTION_DAYS:
+            journal_gateway = artifact_gateway.with_retention(
+                capture_settings.retention_days
+            )
+            journal_metadata[JOURNAL_RETENTION_KEY] = capture_settings.retention_days
         async with omnigent_httpx_client(transport_pool) as httpx_client:
             client = OmnigentHttpClient(
                 base_url=resolved_server_url(),
@@ -3474,6 +3488,7 @@ async def run_omnigent_execution(
                     target_metadata={
                         "hostType": selection.session.host_type,
                         "workspace": selection.session.workspace,
+                        **journal_metadata,
                     },
                 )
                 required_profile_authority = {
@@ -4115,7 +4130,7 @@ async def run_omnigent_execution(
                     default=0,
                 )
             journal = _ActiveJournal(
-                artifact_gateway=artifact_gateway,
+                artifact_gateway=journal_gateway,
                 request=request,
                 run_store=run_store,
                 bridge_session_id=bridge_session_id,
