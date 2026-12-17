@@ -562,9 +562,7 @@ async def test_plan_with_settings_that_had_no_effect_survives_the_upgrade(
             return payload.decode()
 
         captured = await saved()
-        manifest = json.loads(
-            await read(captured["output.omnigent.capture_manifest"])
-        )
+        manifest = json.loads(await read(captured["output.omnigent.capture_manifest"]))
         assert set(manifest["capturePolicy"]["ignored"]) == {
             "required",
             "artifactClasses",

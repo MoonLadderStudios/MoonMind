@@ -1,4 +1,3 @@
-
 from moonmind.workflows.skills.approval_policy import (
     is_review_gate_active,
 )
@@ -2669,7 +2668,8 @@ class TestBuildAgentExecutionRequest(unittest.TestCase):
         with patch.object(
             wf,
             "_workflow_patch_enabled",
-            side_effect=lambda patch_id: patch_id == RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH,
+            side_effect=lambda patch_id: patch_id
+            == RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH,
         ) as patched:
             self.assertEqual(
                 wf._compile_authored_omnigent_selection(
@@ -2689,9 +2689,10 @@ class TestBuildAgentExecutionRequest(unittest.TestCase):
                 path="workflow.omnigent",
             )
             patched.assert_not_called()
-        with patch.object(
-            wf, "_workflow_patch_enabled", return_value=False
-        ), self.assertRaisesRegex(ValueError, "snapshots"):
+        with (
+            patch.object(wf, "_workflow_patch_enabled", return_value=False),
+            self.assertRaisesRegex(ValueError, "snapshots"),
+        ):
             wf._compile_authored_omnigent_selection(
                 every_setting, path="workflow.omnigent"
             )

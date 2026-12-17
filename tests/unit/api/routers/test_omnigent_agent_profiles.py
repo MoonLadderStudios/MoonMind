@@ -45,10 +45,17 @@ def test_profile_capture_settings_are_recorded_only_when_set():
     assert _normalized(recorded)["capture"] == {"stream": True, "evidence": True}
 
     chosen = {
-        "stream": True, "evidence": True, "retentionDays": 9, "required": True,
-        "snapshots": False, "childSessions": False, "changedFiles": False,
-        "workspaceFiles": False, "workspaceDiffs": "capability_probe",
-        "sessionFiles": False, "requireFullEvidence": True,
+        "stream": True,
+        "evidence": True,
+        "retentionDays": 9,
+        "required": True,
+        "snapshots": False,
+        "childSessions": False,
+        "changedFiles": False,
+        "workspaceFiles": False,
+        "workspaceDiffs": "capability_probe",
+        "sessionFiles": False,
+        "requireFullEvidence": True,
         "deleteOmnigentSessionAfterHarvest": False,
     }
     assert set(chosen) == CAPTURE_SETTING_NAMES

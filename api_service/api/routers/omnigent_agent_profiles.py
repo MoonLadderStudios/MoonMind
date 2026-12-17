@@ -40,8 +40,8 @@ from api_service.services.omnigent_agent_bundle_service import (
     publish_validated_agent_bundle,
 )
 from api_service.services.omnigent_agent_profile_selection import (
-    without_retired_profile_sections,
     validated_capture_overrides,
+    without_retired_profile_sections,
     without_retired_retrieval_override,
 )
 from api_service.services.omnigent_agent_profile_service import (

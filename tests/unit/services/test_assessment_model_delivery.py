@@ -139,7 +139,7 @@ def recorded_model_source(**recorded):
                 **recorded,
                 "authority": plan.payload.authority.model_copy(
                     update={"taskInputSnapshotDigest": task_digest}
-                )
+                ),
             }
         )
     )

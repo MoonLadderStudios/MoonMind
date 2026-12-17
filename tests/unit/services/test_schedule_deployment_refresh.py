@@ -298,9 +298,13 @@ async def test_refresh_preserves_resolved_model_over_non_null_snapshot_defaults(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("changed", "accepted"), [({}, True), ({"required": False}, False)])
+@pytest.mark.parametrize(
+    ("changed", "accepted"), [({}, True), ({"required": False}, False)]
+)
 async def test_refresh_follows_a_policy_that_only_dropped_retired_capture_settings(
-    deployment_session, changed, accepted,
+    deployment_session,
+    changed,
+    accepted,
 ):
     """The first update after the retirement must not stop every schedule."""
 
@@ -309,13 +313,19 @@ async def test_refresh_follows_a_policy_that_only_dropped_retired_capture_settin
         session.policies[f"omnigent-on-demand@{v}"]["boundaries"] for v in (1, 2)
     )
     old["capture"] = {
-        "required": True, "redaction": "required", "evidenceCompleteness": "required",
-        "artifactClasses": ["events", "snapshots", "workspace"], "maxLogBytes": 10000000,
+        "required": True,
+        "redaction": "required",
+        "evidenceCompleteness": "required",
+        "artifactClasses": ["events", "snapshots", "workspace"],
+        "maxLogBytes": 10000000,
     }
     new["capture"] = {"required": True, "redaction": "required", **changed}
 
     refresh = selection.refresh_schedule_deployment_snapshot(
-        session, parameters=session.parameters(), consumer_id="schedule", user=None,
+        session,
+        parameters=session.parameters(),
+        consumer_id="schedule",
+        user=None,
     )
     if accepted:
         assert (await refresh)["omnigent"]["launchPolicyRef"] == "omnigent-on-demand@2"
@@ -326,10 +336,13 @@ async def test_refresh_follows_a_policy_that_only_dropped_retired_capture_settin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["serverImageRef", "hostImageRef"])
-@pytest.mark.parametrize("replacement", [
-    "other.example/same-image@sha256:" + "2" * 64,
-    "ghcr.io/example/different-image@sha256:" + "2" * 64,
-])
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "other.example/same-image@sha256:" + "2" * 64,
+        "ghcr.io/example/different-image@sha256:" + "2" * 64,
+    ],
+)
 async def test_refresh_rejects_changed_image_source(deployment_session, field, replacement):
     session = deployment_session
     session.policies["omnigent-on-demand@2"]["boundaries"]["host"][field] = replacement

@@ -264,9 +264,7 @@ def validated_capture_overrides(
             source="profile policy",
         )
     except CaptureSettingsError as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)
-        ) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     return settings
 
 
@@ -304,9 +302,7 @@ async def _enforce_launch_policy_retention(
             source="launch policy",
         )
     except CaptureSettingsError as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)
-        ) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
 
 
 def _enforce_override_ceilings(

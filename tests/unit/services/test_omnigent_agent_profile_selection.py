@@ -597,6 +597,7 @@ async def test_resolver_ignores_absent_retired_retrieval_override(empty):
     )
     assert snapshot["document"]["model"]["effort"] == "high"
 
+
 def _launch_policy_days(monkeypatch, days: int) -> None:
     from api_service.services.omnigent_policies import OmnigentPolicyService
     from moonmind.omnigent.policies import document_digest
@@ -606,9 +607,9 @@ def _launch_policy_days(monkeypatch, days: int) -> None:
 
     async def version(_self, policy_id, number):
         document = copy.deepcopy(
-            _policy_snapshot(
-                harness="codex-native", policy=f"{policy_id}@{number}"
-            )["boundaries"]
+            _policy_snapshot(harness="codex-native", policy=f"{policy_id}@{number}")[
+                "boundaries"
+            ]
         )
         document["retention"]["days"] = days
         return SimpleNamespace(

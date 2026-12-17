@@ -5058,9 +5058,13 @@ class TemporalArtifactService:
             raise TemporalArtifactValidationError(str(exc)) from exc
         _assert_not_reserved_input_attachment_metadata(metadata_json)
         if metadata_json and {"preview_of", "preview_artifact_id"} & metadata_json.keys():
-            raise TemporalArtifactValidationError("Artifact preview relationship metadata is reserved")
+            raise TemporalArtifactValidationError(
+                "Artifact preview relationship metadata is reserved"
+            )
         if metadata_json and _RETENTION_DAYS_METADATA_KEY in metadata_json:
-            raise TemporalArtifactValidationError("Artifact retention metadata is reserved")
+            raise TemporalArtifactValidationError(
+                "Artifact retention metadata is reserved"
+            )
         if retention_days is not None:
             if type(retention_days) is not int or not 1 <= retention_days <= 3650:
                 raise TemporalArtifactValidationError(
