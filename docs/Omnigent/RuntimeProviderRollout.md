@@ -97,7 +97,7 @@ New occurrences follow installed runtime selection with their authored harness/P
 
 ## 8. Observing rollout state and telemetry
 
-Rollout state is visible where Create consumes it. `GET /api/omnigent/execution-readiness` reports each generic target's `rolloutTargetId`, effective `rolloutState` (after rollback controls), `rolloutGeneration`, and `rolloutPolicyVersion`; it and `GET /api/omnigent/codex-catalog-readiness` report `runtime_provider_rollout_unavailable` when no matching row admits selection. Metadata access never confers launch authority, and raw credentials or private runtime state never enter it.
+Rollout state is visible where Create consumes it. `GET /api/omnigent/execution-readiness` reports each generic target's `rolloutTargetId`, effective `rolloutState` (after rollback controls), `rolloutGeneration`, and `rolloutPolicyVersion`; it and `GET /api/omnigent/codex-catalog-readiness` report `runtime_provider_rollout_unavailable` when no matching row admits selection. An open Create page rereads the generic targets every five seconds until its selection is available, then once a minute, so it can briefly trail a rollback; admission decides from current state. Metadata access never confers launch authority, and raw credentials or private runtime state never enter it.
 
 Telemetry is observational: its failure must not change selection, execution, save outcome, or cleanup. Basic diagnosis uses logs and operation records and needs no LLM or metrics exporter.
 

@@ -29,8 +29,11 @@ import {
   buildCapabilityChips,
   CAPABILITY_CATALOG,
   capabilityChipProvenanceLabel,
+  OMNIGENT_EXECUTION_READINESS_REFRESH_MS,
+  OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS,
   OMNIGENT_READINESS_REFRESH_MS,
   buildEditParametersPatch,
+  omnigentExecutionReadinessRefetchInterval,
   omnigentReadinessRefetchInterval,
   deriveExplicitWorkflowTitle,
   deriveRuntimeCommandPreview,
@@ -1081,6 +1084,81 @@ describe("MoonLadderStudios/MoonMind#3451 Omnigent readiness", () => {
     expect(omnigentReadinessRefetchInterval(catalog, {
       executionTargetRef: selectedTargetRef,
     })).toBe(OMNIGENT_READINESS_REFRESH_MS);
+  });
+
+  it("slows the generic readiness poll only while the selection stays available", async () => {
+    const ref = profileFirstFixture.provider.execution_selection;
+    const target = (overrides: Record<string, unknown> = {}) => ({
+      ref: `${ref.profileId}@${ref.version}`,
+      agentProfileRef: { profileId: ref.profileId, version: ref.version, digest: ref.digest },
+      harnessId: "opencode-native", available: true, supportTier: "experimental",
+      compatibleProviderProfiles: [{ profileId: "opencode-go", label: "OpenCode Go", providerId: "opencode-go", runtimeId: "opencode" }],
+      compatibleHostClasses: ["omnigent-opencode@2"], policies: ["omnigent-on-demand@1"], models: [], gateReasons: [],
+      ...overrides,
+    });
+    const blocked = target({
+      available: false,
+      gateReasons: [{ code: "harness_catalog_unavailable", message: "Synchronize the harness catalog.", remediationHref: "/settings#omnigent" }],
+    });
+    let reply: () => unknown = () => jsonResponse({ executionTargets: [blocked] });
+    let polls = 0;
+    fetchSpy.mockImplementation(routeFetch([
+      [/^\/api\/v1\/provider-profiles/, () => [profileFirstFixture.provider]],
+      [/^\/api\/omnigent\/agent-profiles$/, [profileFirstFixture.configuration]],
+      [/^\/api\/omnigent\/execution-readiness$/, () => { polls += 1; return reply(); }],
+      [/^\/api\/omnigent\/codex-catalog-readiness$/, readyOmnigentCatalog],
+      [/^\/api\/github\/branches/, () => defaultBranchOptionsResponse()],
+    ], { items: [] }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      renderWorkflowStartPage(omnigentPayload());
+      const pollsAfter = async (elapsed: number) => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(elapsed);
+          // React Query notifies the page from a timeout, which stays real here.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        return polls;
+      };
+      expect((await screen.findAllByText(/Synchronize the harness catalog/)).length).toBeGreaterThan(0);
+
+      reply = () => jsonResponse({ executionTargets: [target()] });
+      expect(await pollsAfter(OMNIGENT_EXECUTION_READINESS_REFRESH_MS)).toBe(2);
+      expect(screen.queryByText(/Synchronize the harness catalog/)).toBeNull();
+
+      // Trust or rollout can still be withdrawn from an available selection.
+      reply = () => jsonResponse({ executionTargets: [blocked] });
+      expect(await pollsAfter(OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS - 1)).toBe(2);
+      expect(await pollsAfter(1)).toBe(3);
+      expect(screen.queryAllByText(/Synchronize the harness catalog/).length).toBeGreaterThan(0);
+
+      reply = () => jsonResponse({ executionTargets: [target()] });
+      expect(await pollsAfter(OMNIGENT_EXECUTION_READINESS_REFRESH_MS)).toBe(4);
+      // A failed refresh leaves an old "available" answer on screen.
+      reply = () => jsonResponse({ detail: "unavailable" }, { ok: false, status: 503 });
+      expect(await pollsAfter(OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS)).toBe(5);
+      expect(await pollsAfter(OMNIGENT_EXECUTION_READINESS_REFRESH_MS)).toBe(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps polling promptly until the whole selection is known to be available", () => {
+    const readiness = {
+      available: true,
+      compatibleProviderProfiles: [{ profileId: "opencode-go" }],
+    };
+    expect(omnigentExecutionReadinessRefetchInterval(readiness, "opencode-go"))
+      .toBe(OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS);
+    for (const [target, providerProfile] of [
+      [undefined, "opencode-go"],
+      [{ ...readiness, available: false }, "opencode-go"],
+      [readiness, "another-profile"],
+      [readiness, ""],
+    ] as const) {
+      expect(omnigentExecutionReadinessRefetchInterval(target, providerProfile))
+        .toBe(OMNIGENT_EXECUTION_READINESS_REFRESH_MS);
+    }
   });
 
   it("automatically clears a transient endpoint startup gate", async () => {

@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select, tuple_
@@ -549,62 +549,145 @@ class DbHarnessCatalogRepository:
 
     async def load(self, catalog_ref: str) -> HarnessCatalogSyncResult | None:
         from api_service.db.models import OmnigentHarnessCatalogSnapshotRecord
-        from api_service.db.models import OmnigentHarnessTrustRecord as DbTrustRecord
 
         async with self._session_factory() as session:
             row = await session.get(OmnigentHarnessCatalogSnapshotRecord, catalog_ref)
             if row is None:
                 return None
             snapshot = HarnessCatalogSnapshot.model_validate(row.snapshot_json)
-            implementations = {
-                item.implementation.implementation_ref(): item.implementation
-                for item in snapshot.harnesses
-            }
-            records = (
-                (
-                    await session.execute(
-                        select(DbTrustRecord).where(
-                            DbTrustRecord.implementation_ref.in_(tuple(implementations))
-                        )
-                    )
-                )
-                .scalars()
-                .all()
+            trust_rows = await self._trust_rows(session, (snapshot,))
+            return self._result(snapshot, trust_rows, row.diagnostics_json)
+
+    async def load_many(
+        self, catalog_refs: Iterable[str]
+    ) -> dict[str, HarnessCatalogSyncResult]:
+        """Load distinct catalogs together, leaving out any that cannot be used.
+
+        ``load`` raises for an invalid stored catalog because its caller needs
+        that one. Here a damaged row must not take the others with it, so it is
+        logged and left out, and callers treat it like a missing catalog.
+        """
+        from api_service.db.models import (
+            OmnigentHarnessCatalogSnapshotRecord as Snapshot,
+        )
+
+        refs = set(catalog_refs)
+        if not refs:
+            return {}
+        snapshots: dict[str, tuple[HarnessCatalogSnapshot, Any]] = {}
+        results: dict[str, HarnessCatalogSyncResult] = {}
+        async with self._session_factory() as session:
+            rows = await session.execute(
+                select(
+                    Snapshot.catalog_ref,
+                    Snapshot.snapshot_json,
+                    Snapshot.diagnostics_json,
+                ).where(Snapshot.catalog_ref.in_(refs))
             )
-            trust = tuple(
+            for ref, document, diagnostics in rows.all():
+                try:
+                    snapshot = HarnessCatalogSnapshot.model_validate(document)
+                except ValueError as exc:
+                    self._log_unusable(ref, exc)
+                else:
+                    snapshots[ref] = (snapshot, diagnostics)
+            trust_rows = await self._trust_rows(
+                session, [snapshot for snapshot, _ in snapshots.values()]
+            )
+        for ref, (snapshot, diagnostics) in snapshots.items():
+            try:
+                results[ref] = self._result(snapshot, trust_rows, diagnostics)
+            except (TypeError, ValueError) as exc:
+                self._log_unusable(ref, exc)
+        return results
+
+    @staticmethod
+    def _log_unusable(catalog_ref: str, exc: Exception) -> None:
+        logger.warning(
+            "Stored harness catalog %s is invalid: %s", catalog_ref, str(exc)[:500]
+        )
+
+    @staticmethod
+    async def _trust_rows(
+        session: Any, snapshots: Sequence[HarnessCatalogSnapshot]
+    ) -> dict[str, Any]:
+        """Read the current trust decisions for these snapshots' implementations."""
+        from api_service.db.models import OmnigentHarnessTrustRecord as Trust
+
+        implementations = {
+            item.implementation.implementation_ref()
+            for snapshot in snapshots
+            for item in snapshot.harnesses
+        }
+        if not implementations:
+            return {}
+        # Columns, not entities: a borrowed session must not answer from a
+        # trust decision it read earlier.
+        rows = await session.execute(
+            select(
+                Trust.implementation_ref,
+                Trust.harness_id,
+                Trust.trust_state,
+                Trust.created_at,
+                Trust.updated_at,
+            ).where(Trust.implementation_ref.in_(implementations))
+        )
+        return {row.implementation_ref: row for row in rows.all()}
+
+    @staticmethod
+    def _result(
+        snapshot: HarnessCatalogSnapshot,
+        trust_rows: Mapping[str, Any],
+        diagnostics: Any,
+    ) -> HarnessCatalogSyncResult:
+        """Join one snapshot to the trust of its own implementations only."""
+        implementations = {
+            item.implementation.implementation_ref(): item.implementation
+            for item in snapshot.harnesses
+        }
+        return HarnessCatalogSyncResult(
+            snapshot=snapshot,
+            trust_records=tuple(
                 classify_harness_trust(
-                    harnessId=item.harness_id,
-                    implementation=implementations[item.implementation_ref],
-                    trustState=TrustState(item.trust_state),
+                    harnessId=trust_rows[ref].harness_id,
+                    implementation=implementation,
+                    trustState=TrustState(trust_rows[ref].trust_state),
                     decidedBy="catalog-repository",
-                    decidedAt=item.updated_at or item.created_at,
+                    decidedAt=trust_rows[ref].updated_at or trust_rows[ref].created_at,
                 )
-                for item in records
-            )
-            return HarnessCatalogSyncResult(
-                snapshot=snapshot,
-                trust_records=trust,
-                diagnostics=dict(row.diagnostics_json or {}),
-            )
+                for ref, implementation in implementations.items()
+                if ref in trust_rows
+            ),
+            diagnostics=dict(diagnostics or {}),
+        )
+
+    async def latest_refs(self, endpoint_refs: Iterable[str]) -> dict[str, str]:
+        """Name the newest observation of each endpoint that has one."""
+        from api_service.db.models import (
+            OmnigentHarnessCatalogSnapshotRecord as Snapshot,
+        )
+
+        endpoints = tuple(dict.fromkeys(endpoint_refs))
+        if not endpoints:
+            return {}
+        # One index seek per endpoint. Ranking an endpoint's rows instead would
+        # read its whole retained history on every call.
+        newest = (
+            select(Snapshot.catalog_ref)
+            .where(Snapshot.endpoint_ref == endpoint)
+            .order_by(Snapshot.observed_at.desc(), Snapshot.catalog_ref.desc())
+            .limit(1)
+            .scalar_subquery()
+            for endpoint in endpoints
+        )
+        async with self._session_factory() as session:
+            refs = (await session.execute(select(*newest))).one()
+        return {
+            endpoint: ref for endpoint, ref in zip(endpoints, refs, strict=True) if ref
+        }
 
     async def latest(self, endpoint_ref: str) -> HarnessCatalogSyncResult | None:
-        from api_service.db.models import OmnigentHarnessCatalogSnapshotRecord
-
-        async with self._session_factory() as session:
-            ref = (
-                await session.execute(
-                    select(OmnigentHarnessCatalogSnapshotRecord.catalog_ref)
-                    .where(
-                        OmnigentHarnessCatalogSnapshotRecord.endpoint_ref
-                        == endpoint_ref
-                    )
-                    .order_by(
-                        OmnigentHarnessCatalogSnapshotRecord.observed_at.desc(),
-                        OmnigentHarnessCatalogSnapshotRecord.catalog_ref.desc(),
-                    )
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+        ref = (await self.latest_refs((endpoint_ref,))).get(endpoint_ref)
         return await self.load(ref) if ref else None
 
 
