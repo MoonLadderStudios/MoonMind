@@ -985,7 +985,9 @@ class OmnigentBridgeSessionStore:
         """Return non-terminal generic-host rows with an exact owner run.
 
         Rows without the owner workflow and run cannot prove closure, so they
-        are never candidates for owner-closure reconciliation.
+        are never candidates for owner-closure reconciliation. Rows come in ID
+        order from just past ``after`` and wrap to the front, so a caller that
+        resumes from its last row reaches every row.
         """
 
         async with self._session_factory() as session:
@@ -999,9 +1001,11 @@ class OmnigentBridgeSessionStore:
                         ),
                         OmnigentBridgeSession.moonmind_run_id.is_not(None),
                         OmnigentBridgeSession.updated_at < updated_before,
-                        OmnigentBridgeSession.bridge_session_id > after,
                     )
-                    .order_by(OmnigentBridgeSession.bridge_session_id)
+                    .order_by(
+                        OmnigentBridgeSession.bridge_session_id <= after,
+                        OmnigentBridgeSession.bridge_session_id,
+                    )
                     .limit(limit)
                 )
             )

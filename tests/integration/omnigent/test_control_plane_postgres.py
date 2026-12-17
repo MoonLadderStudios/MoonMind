@@ -13,9 +13,11 @@ integration test).
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 import pytest
 from api_service.db.models import (
+    OmnigentBridgeSession,
     OmnigentExecutionPlanRecord,
     OmnigentRuntimeBindingRecord,
 )
@@ -423,3 +425,64 @@ async def test_postgres_null_provider_session_scopes_are_distinct(pg_store) -> N
         )
         listed = await repos.turn_attempts.list_for_session("s1")
     assert listed == []
+
+
+@pytest.mark.asyncio
+async def test_postgres_recovery_pages_rotate_through_stale_rows(pg_store) -> None:
+    """MoonLadderStudios/MoonMind#5732: a page resumes past a row, then wraps."""
+
+    from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
+    from moonmind.omnigent.host_leases import DbOmnigentHostLeaseRepository
+    from moonmind.omnigent.runtime_bindings import DbRuntimeBindingStore
+    from tests.unit.omnigent.test_generic_host_janitor_fairness import Backlog
+
+    sessions = pg_store._session_factory
+    async with sessions() as session:
+        connection = await session.connection()
+        await connection.run_sync(OmnigentBridgeSession.__table__.create)
+        await session.commit()
+    backlog = Backlog(sessions)
+    await backlog.add_plan()
+    bindings = await backlog.add_bindings(3)
+    await backlog.add_lease_only(3)
+    rows = await backlog.add_bridge_rows(3)
+    now = datetime.now(UTC)
+    leases = [
+        lease.leaseRef
+        for lease in await DbOmnigentHostLeaseRepository(sessions).list_recoverable(
+            stale_before=now
+        )
+    ]
+    assert leases == sorted(leases) and len(leases) == 3
+
+    async def page(after):
+        return (
+            [
+                binding.bindingId
+                for binding in await DbRuntimeBindingStore(sessions).list_recoverable(
+                    stale_before=now, after=after and bindings[after - 1], limit=2
+                )
+            ],
+            [
+                lease.leaseRef
+                for lease in await DbOmnigentHostLeaseRepository(
+                    sessions
+                ).list_recoverable(
+                    stale_before=now, after=after and leases[after - 1], limit=2
+                )
+            ],
+            [
+                row.bridge_session_id
+                for row in await OmnigentBridgeSessionStore(
+                    sessions
+                ).list_stale_open_generic_sessions(
+                    updated_before=now, after=after and rows[after - 1], limit=2
+                )
+            ],
+        )
+
+    for after, expected in (("", (0, 1)), (1, (1, 2)), (2, (2, 0)), (3, (0, 1))):
+        assert await page(after) == tuple(
+            [ordered[index] for index in expected]
+            for ordered in (bindings, leases, rows)
+        )

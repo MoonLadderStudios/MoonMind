@@ -5,17 +5,19 @@ stopped, then drives ordinary cleanup of stopped or orphaned containers, host
 leases, temporary credentials, and run-owned storage. A live container retains
 its lifecycle ownership. Each binding gets its own time budget inside the pass
 deadline, so one slow drain or workspace save cannot stop the rest of the pass.
-A failure is logged with its original exception. A binding whose owner has
-closed also gets the failure code, written within a short allowance so a
-stalled store cannot hold up the pass. A bridge row still marked open after its
-exact owner run closed, and after its binding is cleaned, is then given a
-terminal status, so its journals expire through the ordinary artifact
-lifecycle. A provider-session deletion that was requested but never confirmed is
-finished for up to a day, by the same checks that first allowed it. The janitor
-never reconciles whether a calculated machine resource budget is trustworthy:
-there is no automatic resource accounting, only fixed per-container limits
-enforced directly by Docker and the host-count admission in
-``moonmind.omnigent.host_capacity``.
+A pass reads one bounded page each of bindings, host leases and bridge rows,
+and returns where it stopped. The next pass resumes there, so rows that never
+clear cannot keep later ones waiting. A failure is logged with its original
+exception. A binding whose owner has closed also gets the failure code. Page
+reads and that write have short allowances, so a stalled store cannot hold up
+the pass. A bridge row still marked open after its exact owner run closed, and
+after its binding is cleaned, is then given a terminal status, so its journals
+expire through the ordinary artifact lifecycle. A provider-session deletion
+that was requested but never confirmed is finished for up to a day, by the same
+checks that first allowed it. The janitor never reconciles whether a calculated
+machine resource budget is trustworthy: there is no automatic resource
+accounting, only fixed per-container limits enforced directly by Docker and the
+host-count admission in ``moonmind.omnigent.host_capacity``.
 """
 
 from __future__ import annotations
@@ -23,11 +25,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from moonmind.omnigent.runtime_bindings import (
     RuntimeBindingState,
+    awaits_recovery,
     cleanup_failure_code,
     record_cleanup_failure,
 )
@@ -38,6 +42,16 @@ logger = logging.getLogger(__name__)
 _RUNTIME_BINDING_CONFLICT = "OMNIGENT_RUNTIME_BINDING_CONFLICT"
 _WORKSPACE_SAVE_DEFERRED = "OMNIGENT_WORKSPACE_SAVE_DEFERRED"
 _SESSION_DELETION_RETRY_WINDOW = timedelta(days=1)
+
+# The kinds of row a pass works through, in their ordinary order (a bridge row
+# can close once its binding is cleaned), and the ID each is ordered by.
+_STAGES = {
+    "runtimeBindings": "bindingId",
+    "hostLeases": "leaseRef",
+    "bridgeSessions": "bridge_session_id",
+}
+# The most rows of one kind that a pass reads.
+_PAGE_ROWS = 100
 
 
 async def temporal_owner_has_closed(binding):
@@ -139,6 +153,7 @@ class GenericOmnigentHostJanitor:
         binding_budget_seconds: float = 120,
         pass_budget_seconds: float = 150,
         failure_record_budget_seconds: float = 10,
+        read_budget_seconds: float = 10,
         bridge_sessions: Any = None,
         bridge_owner_closure: Any = temporal_bridge_owner_closure,
         delete_session: Any = None,
@@ -151,78 +166,175 @@ class GenericOmnigentHostJanitor:
         self._binding_budget = binding_budget_seconds
         self._pass_budget = pass_budget_seconds
         self._failure_record_budget = failure_record_budget_seconds
+        self._read_budget = read_budget_seconds
         self._bridge_sessions = bridge_sessions
         self._bridge_owner_closure = bridge_owner_closure
         self._delete_session = delete_session
 
-    async def run(self) -> dict[str, Any]:
-        deadline = asyncio.get_running_loop().time() + self._pass_budget
+    async def run(self, *, resume: Any = None) -> dict[str, Any]:
+        """Work through one page of each kind of row until the pass deadline.
+
+        ``resume`` is the previous pass's ``resume`` result: the last row
+        finished of each kind, and the kind to ``lead`` with. A pass that runs
+        out of time hands the lead to the next kind, so in any three passes each
+        kind either finishes its page or leads, and a lead finishes at least one
+        row. A row with ``n`` rows of its kind ahead of it is therefore reached
+        within ``3 * (n + 1)`` passes, however the others behave. The default
+        read allowances leave a lead its whole binding budget even when every
+        other read stalls. A kind that could not be read keeps its position.
+        """
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._pass_budget
         stale_before = datetime.now(UTC) - timedelta(seconds=self._stale_after)
+        saved = resume if isinstance(resume, Mapping) else {}
+        position = {stage: str(saved.get(stage) or "") for stage in _STAGES}
+        stages = list(_STAGES)
+        lead = stages.index(saved["lead"]) if saved.get("lead") in stages else 0
         failures: list[dict[str, str]] = []
-        snapshots = []
-        for name, repository in (
-            ("runtimeBindings", self._runtime_bindings),
-            ("hostLeases", self._host_leases),
-        ):
-            try:
-                async with asyncio.timeout_at(deadline):
-                    snapshot = await repository.list_recoverable(
-                        stale_before=stale_before
+        pages = {
+            stage: await self._read_page(
+                stage,
+                stale_before=stale_before,
+                after=position[stage],
+                deadline=deadline,
+                failures=failures,
+            )
+            for stage in stages
+        }
+        examined = {stage: len(page or ()) for stage, page in pages.items()}
+        outcomes: dict[str, Counter[str]] = {stage: Counter() for stage in stages}
+        visited = False
+        for stage in stages[lead:] + stages[:lead]:
+            for index, row in enumerate(pages[stage] or ()):
+                if loop.time() >= deadline:
+                    outcomes[stage]["deferred"] += examined[stage] - index
+                    break
+                if stage == "bridgeSessions":
+                    outcome = await self._reconcile_bridge_session(
+                        row, deadline=deadline
                     )
-            except Exception as exc:
-                logger.warning(
-                    "Generic host janitor could not list recoverable %s",
-                    name,
-                    exc_info=exc,
-                )
-                snapshot = []
-                failures.append({"stage": name, "reason": cleanup_failure_code(exc)})
-            snapshots.append(snapshot)
-        bindings, leases = snapshots
-        outcomes: Counter[str] = Counter()
-        examined_bindings = {binding.bindingId for binding in bindings}
-        work = [
-            ({"runtimeBindingId": binding.bindingId}, binding.bindingId, binding)
-            for binding in bindings
-        ] + [
-            ({"hostLeaseRef": lease.leaseRef}, lease.runtimeBindingId, None)
-            for lease in leases
-            if lease.runtimeBindingId not in examined_bindings
-        ]
-        for subject, binding_id, binding in work:
-            outcome = await self._reconcile_one(
-                subject, binding_id, binding, deadline=deadline
-            )
-            if isinstance(outcome, dict):
-                failures.append(outcome)
-            else:
-                outcomes[outcome] += 1
-        if outcomes["deferred"]:
-            # Unreached bindings keep their stale heartbeat for the next pass.
+                elif stage == "runtimeBindings":
+                    outcome = await self._reconcile_one(
+                        {"runtimeBindingId": row.bindingId},
+                        row.bindingId,
+                        row,
+                        deadline=deadline,
+                    )
+                else:
+                    outcome = await self._reconcile_lease(
+                        row,
+                        bindings=pages["runtimeBindings"],
+                        stale_before=stale_before,
+                        deadline=deadline,
+                    )
+                if isinstance(outcome, dict):
+                    failures.append(outcome)
+                    outcome = "failed"
+                outcomes[stage][outcome] += 1
+                # A row the pass deadline cut short goes first next time, with a
+                # full allowance, unless it already had the whole pass.
+                if not visited or loop.time() < deadline:
+                    position[stage] = getattr(row, _STAGES[stage])
+                visited = True
+        deferred = sum(counts["deferred"] for counts in outcomes.values())
+        next_lead = stages[0]
+        if loop.time() >= deadline:
+            next_lead = stages[(lead + 1) % len(stages)]
+            # Unreached rows keep their stale heartbeat for the next pass.
             logger.warning(
-                "Generic host janitor pass deadline deferred %d bindings",
-                outcomes["deferred"],
+                "Generic host janitor pass reached its deadline with %d of the "
+                "rows it read deferred; the next pass starts with %s",
+                deferred,
+                next_lead,
             )
-        bridge = await self._reconcile_bridge_sessions(
-            stale_before, deadline=deadline, failures=failures
-        )
         deletions = await self._finish_session_deletions(
             deadline=deadline, failures=failures
         )
+        hosts = outcomes["runtimeBindings"] + outcomes["hostLeases"]
+        bridge = outcomes["bridgeSessions"]
         return {
-            "examined": len(bindings) + len(leases),
-            "runtimeBindingsExamined": len(bindings),
-            "hostLeasesExamined": len(leases),
-            "reconciled": outcomes["reconciled"],
-            "conflicts": outcomes["conflict"],
-            "deferred": outcomes["deferred"],
-            "bridgeSessionsExamined": sum(bridge.values()),
+            "examined": examined["runtimeBindings"] + examined["hostLeases"],
+            "runtimeBindingsExamined": examined["runtimeBindings"],
+            "hostLeasesExamined": examined["hostLeases"],
+            "reconciled": hosts["reconciled"],
+            "conflicts": hosts["conflict"],
+            "deferred": deferred,
+            "bridgeSessionsExamined": examined["bridgeSessions"],
             "bridgeSessionsReconciled": bridge["reconciled"],
             "bridgeSessionsBlocked": bridge["blocked"],
             "sessionDeletionsConfirmed": deletions["confirmed"],
             "sessionDeletionsRefused": deletions["refused"],
             "failures": failures,
+            "resume": {"lead": next_lead, **position},
         }
+
+    async def _read_page(
+        self,
+        stage: str,
+        *,
+        stale_before: datetime,
+        after: str,
+        deadline: float,
+        failures: list[dict[str, str]],
+    ) -> Any:
+        """Read the next page of one kind of stale row, or ``None`` on failure.
+
+        Every page is read before any row is worked on, so each read has its own
+        allowance inside the pass: a stalled store must not use up the turns of
+        the kinds that can be read.
+        """
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        try:
+            async with asyncio.timeout(min(self._read_budget, remaining)):
+                if stage == "bridgeSessions":
+                    if self._bridge_sessions is None:
+                        return ()
+                    return await self._bridge_sessions.list_stale_open_generic_sessions(
+                        updated_before=stale_before, after=after, limit=_PAGE_ROWS
+                    )
+                repository = (
+                    self._runtime_bindings
+                    if stage == "runtimeBindings"
+                    else self._host_leases
+                )
+                return await repository.list_recoverable(
+                    stale_before=stale_before, after=after, limit=_PAGE_ROWS
+                )
+        except Exception as exc:
+            logger.warning(
+                "Generic host janitor could not list stale %s", stage, exc_info=exc
+            )
+            failures.append({"stage": stage, "reason": cleanup_failure_code(exc)})
+            return None
+
+    async def _reconcile_lease(
+        self,
+        lease: Any,
+        *,
+        bindings: Any,
+        stale_before: datetime,
+        deadline: float,
+    ) -> str | dict[str, str]:
+        """Reconcile a lease whose binding has no turn of its own.
+
+        A stale binding is ``covered`` by its own turn, in this page or a later
+        one. When the bindings could not be read, their leases are the only way
+        left to reach them.
+        """
+
+        if bindings is not None and lease.runtimeBindingId in {
+            binding.bindingId for binding in bindings
+        }:
+            return "covered"
+        return await self._reconcile_one(
+            {"hostLeaseRef": lease.leaseRef},
+            lease.runtimeBindingId,
+            None,
+            covered_before=None if bindings is None else stale_before,
+            deadline=deadline,
+        )
 
     async def _finish_session_deletions(
         self, *, deadline: float, failures: list[dict[str, str]]
@@ -272,45 +384,6 @@ class GenericOmnigentHostJanitor:
                 failures.append({"omnigentSessionId": session_id, "reason": code})
             else:
                 outcomes["confirmed"] += 1
-        return outcomes
-
-    async def _reconcile_bridge_sessions(
-        self,
-        stale_before: datetime,
-        *,
-        deadline: float,
-        failures: list[dict[str, str]],
-    ) -> Counter[str]:
-        """End stale open bridge rows whose owner closure is verified."""
-
-        outcomes: Counter[str] = Counter()
-        if self._bridge_sessions is None:
-            return outcomes
-        after = ""
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                async with asyncio.timeout_at(deadline):
-                    rows = await self._bridge_sessions.list_stale_open_generic_sessions(
-                        updated_before=stale_before, after=after
-                    )
-            except Exception as exc:
-                logger.warning(
-                    "Generic host janitor could not list stale bridge sessions",
-                    exc_info=exc,
-                )
-                failures.append(
-                    {"stage": "bridgeSessions", "reason": cleanup_failure_code(exc)}
-                )
-                break
-            if not rows:
-                break
-            for row in rows:
-                outcome = await self._reconcile_bridge_session(row, deadline=deadline)
-                if isinstance(outcome, dict):
-                    failures.append(outcome)
-                    outcome = "failed"
-                outcomes[outcome] += 1
-            after = rows[-1].bridge_session_id
         return outcomes
 
     async def _reconcile_bridge_session(
@@ -379,10 +452,12 @@ class GenericOmnigentHostJanitor:
         binding: Any | None,
         *,
         deadline: float,
+        covered_before: datetime | None = None,
     ) -> str | dict[str, str]:
         """Reconcile one binding within its own budget.
 
-        Returns ``reconciled``, ``conflict`` or ``deferred``, or the failure
+        Returns ``reconciled``, ``conflict``, ``deferred``, or ``covered`` for a
+        lease's binding that is stale since ``covered_before``, or the failure
         entry for the pass result.
         """
 
@@ -402,6 +477,10 @@ class GenericOmnigentHostJanitor:
                             binding_id,
                         )
                         return {**subject, "reason": "runtime_binding_missing"}
+                    if covered_before is not None and awaits_recovery(
+                        binding, stale_before=covered_before
+                    ):
+                        return "covered"
                 if await self._owner_has_closed(binding) is not True:
                     return "conflict"
                 owner_closed = True

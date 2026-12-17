@@ -27,7 +27,7 @@ _JANITOR_LOGGER = "moonmind.omnigent.generic_host_janitor"
 
 
 class _NoLeases:
-    async def list_recoverable(self, *, stale_before):
+    async def list_recoverable(self, *, stale_before, **_page):
         return ()
 
 
@@ -42,7 +42,7 @@ class _AbandonedBindings(InMemoryStableRuntimeBindingStore):
         super().__init__()
         self.abandoned: tuple = ()
 
-    async def list_recoverable(self, *, stale_before):
+    async def list_recoverable(self, *, stale_before, **_page):
         return self.abandoned
 
 
@@ -263,7 +263,11 @@ async def test_degraded_generic_pass_is_distinguishable_from_a_clean_pass(
         )
     )
 
-    async def run(_self):
+    position = {"lead": "hostLeases", "hostLeases": "lease-7"}
+    resumed = []
+
+    async def run(_self, *, resume):
+        resumed.append(resume)
         return next(passes)
 
     monkeypatch.setattr(omnigent_activities, "_reconcile_oauth_hosts", oauth_pass)
@@ -289,7 +293,9 @@ async def test_degraded_generic_pass_is_distinguishable_from_a_clean_pass(
     try:
         await omnigent_activities.omnigent_oauth_host_janitor_activity({})
         after_clean = janitor_outcomes()
-        degraded = await omnigent_activities.omnigent_oauth_host_janitor_activity({})
+        degraded = await omnigent_activities.omnigent_oauth_host_janitor_activity(
+            {"genericHostResume": position}
+        )
         after_degraded = janitor_outcomes()
     finally:
         control_plane_metrics.reset()
@@ -297,6 +303,39 @@ async def test_degraded_generic_pass_is_distinguishable_from_a_clean_pass(
     assert after_clean == {"success": 1}
     assert after_degraded == {"success": 1, "failure": 1}
     assert degraded["status"] == "degraded"
+    # Each pass resumes from the position the workflow hands it.
+    assert resumed == [None, position]
+
+
+@pytest.mark.asyncio
+async def test_pass_position_survives_a_pass_that_could_not_run(monkeypatch):
+    """MoonLadderStudios/MoonMind#5732: a failed pass must not restart the order."""
+
+    from moonmind.workflows.temporal.activities import omnigent_activities
+
+    async def oauth_pass(_request):
+        return {"status": "completed", "actions": [], "count": 0}
+
+    def unavailable(**_kwargs):
+        raise ConnectionError("database restarting")
+
+    monkeypatch.setattr(omnigent_activities, "_reconcile_oauth_hosts", oauth_pass)
+    monkeypatch.setattr("moonmind.omnigent.settings.generic_host_enabled", lambda: True)
+    monkeypatch.setattr(
+        "moonmind.omnigent.production.build_generic_omnigent_execution_services",
+        unavailable,
+    )
+    position = {"lead": "hostLeases", "hostLeases": "lease-7"}
+
+    result = await omnigent_activities.omnigent_oauth_host_janitor_activity(
+        {"genericHostResume": position}
+    )
+
+    assert result["status"] == "degraded"
+    assert result["genericHost"] == {
+        "failures": [{"reason": "ConnectionError"}],
+        "resume": position,
+    }
 
 
 # --- Closed sessions whose host cleanup finished (MoonLadderStudios/MoonMind#5663)
@@ -405,7 +444,7 @@ def _record(harness, event):
 class _Inventory(InMemoryStableRuntimeBindingStore):
     """Serve every binding still awaiting cleanup as the stale inventory."""
 
-    async def list_recoverable(self, *, stale_before):
+    async def list_recoverable(self, *, stale_before, **_page):
         return tuple(
             binding
             for binding in self._bindings.values()
@@ -780,8 +819,10 @@ class _BridgeRows:
     ):
         return [
             row
-            for key, row in sorted(self.rows.items())
-            if key > after and row.status not in {"canceled", "failed"}
+            for key, row in sorted(
+                self.rows.items(), key=lambda item: (item[0] <= after, item[0])
+            )
+            if row.status not in {"canceled", "failed"}
         ][:limit]
 
     async def reconcile_closed_owner(self, bridge_session_id, *, status, owner_closure):

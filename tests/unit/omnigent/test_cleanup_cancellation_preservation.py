@@ -245,14 +245,14 @@ async def test_janitor_skips_live_owner_and_reconciles_closed_binding_once():
     reconciled: list[str] = []
 
     class _Bindings:
-        async def list_recoverable(self, *, stale_before):
+        async def list_recoverable(self, *, stale_before, **_page):
             return (live, closed)
 
         async def get(self, binding_id):
             raise AssertionError("janitor must not reload a live owner")
 
     class _Leases:
-        async def list_recoverable(self, *, stale_before):
+        async def list_recoverable(self, *, stale_before, **_page):
             return ()
 
     async def owner_has_closed(binding):

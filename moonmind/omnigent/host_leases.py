@@ -144,15 +144,20 @@ class InMemoryOmnigentHostLeaseRepository:
         return self._leases.get(lease_ref)
 
     async def list_recoverable(
-        self, *, stale_before: datetime
+        self, *, stale_before: datetime, after: str = "", limit: int | None = None
     ) -> tuple[HostLeaseAuthority, ...]:
         now = datetime.now(UTC)
         return tuple(
-            lease
-            for lease in self._leases.values()
-            if lease.status in {"allocating", "ready", "cleanup_pending"}
-            and lease.expiresAt is not None
-            and (lease.expiresAt < now or lease.expiresAt < stale_before)
+            sorted(
+                (
+                    lease
+                    for lease in self._leases.values()
+                    if lease.status in {"allocating", "ready", "cleanup_pending"}
+                    and lease.expiresAt is not None
+                    and (lease.expiresAt < now or lease.expiresAt < stale_before)
+                ),
+                key=lambda lease: (lease.leaseRef <= after, lease.leaseRef),
+            )[:limit]
         )
 
     async def mark_ready(
@@ -490,15 +495,21 @@ class DbOmnigentHostLeaseRepository:
         return updated
 
     async def list_recoverable(
-        self, *, stale_before: datetime
+        self, *, stale_before: datetime, after: str = "", limit: int | None = None
     ) -> tuple[HostLeaseAuthority, ...]:
+        """Return stale uncleaned leases, in ref order from just past ``after``.
+
+        The order wraps to the front, as for runtime bindings.
+        """
+
         from api_service.db.models import OmnigentHostLeaseRecordV2
 
         async with self._session_factory() as session:
             rows = (
                 (
                     await session.execute(
-                        select(OmnigentHostLeaseRecordV2).where(
+                        select(OmnigentHostLeaseRecordV2)
+                        .where(
                             OmnigentHostLeaseRecordV2.status.in_(
                                 ("allocating", "ready", "cleanup_pending")
                             ),
@@ -513,6 +524,11 @@ class DbOmnigentHostLeaseRepository:
                                 )
                             ),
                         )
+                        .order_by(
+                            OmnigentHostLeaseRecordV2.lease_id <= after,
+                            OmnigentHostLeaseRecordV2.lease_id,
+                        )
+                        .limit(limit)
                     )
                 )
                 .scalars()
