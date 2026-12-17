@@ -101,7 +101,6 @@ async def test_omnigent_client_exposes_confirmed_operations() -> None:
         }
     ]
     assert "/v1/hosts" in requested_paths
-    assert await client.get_agent("ag_1") == {"ok": True}
     assert await client.create_agent_bundle(
         filename="bundle.tgz",
         content=b"x",
@@ -128,6 +127,27 @@ async def test_omnigent_client_exposes_confirmed_operations() -> None:
     assert await client.interrupt("sess_1") == {"ok": True}
     assert await client.stop_session("sess_1") == {"ok": True}
     assert await client.delete_session("sess_1") == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_host_requests_encode_each_identifier_as_one_path_segment() -> None:
+    requested: list[bytes] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.raw_path)
+        return httpx.Response(200, json={"ok": True})
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test",
+        transport=httpx.MockTransport(handler),
+    )
+    await client.get_host("h/1")
+    await client.get_host_model_options("h/1", "x/y")
+
+    assert requested == [
+        b"/v1/hosts/h%2F1",
+        b"/v1/hosts/h%2F1/harnesses/x%2Fy/model-options",
+    ]
 
 
 @pytest.mark.asyncio

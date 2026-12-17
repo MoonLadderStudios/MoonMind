@@ -51,7 +51,6 @@ async def stock_harness_http_inventory():
             "has_more": False,
         },
         "/v1/hosts": {"hosts": []},
-        "/api/agents/other": {"capabilities": {"auth": "own-auth"}},
     }
     requests = []
 
@@ -144,8 +143,12 @@ async def test_stock_harness_http_auth_survives_catalog_and_plan_compilation(
         assert secret not in persisted.snapshot.model_dump_json()
         assert secret not in json.dumps(persisted.diagnostics)
         # The exception is specific to the catalog endpoint and capability field.
-        other = await inventory.client.get_agent("other")
-        assert other["capabilities"]["auth"] == "[REDACTED]"
+        # It only acts on lists of rows, so check another endpoint that returns one.
+        inventory.responses["/v1/agents"]["data"][0]["capabilities"] = {
+            "auth": "own-auth"
+        }
+        [agent] = await inventory.client.list_agents()
+        assert agent["capabilities"]["auth"] == "[REDACTED]"
 
         monkeypatch.setattr(
             service,
@@ -190,7 +193,7 @@ async def test_stock_harness_http_auth_survives_catalog_and_plan_compilation(
             "/v1/harnesses",
             "/v1/agents",
             "/v1/hosts",
-            "/api/agents/other",
+            "/v1/agents",
         ]
     finally:
         await engine.dispose()
