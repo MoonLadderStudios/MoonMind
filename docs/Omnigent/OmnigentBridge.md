@@ -61,7 +61,7 @@ Workflow Chat `embedded=1` presentation option is unrelated.
 
 ### 4.1 Provider/service session API facade
 
-MoonMind services and compatibility clients use Omnigent-shaped routes. Every session-scoped operation resolves the durable binding and authorizes the operation before touching upstream state.
+Every session-scoped operation on these Omnigent-shaped routes resolves and authorizes the durable binding before touching upstream state.
 
 #### `omnigent.server.v1` compatibility matrix
 
@@ -81,7 +81,7 @@ MoonMind services and compatibility clients use Omnigent-shaped routes. Every se
 
 The browser never names a provider session. It receives an opaque `chatBindingId` and uses `GET /omnigent-ui/workflow-chat/{chatBindingId}` and `/api/workflow-chat-bindings/{chatBindingId}/omnigent/{path}`. For every document, HTTP, SSE, WebSocket, resource, message, approval, terminal, and control request, including reconnects, the facade authenticates the caller, loads the binding, authorizes the operation against the Workflow Execution, verifies that any session reference maps to the bound session, rejects caller-supplied endpoint/session/host/runner/workspace/profile/credential identity, recomputes capabilities (§11), validates expected state, scans and audits mutations, strips MoonMind credentials, and forwards only to the server-resolved target.
 
-The native HTTP surface admits only fields reviewed against the pinned server and runner entrypoints. Unknown fields, duplicate keys, and unreviewed media types are rejected before any mutation or upstream I/O; uploads contain exactly one `file` part; terminal creation cannot inject bootstrap flags, runtime specs, workspace roots, or sandbox overrides. A route without a verified upstream counterpart is not served.
+The native HTTP surface admits only fields reviewed against the pinned server and runner entrypoints. Unknown fields, duplicate keys, and unreviewed media types are rejected before any mutation or upstream I/O; uploads contain exactly one `file` part; terminal creation cannot inject bootstrap flags, runtime specs, workspace roots, or sandbox overrides. A route without a verified upstream counterpart is not served. Session reads forward only the booleans `include_items`, `include_liveness`, `include_usage` and `refresh_state`, and ignore other names.
 
 #### Versioned native-UI compatibility map
 
@@ -89,7 +89,7 @@ Route and transport coverage is one versioned map pinned to `omnigent.server.v1`
 
 #### Browser transport API preservation
 
-An adapter that rebases native browser requests preserves the browser API the pinned application uses, not just the URL. An adapted `WebSocket` keeps constructor arguments, subprotocols, instance/prototype behavior, events, and the static constants `CONNECTING = 0`, `OPEN = 1`, `CLOSING = 2`, `CLOSED = 3`; an adapted `EventSource` keeps its options, behavior, and constants. Verification runs the served adapter with its real native consumer. Rebasing is idempotent and binding-scoped across fetch, XHR, SSE, and WebSocket.
+An adapter that rebases native browser requests preserves the browser API the pinned application uses. An adapted `WebSocket` keeps constructor arguments, subprotocols, instance/prototype behavior, events, and static constants; an adapted `EventSource` keeps its options, behavior, and constants. Rebasing is idempotent and binding-scoped across fetch, XHR, SSE, and WebSocket.
 
 #### Scoped bootstrap and compiled assets
 
@@ -133,7 +133,7 @@ For `host_type = managed`, caller-authored `host_id` and local absolute paths ar
 
 ### 9.1 First message
 
-The first `message` carries `moonmindFirstMessageDigest` and `moonmindIdempotencyKey` metadata and a `MoonMind-Omnigent-Run:` marker containing correlation id, key and digest. Its persisted states are `not_prepared -> prepared -> posting -> posted -> terminal`. Digest preparation precedes posting; `posted` confirms acceptance. Replay skips accepted messages. Ambiguous posting reconciles snapshots, pending inputs, item ids, events and the marker; unproven absence or a conflicting digest fails closed. When a delivered admission's runtime is cleaned without a terminal result, re-admission requests interrupted-step recovery. It leaves the journal bound to its original provider session and uses the existing recovery owner and budget.
+The first `message` carries `moonmindFirstMessageDigest` and `moonmindIdempotencyKey` metadata and a `MoonMind-Omnigent-Run:` marker containing correlation id, key and digest. Its persisted states are `not_prepared -> prepared -> posting -> posted -> terminal`. `posted` confirms acceptance. Replay skips accepted messages. Ambiguous posting reconciles snapshots, pending inputs, item ids, events and the marker; unproven absence or a conflicting digest fails closed. When a delivered admission's runtime is cleaned without a terminal result, re-admission requests interrupted-step recovery. It leaves the journal bound to its original provider session and uses the existing recovery owner and budget.
 
 Dispatch has a 150-second budget for runner-terminal setup, connect-time bootstrap and one recovery. `omnigent.submit_turn` allows 180 seconds per attempt and 600 overall; other events allow 60. The budget assumes the [OpenCode image](./OpenCodeHost.md)'s warm plugin cache, so a cold plugin download is an image defect.
 
@@ -143,7 +143,7 @@ Every native composer message passes through the scoped facade, which validates 
 
 ### 9.3 Marked-turn terminal authority
 
-Native runners can acknowledge injection before beginning work. Generic terminal SSE frames are candidates; ordered snapshots and correlated native lifecycle evidence decide completion:
+Native runners can acknowledge injection before beginning work. Generic terminal SSE frames are candidates; ordered snapshots and correlated native lifecycle evidence decide completion. Those snapshots skip usage, which Omnigent sums over every child session:
 
 1. **Boundary and progress.** The marked user item or pre-dispatch item-id frontier scopes progress: subsequent `function_call`, `function_call_output`, or assistant `message` items.
 2. **Completion.** A newly created, initially empty `codex-native` session can skip quiescence when uninterrupted post-dispatch running/idle edges, the visible marker, and a completed `phase=final_answer` all name the same response. Calls must be matched, with no pending input, approval, background work, interruption, child return, Plan mode, or newer user message. Any observed child signal permanently disables this shortcut, even if the child is later archived. One bounded child lookup must be empty; a fresh snapshot must still corroborate completion afterward. Otherwise the inactive transcript must remain unchanged for 60s after assistant text or 300s after tool output. Native `turn_diff` pairs are evidence-only; native `running` status remains authoritative. Neither a generic `response.completed` nor elapsed time overrides active work: `idle` beside an active response, approval prompt or queued input is stale and starts no wait, unless a terminal event already named that response. The step keeps reading the stream until that work clears or a bound below ends the turn. Stable matched tool-only output after a live completion event can instead request `OMNIGENT_SAME_SESSION_CONTINUATION_REQUIRED` after 300s; the continuation owner retains session, host, credentials and workspace during that continuation.
@@ -193,7 +193,7 @@ Deleting the provider session afterwards is opt-in, separately for operator canc
 
 ## 13. Artifact outputs
 
-Each terminal session produces the raw and normalized journals and initial and final snapshots unless capture settings omit them, and always `output.omnigent.capture_manifest.json` (recording those settings), `runtime.omnigent.diagnostics.json`, `checkpoint.omnigent.external_state.json`, and `runtime.omnigent.control_audit.jsonl`. Artifact references keep their content when later attempts reuse a filename. Generic-host runs also publish `generic-host-cleanup.json` with fenced cleanup results (skipped, never blocking cleanup, while artifact storage is unavailable) and, captured before the host container is removed, a redacted output tail (last 2000 lines, final 64 KiB) as `generic-host-logs.txt`, the only source for why a provider dropped or rejected a turn. Capture failures become `hostLogsCaptureError` and never block cleanup. If session drain fails, confirmed generation-fenced removal of the bound host can establish consumer shutdown; the failed drain stays in cleanup evidence. Unconfirmed removal keeps credentials and capacity held. Janitor recovery of a stale binding publishes no evidence. A failed cleanup logs its exception and sets the binding's `failureCode`. Each binding has its own janitor budget, and the next pass resumes where it stopped.
+Each terminal session produces the raw and normalized journals and initial and final snapshots unless capture settings omit them, and always `output.omnigent.capture_manifest.json` (recording those settings), `runtime.omnigent.diagnostics.json`, `checkpoint.omnigent.external_state.json`, and `runtime.omnigent.control_audit.jsonl`. Capture reads usage once for the final snapshot; `usage_included: false` there means unknown. Artifact references keep their content when later attempts reuse a filename. Generic-host runs also publish `generic-host-cleanup.json` with fenced cleanup results (skipped, never blocking cleanup, while artifact storage is unavailable) and, captured before the host container is removed, a redacted output tail (last 2000 lines, final 64 KiB) as `generic-host-logs.txt`, the only source for why a provider dropped or rejected a turn. Capture failures become `hostLogsCaptureError` and never block cleanup. If session drain fails, confirmed generation-fenced removal of the bound host can establish consumer shutdown; the failed drain stays in cleanup evidence. Unconfirmed removal keeps credentials and capacity held. Janitor recovery of a stale binding publishes no evidence. A failed cleanup logs its exception and sets the binding's `failureCode`. Each binding has its own janitor budget, and the next pass resumes where it stopped.
 
 ---
 
@@ -227,7 +227,7 @@ For terminal work the transcript is read-only. `GET /api/executions/{workflowId}
 
 ### 15.1 Serving the native UI through MoonMind-scoped routes
 
-MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page (**Open in Omnigent**) views share the scoped facade, credentials, and policy, so neither can bypass MoonMind authority. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. Terminal reads use the final snapshot, which holds every item or marks a gap. Items are flattened into the native shape, keeping identities, order, and cursors; flat captures stay readable.
+MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page (**Open in Omnigent**) views share the scoped facade, credentials, and policy. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. Terminal reads use the final snapshot, which holds every item or marks a gap. Items are flattened into the native shape, keeping identities, order, and cursors; flat captures stay readable.
 
 The child-session list needs `viewSubagents`. It comes from Omnigent during the session and from the capture manifest afterwards, with reviewed fields and binding-local ids that no route accepts. An undetermined list is an error (503, or 501 if unsupported), never empty; a partial one sets `has_more`.
 

@@ -104,7 +104,7 @@ class _Provider:
                     provider.delivered.append(frame)
                     yield frame
 
-            async def get_session(self, _session_id):
+            async def get_session(self, _session_id, **_):
                 if not provider.posts:
                     return {"status": "idle", "items": []}
                 provider.snapshots += 1

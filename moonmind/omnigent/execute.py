@@ -2363,6 +2363,21 @@ async def _periodic_stream_heartbeat(
         )
 
 
+async def _observe_session(
+    client: OmnigentHttpClient, session_id: str
+) -> dict[str, Any]:
+    """Read what the watchdog and the terminal decision judge a turn by.
+
+    They need the ordered items and the runner and host liveness, and never the
+    usage. Omnigent sums that over the whole child tree on each read, so a turn
+    leaves it out while it is watched and its capture reads it once.
+    """
+
+    return await client.get_session(
+        session_id, include_items=True, include_liveness=True, include_usage=False
+    )
+
+
 async def _await_marked_turn_terminal(
     *,
     client: OmnigentHttpClient,
@@ -2434,7 +2449,7 @@ async def _await_marked_turn_terminal(
     last_turn_state: dict[str, Any] | None = None
     while loop.time() < deadline:
         observation_started_at = loop.time()
-        snapshot = await client.get_session(session_id)
+        snapshot = await _observe_session(client, session_id)
         observation_completed_at = loop.time()
         observation_latency_seconds = observation_completed_at - observation_started_at
         # A session read can block behind the provider while a new tool call is
@@ -2722,7 +2737,7 @@ async def _reconcile_inactive_marked_turn(
 
     if snapshot is None:
         snapshot_observed_at = asyncio.get_running_loop().time()
-        candidate = await client.get_session(session_id)
+        candidate = await _observe_session(client, session_id)
         snapshot_completed_at = asyncio.get_running_loop().time()
     else:
         candidate = snapshot
@@ -4622,7 +4637,7 @@ async def run_omnigent_execution(
                 next_terminal_reconciliation_at = (
                     observed_at + _TERMINAL_RECONCILIATION_INTERVAL_SECONDS
                 )
-                observed_snapshot = await client.get_session(session_id)
+                observed_snapshot = await _observe_session(client, session_id)
                 observed_completed_at = asyncio.get_running_loop().time()
                 if reconcile:
                     reconciled = await _reconcile_inactive_marked_turn(
@@ -4739,7 +4754,7 @@ async def run_omnigent_execution(
                             "completed" if normalized == "idle" else normalized
                         )
                         terminal_observed_at = asyncio.get_running_loop().time()
-                        terminal_snapshot = await client.get_session(session_id)
+                        terminal_snapshot = await _observe_session(client, session_id)
                         terminal_completed_at = asyncio.get_running_loop().time()
                         failed_snapshot = _marked_turn_failure_snapshot(
                             event,
@@ -4790,8 +4805,8 @@ async def run_omnigent_execution(
                             if marker_visible:
                                 for _ in range(20):
                                     await asyncio.sleep(0.25)
-                                    terminal_snapshot = await client.get_session(
-                                        session_id
+                                    terminal_snapshot = await _observe_session(
+                                        client, session_id
                                     )
                                     current_turn_progress = (
                                         _snapshot_confirms_current_turn_terminal(

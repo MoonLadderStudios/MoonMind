@@ -71,6 +71,11 @@ from moonmind.omnigent.workflow_chat_facade import (
 )
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
 from tests.helpers.omnigent_children import ChildSessionProvider, child_created
+from tests.helpers.omnigent_session_reads import (
+    USAGE,
+    SessionReadProvider,
+    read_session,
+)
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -2678,7 +2683,29 @@ def _save_transcript(provider: TranscriptProvider, root: Path) -> str:
     return bundle.metadata_refs["finalSnapshotRef"]
 
 
-def _live_chat(monkeypatch, provider: TranscriptProvider) -> TestClient:
+def _production_proxy(
+    transport: httpx.AsyncBaseTransport,
+) -> OmnigentBridgeSessionProxy:
+    return OmnigentBridgeSessionProxy(
+        run_store=AsyncMock(),
+        client=OmnigentHttpClient(
+            base_url="https://omnigent.test",
+            transport=transport,
+            connect_outage_grace_seconds=0,
+        ),
+        artifact_gateway=AsyncMock(),
+        default_agent_name="codex",
+        config=parse_bridge_config({}),
+    )
+
+
+def _live_chat(
+    monkeypatch,
+    provider: TranscriptProvider,
+    *,
+    owner_id: Any = _USER_ID,
+    **row: Any,
+) -> TestClient:
     """Open the chat of a running session, relayed to ``provider``."""
 
     class _Response:
@@ -2721,7 +2748,11 @@ def _live_chat(monkeypatch, provider: TranscriptProvider) -> TestClient:
         "api_service.api.routers.omnigent_bridge.resolved_api_token",
         lambda: "upstream-only",
     )
-    return _build(store=_FakeStore(row=_row(status="active")))[0]
+    return _build(
+        owner_id=owner_id,
+        proxy=_production_proxy(provider.transport()),
+        store=_FakeStore(row=_row(status="active", **row)),
+    )[0]
 
 
 def _saved_chat(monkeypatch, root: Path, row: SimpleNamespace) -> TestClient:
@@ -2915,6 +2946,169 @@ def test_denied_transcript_read_is_not_replaced_by_the_provider(
         "omnigent_bridge_terminal_evidence_unavailable"
     )
     read.assert_awaited_once_with("artifact:art_final")
+
+
+# --- Session read options ----------------------------------------------------
+
+# What the pinned native UI asks for when it opens or reloads a conversation, and
+# then for the cost it left out (``getSessionSlim`` and ``getSessionUsage``).
+_OPEN_READ = {
+    "include_items": "false",
+    "include_liveness": "false",
+    "include_usage": "false",
+}
+_RELOAD_READ = {**_OPEN_READ, "refresh_state": "true"}
+_USAGE_READ = {**_OPEN_READ, "include_usage": "true", "refresh_state": "false"}
+
+
+def _session_read(client: TestClient, query: Any = None) -> Any:
+    return client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}"), params=query)
+
+
+def _usage_fields(session: dict[str, Any]) -> dict[str, Any]:
+    return {name: session[name] for name in USAGE}
+
+
+def test_hosted_conversation_reads_each_field_from_one_request(monkeypatch) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 250)
+    chat = _live_chat(monkeypatch, provider)
+
+    opened = _session_read(chat, _OPEN_READ)
+    reloaded = _session_read(chat, _RELOAD_READ)
+    usage = _session_read(chat, _USAGE_READ).json()
+    newest = _items_page(chat, order="desc", limit=100).json()
+    older = _items_page(chat, order="desc", limit=20, after=newest["last_id"]).json()
+
+    for response in (opened, reloaded):
+        assert response.status_code == 200, response.text
+        session = response.json()
+        assert session["id"] == _CHAT_BINDING_ID
+        assert session["status"] == "idle"
+        assert session["capabilities"][CAP_VIEW_TRANSCRIPT] is True
+        assert session["items"] == []
+        assert session["runner_online"] is session["host_online"] is None
+        # Unknown here, so the native UI asks for it on its own.
+        assert session["usage_included"] is False
+        assert set(_usage_fields(session).values()) == {None}
+    assert _usage_fields(usage) == USAGE
+    assert usage["usage_included"] is True
+    assert usage["items"] == []
+    assert [item["id"] for item in newest["data"] + older["data"]] == [
+        f"item-{index}" for index in range(249, 129, -1)
+    ]
+    assert provider.session_reads == [_OPEN_READ, _RELOAD_READ, _USAGE_READ]
+    assert provider.item_reads == 2
+
+
+def test_session_read_without_options_stays_complete(monkeypatch) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 250)
+
+    session = _session_read(_live_chat(monkeypatch, provider)).json()
+
+    assert len(session["items"]) == 100
+    assert session["runner_online"] is True
+    assert _usage_fields(session) == USAGE
+    assert provider.session_reads == [{}]
+
+
+def test_server_that_ignores_the_options_still_opens_the_conversation(
+    monkeypatch,
+) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 250, honors_options=False)
+
+    session = _session_read(_live_chat(monkeypatch, provider), _RELOAD_READ).json()
+
+    # The native UI takes a missing marker to mean that usage is already here.
+    assert "usage_included" not in session
+    assert _usage_fields(session) == USAGE
+    assert provider.session_reads == [_RELOAD_READ]
+
+
+def test_unreviewed_read_options_never_reach_the_provider(monkeypatch) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 3)
+    chat = _live_chat(monkeypatch, provider)
+
+    response = _session_read(
+        chat, {**_OPEN_READ, "include_live_status": "false", "unreviewed": "value"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert provider.session_reads == [_OPEN_READ]
+
+
+@pytest.mark.parametrize("phase", ["live", "saved"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "include_items=private-value",
+        "include_liveness=",
+        "include_usage=0",
+        "refresh_state=true&refresh_state=false",
+    ],
+)
+def test_malformed_read_option_is_refused_before_any_read(
+    monkeypatch, tmp_path, phase: str, query: str
+) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 3)
+    if phase == "live":
+        chat = _live_chat(monkeypatch, provider)
+    else:
+        ref = _save_transcript(provider, tmp_path)
+        chat = _saved_chat(monkeypatch, tmp_path, _saved_row(ref))
+
+    response = _session_read(chat, query)
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "omnigent_chat_malformed_payload"
+    assert "private-value" not in response.text
+    assert provider.session_reads == []
+
+
+def test_read_options_do_not_weaken_the_binding(monkeypatch) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 3)
+    metadata = {**_row().metadata_, "callerAuthorities": {}}
+    not_owned = _live_chat(monkeypatch, provider, owner_id=uuid4(), metadata_=metadata)
+    owned = _live_chat(monkeypatch, provider)
+
+    refused = _session_read(not_owned, _RELOAD_READ)
+    substituted = _session_read(owned, {**_RELOAD_READ, "session_id": "another"})
+
+    assert refused.status_code == 404
+    assert refused.json()["detail"]["code"] == "omnigent_chat_binding_unknown"
+    assert substituted.status_code == 403
+    assert provider.session_reads == []
+
+
+def test_saved_conversation_answers_the_same_requests_without_the_provider(
+    monkeypatch, tmp_path
+) -> None:
+    provider = SessionReadProvider(_PROVIDER_SESSION_ID, 250)
+    # The turn was judged by an observation read, which leaves usage out.
+    observed = read_session(provider.snapshot(), {"include_usage": False})
+    bundle = asyncio.run(
+        capture_finished_session(provider, tmp_path, final_snapshot=observed)
+    )
+    assert provider.session_reads == [_USAGE_READ]
+    provider.removed = True
+    ref = bundle.metadata_refs["finalSnapshotRef"]
+    chat = _saved_chat(monkeypatch, tmp_path, _saved_row(ref))
+
+    reloaded = _session_read(chat, _RELOAD_READ).json()
+    usage = _session_read(chat, _USAGE_READ).json()
+    complete = _session_read(chat).json()
+    newest = _items_page(chat, order="desc", limit=100).json()
+
+    assert reloaded["readOnly"] is True
+    assert reloaded["items"] == usage["items"] == []
+    # The saved copy already holds the cost, so one request is enough.
+    for session in (reloaded, usage, complete):
+        assert session["usage_included"] is True
+        assert _usage_fields(session) == USAGE
+    assert [item["id"] for item in complete["items"]] == [
+        item["id"] for item in reversed(newest["data"])
+    ]
+    assert len(newest["data"]) == 100
+    assert provider.session_reads == [_USAGE_READ]
 
 
 # --- Strict stream cursors ---------------------------------------------------
@@ -3326,18 +3520,10 @@ def _live_children_chat(
 ) -> TestClient:
     """Open the chat of a running session through the production proxy."""
 
-    proxy = OmnigentBridgeSessionProxy(
-        run_store=AsyncMock(),
-        client=OmnigentHttpClient(
-            base_url="https://omnigent.test",
-            transport=transport or provider.transport(),
-            connect_outage_grace_seconds=0,
-        ),
-        artifact_gateway=AsyncMock(),
-        default_agent_name="codex",
-        config=parse_bridge_config({}),
-    )
-    return _build(proxy=proxy, store=_FakeStore(row=row or _row()))[0]
+    return _build(
+        proxy=_production_proxy(transport or provider.transport()),
+        store=_FakeStore(row=row or _row()),
+    )[0]
 
 
 def _saved_children_chat(

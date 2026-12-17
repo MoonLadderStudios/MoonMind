@@ -180,7 +180,7 @@ class OmnigentSessionFacade(Protocol):
     ) -> dict[str, Any]:
         raise NotImplementedError
 
-    async def get_session(self, session_id: str) -> dict[str, Any]:
+    async def get_session(self, session_id: str, **options: bool) -> dict[str, Any]:
         raise NotImplementedError
 
     async def get_session_owner(
@@ -520,8 +520,11 @@ class OmnigentBridgeSessionProxy:
                 code=EMBEDDED_TRANSPORT_RETIRED_CODE,
             )
 
-    async def get_session(self, session_id: str) -> dict[str, Any]:
-        """Return an Omnigent-shaped session snapshot (OB-§8.2 / §4.1)."""
+    async def get_session(self, session_id: str, **options: bool) -> dict[str, Any]:
+        """Return an Omnigent-shaped session snapshot (OB-§8.2 / §4.1).
+
+        ``options`` are the read options of ``OmnigentHttpClient.get_session``.
+        """
 
         self._require_proxy_mode()
         started = time.monotonic()
@@ -530,7 +533,7 @@ class OmnigentBridgeSessionProxy:
             observation_source="upstream_proxy",
         ):
             try:
-                snapshot = await self._client.get_session(session_id)
+                snapshot = await self._client.get_session(session_id, **options)
             except OmnigentClientError as exc:
                 _metric_increment(control_plane_metrics.SNAPSHOT_ERRORS)
                 raise OmnigentBridgeError(

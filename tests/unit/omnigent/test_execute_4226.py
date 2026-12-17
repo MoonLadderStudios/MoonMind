@@ -95,7 +95,7 @@ async def test_4226_idle_heartbeat_replay_reports_waited_seconds() -> None:
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             return snapshot
 
@@ -137,7 +137,7 @@ async def test_4226_stale_terminal_id_does_not_defer_watchdog() -> None:
     watchdog.restore_terminal_response_ids([STALE_TERMINAL_RESPONSE_ID])
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return snapshot
 
     started = loop.time()
@@ -202,7 +202,7 @@ async def test_4226_incident_fixture_replay_fails_within_start_budget() -> None:
     )
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return snapshot
 
     started = loop.time()

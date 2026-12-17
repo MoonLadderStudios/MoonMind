@@ -29,6 +29,7 @@ from moonmind.workflows.adapters.omnigent_client import (
     OmnigentHttpClient,
     OmnigentResourceTooLargeError,
 )
+from moonmind.workflows.temporal.artifacts import TemporalArtifactValidationError
 from tests.helpers.omnigent_children import (
     PARENT,
     ChildSessionProvider,
@@ -37,6 +38,12 @@ from tests.helpers.omnigent_children import (
     delegated_item,
 )
 from tests.helpers.omnigent_journal import SavedJournal
+from tests.helpers.omnigent_session_reads import (
+    UNKNOWN_USAGE,
+    USAGE,
+    SessionReadProvider,
+    read_session,
+)
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -535,6 +542,113 @@ async def test_diagnostic_capture_does_not_claim_a_transcript(tmp_path) -> None:
     assert saved == diagnostic
     assert manifest["evidenceCompleteness"]["status"] == "complete"
     assert provider.item_reads == 0
+
+
+def _usage_fields(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {name: snapshot[name] for name in USAGE}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [3, 250])
+async def test_capture_reads_the_usage_that_observation_skipped(
+    tmp_path, count
+) -> None:
+    provider = SessionReadProvider("session-1", count)
+    judged = {
+        **read_session(provider.snapshot(), {"include_usage": False}),
+        "status": "failed",
+        "host_online": False,
+    }
+
+    saved, _manifest = await _capture_transcript(
+        tmp_path, provider, final_snapshot=judged
+    )
+
+    assert _usage_fields(saved) == USAGE
+    assert saved["usage_included"] is True
+    # The outcome stays the one the turn was judged by.
+    assert saved["status"] == "failed"
+    assert saved["host_online"] is False
+    assert len(saved["items"]) == count
+    assert len(provider.session_reads) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("honors_options", [True, False])
+async def test_capture_does_not_ask_again_for_usage_it_already_has(
+    tmp_path, honors_options
+) -> None:
+    """Servers from before the read options always include usage."""
+
+    provider = SessionReadProvider("session-1", 3, honors_options=honors_options)
+    _status, judged = provider.answer("/v1/sessions/session-1")
+    provider.session_reads.clear()
+
+    saved, _manifest = await _capture_transcript(
+        tmp_path, provider, final_snapshot=judged
+    )
+
+    assert _usage_fields(saved) == USAGE
+    assert provider.session_reads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error", "not_a_session", "hang"])
+async def test_failed_usage_read_leaves_usage_unknown_and_keeps_the_capture(
+    monkeypatch, tmp_path, caplog, failure
+) -> None:
+    provider = SessionReadProvider("session-1", 250)
+    judged = read_session(provider.snapshot(), {"include_usage": False})
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        status, body = provider.answer(str(request.url))
+        if request.url.path.endswith("/session-1"):
+            if failure == "error":
+                status, body = 503, {"error": {"code": "down", "message": "Down."}}
+            elif failure == "not_a_session":
+                body = {"object": "list", "data": []}
+            else:
+                await asyncio.sleep(60)
+        return httpx.Response(status, json=body)
+
+    if failure == "hang":
+        monkeypatch.setattr(bridge_artifacts, "_OMNIGENT_HARVEST_TIMEOUT_SECONDS", 0.5)
+
+    saved, manifest = await _capture_transcript(
+        tmp_path, provider, answer=answer, final_snapshot=judged
+    )
+
+    # Unknown is not zero.
+    assert _usage_fields(saved) == UNKNOWN_USAGE
+    assert saved["usage_included"] is False
+    assert len(saved["items"]) == 250
+    assert manifest["terminalStatus"] == "completed"
+    assert manifest["evidenceCompleteness"]["status"] == "complete"
+    assert "usage of session session-1 could not be read" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_usage_is_kept_when_the_store_refuses_the_whole_transcript(
+    monkeypatch, tmp_path
+) -> None:
+    provider = SessionReadProvider("session-1", 250)
+    judged = read_session(provider.snapshot(), {"include_usage": False})
+    write_json = LocalOmnigentArtifactGateway.write_json
+
+    async def refuse_large(self, *, payload: Any, **kwargs: Any) -> str:
+        if len(payload.get("items") or ()) > 100:
+            raise TemporalArtifactValidationError("artifact is too large")
+        return await write_json(self, payload=payload, **kwargs)
+
+    monkeypatch.setattr(LocalOmnigentArtifactGateway, "write_json", refuse_large)
+
+    saved, _manifest = await _capture_transcript(
+        tmp_path, provider, final_snapshot=judged
+    )
+
+    assert saved["moonmindTranscriptGap"] == "transcript_too_large"
+    assert len(saved["items"]) == 100
+    assert _usage_fields(saved) == USAGE
 
 
 @pytest.mark.asyncio

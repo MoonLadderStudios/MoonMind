@@ -17,6 +17,7 @@ from tests.helpers.omnigent_informational_frames import (
     informational_frames,
     side_chat_frame,
 )
+from tests.helpers.omnigent_session_reads import USAGE, read_session
 
 MARKER = "MoonMind-Omnigent-Run: current-turn"
 RESPONSE_ID = "codex_turn_current"
@@ -61,13 +62,13 @@ async def _poll(monkeypatch, snapshots, *, read_latencies=(), **kwargs):
         async def list_session_child_sessions(self, session_id):
             return {"data": [], "has_more": False}
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **options):
             assert session_id == "session-1"
             snapshot = snapshots[min(len(calls), len(snapshots) - 1)]
             if len(calls) < len(read_latencies):
                 clock.now += read_latencies[len(calls)]
             calls.append(snapshot)
-            return copy.deepcopy(snapshot)
+            return read_session(copy.deepcopy(snapshot), options)
 
     async def sleep(seconds):
         clock.now += seconds
@@ -399,7 +400,7 @@ async def test_execution_requires_live_same_turn_lifecycle_edges(
                 }
             return {"data": [], "has_more": False}
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **_options):
             if terminal["pending_inputs"]:
                 self.reads_until_consumed -= 1
                 if not self.reads_until_consumed:
@@ -728,12 +729,15 @@ def _run_step(
     stream_ends=False,
     transcript=(),
     parameters=None,
+    reads=None,
 ):
     """Run one step on a scripted provider, with every production time budget.
 
     ``frames`` and ``snapshots`` map seconds after dispatch (or reattachment) to
     the stream frame sent, or the session projection that applies, from then on.
-    ``transcript`` is what the paged items route returns, oldest first.
+    Each session read gets only the fields it asks for, and its options are
+    added to ``reads``. ``transcript`` is what the paged items route returns,
+    oldest first.
     """
 
     posts = []
@@ -769,16 +773,18 @@ def _run_step(
         async def list_session_child_sessions(self, session_id):
             return {"data": [], "has_more": False}
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **options):
+            if reads is not None:
+                reads.append(options)
             if self.start is None:
-                return {"id": "session-1", "items": []}
+                return read_session({"id": "session-1", "items": []}, options)
             now = self._elapsed()
             snapshot = copy.deepcopy(
                 snapshots[max(at for at in snapshots if at <= now)]
             )
             if not reattached:
                 snapshot["items"][0] = self.marked
-            return snapshot
+            return read_session(snapshot, options)
 
         async def list_session_items(self, session_id, *, after=None):
             page = list(transcript)[::-1]
@@ -898,6 +904,87 @@ def test_step_waits_for_the_tool_call_behind_a_stale_idle(
     assert result.metadata["normalizedStatus"] == "completed"
     assert [name for name, _ in effects] == ["capture"]
     assert effects[0][1] >= 260 + 60
+
+
+_OBSERVATION_READ = {
+    "include_items": True,
+    "include_liveness": True,
+    "include_usage": False,
+}
+_USAGE_READ = {
+    "include_items": False,
+    "include_liveness": False,
+    "include_usage": True,
+    "refresh_state": False,
+}
+
+
+def _saved_final_snapshot(root):
+    [path] = root.rglob("output.omnigent.snapshot.final.json")
+    return json.loads(path.read_text())
+
+
+@_ATTACHMENTS
+@pytest.mark.parametrize(
+    "ending,outcome,earliest",
+    [
+        ("finished", None, 60),
+        ("failed", "boom", 100),
+        ("lost-host", "OMNIGENT_SESSION_HOST_LOST", 280),
+        ("unanswered-approval", "OMNIGENT_APPROVAL_UNANSWERED", 300),
+    ],
+)
+def test_usage_is_read_once_for_the_saved_chat_however_the_turn_ends(
+    monkeypatch, tmp_path, reattached, ending, outcome, earliest
+):
+    """Omnigent sums usage over the whole child tree each time it is asked."""
+
+    online = {"runner_online": True, "host_online": True, **USAGE}
+    snapshots = {0: {**_stale_idle(), **online}}
+    frames = _frames(reattached)
+    if ending == "failed":
+        error = {"code": "boom", "message": "The provider failed"}
+        snapshots = {
+            0: {**_stale_idle("active-response"), **online},
+            100: {
+                **_stale_idle(),
+                **online,
+                "status": "failed",
+                "last_task_error": error,
+            },
+        }
+        frames[100.0] = _edge("failed", error=error)
+    elif ending == "lost-host":
+        held = {**_stale_idle("active-response"), **online}
+        lost = {"runner_online": False, "host_online": False, "host_resumable": False}
+        snapshots = {0: held, 100: {**held, **lost}}
+    elif ending == "unanswered-approval":
+        snapshots = {0: {**_stale_idle("pending-approval"), **online}}
+
+    reads = []
+    result, effects = _run_step(
+        monkeypatch,
+        tmp_path,
+        reattached=reattached,
+        snapshots=snapshots,
+        frames=frames,
+        reads=reads,
+    )
+
+    assert result.provider_error_code == outcome
+    assert effects[0][1] >= earliest
+    # The first read records the session as it was before the turn.
+    before_turn, *observations, usage = reads
+    assert before_turn == {}
+    assert usage == _USAGE_READ
+    assert len(observations) > 5
+    assert all(options == _OBSERVATION_READ for options in observations)
+    saved = _saved_final_snapshot(tmp_path)
+    assert {name: saved[name] for name in USAGE} == USAGE
+    assert saved["usage_included"] is True
+    # Only the usage comes from the extra read, which leaves these out.
+    assert len(saved["items"]) == 2
+    assert saved["host_online"] is (ending != "lost-host")
 
 
 @_ATTACHMENTS

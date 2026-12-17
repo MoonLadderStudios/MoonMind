@@ -555,7 +555,7 @@ async def test_a_repainting_terminal_cannot_hide_an_unanswered_prompt(
                 yield {"type": "session.terminal.activity"}
                 await asyncio.sleep(0.002)
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **_):
             if not self.posted.is_set():
                 return {
                     "status": "idle",

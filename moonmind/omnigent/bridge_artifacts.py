@@ -77,6 +77,8 @@ _MAX_OMNIGENT_TRANSCRIPT_PAGES = 10
 # Saved with a transcript: why its oldest items are missing, or null if none are.
 TRANSCRIPT_GAP_KEY = "moonmindTranscriptGap"
 TRANSCRIPT_UNVERIFIED = "transcript_unverified"
+# The parts of a session that Omnigent leaves unknown when a read skips usage.
+_SESSION_USAGE_FIELDS = ("total_cost_usd", "usage_by_model", "usage_included")
 _MAX_OMNIGENT_CHILD_SESSIONS = 1000
 _MAX_OMNIGENT_PREVIEW_BYTES = 256 * 1024
 _OMNIGENT_HARVEST_TIMEOUT_SECONDS = 30
@@ -3115,6 +3117,37 @@ async def _read_full_transcript(
     return saved(gap, items=newest_first[::-1])
 
 
+async def _read_skipped_usage(
+    client: OmnigentHttpClient, session_id: str, *, deadline: float
+) -> dict[str, Any]:
+    """Return the usage that the turn's observation left out of its snapshot.
+
+    Chat shows the cost of an ended session from its saved snapshot. A failed
+    read returns nothing, so the snapshot keeps saying that usage is unknown.
+    """
+
+    try:
+        session = await _capture_read(
+            partial(
+                client.get_session,
+                include_items=False,
+                include_liveness=False,
+                include_usage=True,
+                refresh_state=False,
+            ),
+            session_id,
+            deadline=deadline,
+        )
+        return {name: session[name] for name in _SESSION_USAGE_FIELDS}
+    except Exception as exc:
+        _LOGGER.warning(
+            "Omnigent usage of session %s could not be read: %s",
+            session_id,
+            redact_sensitive_text(_compact_summary(exc, fallback="read failed")),
+        )
+        return {}
+
+
 def saved_transcript_gap(snapshot: Mapping[str, Any]) -> str | None:
     """Say why a saved transcript lacks its oldest items, or None if it is whole.
 
@@ -3752,19 +3785,19 @@ async def _build_capture_bundle_impl(
         artifact_gateway = artifact_gateway.with_retention(settings.retention_days)
     before_deletion = before_deletion and client is not None and bool(session_id)
     bounded_snapshot = final_snapshot
-    # A failure report without items claims no transcript, so it has no gap.
-    if (
-        snapshots_enabled
-        and client is not None
-        and session_id
-        and (before_deletion or "items" in final_snapshot)
-    ):
-        final_snapshot = await _read_full_transcript(
-            client,
-            session_id,
-            final_snapshot,
-            deadline=time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS,
-        )
+    if snapshots_enabled and client is not None and session_id:
+        snapshot_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
+        # A failure report without items claims no transcript, so it has no gap.
+        if before_deletion or "items" in final_snapshot:
+            final_snapshot = await _read_full_transcript(
+                client, session_id, final_snapshot, deadline=snapshot_deadline
+            )
+        if final_snapshot.get("usage_included") is False:
+            usage = await _read_skipped_usage(
+                client, session_id, deadline=snapshot_deadline
+            )
+            final_snapshot = {**final_snapshot, **usage}
+            bounded_snapshot = {**bounded_snapshot, **usage}
     if evidence_enabled and first_message_request is not None:
         await _capture_artifact_json(
             artifact_gateway,

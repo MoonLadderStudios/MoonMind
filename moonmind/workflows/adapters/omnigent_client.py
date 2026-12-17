@@ -659,8 +659,38 @@ class OmnigentHttpClient:
             json={"session_id": session_id, "workspace": workspace},
         )
 
-    async def get_session(self, session_id: str) -> dict[str, Any]:
-        return await self._request("GET", f"/v1/sessions/{quote(session_id, safe='')}")
+    async def get_session(
+        self,
+        session_id: str,
+        *,
+        include_items: bool | None = None,
+        include_liveness: bool | None = None,
+        include_usage: bool | None = None,
+        refresh_state: bool | None = None,
+    ) -> dict[str, Any]:
+        """Read one session, with only the parts its caller needs.
+
+        An option left unset is not sent and keeps Omnigent's default, which is
+        everything without a refresh. A skipped part comes back empty or null,
+        and ``usage_included`` tells skipped usage from none. Servers without
+        these options ignore them, send everything and omit that marker.
+        """
+
+        options = {
+            "include_items": include_items,
+            "include_liveness": include_liveness,
+            "include_usage": include_usage,
+            "refresh_state": refresh_state,
+        }
+        return await self._request(
+            "GET",
+            f"/v1/sessions/{quote(session_id, safe='')}",
+            params={
+                name: str(value).lower()
+                for name, value in options.items()
+                if value is not None
+            },
+        )
 
     async def list_session_child_sessions(
         self, session_id: str, *, limit: int = 1, descendants: bool = False
