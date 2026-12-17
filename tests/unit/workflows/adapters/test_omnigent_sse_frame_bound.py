@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import tracemalloc
+from collections import Counter
 from contextlib import aclosing
 
 import httpx
 import pytest
 
+from moonmind.workflows.adapters import omnigent_client
 from moonmind.workflows.adapters.omnigent_client import (
     OmnigentClientError,
     OmnigentHttpClient,
@@ -42,6 +45,115 @@ def _client(wire: _CountingWire) -> OmnigentHttpClient:
 def _data_line(*, delta_bytes: int) -> tuple[dict, bytes]:
     event = {"type": "response.output_text.delta", "delta": "x" * delta_bytes}
     return event, ("data: " + json.dumps(event)).encode()
+
+
+def _credential_line(delta: str) -> tuple[dict, bytes]:
+    """Return an event as it should be delivered, and its unredacted wire line."""
+
+    event = {"type": "response.output_text.delta", "delta": delta}
+    wire_event = {**event, "token": "sensitive-value"}
+    return {**event, "token": "[REDACTED]"}, (
+        "data: " + json.dumps(wire_event)
+    ).encode()
+
+
+@pytest.fixture
+def payload_work(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
+    """Count each time the client decodes, parses or redacts a data payload."""
+
+    work: Counter[str] = Counter()
+    parse_line = omnigent_client.parse_sse_line
+    load_json = json.loads
+    redact = omnigent_client.redact_sensitive_payload
+
+    def counting_parse_line(line: str):
+        work["decoded"] += line.startswith("data:")
+        return parse_line(line)
+
+    def counting_load_json(*args, **kwargs):
+        work["parsed"] += 1
+        return load_json(*args, **kwargs)
+
+    def counting_redact(payload):
+        work["redacted"] += 1
+        return redact(payload)
+
+    monkeypatch.setattr(omnigent_client, "parse_sse_line", counting_parse_line)
+    monkeypatch.setattr(omnigent_client.json, "loads", counting_load_json)
+    monkeypatch.setattr(omnigent_client, "redact_sensitive_payload", counting_redact)
+    return work
+
+
+_EVENT, _LINE = _credential_line("one")
+_NEXT_EVENT, _NEXT_LINE = _credential_line("two")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "fragment_bytes", "expected"),
+    [
+        pytest.param(_LINE + b"\n\n", None, [_EVENT], id="lf"),
+        # One byte per read separates every CR from its LF.
+        pytest.param(_LINE + b"\r\n\r\n", 1, [_EVENT], id="split-crlf"),
+        pytest.param(
+            b": ping\nevent: delta\n" + _LINE + b"\nid: 1\n: pong\n\n",
+            None,
+            [_EVENT],
+            id="comments-and-metadata",
+        ),
+        pytest.param(
+            _LINE + b"\n\n" + _NEXT_LINE + b"\n\n",
+            None,
+            [_EVENT, _NEXT_EVENT],
+            id="consecutive-frames",
+        ),
+        pytest.param(_LINE, None, [_EVENT], id="eof"),
+        pytest.param(_LINE + b"\n", None, [_EVENT], id="eof-after-newline"),
+    ],
+)
+async def test_single_data_line_frame_is_processed_once_per_event(
+    payload_work: Counter[str],
+    body: bytes,
+    fragment_bytes: int | None,
+    expected: list[dict],
+) -> None:
+    wire = _CountingWire(body, fragment_bytes=fragment_bytes)
+    events = [event async for event in _client(wire).stream_events("single-line")]
+    assert events == expected
+    once_per_event = len(expected)
+    assert payload_work == {
+        "decoded": once_per_event,
+        "parsed": once_per_event,
+        "redacted": once_per_event,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [b"\n\n", b""], ids=["blank-delimited", "eof"])
+async def test_multiple_data_lines_keep_order_and_redaction(ending: bytes) -> None:
+    expected, lines = zip(
+        *(_credential_line(delta) for delta in ("one", "two", "three")), strict=True
+    )
+    wire = _CountingWire(b"event: delta\n" + b"\n".join(lines) + ending)
+    events = [event async for event in _client(wire).stream_events("multi-line")]
+    assert events == list(expected)
+
+
+@pytest.mark.asyncio
+async def test_multiple_data_lines_do_not_accumulate_parsed_payloads() -> None:
+    # Small nested payloads take about twenty times their wire size once parsed,
+    # so holding them all would escape the frame's byte limit.
+    body = b'data: {"a":{"b":[1,2,3]}}\n' * 5_000 + b"\n"
+    wire = _CountingWire(body, fragment_bytes=None)
+    tracemalloc.start()
+    try:
+        async with aclosing(_client(wire).stream_events("dense-lines")) as events:
+            async for _ in events:
+                pass
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * len(body)
 
 
 @pytest.mark.asyncio
@@ -97,11 +209,17 @@ async def test_bounded_frame_at_true_eof_preserves_data_line_compatibility() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prefix", [b"", b"event: response.completed\n"], ids=["data-first", "event-first"]
+)
 @pytest.mark.parametrize("delimiter", [b"\n", b""], ids=["blank-delimited", "eof"])
 async def test_terminal_event_is_not_yielded_before_malformed_data_in_same_frame(
     delimiter: bytes,
+    prefix: bytes,
 ) -> None:
-    body = b'data: {"type": "response.completed"}\ndata: not-json\n' + delimiter
+    body = (
+        prefix + b'data: {"type": "response.completed"}\ndata: not-json\n' + delimiter
+    )
     wire = _CountingWire(body, fragment_bytes=7)
     with pytest.raises(OmnigentClientError, match="Malformed Omnigent SSE frame"):
         async with aclosing(
