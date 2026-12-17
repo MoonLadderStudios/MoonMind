@@ -128,11 +128,8 @@ A Codex Omnigent request uses `AgentExecutionRequest`:
         "harnessOverride": "codex-native"
       },
       "capture": {
-        "stream": true,
-        "snapshots": true,
-        "changedFiles": true,
-        "workspaceFiles": true,
-        "sessionFiles": true
+        "sessionFiles": false,
+        "retentionDays": 14
       }
     }
   }
@@ -144,7 +141,8 @@ Rules:
 - `executionProfileRef` selects the Codex OAuth Provider Profile. A profiled request without an admitted execution plan fails closed with `OMNIGENT_EXECUTION_REALIZER_UNAVAILABLE`, as does a recorded `codex-profile-bound@1` plan.
 - The selected profile must be enabled, connected, launch-ready, OpenAI-backed, and compatible with `codex_cli` OAuth materialization.
 - The trusted realizer alone injects `hostType=external`, the exact registered host id from the runtime binding, the resolved workspace path, the planned harness, and a safe profile-authorization envelope immediately before session creation; product flows never accept manual host ids.
-- The admitted execution plan owns the resolved Model and Effort. Its shared request binder carries that pair into the session request, and the adapter emits native `model_override` and `reasoning_effort` fields. Codex dispatch binds the pair before lifecycle effects and rejects conflicting authored execution or session values. Omitted model/effort use the plan's recorded defaults. Preflight model evidence proves availability, while native session and usage observations record what actually ran.
+- The admitted execution plan owns the resolved Model and Effort, including the defaults for omitted values. The adapter emits them as native `model_override` and `reasoning_effort`, and Codex dispatch rejects conflicting authored values before lifecycle effects. Preflight evidence proves availability; session and usage observations record what actually ran.
+- `capture` applies to the whole workflow, so a step cannot set its own. It overrides the Agent Profile's values. `retentionDays` cannot exceed the profile's or launch policy's day count, and the launch policy's applies when nobody chooses. Diagnostics, external state, and the capture manifest are always saved, for at least 30 days, because recovery reads them. `stream` controls the final journals, and `evidence: false` turns off everything else. Final and live journals expire after `retentionDays` or seven days, whichever is sooner. Missing optional evidence fails the run only under `requireFullEvidence`. Submission refuses unsupported values; older plans still launch, and their manifest names what was ignored.
 - Raw credentials, host registration tokens, Docker volume names, and absolute daemon paths never enter workflow-authored parameters.
 
 Large instructions and inputs remain artifact-backed. The bridge posts the first message only after durable authorization and session identity are persisted.

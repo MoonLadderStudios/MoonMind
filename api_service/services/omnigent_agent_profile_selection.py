@@ -37,7 +37,13 @@ from api_service.services.provider_profile_readiness import (
 from api_service.services.provider_profile_service import (
     _managed_secret_statuses_for_profiles,
 )
+from moonmind.omnigent.capture_settings import (
+    CaptureSettingsError,
+    enforce_retention_ceiling,
+    validate_capture_settings,
+)
 from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+from moonmind.omnigent.policies import without_retired_policy_sections
 from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.security.acting_owner import current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
@@ -209,24 +215,107 @@ def without_retired_retrieval_override(
     return {key: value for key, value in overrides.items() if key != "rag"}
 
 
+def authored_capture_settings(
+    parameters: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """Return the capture settings authored for a whole run, if any.
+
+    One plan owns a run's capture, so a step cannot carry its own.
+    """
+    workflow = parameters.get("workflow") or parameters.get("task") or {}
+    steps = workflow.get("steps") if isinstance(workflow, Mapping) else None
+    for index, step in enumerate(steps or ()):
+        runtime = step.get("runtime") if isinstance(step, Mapping) else None
+        omnigent = runtime.get("omnigent") if isinstance(runtime, Mapping) else None
+        if isinstance(omnigent, Mapping) and omnigent.get("capture"):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"workflow.steps[{index}].runtime.omnigent.capture is not supported: "
+                "capture settings apply to the whole workflow. Set omnigent.capture "
+                "instead.",
+            )
+    omnigent = parameters.get("omnigent")
+    capture = omnigent.get("capture") if isinstance(omnigent, Mapping) else None
+    if capture is not None and not isinstance(capture, Mapping):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "omnigent.capture must be an object"
+        )
+    return capture
+
+
+def validated_capture_overrides(
+    *,
+    profile: Mapping[str, Any],
+    overrides: Any,
+    authored: Any = None,
+) -> dict[str, Any]:
+    """Merge newly authored capture settings, or refuse them by name.
+
+    The workflow's own ``omnigent.capture`` outranks its Agent Profile
+    overrides. The profile's day count is also the limit for both.
+    """
+    try:
+        settings = {
+            **validate_capture_settings(
+                {} if overrides is None else overrides,
+                path="agentProfile.overrides.capture",
+            ),
+            **validate_capture_settings(
+                {} if authored is None else authored, path="omnigent.capture"
+            ),
+        }
+        enforce_retention_ceiling(
+            settings,
+            ceiling=profile.get("retentionDays"),
+            path="capture",
+            source="profile policy",
+        )
+    except CaptureSettingsError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    return settings
+
+
+async def _enforce_launch_policy_retention(
+    session: AsyncSession,
+    *,
+    launch_policy_ref: str,
+    profile: Mapping[str, Any],
+    requested: Mapping[str, Any],
+) -> None:
+    """Refuse a newly requested day count above the launch policy's own.
+
+    A profile recorded with a longer period is limited when it runs instead.
+    """
+    if requested.get("retentionDays") in (None, profile.get("retentionDays")):
+        return
+    from api_service.services.omnigent_policies import (
+        OmnigentPolicyService,
+        PolicyConflict,
+        PolicyNotFound,
+    )
+
+    try:
+        policy = await OmnigentPolicyService(session).resolve_runtime_snapshot(
+            launch_policy_ref
+        )
+    except (PolicyConflict, PolicyNotFound):
+        # Plan compilation owns an unusable policy; the run stays limited.
+        return
+    try:
+        enforce_retention_ceiling(
+            requested,
+            ceiling=policy["boundaries"]["retention"]["days"],
+            path="capture",
+            source="launch policy",
+        )
+    except CaptureSettingsError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+
+
 def _enforce_override_ceilings(
     *, defaults: Mapping[str, Any], overrides: Mapping[str, Any]
 ) -> None:
     """Reject authored values that exceed ceilings stored in the version."""
-    capture_defaults = defaults.get("capture") or {}
-    capture_overrides = overrides.get("capture") or {}
-    retention_ceiling = capture_defaults.get("retentionDays")
-    requested_retention = capture_overrides.get("retentionDays")
-    if (
-        retention_ceiling is not None
-        and requested_retention is not None
-        and requested_retention > retention_ceiling
-    ):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "capture.retentionDays override exceeds the selected profile policy ceiling",
-        )
-
     publish_rank = {"none": 0, "draft": 1, "ready": 2, "auto": 3}
     publish_default = (defaults.get("publish") or {}).get("mode")
     publish_override = (overrides.get("publish") or {}).get("mode")
@@ -344,12 +433,18 @@ async def resolve_agent_profile_snapshot(
     user: OperatorAdmission | None,
     replace_existing_usage: bool = False,
     persist_usage: bool = True,
+    authored_capture: Any = None,
+    recorded_overrides: bool = False,
 ) -> dict[str, Any]:
     """Validate, persist, and return one launch-authoritative profile snapshot.
 
     The caller must invoke this before committing the consumer so the usage row
     and authored consumer are one database transaction. Candidate compilation
     may set persist_usage=False and publish usage with the final consumer revision.
+
+    ``authored_capture`` is the run's own ``omnigent.capture``.
+    ``recorded_overrides`` marks capture settings copied from an admitted
+    snapshot or definition, which are kept rather than checked again.
     """
     profile_id = str(selection.get("profileId") or "").strip()
     if not profile_id:
@@ -469,6 +564,26 @@ async def resolve_agent_profile_snapshot(
             f"unsupported profile overrides: {', '.join(sorted(rejected))}",
         )
     _enforce_override_ceilings(defaults=document, overrides=overrides)
+    profile_capture = document.get("capture") or {}
+    if recorded_overrides:
+        requested_capture = {
+            **(overrides.get("capture") or {}),
+            **(authored_capture or {}),
+        }
+        # Clearing an override never clears the profile's own limit.
+        if (
+            profile_capture.get("retentionDays") is not None
+            and requested_capture.get("retentionDays") is None
+        ):
+            requested_capture.pop("retentionDays", None)
+    else:
+        requested_capture = validated_capture_overrides(
+            profile=profile_capture,
+            overrides=overrides.get("capture"),
+            authored=authored_capture,
+        )
+    if requested_capture or "capture" in overrides:
+        overrides = {**overrides, "capture": requested_capture}
     for key, value in overrides.items():
         if not isinstance(value, Mapping):
             raise HTTPException(
@@ -610,6 +725,13 @@ async def resolve_agent_profile_snapshot(
     launch_policy_ref = requested_launch_policy or default_launch_policy_ref(
         allowed_launch_policies
     )
+    if not recorded_overrides:
+        await _enforce_launch_policy_retention(
+            session,
+            launch_policy_ref=launch_policy_ref,
+            profile=profile_capture,
+            requested=requested_capture,
+        )
 
     # Generic (v2) profiles do not carry an execution-profile declaration of
     # their own; the launch policy owns that identity. Derive the canonical
@@ -698,6 +820,8 @@ async def resolve_default_agent_profile_snapshot(
     user: OperatorAdmission | None,
     _allow_drift_recovery: bool = True,
     replace_existing_usage: bool = False,
+    authored_capture: Any = None,
+    recorded_overrides: bool = False,
 ) -> dict[str, Any]:
     """Resolve the deployment-managed default into explicit launch authority.
 
@@ -711,11 +835,17 @@ async def resolve_default_agent_profile_snapshot(
     advanced ``active_version`` yet. Explicit pins never take this path.
 
     ``replace_existing_usage`` moves a consumer that reselects its account
-    onto the new snapshot. It is forwarded only when set, so an ordinary
-    admission still conflicts with usage it did not expect to find.
+    onto the new snapshot. Like the other options it is forwarded only when
+    set, so an ordinary admission still conflicts with usage it did not expect
+    to find.
     """
 
-    usage = {"replace_existing_usage": True} if replace_existing_usage else {}
+    options = {
+        "replace_existing_usage": replace_existing_usage,
+        "authored_capture": authored_capture,
+        "recorded_overrides": recorded_overrides,
+    }
+    forwarded = {key: value for key, value in options.items() if value}
 
     if provider_profile_ref:
         from api_service.services.profile_execution_selection import (
@@ -747,7 +877,7 @@ async def resolve_default_agent_profile_snapshot(
         try:
             return await resolve_agent_profile_snapshot(
                 session, selection=selection, consumer_type=consumer_type,
-                consumer_id=consumer_id, user=user, **usage,
+                consumer_id=consumer_id, user=user, **forwarded,
             )
         except HTTPException as exc:
             if exc.status_code != status.HTTP_409_CONFLICT or not _allow_drift_recovery:
@@ -787,7 +917,7 @@ async def resolve_default_agent_profile_snapshot(
                 consumer_id=consumer_id,
                 user=user,
                 _allow_drift_recovery=False,
-                **usage,
+                **forwarded,
             )
 
     profile = await session.scalar(
@@ -900,7 +1030,7 @@ async def resolve_default_agent_profile_snapshot(
     return await resolve_default_agent_profile_snapshot(
         session, provider_profile_ref=selected_provider_ref,
         launch_policy_ref=launch_policy_ref, consumer_type=consumer_type,
-        consumer_id=consumer_id, user=user, **usage,
+        consumer_id=consumer_id, user=user, **forwarded,
     )
 
 
@@ -1289,7 +1419,8 @@ async def refresh_schedule_deployment_snapshot(
     new_policy = await policies.resolve_runtime_snapshot(new_ref)
     boundaries = []
     for policy in (old_policy, new_policy):
-        boundary = copy.deepcopy(policy["boundaries"])
+        # A successor omits retired settings, which never bound anything.
+        boundary = without_retired_policy_sections(policy["boundaries"])
         host = boundary.get("host", {})
         for field in ("serverImageRef", "hostImageRef"):
             image_ref = host.get(field)
@@ -1328,6 +1459,7 @@ async def refresh_schedule_deployment_snapshot(
         consumer_id=consumer_id,
         user=user,
         persist_usage=False,
+        recorded_overrides=True,
     )
     if refreshed.get("upstreamSnapshot") != active.upstream_snapshot:
         raise ValueError(
@@ -1456,6 +1588,7 @@ async def refresh_managed_bootstrap_snapshot(
         user=user,
         replace_existing_usage=replace_existing_usage,
         persist_usage=persist_usage,
+        recorded_overrides=True,
     )
     return compile_agent_profile_snapshot_parameters(
         compiled,
@@ -1464,6 +1597,7 @@ async def refresh_managed_bootstrap_snapshot(
 
 
 __all__ = [
+    "authored_capture_settings",
     "advance_agent_profiles_for_policy_cutover",
     "compile_agent_profile_snapshot_parameters",
     "default_launch_policy_ref",
@@ -1471,5 +1605,6 @@ __all__ = [
     "refresh_schedule_deployment_snapshot",
     "resolve_agent_profile_snapshot",
     "resolve_default_agent_profile_snapshot",
+    "validated_capture_overrides",
     "without_retired_retrieval_override",
 ]

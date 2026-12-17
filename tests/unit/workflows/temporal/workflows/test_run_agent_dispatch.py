@@ -1,4 +1,3 @@
-
 from moonmind.workflows.skills.approval_policy import (
     is_review_gate_active,
 )
@@ -47,6 +46,7 @@ from moonmind.workflows.temporal.workflows.run import (
     RUN_MOONSPEC_VERIFY_ATTACHMENT_HANDOFF_PATCH,
     RUN_OMNIGENT_AGENT_PROFILE_SNAPSHOT_COMPILER_PATCH,
     RUN_OMNIGENT_AUTHORED_SELECTION_COMPILER_PATCH,
+    RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH,
     RUN_OMNIGENT_CHECKPOINT_BRANCH_TURN_REQUEST_PATCH,
     RUN_OMNIGENT_CLAUDE_PROVIDER_RUNTIME_PATCH,
     RUN_OMNIGENT_EXECUTION_PLAN_REF_PATCH,
@@ -2648,6 +2648,53 @@ class TestBuildAgentExecutionRequest(unittest.TestCase):
                 node_id="bad-omnigent",
                 tool_name="omnigent",
                 attempt_reason="runtime_recovered",
+            )
+
+    def test_authored_capture_settings_reach_the_request_only_once_patched(
+        self,
+    ) -> None:
+        """A recorded refusal replays; a new run keeps what admission accepted."""
+
+        wf = MoonMindRunWorkflow()
+        every_setting = {
+            "capture": {
+                "snapshots": False,
+                "childSessions": False,
+                "workspaceDiffs": "capability_probe",
+                "requireFullEvidence": True,
+                "retentionDays": 5,
+            }
+        }
+        with patch.object(
+            wf,
+            "_workflow_patch_enabled",
+            side_effect=lambda patch_id: patch_id
+            == RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH,
+        ) as patched:
+            self.assertEqual(
+                wf._compile_authored_omnigent_selection(
+                    every_setting, path="workflow.omnigent"
+                )["capture"],
+                every_setting["capture"],
+            )
+            with self.assertRaisesRegex(ValueError, "artifactClasses"):
+                wf._compile_authored_omnigent_selection(
+                    {"capture": {"artifactClasses": ["events"]}},
+                    path="workflow.omnigent",
+                )
+            # An older selection records no new marker in its history.
+            patched.reset_mock()
+            wf._compile_authored_omnigent_selection(
+                {"capture": {"required": True, "retentionDays": 5}},
+                path="workflow.omnigent",
+            )
+            patched.assert_not_called()
+        with (
+            patch.object(wf, "_workflow_patch_enabled", return_value=False),
+            self.assertRaisesRegex(ValueError, "snapshots"),
+        ):
+            wf._compile_authored_omnigent_selection(
+                every_setting, path="workflow.omnigent"
             )
 
     def test_github_3453_authored_omnigent_runtime_compiles_profile_bound_request(

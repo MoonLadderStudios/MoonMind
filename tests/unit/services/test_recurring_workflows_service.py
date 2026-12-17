@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -483,6 +484,93 @@ async def test_create_definition_compiles_agent_profile_snapshot_separately(
     assert scheduled_parameters["omnigentExecutionPlan"] == plan_binding
 
 
+@pytest.mark.parametrize("explicit_configuration", [False, True])
+@pytest.mark.parametrize("step_capture", [None, {"snapshots": False}])
+async def test_schedule_admission_carries_authored_capture_settings(
+    step_capture,
+    explicit_configuration,
+    tmp_path: Path,
+    mock_temporal_adapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capture is resolved with the profile, or refused where it would be lost."""
+
+    class Resolved(Exception):
+        pass
+
+    resolver = AsyncMock(side_effect=Resolved)
+    name = "resolve_agent_profile_snapshot"
+    if not explicit_configuration:
+        name = "resolve_default_agent_profile_snapshot"
+    monkeypatch.setattr(
+        f"api_service.services.recurring_workflows_service.{name}", resolver
+    )
+    selection = {"profileId": "team-codex", "providerProfileRef": "codex-openai-oauth"}
+    async with recurring_db(tmp_path) as session_maker, session_maker() as session:
+        session.add(
+            ManagedAgentProviderProfile(
+                profile_id="codex-openai-oauth",
+                runtime_id="codex_cli",
+                provider_id="openai",
+            )
+        )
+        await session.flush()
+        service = RecurringWorkflowsService(
+            session,
+            temporal_client_adapter=mock_temporal_adapter,
+            artifact_service=SimpleNamespace(),
+        )
+        with pytest.raises(Exception) as raised:
+            await service.create_definition(
+                name="Profile schedule",
+                description=None,
+                enabled=True,
+                schedule_type="cron",
+                cron="0 6 * * *",
+                timezone="UTC",
+                scope_type="personal",
+                scope_ref=None,
+                owner_user_id=uuid4(),
+                target={
+                    "workflowType": "MoonMind.UserWorkflow",
+                    "initialParameters": {
+                        "targetRuntime": "omnigent",
+                        "omnigent": {"capture": {"retentionDays": 5}},
+                        "workflow": {
+                            "instructions": "Run the selected profile.",
+                            "runtime": {
+                                "mode": "omnigent",
+                                "profileId": "codex-openai-oauth",
+                            },
+                            "steps": [
+                                {
+                                    "id": "one",
+                                    "instructions": "Run one step.",
+                                    "runtime": {
+                                        "mode": "omnigent",
+                                        **(
+                                            {"omnigent": {"capture": step_capture}}
+                                            if step_capture
+                                            else {}
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                },
+                policy=None,
+                agent_profile_selection=selection if explicit_configuration else None,
+                actor=OperatorAdmission(via="loopback"),
+            )
+    if step_capture:
+        assert "steps[0].runtime.omnigent.capture" in str(raised.value)
+        resolver.assert_not_awaited()
+    else:
+        assert raised.type is Resolved
+        assert resolver.await_args.kwargs["authored_capture"] == {"retentionDays": 5}
+
+
 async def test_create_definition_compiles_a_plan_for_a_default_omnigent_runtime(
     tmp_path: Path,
     mock_temporal_adapter,
@@ -929,6 +1017,60 @@ async def test_update_definition_admits_an_omnigent_edit_through_the_plan_owner(
     assert scheduled_parameters["omnigentExecutionPlan"] == admission.plan_binding
 
 
+async def test_schedule_edits_keep_saved_capture_and_refuse_an_ignored_change(
+    tmp_path: Path,
+    mock_temporal_adapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saved value that never had an effect cannot block an unrelated edit."""
+
+    admission = _mm3935_plan_admission(monkeypatch)
+    actor = OperatorAdmission(via="loopback")
+
+    def target(capture, **admitted):
+        return {
+            "workflowType": "MoonMind.UserWorkflow",
+            "initialParameters": {
+                "targetRuntime": "omnigent",
+                "task": {"instructions": "Edited recurring check."},
+                "omnigent": {"capture": capture},
+                **admitted,
+            },
+        }
+
+    async with recurring_db(tmp_path) as session_maker, session_maker() as session:
+        service = RecurringWorkflowsService(
+            session,
+            temporal_client_adapter=mock_temporal_adapter,
+            artifact_service=SimpleNamespace(),
+        )
+        definition = await _mm3935_plan_less_schedule(session, service)
+        saved = {"retentionDays": 5, "artifactClasses": ["events"]}
+        definition.target = target(saved)
+
+        await service.update_definition(definition, target=target(saved), actor=actor)
+        kept = admission.default_resolver.await_args.kwargs
+        assert kept["authored_capture"] == {"retentionDays": 5}
+        assert kept["recorded_overrides"] is True
+
+        admitted = {
+            key: definition.target["initialParameters"][key]
+            for key in ("omnigentExecutionPlan", "agentProfileSnapshot")
+        }
+        with pytest.raises(RecurringWorkflowValidationError, match="omnigent.capture"):
+            await service.update_definition(
+                definition, target=target({"retentionDays": 9}, **admitted), actor=actor
+            )
+
+        definition.target = target(saved)
+        await service.update_definition(
+            definition, target=target({"retentionDays": 9}), actor=actor
+        )
+        changed = admission.default_resolver.await_args.kwargs
+        assert changed["authored_capture"] == {"retentionDays": 9}
+        assert not changed.get("recorded_overrides")
+
+
 async def test_update_definition_leaves_a_managed_default_edit_plan_free(
     tmp_path: Path,
     mock_temporal_adapter,
@@ -1171,6 +1313,11 @@ async def test_refresh_admits_a_stored_plan_less_omnigent_schedule(
         )
         definition = await _mm3935_plan_less_schedule(session, service)
         definition_id = definition.id
+        stored = copy.deepcopy(definition.target)
+        stored["initialParameters"]["omnigent"] = {
+            "capture": {"retentionDays": 900, "snapshots": "yes"}
+        }
+        definition.target = stored
         await session.commit()
 
         monkeypatch.setattr(settings.workflow, "default_runtime", "omnigent")
@@ -1182,6 +1329,10 @@ async def test_refresh_admits_a_stored_plan_less_omnigent_schedule(
         assert outcome.failures == ()
         assert outcome.refreshed == 1
         admission.default_resolver.assert_awaited_once()
+        # An unattended refresh keeps what it can instead of failing.
+        refreshed = admission.default_resolver.await_args.kwargs
+        assert refreshed["authored_capture"] == {"retentionDays": 900}
+        assert refreshed["recorded_overrides"] is True
         assert admission.default_resolver.await_args.kwargs["user"] is None
         admission.compile_plan.assert_awaited_once()
         assert admission.compile_plan.await_args.kwargs["principal"] == "system"

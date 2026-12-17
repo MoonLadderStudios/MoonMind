@@ -1532,9 +1532,12 @@ def _assert_omnigent_configuration_is_current() -> None:
             BridgeConfigError,
             embedded_transport_retirement_notice,
             resolve_bridge_config,
+            retired_capture_setting_notice,
         )
 
-        notice = embedded_transport_retirement_notice(resolve_bridge_config())
+        bridge_config = resolve_bridge_config()
+        notice = embedded_transport_retirement_notice(bridge_config)
+        capture_notice = retired_capture_setting_notice(bridge_config)
     except BridgeConfigError as exc:
         # An unreadable/invalid bridge document is already a hard failure at
         # router import; startup detection must not add a second crash path.
@@ -1542,6 +1545,8 @@ def _assert_omnigent_configuration_is_current() -> None:
         return
     if notice:
         logger.warning("Retired Omnigent transport selected: %s", notice)
+    if capture_notice:
+        logger.warning("Retired Omnigent bridge setting: %s", capture_notice)
 
 
 async def startup_event():

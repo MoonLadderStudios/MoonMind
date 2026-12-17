@@ -478,7 +478,10 @@ class BridgeHostConnection(BaseModel):
 
 
 class BridgeCaptureDefaults(BaseModel):
-    """Per-session capture defaults (§6)."""
+    """Evidence groups the bridge saves when it harvests a session (§6).
+
+    A workflow run follows its own plan's capture settings instead.
+    """
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -491,6 +494,14 @@ class BridgeCaptureDefaults(BaseModel):
     )
     session_files: bool = Field(True, alias="sessionFiles")
     child_sessions: bool = Field(True, alias="childSessions")
+
+    def harvest_settings(self) -> dict[str, Any]:
+        """Return the capture settings of one bridge harvest.
+
+        The run's own journal holds its events; a harvest request sees none.
+        """
+
+        return {**self.model_dump(by_alias=True), "stream": False}
 
 
 class BridgeSessionDefaults(BaseModel):
@@ -735,6 +746,19 @@ def embedded_transport_retirement_notice(
     )
 
 
+def retired_capture_setting_notice(config: OmnigentBridgeConfig) -> str | None:
+    """Return a startup notice when the config sets the retired stream switch."""
+
+    if "stream" not in config.session_defaults.capture.model_fields_set:
+        return None
+    return (
+        "sessionDefaults.capture.stream has no effect: a bridge harvest never "
+        "saves an event journal, because the run that owns the session does. "
+        "Remove it here, and use the workflow's or Agent Profile's capture.stream "
+        "to turn the journals off."
+    )
+
+
 def assert_new_embedded_transport_admission_allowed(
     config: OmnigentBridgeConfig,
 ) -> None:
@@ -868,5 +892,6 @@ __all__ = [
     "embedded_transport_retirement_notice",
     "load_bridge_config",
     "parse_bridge_config",
+    "retired_capture_setting_notice",
     "resolve_bridge_config",
 ]

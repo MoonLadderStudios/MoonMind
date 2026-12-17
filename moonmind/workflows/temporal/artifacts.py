@@ -106,6 +106,7 @@ _STREAM_CHUNK_BYTES = 64 * 1024
 _DELEGATED_INPUT_LINK_TYPE = "input.artifact.admitted"
 _DELEGATED_RAW_LINK_TYPE = "input.artifact.raw"
 _OPERATOR_OUTPUT_LINK_TYPE = "output.artifact.operator"
+_RETENTION_DAYS_METADATA_KEY = "retention_days"
 _RESERVED_READ_LINK_TYPES = frozenset(
     {_DELEGATED_INPUT_LINK_TYPE, _DELEGATED_RAW_LINK_TYPE, _OPERATOR_OUTPUT_LINK_TYPE}
 )
@@ -779,14 +780,25 @@ def _requires_image_payload_validation(
 def _expires_at_for_retention(
     retention_class: db_models.TemporalArtifactRetentionClass,
     now: datetime,
+    *,
+    retention_days: int | None = None,
 ) -> datetime | None:
+    """Return when an artifact expires.
+
+    A chosen period replaces the standard one and can shorten, never extend,
+    the ephemeral one. Reports and pins keep their own lifetime.
+    """
     if retention_class is db_models.TemporalArtifactRetentionClass.PINNED:
         return None
     if retention_class is db_models.TemporalArtifactRetentionClass.EPHEMERAL:
-        return now + timedelta(days=7)
+        return now + timedelta(days=min(7, retention_days or 7))
     if retention_class is db_models.TemporalArtifactRetentionClass.LONG:
         return now + timedelta(days=180)
-    return now + timedelta(days=30)
+    return now + timedelta(days=retention_days or 30)
+
+def _chosen_retention_days(artifact: db_models.TemporalArtifact) -> int | None:
+    """Return the period recorded when the artifact was created, if any."""
+    return (artifact.metadata_json or {}).get(_RETENTION_DAYS_METADATA_KEY)
 
 def build_artifact_ref(artifact: db_models.TemporalArtifact) -> ArtifactRef:
     """Map DB metadata to ArtifactRef contract."""
@@ -5027,6 +5039,7 @@ class TemporalArtifactService:
         encryption: db_models.TemporalArtifactEncryption = db_models.TemporalArtifactEncryption.NONE,
         redaction_level: db_models.TemporalArtifactRedactionLevel = db_models.TemporalArtifactRedactionLevel.NONE,
         content_addressed_scope: str | None = None,
+        retention_days: int | None = None,
     ) -> tuple[db_models.TemporalArtifact, ArtifactUploadDescriptor]:
         now = datetime.now(UTC)
         try:
@@ -5045,7 +5058,24 @@ class TemporalArtifactService:
             raise TemporalArtifactValidationError(str(exc)) from exc
         _assert_not_reserved_input_attachment_metadata(metadata_json)
         if metadata_json and {"preview_of", "preview_artifact_id"} & metadata_json.keys():
-            raise TemporalArtifactValidationError("Artifact preview relationship metadata is reserved")
+            raise TemporalArtifactValidationError(
+                "Artifact preview relationship metadata is reserved"
+            )
+        if metadata_json and _RETENTION_DAYS_METADATA_KEY in metadata_json:
+            raise TemporalArtifactValidationError(
+                "Artifact retention metadata is reserved"
+            )
+        if retention_days is not None:
+            if type(retention_days) is not int or not 1 <= retention_days <= 3650:
+                raise TemporalArtifactValidationError(
+                    "retention_days must be a whole number of days from 1 to 3650"
+                )
+            # Recorded with the artifact because linking and unpinning it later
+            # compute a new expiry.
+            metadata_json = {
+                **(metadata_json or {}),
+                _RETENTION_DAYS_METADATA_KEY: retention_days,
+            }
         declared_size: int | None = None
         if size_bytes is not None:
             declared_size = int(size_bytes)
@@ -5073,7 +5103,9 @@ class TemporalArtifactService:
             retention_class,
             execution_ref.link_type if execution_ref else None,
         )
-        expires_at = _expires_at_for_retention(derived_retention, now)
+        expires_at = _expires_at_for_retention(
+            derived_retention, now, retention_days=retention_days
+        )
         artifact_id = generate_artifact_id(now)
         namespace = (
             execution_ref.namespace if execution_ref else self._default_namespace
@@ -6989,7 +7021,11 @@ class TemporalArtifactService:
         ):
             derived = _derive_retention(None, link.link_type)
             artifact.retention_class = derived
-            artifact.expires_at = _expires_at_for_retention(derived, datetime.now(UTC))
+            artifact.expires_at = _expires_at_for_retention(
+                derived,
+                datetime.now(UTC),
+                retention_days=_chosen_retention_days(artifact),
+            )
         await self._finish_mutation()
         logger.info(
             "Temporal artifact link operation principal=%s artifact_id=%s",
@@ -7080,6 +7116,7 @@ class TemporalArtifactService:
             artifact.expires_at = _expires_at_for_retention(
                 artifact.retention_class,
                 datetime.now(UTC),
+                retention_days=_chosen_retention_days(artifact),
             )
         await self._finish_mutation()
 

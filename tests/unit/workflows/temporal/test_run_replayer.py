@@ -732,6 +732,28 @@ class _CurrentOmnigentCompilerReplayFixture:
         )
 
 
+@workflow.defn(name="OmnigentCaptureSettingsReplayFixture")
+class _LegacyOmnigentCaptureSettingsReplayFixture:
+    @workflow.run
+    async def run(self) -> str:
+        return "refused"
+
+
+@workflow.defn(name="OmnigentCaptureSettingsReplayFixture")
+class _CurrentOmnigentCaptureSettingsReplayFixture:
+    @workflow.run
+    async def run(self) -> str:
+        try:
+            MoonMindRunWorkflow()._compile_authored_omnigent_selection(
+                {"capture": {"snapshots": False}}, path="workflow.omnigent"
+            )
+        except ValueError:
+            return "refused"
+        # Accepting the setting continues the run, which older histories lack.
+        await workflow.sleep(1)
+        return "accepted"
+
+
 def _agent_profile_snapshot_replay_inputs() -> tuple[dict[str, Any], dict[str, Any]]:
     return (
         {
@@ -1535,6 +1557,35 @@ async def test_github_3453_pre_change_omnigent_history_replays() -> None:
     )
     await replayer.replay_workflow(legacy_history)
     await replayer.replay_workflow(current_history)
+
+
+@pytest.mark.asyncio
+async def test_histories_that_refused_a_capture_setting_still_replay() -> None:
+    histories = {}
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        for expected, fixture in (
+            ("refused", _LegacyOmnigentCaptureSettingsReplayFixture),
+            ("accepted", _CurrentOmnigentCaptureSettingsReplayFixture),
+        ):
+            queue = f"test-capture-settings-{expected}"
+            async with Worker(
+                env.client,
+                task_queue=queue,
+                workflows=[fixture],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ):
+                handle = await env.client.start_workflow(
+                    fixture.run, id=queue, task_queue=queue
+                )
+                assert await handle.result() == expected
+                histories[expected] = await handle.fetch_history()
+
+    replayer = Replayer(
+        workflows=[_CurrentOmnigentCaptureSettingsReplayFixture],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    )
+    for history in histories.values():
+        await replayer.replay_workflow(history)
 
 
 @pytest.mark.asyncio

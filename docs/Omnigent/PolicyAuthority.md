@@ -11,20 +11,20 @@ One version declares `endpoint`, `execution`, `host`, `resources`, `network`,
 `workspace`, `providerProfile`, `session`, `capture`, `checkpoint`,
 `remediation`, `approvals`, `retention`, and `rollout`.
 
-MoonMind does not provide native retrieval.
-An older recorded version may also carry a `rag` section; it stays readable
-and executable with its recorded digest, but the policy API rejects `rag` on
-new versions. Authoring uses a separate document schema that allows only an
-absent or null `rag`; historical decoding retains the recorded section.
-Bootstrap and release successors omit it.
+An older recorded version may also carry a `rag` section, or
+`artifactClasses`, `maxLogBytes`, and `evidenceCompleteness` under `capture`.
+MoonMind has no native retrieval, and those capture settings never had an
+effect. The version stays readable and executable with its recorded digest, but
+the policy API rejects them on new versions. Bootstrap and release successors
+omit them.
 
 These sections govern bridge-mode eligibility; execution profile, harness, and
 agent identities; host/backend/architecture admission and immutable images;
 CPU, memory, process, timeout, temporary storage and concurrency; named network
 and enforced egress; locator/mutation/mount/UID/GID/cache/artifact/Skill/tool/
 OAuth/state boundaries; Provider Profile compatibility and capacity; the full
-session lifecycle; capture classes, bounded logs, redaction and completeness;
-checkpoint/resume/branch/publication/promotion; remediation allowlists, risks,
+session lifecycle; mandatory capture and redaction; checkpoint/resume/branch/
+publication/promotion; remediation allowlists, risks,
 locks, limits and autonomy; reviewer requirements; retention, rollout,
 diagnostics and deprecation.
 

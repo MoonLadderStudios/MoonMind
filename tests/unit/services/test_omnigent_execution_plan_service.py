@@ -1813,11 +1813,22 @@ async def _compile_opencode_plan(
     task_input_snapshot_digest="sha256:" + "1" * 64,
     profile_tools: tuple[str, ...] = (),
     parent_repository_plan=None,
+    profile_capture: dict | None = None,
+    retired_policy_capture: dict | None = None,
 ):
     """Compile one real OpenCode plan through the product admission boundary."""
 
     async def resolve_policy(**_kwargs):
-        return _policy_snapshot(harness="opencode-native", policy=launch_policy_ref)
+        policy = _policy_snapshot(harness="opencode-native", policy=launch_policy_ref)
+        if retired_policy_capture is None:
+            return policy
+        capture = {**policy["boundaries"]["capture"], **retired_policy_capture}
+        return compile_policy_snapshot(
+            policy_id=policy["policyId"],
+            version=policy["policyVersion"],
+            document={**policy["boundaries"], "capture": capture},
+            validation=policy["validation"],
+        )
 
     monkeypatch.setattr(service, "_resolve_runtime_policy_snapshot", resolve_policy)
     monkeypatch.setenv(
@@ -1836,6 +1847,8 @@ async def _compile_opencode_plan(
     if document_source is not None:
         snapshot["document"]["source"] = document_source
     snapshot["document"]["tools"] = list(profile_tools)
+    if profile_capture is not None:
+        snapshot["document"]["capture"] = profile_capture
     return await service.compile_and_persist_execution_plan(
         session_factory=session_factory or object(),
         artifact_service=artifacts,

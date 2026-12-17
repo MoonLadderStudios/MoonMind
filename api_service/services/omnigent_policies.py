@@ -1193,12 +1193,7 @@ def bootstrap_document(
                 "cancellation": True,
                 "cleanup": "drain" if host_mode == "static_compose" else "remove",
             },
-            "capture": {
-                "required": True,
-                "artifactClasses": ["events", "snapshots", "workspace"],
-                "maxLogBytes": 10000000,
-                "redaction": "required",
-            },
+            "capture": {"required": True, "redaction": "required"},
             "checkpoint": {
                 "capture": True,
                 "resume": True,
@@ -1432,8 +1427,8 @@ async def _reconcile_bootstrap_authority(
                 reconciled.append(policy_id)
             continue
 
-        # A successor never carries the retired retrieval section (#4103);
-        # the recorded version keeps it unchanged.
+        # A successor never carries retired settings; the recorded version
+        # keeps them unchanged.
         desired_payload = without_retired_policy_sections(current.document_json)
         desired_payload["host"]["serverImageRef"] = desired_server_image
         desired_payload["host"]["hostImageRef"] = desired_host_image

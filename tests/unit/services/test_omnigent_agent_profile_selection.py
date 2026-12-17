@@ -20,6 +20,7 @@ from api_service.services import (
     omnigent_agent_profile_selection as selection_module,
 )
 from api_service.services.omnigent_agent_profile_selection import (
+    authored_capture_settings,
     compile_agent_profile_snapshot_parameters,
     refresh_managed_bootstrap_snapshot,
     resolve_agent_profile_snapshot,
@@ -597,6 +598,181 @@ async def test_resolver_ignores_absent_retired_retrieval_override(empty):
     )
     assert snapshot["document"]["model"]["effort"] == "high"
 
+
+def _launch_policy_days(monkeypatch, days: int) -> None:
+    from api_service.services.omnigent_policies import OmnigentPolicyService
+    from moonmind.omnigent.policies import document_digest
+    from tests.unit.services.test_omnigent_execution_plan_service import (
+        _policy_snapshot,
+    )
+
+    async def version(_self, policy_id, number):
+        document = copy.deepcopy(
+            _policy_snapshot(harness="codex-native", policy=f"{policy_id}@{number}")[
+                "boundaries"
+            ]
+        )
+        document["retention"]["days"] = days
+        return SimpleNamespace(
+            state="active",
+            document_json=document,
+            validation_json={"valid": True},
+            digest=document_digest(document),
+        )
+
+    monkeypatch.setattr(OmnigentPolicyService, "get_version", version)
+
+
+async def _resolved_capture(*, profile=None, overrides=None, authored=None, **kwargs):
+    """Admit one run and return the capture settings its plan compiles from."""
+
+    session = _Session()
+    session.version.document["capture"] = profile or {}
+    selection = {"profileId": "team-codex", "providerProfileRef": "oauth-team"}
+    if overrides is not None:
+        selection["overrides"] = {"capture": overrides}
+    snapshot = await resolve_agent_profile_snapshot(
+        session,
+        selection=selection,
+        authored_capture=authored,
+        consumer_type="workflow",
+        consumer_id="workflow-1",
+        user=SimpleNamespace(id=uuid4()),
+        **kwargs,
+    )
+    assert session.added[0].effective_snapshot == snapshot
+    return snapshot["document"]["capture"]
+
+
+@pytest.mark.asyncio
+async def test_authored_capture_outranks_overrides_and_profile_defaults(monkeypatch):
+    _launch_policy_days(monkeypatch, 30)
+
+    capture = await _resolved_capture(
+        profile={"stream": False, "evidence": True, "retentionDays": 20},
+        overrides={"stream": True, "snapshots": False, "retentionDays": 15},
+        authored={
+            "retentionDays": 5,
+            "workspaceDiffs": "capability_probe",
+            "childSessions": False,
+            "requireFullEvidence": True,
+            "required": True,
+            "sessionFiles": None,
+        },
+    )
+
+    assert capture == {
+        "stream": True,
+        "evidence": True,
+        "snapshots": False,
+        "retentionDays": 5,
+        "workspaceDiffs": "capability_probe",
+        "childSessions": False,
+        "requireFullEvidence": True,
+        "required": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_omitted_capture_compiles_the_profile_exactly_as_before():
+    assert await _resolved_capture() == {"stream": True, "evidence": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["authored", "overrides"])
+@pytest.mark.parametrize(
+    ("capture", "message"),
+    [
+        ({"artifactClasses": ["events"]}, "artifactClasses"),
+        ({"retentionDays": "14"}, "retentionDays must be a whole number"),
+        ({"retentionDays": True}, "retentionDays must be a whole number"),
+        ({"retentionDays": 0}, "retentionDays must be a whole number"),
+        ({"retentionCeilingDays": 90}, "retentionCeilingDays"),
+        ({"snapshots": "no"}, "snapshots must be true or false"),
+        ({"required": False}, "required cannot be false"),
+        (["stream"], "must be an object"),
+    ],
+)
+async def test_unsupported_capture_is_rejected_by_name(surface, capture, message):
+    with pytest.raises(HTTPException) as rejected:
+        await _resolved_capture(**{surface: capture})
+
+    assert rejected.value.status_code == 422
+    assert message in rejected.value.detail
+
+
+@pytest.mark.parametrize("capture", [[], "", False, "all"])
+def test_authored_capture_must_be_an_object(capture):
+    """An empty value of the wrong type is refused too, not read as omitted."""
+
+    with pytest.raises(HTTPException, match="omnigent.capture must be an object"):
+        authored_capture_settings({"omnigent": {"capture": capture}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["authored", "overrides"])
+async def test_requested_retention_cannot_exceed_the_launch_policy(
+    surface, monkeypatch
+):
+    _launch_policy_days(monkeypatch, 30)
+
+    with pytest.raises(HTTPException, match="launch policy ceiling of 30 days"):
+        await _resolved_capture(**{surface: {"retentionDays": 31}})
+    assert (await _resolved_capture(**{surface: {"retentionDays": 30}}))[
+        "retentionDays"
+    ] == 30
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_profile_period_is_limited_at_run_time_not_rejected(
+    monkeypatch,
+):
+    """The stored profile asked for more than its policy allows before it ran."""
+
+    _launch_policy_days(monkeypatch, 30)
+
+    capture = await _resolved_capture(
+        profile={"retentionDays": 90}, authored={"retentionDays": 90}
+    )
+    assert capture["retentionDays"] == 90
+
+
+@pytest.mark.asyncio
+async def test_recorded_overrides_are_kept_without_new_checks(monkeypatch):
+    """Refreshing a saved schedule or rerun never refuses what was admitted."""
+
+    _launch_policy_days(monkeypatch, 30)
+
+    capture = await _resolved_capture(
+        profile={"retentionDays": 20},
+        overrides={"retentionDays": None, "stream": False},
+        recorded_overrides=True,
+    )
+    # Clearing the override restores the profile's own limit.
+    assert capture == {"stream": False, "evidence": True, "retentionDays": 20}
+    capture = await _resolved_capture(
+        overrides={"retentionDays": 90}, recorded_overrides=True
+    )
+    assert capture["retentionDays"] == 90
+
+
+@pytest.mark.asyncio
+async def test_default_profile_selection_carries_authored_capture():
+    session = _Session()
+
+    snapshot = await resolve_default_agent_profile_snapshot(
+        session,
+        provider_profile_ref="oauth-team",
+        launch_policy_ref=None,
+        authored_capture={"snapshots": False},
+        consumer_type="workflow",
+        consumer_id="workflow-1",
+        user=SimpleNamespace(id=uuid4()),
+    )
+
+    assert snapshot["document"]["capture"]["snapshots"] is False
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "overrides",
@@ -651,7 +827,9 @@ async def test_exact_rerun_refreshes_managed_bootstrap_authority(monkeypatch):
         user,
         replace_existing_usage=False,
         persist_usage=True,
+        recorded_overrides=False,
     ):
+        assert recorded_overrides is True
         captured.update(
             selection=selection,
             consumer_type=consumer_type,
@@ -766,7 +944,9 @@ async def test_managed_schedule_refresh_requires_and_replaces_exact_usage(
         user,
         replace_existing_usage,
         persist_usage=True,
+        recorded_overrides=False,
     ):
+        assert recorded_overrides is True
         assert consumer_type == "schedule"
         assert consumer_id == "schedule-1"
         assert replace_existing_usage is True
@@ -831,7 +1011,9 @@ async def test_exact_rerun_reconstructs_explicit_null_overrides(monkeypatch):
         user,
         replace_existing_usage=False,
         persist_usage=True,
+        recorded_overrides=False,
     ):
+        assert recorded_overrides is True
         captured["selection"] = selection
         return {
             "schemaVersion": "moonmind.omnigent-agent-profile-snapshot.v1",

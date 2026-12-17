@@ -5075,7 +5075,13 @@ export interface components {
              */
             graceful: boolean;
         };
-        /** CaptureDefaults */
+        /**
+         * CaptureDefaults
+         * @description Capture settings a run starts from; ``capture_settings`` defines each.
+         *
+         *     The optional ones are recorded only when set, so versions stored before
+         *     they existed keep their digests.
+         */
         CaptureDefaults: {
             /**
              * Stream
@@ -5089,26 +5095,46 @@ export interface components {
              * @default true
              */
             evidence: boolean;
+            /** Required */
+            required?: boolean | null;
+            /** Snapshots */
+            snapshots?: boolean | null;
+            /** Childsessions */
+            childSessions?: boolean | null;
+            /** Changedfiles */
+            changedFiles?: boolean | null;
+            /** Workspacefiles */
+            workspaceFiles?: boolean | null;
+            /** Workspacediffs */
+            workspaceDiffs?: boolean | "capability_probe" | null;
+            /** Sessionfiles */
+            sessionFiles?: boolean | null;
+            /** Requirefullevidence */
+            requireFullEvidence?: boolean | null;
+            /** Deleteomnigentsessionafterharvest */
+            deleteOmnigentSessionAfterHarvest?: boolean | null;
         };
-        /** CapturePolicy */
+        /**
+         * CapturePolicy
+         * @description Capture authority. The optional settings are retired.
+         *
+         *     No release ever applied them. They decode only so recorded versions keep
+         *     their digests; see :func:`reject_retired_policy_sections`.
+         */
         CapturePolicy: {
             /** Required */
             required: boolean;
-            /** Artifactclasses */
-            artifactClasses: string[];
-            /** Maxlogbytes */
-            maxLogBytes: number;
             /**
              * Redaction
              * @enum {string}
              */
             redaction: "required" | "best_effort";
-            /**
-             * Evidencecompleteness
-             * @default required
-             * @enum {string}
-             */
-            evidenceCompleteness: "required" | "best_effort";
+            /** Artifactclasses */
+            artifactClasses?: string[] | null;
+            /** Maxlogbytes */
+            maxLogBytes?: number | null;
+            /** Evidencecompleteness */
+            evidenceCompleteness?: ("required" | "best_effort") | null;
         };
         /**
          * CapturedEvidenceItemModel

@@ -902,8 +902,7 @@ class OmnigentBridgeSessionProxy:
                 terminal_status=row.status,
                 diagnostics={"bridgeHarvest": True},
                 harvest_resources=True,
-                # The run's own journal holds its events; this request saw none.
-                capture_policy={"stream": False},
+                capture_policy=self._config.session_defaults.capture.harvest_settings(),
                 before_deletion=True,
             )
         except OmnigentClientError as exc:

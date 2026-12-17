@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from moonmind.config.settings import settings
+from moonmind.omnigent.capture_settings import supported_capture_settings
 from moonmind.provider_profiles.model_tiers import (
     apply_tier_parameter_defaults,
     ensure_tier_metadata_is_credential_free,
@@ -96,6 +97,9 @@ async def compile_step_execution_plans(
                 selected_snapshot = await resolve_default_agent_profile_snapshot(
                     db_session, provider_profile_ref=profile_ref,
                     launch_policy_ref=None,
+                    authored_capture=supported_capture_settings(
+                        (initial_parameters.get("omnigent") or {}).get("capture")
+                    ),
                     consumer_type="workflow", consumer_id=f"{compilation_arguments['workflow_id']}:{step_id}", user=None,
                 )
             if selected_snapshot.get("providerProfileRef") != profile_ref:

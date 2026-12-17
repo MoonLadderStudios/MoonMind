@@ -140,6 +140,7 @@ from api_service.services.linked_continuation import (
     compute_request_digest,
 )
 from api_service.services.omnigent_agent_profile_selection import (
+    authored_capture_settings,
     compile_agent_profile_snapshot_parameters,
     refresh_managed_bootstrap_snapshot,
     resolve_agent_profile_snapshot,
@@ -12599,10 +12600,12 @@ async def _create_execution_from_workflow_request(
         consumer_type = (
             "remediation" if task_payload.get("remediation") else "workflow"
         )
+        authored_capture = authored_capture_settings(initial_parameters)
         if explicit_agent_profile:
             profile_snapshot = await resolve_agent_profile_snapshot(
                 session,
                 selection=agent_profile_selection,
+                authored_capture=authored_capture,
                 consumer_type=consumer_type,
                 consumer_id=reserved_workflow_id,
                 user=user,
@@ -12614,6 +12617,7 @@ async def _create_execution_from_workflow_request(
                     raw_profile_id if _provider_profile is not None else None
                 ),
                 launch_policy_ref=authored_launch_policy_ref or None,
+                authored_capture=authored_capture,
                 consumer_type=consumer_type,
                 consumer_id=reserved_workflow_id,
                 user=user,

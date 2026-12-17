@@ -59,6 +59,7 @@ from moonmind.omnigent.execute import (
 )
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
+    AgentRuntimeStepExecutionLaunch,
     RuntimeCommandInvocation,
 )
 from tests.helpers.omnigent_informational_frames import (
@@ -4627,6 +4628,97 @@ async def test_retry_restores_every_committed_journal_chunk(
     assert final_deltas == restored_deltas + [
         f"token-{index}" for index in range(30, 50)
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("capture, kept", [({}, 7), ({"retentionDays": 3}, 3)])
+@pytest.mark.parametrize(
+    "compact_after", [None, 0, 20], ids=["uninterrupted", "staged", "sealed"]
+)
+async def test_every_journal_copy_expires_with_the_chosen_period(
+    monkeypatch, tmp_path, compact_after, capture, kept
+) -> None:
+    """Live chunks and deployment copies hold the same events as the final journal."""
+
+    from sqlalchemy import select
+
+    from api_service.db.models import TemporalArtifact
+
+    class WorkerCrash(BaseException):
+        pass
+
+    monkeypatch.setattr("moonmind.omnigent.execute._JOURNAL_CHUNK_MAX_EVENTS", 8)
+    monkeypatch.setattr("moonmind.omnigent.execute._JOURNAL_FLUSH_MAX_EVENTS", 4)
+    monkeypatch.setenv("OMNIGENT_ENABLED", "true")
+    monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+    idle = [{"type": "session.status", "status": "idle"}]
+    streams = [_delta_frames(0, 30) + idle]
+    if compact_after is not None:
+        streams = [_delta_frames(0, 30), _delta_frames(30, 50) + idle]
+    monkeypatch.setattr(
+        "moonmind.omnigent.execute.OmnigentHttpClient", _streamed_turn_client(streams)
+    )
+    monkeypatch.setattr(
+        "moonmind.omnigent.execute._await_marked_turn_terminal", _settle_completed
+    )
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    store = harness.store
+    request = _stream_request("retention").model_copy(
+        update={
+            "step_execution": AgentRuntimeStepExecutionLaunch(
+                workflowId="mm:w1",
+                runId="run-1",
+                logicalStepId="implement",
+                executionOrdinal=1,
+                stepExecutionId="mm:w1:run-1:implement:execution:1",
+                runtimeContextPolicy="fresh_agent_run",
+            )
+        }
+    )
+    request.parameters["omnigent"]["capture"] = capture
+    append_events = store.append_events
+    indexed = {"value": 0}
+
+    async def crash_before_index_commit(bridge_session_id, events):
+        indexed["value"] += sum(
+            event.get("type") == "response.output_text.delta" for event in events
+        )
+        if indexed["value"] > compact_after:
+            raise WorkerCrash()
+        return await append_events(bridge_session_id, events)
+
+    async def run():
+        return await run_omnigent_execution(
+            request, artifact_gateway=harness.gateway, run_store=store
+        )
+
+    try:
+        if compact_after is not None:
+            monkeypatch.setattr(store, "append_events", crash_before_index_commit)
+            with pytest.raises(WorkerCrash):
+                await run()
+            monkeypatch.setattr(store, "append_events", append_events)
+            before = await store.get_existing("idem-retention")
+            assert (before.normalized_events_ref is None) == (compact_after == 0)
+            assert (await store.compact_active_journals())["compacted"] == 1
+        result = await run()
+        async with harness.sessions() as session:
+            journals = [
+                (
+                    row.metadata_json["name"],
+                    round((row.expires_at - row.created_at).total_seconds() / 86_400),
+                )
+                for row in await session.scalars(select(TemporalArtifact))
+                if ".sse." in row.metadata_json["name"]
+            ]
+    finally:
+        await harness.engine.dispose()
+
+    assert result.metadata["normalizedStatus"] == "completed"
+    assert any(_ACTIVE_JOURNAL_WRITE.match(name) for name, _ in journals)
+    assert any(name.endswith("sse.normalized.jsonl") for name, _ in journals)
+    assert [entry for entry in journals if entry[1] != kept] == []
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
@@ -39,6 +40,7 @@ from api_service.services.omnigent_agent_bundle_service import (
     publish_validated_agent_bundle,
 )
 from api_service.services.omnigent_agent_profile_selection import (
+    validated_capture_overrides,
     without_retired_profile_sections,
     without_retired_retrieval_override,
 )
@@ -58,6 +60,7 @@ from moonmind.omnigent.bridge_proxy import (
     OmnigentBridgeError,
     OmnigentBridgeSessionProxy,
 )
+from moonmind.omnigent.capture_settings import validate_capture_settings
 from moonmind.omnigent.harness_platform import (
     HarnessCatalogSnapshot,
     HarnessPlatformError,
@@ -200,10 +203,29 @@ class ModelDefaults(BaseModel):
 
 
 class CaptureDefaults(BaseModel):
+    """Capture settings a run starts from; ``capture_settings`` defines each.
+
+    The optional ones are recorded only when set, so versions stored before
+    they existed keep their digests.
+    """
+
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
     stream: bool = True
     retention_days: int | None = Field(None, alias="retentionDays", ge=1, le=3650)
     evidence: bool = True
+    required: bool | None = None
+    snapshots: bool | None = None
+    child_sessions: bool | None = Field(None, alias="childSessions")
+    changed_files: bool | None = Field(None, alias="changedFiles")
+    workspace_files: bool | None = Field(None, alias="workspaceFiles")
+    workspace_diffs: bool | Literal["capability_probe"] | None = Field(
+        None, alias="workspaceDiffs"
+    )
+    session_files: bool | None = Field(None, alias="sessionFiles")
+    require_full_evidence: bool | None = Field(None, alias="requireFullEvidence")
+    delete_omnigent_session_after_harvest: bool | None = Field(
+        None, alias="deleteOmnigentSessionAfterHarvest"
+    )
 
 
 class RagDefaults(BaseModel):
@@ -299,7 +321,10 @@ class AgentProfileAuthoringDocument(AgentProfileDocument):
 
     @model_validator(mode="before")
     @classmethod
-    def retire_retrieval(cls, value: Any) -> dict[str, Any]:
+    def check_new_settings(cls, value: Any) -> dict[str, Any]:
+        capture = value.get("capture") if isinstance(value, Mapping) else None
+        if isinstance(capture, Mapping):
+            validate_capture_settings(capture, path="capture")
         document = _without_retired_retrieval(
             AgentProfileDocument.model_validate(value)
         )
@@ -1715,6 +1740,10 @@ async def resolve_snapshot(
             422, f"unsupported profile overrides: {', '.join(sorted(rejected))}"
         )
     effective = json.loads(json.dumps(target.document))
+    if "capture" in overrides:
+        overrides["capture"] = validated_capture_overrides(
+            profile=effective.get("capture") or {}, overrides=overrides["capture"]
+        )
     for key, value in overrides.items():
         if not isinstance(value, dict):
             raise HTTPException(422, f"{key} override must be an object")
