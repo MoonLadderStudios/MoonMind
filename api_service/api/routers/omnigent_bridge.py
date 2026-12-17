@@ -41,7 +41,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import ClientDisconnect
@@ -95,9 +95,12 @@ def get_capability_registry(request: Request) -> RetrievalCapabilityRegistry:
 from api_service.db.base import async_session_maker
 from api_service.services.omnigent_policies import PolicyConflict, PolicyNotFound
 from moonmind.omnigent.bridge_artifacts import (
+    OMNIGENT_SNAPSHOT_ITEM_LIMIT,
+    TRANSCRIPT_UNVERIFIED,
     LocalOmnigentArtifactGateway,
     OmnigentArtifactError,
     TemporalOmnigentArtifactGateway,
+    saved_transcript_gap,
 )
 from moonmind.omnigent.bridge_config import (
     EMBEDDED_TRANSPORT_RETIRED_CODE,
@@ -3093,7 +3096,9 @@ async def _terminal_bootstrap_snapshot(
         return snapshot
     captured = await _captured_terminal_snapshot(row)
     if captured is not None:
-        return {**captured, **snapshot}
+        # Like a live snapshot, carry the latest items; the rest are paged.
+        newest = captured["items"][-OMNIGENT_SNAPSHOT_ITEM_LIMIT:]
+        return {**captured, "items": newest, **snapshot}
     if facade is None:
         # Legacy embedded harvests can contain only durable diagnostics. Their
         # metadata remains readable without a transport or an invented transcript.
@@ -3160,6 +3165,39 @@ def _captured_native_item(item: Any) -> Any:
     return {**payload, **envelope}
 
 
+def _transcript_gap_notice(gap: str, oldest_item: Any) -> dict[str, Any]:
+    """Build the native item that stands where a saved transcript stops.
+
+    The native UI drops a failed older page without a word, so the gap has to
+    arrive as an item. ``level: info`` renders as a neutral notice there.
+    """
+
+    notice = {
+        "id": "moonmind-transcript-gap",
+        "type": "error",
+        # The UI skips items without a response id.
+        "response_id": "moonmind-transcript-gap",
+        "status": "completed",
+        "source": "harness",
+        "code": "moonmind_transcript_incomplete",
+        "level": "info",
+        "title": "Earlier messages in this conversation were not saved",
+        "message": (
+            "MoonMind could not save this conversation's oldest messages before its "
+            f"agent session ended ({gap})."
+        ),
+    }
+    if gap == TRANSCRIPT_UNVERIFIED:
+        notice["title"] = "Earlier messages in this conversation may be missing"
+        notice["message"] = (
+            "This conversation was saved by a MoonMind version that kept only its "
+            f"latest {OMNIGENT_SNAPSHOT_ITEM_LIMIT} items."
+        )
+    if isinstance(oldest_item, dict) and "created_at" in oldest_item:
+        notice["created_at"] = oldest_item["created_at"]
+    return notice
+
+
 async def _captured_terminal_snapshot(row: Any) -> dict[str, Any] | None:
     """Read authorized history, distinguishing diagnostic-only captures."""
     from moonmind.workflows.temporal.artifacts import TemporalArtifactError
@@ -3203,10 +3241,10 @@ async def _captured_terminal_snapshot(row: Any) -> dict[str, Any] | None:
             raise ValueError("Captured evidence has no transcript")
         if not isinstance(captured["items"], list):
             raise ValueError("Invalid captured transcript")
-        return {
-            **captured,
-            "items": [_captured_native_item(item) for item in captured["items"]],
-        }
+        items = [_captured_native_item(item) for item in captured["items"]]
+        if gap := saved_transcript_gap(captured):
+            items.insert(0, _transcript_gap_notice(gap, items[0] if items else None))
+        return {**captured, "items": items}
     except (OmnigentArtifactError, TemporalArtifactError, OSError, ValueError) as exc:
         raise WorkflowChatFacadeError(
             "The captured terminal transcript is unavailable.",
@@ -3221,7 +3259,7 @@ async def _durable_terminal_items_page(
     *,
     chat_binding_id: str,
     query_params: Any,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | Response | None:
     """Page captured terminal transcript items after provider cleanup."""
 
     limit, after, before, order = _terminal_items_query(query_params)
@@ -3257,8 +3295,18 @@ async def _durable_terminal_items_page(
             None,
         )
         if cursor_index is None:
-            ordered = []
-        elif after:
+            # An empty page would read as the end of the conversation. This is
+            # the live route's refusal, whose code the native UI looks for.
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "stale_cursor",
+                        "message": "The pagination cursor is not in this transcript.",
+                    }
+                },
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if after:
             ordered = ordered[cursor_index + 1 :]
         else:
             ordered = ordered[:cursor_index]

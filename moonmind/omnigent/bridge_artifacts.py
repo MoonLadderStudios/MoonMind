@@ -48,6 +48,7 @@ from moonmind.workflows.temporal.artifacts import (
     ArtifactTransactionOwnership,
     TemporalArtifactReadbackError,
     TemporalArtifactUnavailableError,
+    TemporalArtifactValidationError,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,8 +57,11 @@ _CHECKPOINT_LOCK_RETRY_DELAYS = (0.25, 0.5, 1.0, 2.0)
 _MAX_OMNIGENT_HARVEST_ITEMS = 100
 _MAX_OMNIGENT_CONTENT_BYTES = 10 * 1024 * 1024
 # Stock session snapshots carry only this many of the most recent items.
-_OMNIGENT_SNAPSHOT_ITEM_LIMIT = 100
+OMNIGENT_SNAPSHOT_ITEM_LIMIT = 100
 _MAX_OMNIGENT_TRANSCRIPT_PAGES = 10
+# Saved with a transcript: why its oldest items are missing, or null if none are.
+TRANSCRIPT_GAP_KEY = "moonmindTranscriptGap"
+TRANSCRIPT_UNVERIFIED = "transcript_unverified"
 _MAX_OMNIGENT_CHILD_SESSIONS = 1000
 
 
@@ -3031,22 +3035,28 @@ async def _read_full_transcript(
     snapshot: dict[str, Any],
     *,
     deadline: float,
-) -> tuple[dict[str, Any], str | None]:
-    """Extend a snapshot to the whole transcript, or say why that failed.
+) -> dict[str, Any]:
+    """Extend a snapshot to the whole transcript and record any gap in it.
 
-    Chat history is read from the saved snapshot once the provider session is
-    gone, so a snapshot of only the latest items would lose the rest.
+    Chat history is read from the saved snapshot once the session has ended, so
+    a snapshot of only the latest items would lose the rest. Pages are read
+    newest first: when one fails, the items already read have no hole in them,
+    and only the oldest are missing.
     """
 
+    def saved(gap: str | None, **changes: Any) -> dict[str, Any]:
+        return {**snapshot, **changes, TRANSCRIPT_GAP_KEY: gap}
+
     if snapshot.get("id") not in (None, session_id):
-        return snapshot, "transcript_mismatched"
+        return saved("transcript_mismatched")
     items = snapshot.get("items")
     if not isinstance(items, list):
-        return snapshot, "transcript_missing"
-    if len(items) < _OMNIGENT_SNAPSHOT_ITEM_LIMIT:
-        return snapshot, None
-    collected: list[Any] = []
+        return saved("transcript_missing")
+    if len(items) < OMNIGENT_SNAPSHOT_ITEM_LIMIT:
+        return saved(None)
+    newest_first: list[Any] = []
     after: str | None = None
+    gap: str | None = "transcript_truncated"
     try:
         for _page in range(_MAX_OMNIGENT_TRANSCRIPT_PAGES):
             page = await _capture_read(
@@ -3056,10 +3066,12 @@ async def _read_full_transcript(
             )
             entries, more = _listing_entries(page)
             if entries is None:
-                return snapshot, "transcript_unavailable"
-            collected.extend(entries)
+                gap = "transcript_unavailable"
+                break
+            newest_first.extend(entries)
             if not more:
-                return {**snapshot, "items": collected}, None
+                gap = None
+                break
             after = str(page.get("last_id") or "")
             if not after:
                 break
@@ -3069,8 +3081,26 @@ async def _read_full_transcript(
             session_id,
             redact_sensitive_text(_compact_summary(exc, fallback="read failed")),
         )
-        return snapshot, "transcript_unavailable"
-    return snapshot, "transcript_truncated"
+        gap = "transcript_unavailable"
+    if len(newest_first) < len(items):
+        # The snapshot holds more than these pages returned, so it is the better
+        # copy, and a listing that claims to be complete here is not believed.
+        return saved(gap or "transcript_unavailable")
+    return saved(gap, items=newest_first[::-1])
+
+
+def saved_transcript_gap(snapshot: Mapping[str, Any]) -> str | None:
+    """Say why a saved transcript lacks its oldest items, or None if it is whole.
+
+    Captures made before gaps were recorded kept only the session snapshot, so a
+    full one may have been cut.
+    """
+
+    if TRANSCRIPT_GAP_KEY in snapshot:
+        return snapshot[TRANSCRIPT_GAP_KEY]
+    if len(snapshot["items"]) >= OMNIGENT_SNAPSHOT_ITEM_LIMIT:
+        return TRANSCRIPT_UNVERIFIED
+    return None
 
 
 async def _list_child_session_ids(
@@ -3149,10 +3179,10 @@ async def _complete_child_snapshot(
 ) -> dict[str, Any]:
     """Return a child's whole transcript, or raise if anything would be lost."""
 
-    snapshot, gap = await _read_full_transcript(
+    snapshot = await _read_full_transcript(
         client, session_id, snapshot, deadline=deadline
     )
-    if gap:
+    if gap := snapshot[TRANSCRIPT_GAP_KEY]:
         raise OmnigentContractError(f"child session is incomplete: {gap}")
     files, _more = _listing_entries(
         await _capture_read(client.list_session_files, session_id, deadline=deadline)
@@ -3533,18 +3563,26 @@ async def _build_capture_bundle_impl(
 ) -> OmnigentCaptureBundle:
     """Publish one session's evidence.
 
-    ``before_deletion`` makes the capture stand in for the provider's copy: it
-    also saves the whole transcript and the child sessions that a deletion
-    removes, and reports any required evidence it could not save.
+    The whole transcript is saved, not only the bounded snapshot the caller
+    judged the turn by. An unread part is recorded as a gap and never fails the
+    capture. ``before_deletion`` makes the capture stand in for the provider's
+    copy: it also saves the child sessions that a deletion removes, and reports
+    any required evidence it could not save.
     """
 
     refs: dict[str, str] = {}
     stream_enabled = _capture_enabled(capture_policy, "stream")
     evidence_enabled = _capture_enabled(capture_policy, "evidence")
     before_deletion = before_deletion and client is not None and bool(session_id)
-    transcript_gap: str | None = None
-    if before_deletion and evidence_enabled:
-        final_snapshot, transcript_gap = await _read_full_transcript(
+    bounded_snapshot = final_snapshot
+    # A failure report without items claims no transcript, so it has no gap.
+    if (
+        evidence_enabled
+        and client is not None
+        and session_id
+        and (before_deletion or "items" in final_snapshot)
+    ):
+        final_snapshot = await _read_full_transcript(
             client,
             session_id,
             final_snapshot,
@@ -3598,15 +3636,27 @@ async def _build_capture_bundle_impl(
             content_type="application/x-ndjson",
         )
     if evidence_enabled:
-        await _capture_artifact_json(
+        save_final_snapshot = partial(
+            _capture_artifact_json,
             artifact_gateway,
             request,
             refs,
             key="finalSnapshotRef",
             name="output.omnigent.snapshot.final.json",
-            payload=final_snapshot,
             link_type="output.omnigent.snapshot.final",
         )
+        try:
+            await save_final_snapshot(payload=final_snapshot)
+        except TemporalArtifactValidationError:
+            # A store without multipart uploads refuses large artifacts.
+            if final_snapshot.get("items") is bounded_snapshot.get("items"):
+                raise
+            final_snapshot = {
+                **bounded_snapshot,
+                TRANSCRIPT_GAP_KEY: "transcript_too_large",
+            }
+            await save_final_snapshot(payload=final_snapshot)
+    transcript_gap = final_snapshot.get(TRANSCRIPT_GAP_KEY)
     manifest: dict[str, Any] = {
         "schemaVersion": _CAPTURE_MANIFEST_SCHEMA_VERSION,
         "sourceIssue": "MoonLadderStudios/MoonMind#3365",
@@ -3637,6 +3687,8 @@ async def _build_capture_bundle_impl(
             ),
         },
     }
+    if transcript_gap:
+        manifest["transcriptUnavailable"] = transcript_gap
     # All remote evidence shares the declared capture deadline. Artifact
     # publication remains outside its cancellation scope and keeps saved work.
     harvest_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
@@ -3809,7 +3861,7 @@ async def _build_capture_bundle_impl(
         "status": (
             "required_missing"
             if resource_harvest_failure_class
-            else "degraded" if optional_harvest_failed else "complete"
+            else "degraded" if optional_harvest_failed or transcript_gap else "complete"
         ),
         "unavailableReasons": unavailable_reasons,
     }
@@ -4073,6 +4125,7 @@ __all__ = [
     "build_omnigent_result",
     "capture_artifact_json",
     "last_session_item_id",
+    "saved_transcript_gap",
     "_build_capture_bundle",
     "_compact_summary",
 ]

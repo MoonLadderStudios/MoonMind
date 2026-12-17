@@ -227,7 +227,7 @@ For terminal work the transcript is read-only. `GET /api/executions/{workflowId}
 
 ### 15.1 Serving the native UI through MoonMind-scoped routes
 
-MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page (**Open in Omnigent**) views share the scoped facade, credentials, and policy, so neither can bypass MoonMind authority. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. After provider cleanup, reads use the captured final snapshot. Stored item payloads are flattened into the native API representation while retaining item identities, ordering, and cursors; already-flat captures remain readable.
+MoonMind serves native Workflow Chat at `GET /omnigent-ui/workflow-chat/{chatBindingId}[?embedded=1]`; embedded and full-page (**Open in Omnigent**) views share the scoped facade, credentials, and policy, so neither can bypass MoonMind authority. The host adapter presents `/c/{chatBindingId}` and rebases HTTP, SSE, and WebSocket traffic without exposing the upstream server. Terminal reads use the final snapshot, which holds every item or marks a gap. Items are flattened into the native shape, keeping identities, order, and cursors; flat captures stay readable.
 
 `window.__MOONMIND_OMNIGENT_CHAT__` carries only the binding id, scoped API and WebSocket bases, presentation mode, read-only state, filtered capabilities with disabled reasons, labels, and a compatibility version, never a provider session id, upstream URL, host id, credential, profile, or workspace authority.
 

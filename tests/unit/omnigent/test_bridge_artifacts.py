@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from moonmind.omnigent import bridge_artifacts
 from moonmind.omnigent.bridge_artifacts import (
     BridgeResourceHarvester,
     LocalOmnigentArtifactGateway,
@@ -23,6 +27,10 @@ from moonmind.omnigent.bridge_artifacts import (
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from tests.helpers.omnigent_transcript import (
+    TranscriptProvider,
+    capture_finished_session,
+)
 
 
 def _request() -> AgentExecutionRequest:
@@ -373,6 +381,140 @@ async def test_capture_redacts_credentials_from_provider_snapshots(tmp_path) -> 
         assert "x-access-token" not in captured
         assert credential_url not in captured
         assert json.loads(captured) == expected
+
+
+async def _capture_transcript(
+    root: Path,
+    provider: TranscriptProvider,
+    *,
+    answer: Callable[[httpx.Request], Awaitable[httpx.Response]] | None = None,
+    final_snapshot: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Capture a finished turn and return its saved snapshot and manifest."""
+
+    bundle = await capture_finished_session(
+        provider,
+        root,
+        transport=httpx.MockTransport(answer) if answer else None,
+        final_snapshot=final_snapshot,
+    )
+    # Losing old messages never turns a finished step into a failed one.
+    assert bundle.resource_harvest_failure_class is None
+    gateway = LocalOmnigentArtifactGateway(root=root)
+    saved = [
+        json.loads(await gateway.read_text(bundle.metadata_refs[key]))
+        for key in ("finalSnapshotRef", "captureManifestRef")
+    ]
+    return saved[0], saved[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 99, 100, 101, 2500])
+async def test_every_capture_saves_the_whole_transcript(tmp_path, count) -> None:
+    provider = TranscriptProvider("session-1", count)
+
+    saved, manifest = await _capture_transcript(tmp_path, provider)
+
+    assert [item["id"] for item in saved["items"]] == [
+        f"item-{index}" for index in range(count)
+    ]
+    assert saved["moonmindTranscriptGap"] is None
+    assert manifest["evidenceCompleteness"]["status"] == "complete"
+    assert "transcriptUnavailable" not in manifest
+    # A snapshot below its own limit already holds everything.
+    assert bool(provider.item_reads) == (count >= 100)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "gap", "saved_items"),
+    [
+        ("error", "transcript_unavailable", 1000),
+        ("not_a_listing", "transcript_unavailable", 1000),
+        ("no_cursor", "transcript_truncated", 2000),
+        ("too_many_pages", "transcript_truncated", 2000),
+        ("hang", "transcript_unavailable", 1000),
+    ],
+)
+async def test_unfinished_transcript_read_keeps_the_newest_items_and_says_so(
+    monkeypatch, tmp_path, failure, gap, saved_items
+) -> None:
+    provider = TranscriptProvider("session-1", 2500)
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        status, body = provider.answer(str(request.url))
+        if provider.item_reads == 2:
+            if failure == "error":
+                status, body = 503, {"error": {"code": "down", "message": "Down."}}
+            elif failure == "not_a_listing":
+                body = {"data": "unexpected"}
+            elif failure == "no_cursor":
+                body["last_id"] = None
+            elif failure == "hang":
+                await asyncio.sleep(60)
+        return httpx.Response(status, json=body)
+
+    if failure == "too_many_pages":
+        monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_TRANSCRIPT_PAGES", 2)
+    if failure == "hang":
+        monkeypatch.setattr(bridge_artifacts, "_OMNIGENT_HARVEST_TIMEOUT_SECONDS", 0.5)
+
+    saved, manifest = await _capture_transcript(tmp_path, provider, answer=answer)
+
+    assert [item["id"] for item in saved["items"]] == [
+        f"item-{index}" for index in range(2500 - saved_items, 2500)
+    ]
+    assert saved["moonmindTranscriptGap"] == gap
+    assert manifest["transcriptUnavailable"] == gap
+    assert manifest["evidenceCompleteness"]["status"] == "degraded"
+    assert gap in json.dumps(manifest["evidenceCompleteness"]["unavailableReasons"])
+
+
+@pytest.mark.asyncio
+async def test_shorter_listing_never_replaces_the_snapshot(tmp_path) -> None:
+    """A listing that stops early cannot vouch for what it left out."""
+
+    provider = TranscriptProvider("session-1", 250)
+    snapshot = provider.snapshot()
+    provider.items = provider.items[-40:]
+
+    saved, manifest = await _capture_transcript(
+        tmp_path, provider, final_snapshot=snapshot
+    )
+
+    assert saved["items"] == snapshot["items"]
+    assert saved["moonmindTranscriptGap"] == "transcript_unavailable"
+    assert manifest["evidenceCompleteness"]["status"] == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_capture_does_not_claim_a_transcript(tmp_path) -> None:
+    provider = TranscriptProvider("session-1", 250)
+    diagnostic = {"status": "failed", "summary": "The turn failed"}
+
+    saved, manifest = await _capture_transcript(
+        tmp_path, provider, final_snapshot=diagnostic
+    )
+
+    assert saved == diagnostic
+    assert manifest["evidenceCompleteness"]["status"] == "complete"
+    assert provider.item_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_paged_transcript_items_are_redacted(tmp_path) -> None:
+    provider = TranscriptProvider("session-1", 150)
+    fake_token = "ghs_" + "A" * 36
+    output = next(
+        item for item in provider.items if item["type"] == "function_call_output"
+    )
+    output["output"] = f"https://x-access-token:{fake_token}@github.com/o/r.git"
+
+    saved, _manifest = await _capture_transcript(tmp_path, provider)
+
+    assert fake_token not in json.dumps(saved)
+    redacted = next(item for item in saved["items"] if item["id"] == output["id"])
+    assert "[REDACTED" in redacted["output"]
 
 
 @pytest.mark.asyncio

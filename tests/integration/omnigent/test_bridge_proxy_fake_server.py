@@ -245,4 +245,4 @@ async def test_bridge_proxy_harvest_then_delete_over_http(
             row.final_snapshot_ref
         )
     )
-    assert len(saved["items"]) == 130
+    assert saved["items"] == server.items
