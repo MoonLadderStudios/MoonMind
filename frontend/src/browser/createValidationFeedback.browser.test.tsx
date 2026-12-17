@@ -211,9 +211,12 @@ describe('Create validation feedback', () => {
     await userEvent.click(await within(third).findByRole('option', { name: 'Jira Skill, Skill' }));
     await userEvent.fill(within(third).getByLabelText('Instructions'), 'Read the issue.');
 
-    window.scrollTo(0, 0);
     const issueKey = await within(third).findByLabelText(/^Issue key/);
-    expect(inViewport(issueKey)).toBe(false);
+    // Firefox can scroll back to the field just filled, undoing one reset.
+    await expect.poll(() => {
+      window.scrollTo(0, 0);
+      return inViewport(issueKey);
+    }).toBe(false);
 
     await userEvent.click(screen.getByRole('button', { name: 'Start Workflow' }));
 

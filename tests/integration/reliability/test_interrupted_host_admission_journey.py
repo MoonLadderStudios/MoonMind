@@ -21,6 +21,7 @@ from api_service.db.models import (
     OmnigentRuntimeBindingRecord,
     OmnigentCredentialRuntimeRecord,
 )
+from moonmind.omnigent import execute as execute_module
 from moonmind.omnigent.control_plane import OmnigentControlPlaneStore
 from moonmind.omnigent.control_plane.cleanup_authority import CanonicalCleanupAuthority
 from moonmind.omnigent.control_plane.turn_commands import CanonicalTurnCommandService
@@ -236,11 +237,14 @@ async def test_replacement_cleans_owned_docker_resources_before_readmission(
             "_manager_workflow_id",
             staticmethod(lambda _runtime: queue + "-manager"),
         )
+        # A slow runner's attempt can outlast a short timeout, so the Activity
+        # heartbeats more often than its production 30 seconds.
         monkeypatch.setattr(
             agent_run_module,
             "STREAMING_EXTERNAL_HEARTBEAT_TIMEOUT",
-            timedelta(seconds=2),
+            timedelta(seconds=10),
         )
+        monkeypatch.setattr(execute_module, "_ACTIVITY_HEARTBEAT_INTERVAL_SECONDS", 1.0)
         controls = []
         execution_requests = []
         execute = harness.realizer.execute
