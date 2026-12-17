@@ -2,7 +2,11 @@
 
 import pytest
 
-from tests.unit.omnigent.test_execute import _measure_journal
+from tests.unit.omnigent.test_bridge_store import assert_latest_stream_cursor
+from tests.unit.omnigent.test_execute import (
+    _durable_journal_harness,
+    _measure_journal,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.integration_ci, pytest.mark.asyncio]
 
@@ -18,6 +22,18 @@ async def test_live_journal_totals(
     assert metrics["live"]["index_inserts"] == 515
     assert metrics["total"]["wal_bytes"] > 0
     assert metrics["total"]["blks_hit"] > 0
+
+
+async def test_retry_cursor_reads_one_value_from_postgres(
+    monkeypatch, tmp_path, control_plane_postgres_url
+):
+    harness = await _durable_journal_harness(
+        monkeypatch, tmp_path, control_plane_postgres_url
+    )
+    try:
+        await assert_latest_stream_cursor(harness.store)
+    finally:
+        await harness.engine.dispose()
 
 
 async def test_journal_migration_preserves_sessions_and_pending_work(

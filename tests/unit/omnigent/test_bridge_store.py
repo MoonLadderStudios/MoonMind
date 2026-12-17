@@ -1676,6 +1676,12 @@ async def test_append_events_deduplicates_replay_within_one_reconnect_batch(stor
 
 @pytest.mark.asyncio
 async def test_latest_stream_cursor_is_one_value_not_the_index(store):
+    await assert_latest_stream_cursor(store)
+
+
+async def assert_latest_stream_cursor(store) -> None:
+    """Shared with the PostgreSQL suite, where the JSON query differs."""
+
     row = await store.get_or_create(
         request=_request(),
         endpoint_ref="default",
