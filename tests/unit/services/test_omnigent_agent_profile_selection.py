@@ -20,6 +20,7 @@ from api_service.services import (
     omnigent_agent_profile_selection as selection_module,
 )
 from api_service.services.omnigent_agent_profile_selection import (
+    authored_capture_settings,
     compile_agent_profile_snapshot_parameters,
     refresh_managed_bootstrap_snapshot,
     resolve_agent_profile_snapshot,
@@ -698,6 +699,14 @@ async def test_unsupported_capture_is_rejected_by_name(surface, capture, message
 
     assert rejected.value.status_code == 422
     assert message in rejected.value.detail
+
+
+@pytest.mark.parametrize("capture", [[], "", False, "all"])
+def test_authored_capture_must_be_an_object(capture):
+    """An empty value of the wrong type is refused too, not read as omitted."""
+
+    with pytest.raises(HTTPException, match="omnigent.capture must be an object"):
+        authored_capture_settings({"omnigent": {"capture": capture}})
 
 
 @pytest.mark.asyncio

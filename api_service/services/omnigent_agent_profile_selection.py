@@ -215,7 +215,9 @@ def without_retired_retrieval_override(
     return {key: value for key, value in overrides.items() if key != "rag"}
 
 
-def authored_capture_settings(parameters: Mapping[str, Any]) -> Any:
+def authored_capture_settings(
+    parameters: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
     """Return the capture settings authored for a whole run, if any.
 
     One plan owns a run's capture, so a step cannot carry its own.
@@ -233,7 +235,12 @@ def authored_capture_settings(parameters: Mapping[str, Any]) -> Any:
                 "instead.",
             )
     omnigent = parameters.get("omnigent")
-    return omnigent.get("capture") if isinstance(omnigent, Mapping) else None
+    capture = omnigent.get("capture") if isinstance(omnigent, Mapping) else None
+    if capture is not None and not isinstance(capture, Mapping):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "omnigent.capture must be an object"
+        )
+    return capture
 
 
 def validated_capture_overrides(
