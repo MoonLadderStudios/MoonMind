@@ -526,9 +526,6 @@ class OmnigentHttpClient:
             failure_class="integration_error",
         )
 
-    async def get_agent(self, agent_id: str) -> dict[str, Any]:
-        return await self._request("GET", f"/api/agents/{quote(agent_id, safe='')}")
-
     async def list_harnesses(self) -> list[dict[str, Any]]:
         """List harnesses from Omnigent catalog (generic, harness-neutral)."""
         if self._machine_principal:
@@ -595,29 +592,6 @@ class OmnigentHttpClient:
             "GET",
             f"/v1/hosts/{quote(host_id, safe='')}/harnesses/"
             f"{quote(harness_id, safe='')}/model-options",
-        )
-
-    async def detect_host_credentials(self, host_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET", f"/v1/hosts/{quote(host_id, safe='')}/credentials/detect"
-        )
-
-    async def store_host_credential(
-        self, host_id: str, payload: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        return await self._request(
-            "POST",
-            f"/v1/hosts/{quote(host_id, safe='')}/credentials",
-            json=dict(payload),
-        )
-
-    async def install_host_harness(
-        self, host_id: str, payload: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        return await self._request(
-            "POST",
-            f"/v1/hosts/{quote(host_id, safe='')}/harnesses/install",
-            json=dict(payload),
         )
 
     async def list_hosts(self) -> list[dict[str, Any]]:

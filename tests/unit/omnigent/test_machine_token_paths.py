@@ -89,13 +89,6 @@ _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "stop_session": (("s",), {}),
     "delete_session": (("s",), {}),
 }
-# MoonMind never requests these paths, which the pinned server does not serve.
-_UNUSED_CLIENT_OPERATIONS = {
-    "get_agent",
-    "detect_host_credentials",
-    "store_host_credential",
-    "install_host_harness",
-}
 
 
 @pytest.fixture
@@ -225,17 +218,7 @@ def test_every_client_operation_is_listed() -> None:
         if not name.startswith("_")
         and (inspect.iscoroutinefunction(member) or inspect.isasyncgenfunction(member))
     }
-    assert public == set(_CLIENT_CALLS) | _UNUSED_CLIENT_OPERATIONS
-
-
-def test_unlisted_client_operations_have_no_caller() -> None:
-    sources = [
-        path
-        for package in ("moonmind", "api_service")
-        for path in (_ROOT / package).rglob("*.py")
-    ]
-    for name in _UNUSED_CLIENT_OPERATIONS:
-        assert not [p for p in sources if f".{name}(" in p.read_text("utf-8")]
+    assert public == set(_CLIENT_CALLS)
 
 
 @pytest.mark.asyncio
