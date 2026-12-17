@@ -30,6 +30,7 @@ from moonmind.omnigent.execute import (
     _enqueue_stream_events,
     _MarkedTurnStartWatchdog,
     _NativePermissionPrompt,
+    _stream_queue,
     run_omnigent_execution,
 )
 from moonmind.omnigent.harness_platform.failures import remediation_for
@@ -440,7 +441,7 @@ async def test_a_broken_stream_no_longer_vouches_for_a_prompt():
         _enqueue_stream_events(
             client=Client(),
             session_id="session-1",
-            queue=asyncio.Queue(),
+            queue=_stream_queue(),
             message_posted=posted,
             observation_diagnostics=diagnostics,
             native_prompt=session.prompt,

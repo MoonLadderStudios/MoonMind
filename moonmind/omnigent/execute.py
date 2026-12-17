@@ -10,17 +10,18 @@ import logging
 import math
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from temporalio import activity
 
+from moonmind.omnigent import activity_ownership
 from moonmind.omnigent.bridge_artifacts import (
     LocalOmnigentArtifactGateway,
     OmnigentArtifactError,
@@ -31,6 +32,7 @@ from moonmind.omnigent.bridge_artifacts import (
     _compact_summary,
     build_omnigent_result,
     build_omnigent_terminal_refs,
+    parse_jsonl,
 )
 from moonmind.omnigent.bridge_events import (
     TERMINAL_RESPONSE_EVENT_TYPES,
@@ -90,6 +92,7 @@ from moonmind.omnigent.settings import (
     resolved_proxy_forward_headers,
     resolved_server_url,
 )
+from moonmind.omnigent.stream_queue import StreamQueue
 from moonmind.omnigent.task_cancellation import cancel_and_wait
 from moonmind.omnigent.transport import omnigent_httpx_client
 from moonmind.schemas.agent_runtime_models import (
@@ -176,9 +179,20 @@ _JOURNAL_CHUNK_MAX_BYTES = 4 * 1024 * 1024
 # flush for at most this many events, amortizing fixed artifact and database
 # overhead instead of falling behind a fast stream.
 _JOURNAL_FLUSH_MAX_EVENTS = 32
+# Frames received but not yet journaled, and journaled frames the turn's owner
+# has yet to act on, each wait in a queue of this size. Omnigent drops a reader
+# that falls 1,024 events behind, with everything it had waiting, so a full
+# queue is the last resort: the journal keeps reading while anything else waits.
+_STREAM_QUEUE_MAX_EVENTS = 1024
+_STREAM_QUEUE_MAX_BYTES = 8 * 1024 * 1024
+# How long an ending attempt may spend committing the frames it had received.
+_JOURNAL_DRAIN_SECONDS = 30.0
+# Contract drift is also recorded on each event in the journal.
+_MAX_EVENT_DIAGNOSTICS = 256
 # A storage outage defers publication, never durable progress. The terminal
 # flush and capture share the same bounded window as live publication.
 _JOURNAL_STORAGE_RETRY_DELAYS_SECONDS = (15.0, 30.0, 60.0, 120.0, 300.0)
+_ACCOUNT_USAGE_FRAME_TYPE = "session.usage"
 _JOURNAL_STORAGE_OUTAGE_WINDOW_SECONDS = float(ARTIFACT_STORAGE_OUTAGE_WINDOW_SECONDS)
 # Statuses that end or pause the turn are committed before acting on them.
 _JOURNAL_FLUSH_NOW_STATUSES = frozenset(
@@ -723,15 +737,6 @@ class _MarkedTurnStartWatchdog:
             response_id = str(value or "").strip()
             if response_id:
                 self._remember_terminal_response_id(response_id)
-
-    def restore_terminal_response_events(self, events: Any) -> None:
-        """Rebuild terminal-response evidence from the durable event journal."""
-
-        if not isinstance(events, list):
-            return
-        for event in events:
-            if isinstance(event, Mapping):
-                self.observe_terminal_response_event(event)
 
     def observe(
         self,
@@ -2197,35 +2202,55 @@ async def _unsupported_bundle_upload(bundle_ref: str) -> dict[str, Any]:
     )
 
 
-def _journaled_marked_turn_failure_snapshot(
-    raw_events: list[dict[str, Any]],
-    normalized_events: list[dict[str, Any]],
-    snapshot: Mapping[str, Any],
-    *,
-    session_id: str,
-    marker: str,
-) -> dict[str, Any] | None:
-    """Recover a native rejection using durably recorded dispatch provenance.
+class _JournaledTurnEvidence:
+    """Rebuild what a retry must know about its turn from the saved journal.
 
-    Old journals lack this observation and remain readable, but cannot prove
+    A native rejection is recovered only with durably recorded dispatch
+    provenance. Old journals lack it and remain readable, but cannot prove
     that a failure was live rather than replayed before message dispatch.
     """
-    for event in reversed(normalized_events):
-        reconciliation = (event.get("metadata") or {}).get("reconciliation") or {}
-        index = reconciliation.get("postDispatchRawEventIndex")
-        if type(index) is not int or not 0 <= index < len(raw_events):
-            continue
-        failed_snapshot = _marked_turn_failure_snapshot(
-            raw_events[index],
-            snapshot,
-            session_id=session_id,
-            marker=marker,
-            arrived_after_message_post=True,
-            observed_at=event.get("timestamp"),
-        )
-        if failed_snapshot is not None:
-            return failed_snapshot
-    return None
+
+    def __init__(
+        self,
+        start_watchdog: _MarkedTurnStartWatchdog,
+        *,
+        snapshot: Mapping[str, Any] | None,
+        session_id: str,
+        marker: str,
+    ) -> None:
+        self._start_watchdog = start_watchdog
+        self._snapshot = snapshot
+        self._session_id = session_id
+        self._marker = marker
+        # When the failed frames that followed the dispatch were observed.
+        self._failed_at: dict[int, str | None] = {}
+        self.failure_snapshot: dict[str, Any] | None = None
+
+    def observe_normalized(self, events: list[dict[str, Any]]) -> None:
+        self._start_watchdog.restore_progress_events(events)
+        for event in events:
+            if event.get("normalizedStatus") != "failed":
+                continue
+            reconciliation = (event.get("metadata") or {}).get("reconciliation") or {}
+            index = reconciliation.get("postDispatchRawEventIndex")
+            if type(index) is int:
+                self._failed_at[index] = event.get("timestamp")
+
+    def observe_raw(self, first_index: int, events: list[dict[str, Any]]) -> None:
+        for index, event in enumerate(events, start=first_index):
+            self._start_watchdog.observe_terminal_response_event(event)
+            if index not in self._failed_at or self._snapshot is None:
+                continue
+            failed_snapshot = _marked_turn_failure_snapshot(
+                event,
+                self._snapshot,
+                session_id=self._session_id,
+                marker=self._marker,
+                arrived_after_message_post=True,
+                observed_at=self._failed_at[index],
+            )
+            if failed_snapshot is not None:
+                self.failure_snapshot = failed_snapshot
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -2739,16 +2764,23 @@ async def _reconcile_inactive_marked_turn(
     )
 
 
+def _stream_queue() -> StreamQueue:
+    return StreamQueue(
+        max_items=_STREAM_QUEUE_MAX_EVENTS, max_bytes=_STREAM_QUEUE_MAX_BYTES
+    )
+
+
 async def _enqueue_stream_events(
     *,
     client: OmnigentHttpClient,
     session_id: str,
-    queue: asyncio.Queue[tuple[dict[str, Any], bool] | BaseException | None],
+    queue: StreamQueue,
     message_posted: asyncio.Event,
     admitted: asyncio.Event | None = None,
     observation_diagnostics: list[dict[str, Any]] | None = None,
     native_prompt: _NativePermissionPrompt | None = None,
 ) -> None:
+    failure: Exception | None = None
     try:
         if admitted is not None:
             try:
@@ -2771,7 +2803,8 @@ async def _enqueue_stream_events(
                         session_id=session_id,
                         observed_at=asyncio.get_running_loop().time(),
                     )
-                await queue.put((event, message_posted.is_set()))
+                size = len(json.dumps(event, default=str))
+                await queue.put((event, message_posted.is_set(), size), size)
         finally:
             if native_prompt is not None:
                 native_prompt.observe_stream_end()
@@ -2803,57 +2836,67 @@ async def _enqueue_stream_events(
             )
             await asyncio.Future()
         else:
-            await queue.put(exc)
+            failure = exc
     finally:
-        await queue.put(None)
+        queue.end(failure)
 
 
 _STREAM_IDLE_TICK: Any = object()
 
 
-async def _queued_stream_events(
+@dataclass(slots=True)
+class _TurnFrame:
+    """A journaled frame that the turn's owner has to act on."""
+
+    event: dict[str, Any]
+    frame_type: str
+    normalized_status: str | None
+    observed_at: str
+    arrived_after_message_post: bool
+    # Set when the frame reports the end of the live native response.
+    completed_response_id: str | None = None
+
+    @property
+    def only_shows_liveness(self) -> bool:
+        return (
+            self.normalized_status not in _JOURNAL_FLUSH_NOW_STATUSES
+            and self.event.get("type") != _ACCOUNT_USAGE_FRAME_TYPE
+        )
+
+
+async def _turn_frames(
+    frames: StreamQueue,
     *,
-    queue: asyncio.Queue[tuple[dict[str, Any], bool] | BaseException | None],
-    stream_task: asyncio.Task[None],
-    idle_tick_seconds: float | None = None,
-) -> AsyncIterator[tuple[dict[str, Any], bool] | Any]:
-    """Yield queued stream items, interleaving idle ticks while the stream is silent.
+    last_received_at: Callable[[], float],
+    idle_tick_seconds: float,
+) -> AsyncIterator[Any]:
+    """Yield journaled frames, interleaving idle ticks while the stream is silent.
 
     An open SSE stream that emits nothing would otherwise block the consumer
     indefinitely; the provider client's stream read timeout is unbounded by
-    design. Waiting on the queue (rather than on the SSE iterator itself) lets
-    the wait be bounded without cancelling the provider read mid-frame.
+    design. Frames that need no action are journaled without appearing here,
+    so silence is measured from the last one received.
     """
 
+    loop = asyncio.get_running_loop()
     while True:
-        if idle_tick_seconds is None:
-            event = await queue.get()
-        else:
+        waiting_since = loop.time()
+        while True:
+            silent_at = max(waiting_since, last_received_at()) + idle_tick_seconds
             try:
-                event = await asyncio.wait_for(
-                    queue.get(), timeout=max(0.01, idle_tick_seconds)
+                frame = await asyncio.wait_for(
+                    frames.get(), timeout=max(0.01, silent_at - loop.time())
                 )
             except TimeoutError:
-                yield _STREAM_IDLE_TICK
-                continue
-        if event is None:
+                if loop.time() < max(waiting_since, last_received_at()) + (
+                    idle_tick_seconds
+                ):
+                    continue
+                frame = _STREAM_IDLE_TICK
             break
-        if isinstance(event, BaseException):
-            raise event
-        yield event
-    if stream_task.done() and not stream_task.cancelled():
-        stream_task.result()
-
-
-async def _optional_stream_events(
-    stream: AsyncIterator[Any] | None,
-) -> AsyncIterator[Any]:
-    """Yield a selected provider stream, or no items after prior reconciliation."""
-
-    if stream is None:
-        return
-    async for item in stream:
-        yield item
+        if frame is None:
+            return
+        yield frame
 
 
 async def _cancel_omnigent_session(
@@ -2890,8 +2933,7 @@ async def _capture_cancelled_omnigent_session(
     first_message_response: dict[str, Any] | None,
     first_message_posted: bool,
     first_message_response_identifiers: dict[str, str],
-    raw_events: list[dict[str, Any]],
-    normalized_events: list[dict[str, Any]],
+    journal: _ActiveJournal | None,
     capture_policy: dict[str, Any] | None,
     external_state: dict[str, Any] | None = None,
     before_deletion: bool = False,
@@ -2912,8 +2954,7 @@ async def _capture_cancelled_omnigent_session(
             first_message_response=first_message_response,
             first_message_posted=first_message_posted,
             first_message_response_identifiers=first_message_response_identifiers,
-            raw_events=raw_events,
-            normalized_events=normalized_events,
+            journal=journal,
             terminal_status="canceled",
             diagnostics={
                 "cancelled": True,
@@ -3037,12 +3078,46 @@ def _journal_jsonl(items: list[dict[str, Any]]) -> str:
     )
 
 
+class _StagedBatch(NamedTuple):
+    """Where a committed batch lies, without its events."""
+
+    start: int
+    count: int
+    size: int
+
+    @classmethod
+    def of(cls, batch: JournalBatch) -> _StagedBatch:
+        return cls(batch.start, batch.count, len(batch.raw) + len(batch.normalized))
+
+
+async def _journal_text(
+    artifact_gateway: OmnigentArtifactGateway, ref: str
+) -> AsyncIterator[str]:
+    """Read one journal artifact in pieces that each end with a line."""
+
+    rest = b""
+    async for piece in artifact_gateway.read_pieces(ref):
+        lines, newline, tail = piece.rpartition(b"\n")
+        if newline:
+            yield (rest + lines + newline).decode("utf-8")
+            rest = tail
+        else:
+            rest += piece
+    if rest:
+        yield rest.decode("utf-8") + "\n"
+
+
 class _ActiveJournal:
     """Persist each flush, then publish bounded pairs of immutable artifacts.
 
     A database batch precedes its index commit. While the batch is open the
     session and event deduplication key locate the body. Sealing switches those
     rows to the complete artifact and removes the batch in one transaction.
+
+    Memory holds only events that no flush has committed yet. Chunks are
+    uploaded by a task of their own, because a slow upload must not stop the
+    journal from accepting events. Without a durable store nothing is
+    committed, so every event stays in memory.
     """
 
     def __init__(
@@ -3052,105 +3127,181 @@ class _ActiveJournal:
         request: AgentExecutionRequest,
         run_store: OmnigentBridgeSessionStore | None,
         bridge_session_id: str | None,
-        raw_events: list[dict[str, Any]],
-        normalized_events: list[dict[str, Any]],
-        previous_ref: str | None = None,
-        batches: list[JournalBatch] | None = None,
     ) -> None:
         self._artifact_gateway = artifact_gateway
         self._request = request
         self._run_store = run_store if bridge_session_id else None
         self._bridge_session_id = bridge_session_id or ""
-        self.raw_events = raw_events
-        self.normalized_events = normalized_events
-        self._previous_ref = previous_ref
-        self._uploaded_raw_ref: str | None = None
-        self._raw_start = len(raw_events)
-        self._normalized_start = len(normalized_events)
-        self._batches = deque(batches or ())
-        self._bytes = sum(len(b.raw) + len(b.normalized) for b in self._batches)
-        self._unindexed: list[dict[str, Any]] = []
+        #: Events recorded so far, saved ones included.
+        self.raw_count = 0
+        self.event_count = 0
+        self._raw: list[dict[str, Any]] = []
+        self._normalized: list[dict[str, Any]] = []
+        self._pending_bytes = 0
+        # A staged batch whose events are not all indexed yet.
+        self._unindexed: tuple[_StagedBatch, list[dict[str, Any]]] | None = None
+        self._batches: deque[_StagedBatch] = deque()
+        self._chunks: list[dict[str, str]] = []
+        # Held while the row's journal state and this object's copy change.
+        self._lock = asyncio.Lock()
+        self._publisher: asyncio.Task[None] | None = None
+        self._publish_all = False
+        self._retry_now = asyncio.Event()
         self._storage_outage_started: float | None = None
         self._storage_failures = 0
-        self._storage_retry_at: float | None = None
 
-    @property
-    def pending(self) -> int:
-        return len(self._unindexed)
+    async def restore(self, durable_row: Any, evidence: _JournaledTurnEvidence) -> None:
+        """Take over every event that earlier attempts committed.
+
+        Older complete pairs come first, including pre-chunk journals. The
+        unsealed tail may include bytes committed just before an index failure,
+        and releases that sealed a chunk before indexing it can have left the
+        newest pair unindexed, so both are indexed again. Replay deduplicates
+        them by event identity.
+        """
+
+        metadata = getattr(durable_row, "metadata_", None) or {}
+        newest = {
+            "raw": getattr(durable_row, "raw_events_ref", None),
+            "normalized": getattr(durable_row, "normalized_events_ref", None),
+        }
+        self._chunks = [
+            chunk
+            for chunk in (*(metadata.get(SEALED_JOURNAL_CHUNKS_KEY) or []), newest)
+            if chunk.get("raw") or chunk.get("normalized")
+        ]
+        for chunk in self._chunks:
+            if ref := chunk.get("normalized"):
+                async for text in _journal_text(self._artifact_gateway, ref):
+                    events = parse_jsonl(text)
+                    if chunk is self._chunks[-1]:
+                        await self._index(events, ref=ref)
+                    evidence.observe_normalized(events)
+                    self.event_count += len(events)
+            if ref := chunk.get("raw"):
+                async for text in _journal_text(self._artifact_gateway, ref):
+                    events = parse_jsonl(text)
+                    evidence.observe_raw(self.raw_count, events)
+                    self.raw_count += len(events)
+        if JOURNAL_TAIL_KEY not in metadata:
+            return
+        async for batch in self._stored_batches():
+            if not self._batches and batch.start != metadata[JOURNAL_TAIL_KEY]:
+                break
+            if batch.start != self.event_count:
+                raise OmnigentArtifactError("Discontinuous Omnigent journal tail")
+            events = parse_jsonl(batch.normalized)
+            await self._index(events)
+            evidence.observe_normalized(events)
+            raw_events = parse_jsonl(batch.raw)
+            evidence.observe_raw(self.raw_count, raw_events)
+            self.raw_count += len(raw_events)
+            self.event_count += len(events)
+            self._batches.append(_StagedBatch.of(batch))
+        if not self._batches:
+            raise OmnigentArtifactError("Missing Omnigent journal tail")
+
+    def append_raw(self, event: dict[str, Any], size: int) -> None:
+        """Record a received frame. The event it normalizes to commits it."""
+        self._raw.append(event)
+        self.raw_count += 1
+        self._pending_bytes += size
 
     def append(self, event: dict[str, Any]) -> None:
         """Record a normalized event. Flush makes it durable and indexed."""
-        self.normalized_events.append(event)
-        if self._run_store is not None:
-            self._unindexed.append(event)
+        self._normalized.append(event)
+        self.event_count += 1
+
+    @property
+    def pending(self) -> int:
+        """How many events no flush has committed yet."""
+        return len(self._normalized)
+
+    @property
+    def flush_due(self) -> bool:
+        """Whether a flush can no longer wait for the frames behind it."""
+        return (
+            self.pending >= _JOURNAL_FLUSH_MAX_EVENTS
+            or self._pending_bytes >= _JOURNAL_CHUNK_MAX_BYTES
+        )
 
     async def flush(self, *, wait_for_storage: bool = False) -> None:
+        """Commit every recorded event, and publish the chunks that are full.
+
+        The committed batch is already recoverable, so only the end of the turn
+        waits for object storage, and publishes the last partial chunk.
+        """
         if self._run_store is None:
             return
-        if self._normalized_start < len(self.normalized_events):
-            batch = JournalBatch(
-                self._normalized_start,
-                _journal_jsonl(redact_raw_events(self.raw_events[self._raw_start :])),
-                _journal_jsonl(self.normalized_events[self._normalized_start :]),
-            )
-            await self._run_store.stage_journal_batch(
-                self._bridge_session_id, batch, previous_ref=self._previous_ref
-            )
-            self._batches.append(batch)
-            self._bytes += len(batch.raw) + len(batch.normalized)
-            self._raw_start = len(self.raw_events)
-            self._normalized_start = len(self.normalized_events)
-            for event in self._unindexed:
-                event.pop("artifactRef", None)
-
-        # The committed batch is already recoverable. Only sealed chunks and
-        # the final partial chunk need object storage.
-        while self._batches and (
-            wait_for_storage
-            or self._normalized_start - self._batches[0].start
-            >= _JOURNAL_CHUNK_MAX_EVENTS
-            or self._bytes >= _JOURNAL_CHUNK_MAX_BYTES
-        ):
-            if (
-                not wait_for_storage
-                and self._storage_retry_at is not None
-                and time.monotonic() < self._storage_retry_at
-            ):
-                break
+        async with self._lock:
             try:
-                await self._seal_chunk()
-            except TemporalArtifactUnavailableError as exc:
-                delay = self.storage_retry_delay(exc)
-                if delay is None:
-                    raise
-                if not wait_for_storage:
-                    break
-                await asyncio.sleep(delay)
-            else:
-                if self._storage_outage_started is not None:
-                    _logger.info(
-                        "Live Omnigent journal flush resumed after %.0fs of "
-                        "artifact storage outage",
-                        time.monotonic() - self._storage_outage_started,
-                    )
-                self._storage_outage_started = None
-                self._storage_failures = 0
-                self._storage_retry_at = None
-                if not wait_for_storage:
-                    # Return to stream observation between backlog chunks.
-                    break
+                await self._commit()
+            except Exception:
+                # A publication that failed after its commit moved the row on,
+                # so its error is the cause of this one.
+                self.check_storage()
+                raise
+        self._publish_all = wait_for_storage
+        self.check_storage()
+        if self._publisher is None and self._chunk_due():
+            self._publisher = asyncio.create_task(self._publish_chunks())
+        if wait_for_storage and self._publisher is not None:
+            # A publication that waits out an outage tries again at once.
+            self._retry_now.set()
+            # A cancelled caller must not cut a publication off inside its
+            # commit. close() stops the task between commits.
+            await asyncio.shield(self._publisher)
+            self._publisher = None
 
-        while self._unindexed:
-            events = self._unindexed[:_JOURNAL_CHUNK_MAX_EVENTS]
-            await self._run_store.append_events(self._bridge_session_id, events)
-            del self._unindexed[: len(events)]
+    async def _commit(self) -> None:
+        while self._unindexed is not None or self._normalized:
+            if self._unindexed is None:
+                raw, normalized = list(self._raw), list(self._normalized)
+                batch = JournalBatch(
+                    self.event_count - len(normalized),
+                    _journal_jsonl(redact_raw_events(raw)),
+                    _journal_jsonl(normalized),
+                )
+                await self._run_store.stage_journal_batch(
+                    self._bridge_session_id,
+                    batch,
+                    previous_ref=(
+                        self._chunks[-1].get("normalized") if self._chunks else None
+                    ),
+                )
+                del self._raw[: len(raw)], self._normalized[: len(normalized)]
+                self._pending_bytes = 0
+                self._unindexed = (_StagedBatch.of(batch), normalized)
+            staged, events = self._unindexed
+            await self._index(events)
+            self._batches.append(staged)
+            self._unindexed = None
+
+    async def _index(
+        self, events: list[dict[str, Any]], *, ref: str | None = None
+    ) -> None:
+        """Index events whose bodies are in ``ref``, or else in a staged batch."""
+        for start in range(0, len(events), _JOURNAL_CHUNK_MAX_EVENTS):
+            await self._run_store.append_events(
+                self._bridge_session_id,
+                [
+                    {**event, "artifactRef": ref}
+                    for event in events[start : start + _JOURNAL_CHUNK_MAX_EVENTS]
+                ],
+            )
+
+    def check_storage(self) -> None:
+        """Raise the error that ended background publication, if one did."""
+        if self._publisher is not None and self._publisher.done():
+            publisher, self._publisher = self._publisher, None
+            publisher.result()
 
     def storage_retry_delay(
         self, exc: TemporalArtifactUnavailableError
     ) -> float | None:
         """Return the wait before the next storage write, or ``None`` to give up.
 
-        Journal flushes and the terminal capture share this outage clock, so
+        Chunk publication and the terminal capture share this outage clock, so
         one outage gets one window however its writes are split.
         """
 
@@ -3164,163 +3315,175 @@ class _ActiveJournal:
         delays = _JOURNAL_STORAGE_RETRY_DELAYS_SECONDS
         delay = delays[min(self._storage_failures, len(delays) - 1)]
         self._storage_failures += 1
-        self._storage_retry_at = now + delay
         _logger.warning(
             "Artifact storage unavailable: %s (%s); %d journal events staged, "
             "retrying in %.0fs",
             exc,
             exc.code,
-            self._normalized_start - self._batches[0].start if self._batches else 0,
+            sum(batch.count for batch in self._batches),
             delay,
         )
         return delay
 
-    async def _seal_chunk(self) -> None:
-        # Drain an outage backlog one bounded chunk at a time.
+    def _chunk(self) -> tuple[list[_StagedBatch], bool]:
+        """Return the batches of the next chunk and whether they fill it."""
         batches = []
         count = size = 0
         for batch in self._batches:
             batches.append(batch)
             count += batch.count
-            size += len(batch.raw) + len(batch.normalized)
+            size += batch.size
             if count >= _JOURNAL_CHUNK_MAX_EVENTS or size >= _JOURNAL_CHUNK_MAX_BYTES:
-                break
-        start = batches[0].start
-        name = f"{start:08d}.{count:08d}"
-        # Until attachment commits, retries select this same immutable prefix
-        # even if more batches arrive behind it during a storage outage.
-        if self._uploaded_raw_ref is None:
-            self._uploaded_raw_ref = await self._artifact_gateway.write_text(
-                request=self._request,
-                name=f"runtime.omnigent.sse.raw.{name}.jsonl",
-                payload="".join(b.raw for b in batches),
-                link_type="runtime.omnigent.sse.raw",
-                content_type="application/x-ndjson",
+                return batches, True
+        return batches, False
+
+    def _chunk_due(self) -> bool:
+        batches, full = self._chunk()
+        return bool(batches) and (full or self._publish_all)
+
+    async def _publish_chunks(self) -> None:
+        while self._chunk_due():
+            await self._publish_chunk(self._chunk()[0])
+
+    async def _publish_chunk(self, covered: list[_StagedBatch]) -> None:
+        # Retries publish this same immutable prefix even if more batches
+        # arrive behind it during a storage outage.
+        start, end = covered[0].start, covered[-1].start + covered[-1].count
+        batches = await self._run_store.read_journal_batches(
+            self._bridge_session_id, start=start, end=end
+        )
+        refs: dict[str, str] = {}
+        for kind in ("raw", "normalized"):
+            refs[kind] = await self._upload(
+                kind,
+                f"{start:08d}.{end - start:08d}",
+                "".join(getattr(batch, kind) for batch in batches),
             )
-        normalized_ref = await self._artifact_gateway.write_text(
-            request=self._request,
-            name=f"runtime.omnigent.sse.normalized.{name}.jsonl",
-            payload="".join(b.normalized for b in batches),
-            link_type="runtime.omnigent.sse.normalized",
-            content_type="application/x-ndjson",
-        )
-        await self._run_store.attach_active_journal_refs(
-            self._bridge_session_id,
-            raw_ref=self._uploaded_raw_ref,
-            normalized_ref=normalized_ref,
-            new_chunk=True,
-            batches=batches,
-        )
-        self._uploaded_raw_ref = None
-        self._previous_ref = normalized_ref
-        for event in self.normalized_events[start : start + count]:
-            event["artifactRef"] = normalized_ref
-        self._bytes -= size
-        for _ in batches:
-            self._batches.popleft()
+        async with self._lock:
+            await self._run_store.attach_active_journal_refs(
+                self._bridge_session_id,
+                raw_ref=refs["raw"],
+                normalized_ref=refs["normalized"],
+                new_chunk=True,
+                batches=batches,
+            )
+            self._chunks.append(refs)
+            for _ in covered:
+                self._batches.popleft()
+
+    async def _upload(self, kind: str, name: str, payload: str) -> str:
+        while True:
+            try:
+                ref = await self._artifact_gateway.write_text(
+                    request=self._request,
+                    name=f"runtime.omnigent.sse.{kind}.{name}.jsonl",
+                    payload=payload,
+                    link_type=f"runtime.omnigent.sse.{kind}",
+                    content_type="application/x-ndjson",
+                )
+            except TemporalArtifactUnavailableError as exc:
+                delay = self.storage_retry_delay(exc)
+                if delay is None:
+                    raise
+                self._retry_now.clear()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._retry_now.wait(), timeout=delay)
+                continue
+            if self._storage_outage_started is not None:
+                _logger.info(
+                    "Live Omnigent journal publication resumed after %.0fs of "
+                    "artifact storage outage",
+                    time.monotonic() - self._storage_outage_started,
+                )
+            self._storage_outage_started = None
+            self._storage_failures = 0
+            return ref
+
+    async def close(self) -> None:
+        """Stop background publication. Committed batches stay recoverable."""
+        async with self._lock:
+            publisher, self._publisher = self._publisher, None
+            if publisher is None:
+                return
+            with suppress(Exception):
+                await cancel_and_wait(publisher)
+            if not publisher.cancelled() and (error := publisher.exception()):
+                _logger.warning(
+                    "Omnigent journal publication had failed: %s",
+                    type(error).__name__,
+                )
+
+    async def _stored_batches(
+        self, *, end: int | None = None
+    ) -> AsyncIterator[JournalBatch]:
+        for start, stop in await self._run_store.journal_windows(
+            self._bridge_session_id
+        ):
+            if end is not None:
+                stop = end if stop is None else min(stop, end)
+            for batch in await self._run_store.read_journal_batches(
+                self._bridge_session_id, start=start, end=stop
+            ):
+                yield batch
+
+    async def read(self, kind: str) -> AsyncIterator[str]:
+        """Yield the ``raw`` or ``normalized`` journal in order, in whole lines."""
+        # Publication would move batches into a chunk during the read.
+        await self.close()
+        for chunk in self._chunks:
+            if ref := chunk.get(kind):
+                async for text in _journal_text(self._artifact_gateway, ref):
+                    yield text
+        if self._batches or self._unindexed is not None:
+            async for batch in self._stored_batches(
+                end=self.event_count - len(self._normalized)
+            ):
+                yield getattr(batch, kind)
+        pending = redact_raw_events(self._raw) if kind == "raw" else self._normalized
+        if pending:
+            yield _journal_jsonl(pending)
 
 
-async def _append_reconciled_terminal_snapshot(
+async def _append_terminal_snapshot(
     *,
     journal: _ActiveJournal,
     request: AgentExecutionRequest,
     bridge_session_id: str | None,
     session_id: str,
     terminal_status: str,
-    snapshot: dict[str, Any],
-    source: str,
+    snapshot: Mapping[str, Any],
     event_count: dict[str, int],
+    source: str | None = None,
 ) -> None:
-    """Persist the synthetic terminal edge recovered from provider state."""
+    """Record how the turn ended when no provider event says it.
 
-    terminal_snapshot = dict(snapshot)
-    terminal_snapshot["status"] = terminal_status
-    normalized_bridge_event = build_omnigent_bridge_event(
-        payload={
-            "type": "session.final_snapshot",
-            "session": terminal_snapshot,
-            "metadata": {"terminalReconciliationSource": source},
-        },
+    ``source`` names the observation that a reconciled outcome came from.
+    """
+
+    payload: dict[str, Any] = {
+        "type": "session.final_snapshot",
+        "session": {**snapshot, "status": terminal_status},
+    }
+    if source is not None:
+        payload["metadata"] = {"terminalReconciliationSource": source}
+    event = build_omnigent_bridge_event(
+        payload=payload,
         sequence=event_count["value"] + 1,
         request=request,
         omnigent_session_id=session_id,
         bridge_session_id=bridge_session_id,
-    )
-    marker_digest = hashlib.sha256(
-        f"{session_id}\n{_first_message_marker(request=request)}".encode()
-    ).hexdigest()
-    normalized_bridge_event.event["deduplicationKey"] = (
-        f"terminal-reconciliation:{marker_digest}"
-    )
-    moonmind_metadata = normalized_bridge_event.event["metadata"]["moonmind"]
-    moonmind_metadata["source"] = "omnigent_terminal_reconciliation"
-    moonmind_metadata["terminalReconciliationSource"] = source
-    journal.append(normalized_bridge_event.event)
+    ).event
+    if source is not None:
+        marker_digest = hashlib.sha256(
+            f"{session_id}\n{_first_message_marker(request=request)}".encode()
+        ).hexdigest()
+        event["deduplicationKey"] = f"terminal-reconciliation:{marker_digest}"
+        moonmind_metadata = event["metadata"]["moonmind"]
+        moonmind_metadata["source"] = "omnigent_terminal_reconciliation"
+        moonmind_metadata["terminalReconciliationSource"] = source
+    journal.append(event)
     event_count["value"] += 1
     await journal.flush()
-
-
-def _parse_jsonl(payload: str) -> list[dict[str, Any]]:
-    """Parse a previously published journal without accepting non-object rows."""
-
-    items: list[dict[str, Any]] = []
-    for line in payload.splitlines():
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            _logger.warning("Skipping corrupted JSONL line in Omnigent journal")
-            continue
-        if isinstance(value, dict):
-            items.append(value)
-    return items
-
-
-async def _restore_active_journals(
-    *,
-    artifact_gateway: OmnigentArtifactGateway,
-    durable_row: Any,
-    batches: Sequence[JournalBatch] = (),
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Restore every committed journal chunk for an Activity retry.
-
-    Read older complete pairs first, including pre-chunk journals. The
-    unsealed tail may include bytes committed just before an index failure.
-    Replay deduplicates both sources by event identity.
-    """
-
-    metadata = getattr(durable_row, "metadata_", None) or {}
-    if JOURNAL_TAIL_KEY in metadata and (
-        not batches or batches[0].start != metadata[JOURNAL_TAIL_KEY]
-    ):
-        raise OmnigentArtifactError("Missing Omnigent journal tail")
-    chunks = [
-        *(metadata.get(SEALED_JOURNAL_CHUNKS_KEY) or []),
-        {
-            "raw": getattr(durable_row, "raw_events_ref", None),
-            "normalized": getattr(durable_row, "normalized_events_ref", None),
-        },
-    ]
-    raw_events: list[dict[str, Any]] = []
-    normalized_events: list[dict[str, Any]] = []
-    for chunk in chunks:
-        raw_ref = str(chunk.get("raw") or "").strip()
-        if raw_ref:
-            raw_events.extend(_parse_jsonl(await artifact_gateway.read_text(raw_ref)))
-        normalized_ref = str(chunk.get("normalized") or "").strip()
-        if normalized_ref:
-            for event in _parse_jsonl(await artifact_gateway.read_text(normalized_ref)):
-                event["artifactRef"] = normalized_ref
-                normalized_events.append(event)
-    for batch in batches:
-        if batch.start != len(normalized_events):
-            raise OmnigentArtifactError("Discontinuous Omnigent journal tail")
-        raw_events.extend(_parse_jsonl(batch.raw))
-        for event in _parse_jsonl(batch.normalized):
-            event.pop("artifactRef", None)
-            normalized_events.append(event)
-    return raw_events, normalized_events
 
 
 def _resolved_marked_turn_timeout_seconds(request: AgentExecutionRequest) -> float:
@@ -3408,8 +3571,8 @@ async def run_omnigent_execution(
     first_message_response_identifiers: dict[str, str] = {}
     initial_snapshot: dict[str, Any] | None = None
     pre_dispatch_item_ids: frozenset[str] | None = None
-    raw_events: list[dict[str, Any]] = []
-    normalized_events: list[dict[str, Any]] = []
+    journal: _ActiveJournal | None = None
+    journal_task: asyncio.Task[None] | None = None
     event_diagnostics: list[dict[str, Any]] = []
     target_agent_id: str | None = None
     delete_after_harvest = False
@@ -3896,8 +4059,7 @@ async def run_omnigent_execution(
                         first_message_response=None,
                         first_message_posted=first_message_posted,
                         first_message_response_identifiers=first_message_response_identifiers,
-                        raw_events=raw_events,
-                        normalized_events=normalized_events,
+                        journal=journal,
                         terminal_status="failed",
                         diagnostics={
                             "error": str(exc),
@@ -3957,8 +4119,7 @@ async def run_omnigent_execution(
                         first_message_response=None,
                         first_message_posted=first_message_posted,
                         first_message_response_identifiers=first_message_response_identifiers,
-                        raw_events=raw_events,
-                        normalized_events=normalized_events,
+                        journal=journal,
                         terminal_status="failed",
                         diagnostics={
                             "error": "Unable to reconcile first-message posting state",
@@ -4005,7 +4166,7 @@ async def run_omnigent_execution(
                     stream_admission_timeout_seconds,
                 )
 
-                stream_queue = asyncio.Queue()
+                stream_queue = _stream_queue()
                 stream_admitted = asyncio.Event()
                 stream_task = asyncio.create_task(
                     _enqueue_stream_events(
@@ -4033,14 +4194,8 @@ async def run_omnigent_execution(
                     await asyncio.sleep(0.01)
                 if not stream_admitted.is_set():
                     await cancel_and_wait(stream_task)
-                    queued: Any = None
-                    while not stream_queue.empty():
-                        item = stream_queue.get_nowait()
-                        if isinstance(item, BaseException):
-                            queued = item
-                            break
-                    if isinstance(queued, OmnigentClientError):
-                        raise queued
+                    if isinstance(stream_queue.error, OmnigentClientError):
+                        raise stream_queue.error
                     raise OmnigentClientError(
                         "Omnigent stream admission exhausted; control and "
                         "cleanup operations remain available",
@@ -4096,50 +4251,46 @@ async def run_omnigent_execution(
                 external_state["retry"]["firstMessageOutcome"] = "already_posted"
                 external_state["firstMessage"]["state"] = "posted"
 
-            durable_cursor = 0
-            batches = []
-            if durable_row is not None and bridge_session_id:
-                if JOURNAL_TAIL_KEY in (getattr(durable_row, "metadata_", None) or {}):
-                    batches = await run_store.read_journal_batches(bridge_session_id)
-                raw_events, normalized_events = await _restore_active_journals(
-                    artifact_gateway=artifact_gateway,
-                    durable_row=durable_row,
-                    batches=batches,
-                )
-                if normalized_events:
-                    # Reconcile any unindexed tail in bounded queries.
-                    for start in range(
-                        0, len(normalized_events), _JOURNAL_CHUNK_MAX_EVENTS
-                    ):
-                        await run_store.append_events(
-                            bridge_session_id,
-                            normalized_events[
-                                start : start + _JOURNAL_CHUNK_MAX_EVENTS
-                            ],
-                        )
-                previous_rows = await run_store.list_events(bridge_session_id)
-                durable_cursor = max(
-                    (
-                        int(
-                            ((row.metadata_ or {}).get("reconciliation") or {}).get(
-                                "streamCursor"
-                            )
-                            or 0
-                        )
-                        for row in previous_rows
-                    ),
-                    default=0,
-                )
             journal = _ActiveJournal(
                 artifact_gateway=journal_gateway,
                 request=request,
                 run_store=run_store,
                 bridge_session_id=bridge_session_id,
-                raw_events=raw_events,
-                normalized_events=normalized_events,
-                previous_ref=getattr(durable_row, "normalized_events_ref", None),
-                batches=batches,
             )
+            # One start watchdog per execution attempt: the budget for the first
+            # evidence that the accepted turn started runs from the dispatch
+            # acceptance recorded above (or from reattach when a prior attempt
+            # posted the message), whichever path (reattach, heartbeat or idle
+            # stream reconciliation, stream close, or a terminal frame) observes
+            # the provider snapshot.
+            start_watchdog = _MarkedTurnStartWatchdog(
+                loop=asyncio.get_running_loop(),
+                timeout_seconds=_MARKED_TURN_START_TIMEOUT_SECONDS,
+                started_at=turn_dispatched_at,
+                # Quiet tools retain the execution budget they were granted.
+                # Reserve the existing recovery window before Activity expiry;
+                # the over-base progress-extension grace is not an early kill.
+                stall_timeout_seconds=marked_turn_timeout_seconds,
+                approval_wait_timeout_seconds=_approval_wait_timeout_seconds(request),
+                native_prompt=native_prompt,
+            )
+            start_watchdog.restore_progress(retry_state)
+            start_watchdog.restore_approval_wait(retry_state)
+            start_watchdog.restore_terminal_response_ids(
+                retry_state.get("turnTerminalResponseIds")
+            )
+            durable_cursor = 0
+            journaled_evidence = _JournaledTurnEvidence(
+                start_watchdog,
+                snapshot=(
+                    initial_snapshot if isinstance(initial_snapshot, dict) else None
+                ),
+                session_id=session_id,
+                marker=marker,
+            )
+            if durable_row is not None and bridge_session_id:
+                await journal.restore(durable_row, journaled_evidence)
+                durable_cursor = await run_store.latest_stream_cursor(bridge_session_id)
             if durable_cursor:
                 # The current Omnigent stream endpoint has no cursor/resume
                 # parameter. Preserve that discontinuity explicitly and once
@@ -4192,38 +4343,8 @@ async def run_omnigent_execution(
                     "source": "durable_bridge_terminal",
                     "status": durable_terminal_status,
                 }
-            # One start watchdog per execution attempt: the budget for the first
-            # evidence that the accepted turn started runs from the dispatch
-            # acceptance recorded above (or from reattach when a prior attempt
-            # posted the message), whichever path (reattach, heartbeat or idle
-            # stream reconciliation, stream close, or a terminal frame) observes
-            # the provider snapshot.
-            start_watchdog = _MarkedTurnStartWatchdog(
-                loop=asyncio.get_running_loop(),
-                timeout_seconds=_MARKED_TURN_START_TIMEOUT_SECONDS,
-                started_at=turn_dispatched_at,
-                # Quiet tools retain the execution budget they were granted.
-                # Reserve the existing recovery window before Activity expiry;
-                # the over-base progress-extension grace is not an early kill.
-                stall_timeout_seconds=marked_turn_timeout_seconds,
-                approval_wait_timeout_seconds=_approval_wait_timeout_seconds(request),
-                native_prompt=native_prompt,
-            )
-            start_watchdog.restore_progress(retry_state)
-            start_watchdog.restore_approval_wait(retry_state)
-            start_watchdog.restore_progress_events(normalized_events)
-            start_watchdog.restore_terminal_response_ids(
-                retry_state.get("turnTerminalResponseIds")
-            )
-            start_watchdog.restore_terminal_response_events(raw_events)
-            if terminal_status is None and isinstance(initial_snapshot, dict):
-                journaled_failure = _journaled_marked_turn_failure_snapshot(
-                    raw_events,
-                    normalized_events,
-                    initial_snapshot,
-                    session_id=session_id,
-                    marker=marker,
-                )
+            if terminal_status is None:
+                journaled_failure = journaled_evidence.failure_snapshot
                 if journaled_failure is not None:
                     terminal_status = "failed"
                     terminal_snapshot_override = journaled_failure
@@ -4259,18 +4380,18 @@ async def run_omnigent_execution(
                         "source": "reattached_inactive_snapshot",
                         "status": terminal_status,
                     }
-                    await _append_reconciled_terminal_snapshot(
+                    await _append_terminal_snapshot(
                         journal=journal,
                         request=request,
                         bridge_session_id=bridge_session_id,
                         session_id=session_id,
                         terminal_status=terminal_status,
                         snapshot=terminal_snapshot_override,
-                        source="reattached_inactive_snapshot",
                         event_count=event_count,
+                        source="reattached_inactive_snapshot",
                     )
-            stream_events: AsyncIterator[Any] | None = None
-            if terminal_status is None:
+            turn_open = terminal_status is None
+            if turn_open:
                 heartbeat_task = asyncio.create_task(
                     _periodic_stream_heartbeat(
                         session_id=session_id,
@@ -4282,7 +4403,7 @@ async def run_omnigent_execution(
                     # Every live stream is consumed through the queue so the
                     # wait for the next frame can be bounded (idle ticks below)
                     # without cancelling the provider's SSE read mid-frame.
-                    stream_queue = asyncio.Queue()
+                    stream_queue = _stream_queue()
                     live_stream_gate = asyncio.Event()
                     live_stream_gate.set()
                     stream_task = asyncio.create_task(
@@ -4295,16 +4416,185 @@ async def run_omnigent_execution(
                             native_prompt=native_prompt,
                         )
                     )
-                stream_events = _queued_stream_events(
-                    queue=stream_queue,
-                    stream_task=stream_task,
-                    idle_tick_seconds=_TERMINAL_RECONCILIATION_INTERVAL_SECONDS,
-                )
+            # A turn whose end no provider event reports gets a synthetic one. It
+            # is recorded last, after every frame received before the decision.
+            terminal_edge: Mapping[str, Any] | None = None
+            terminal_edge_source: str | None = None
             next_terminal_reconciliation_at = 0.0
             native_account_usage = NativeAccountUsagePublisher(
                 profile_authorization=profile_authorization, session_id=session_id
             )
-            live_native_response_id: str | None = None
+            turn_frames = _stream_queue()
+            frame_received_at = 0.0
+
+            async def journal_frames() -> None:
+                """Commit every received frame, then pass on what needs action.
+
+                This runs beside the turn's decisions because Omnigent drops a
+                reader that falls behind: a snapshot read, a terminal poll or a
+                slow upload must not stop the journal from reading. A frame can
+                end the turn only after it is committed.
+                """
+
+                nonlocal native_completion_disqualified, frame_received_at
+                live_native_response_id: str | None = None
+                uncommitted: list[tuple[_TurnFrame, int]] = []
+                failure: BaseException | None = None
+                try:
+                    while (received := await stream_queue.get()) is not None:
+                        event, arrived_after_message_post, size = received
+                        frame_received_at = asyncio.get_running_loop().time()
+                        event_count["value"] += 1
+                        journal.append_raw(retained_omnigent_event(event), size)
+                        normalization = build_omnigent_bridge_event(
+                            payload=event,
+                            sequence=event_count["value"],
+                            request=request,
+                            omnigent_session_id=session_id,
+                            bridge_session_id=bridge_session_id,
+                        )
+                        bridge_event = normalization.event
+                        event_type = str(event.get("type") or "")
+                        if (
+                            event_type == "stream.resume_gap"
+                            or event_type.startswith("session.child")
+                            or child_session_from_event(
+                                event, parent_session_id=session_id
+                            )
+                        ):
+                            # Archived children are omitted by child_sessions, but
+                            # native registration publishes this live signal before
+                            # returning. Keep the veto even after a child disappears.
+                            native_completion_disqualified = True
+                        native_status_event = (
+                            arrived_after_message_post
+                            and not native_completion_disqualified
+                            and external_state["retry"]["firstMessageOutcome"]
+                            == "posted"
+                            and not observation_diagnostics
+                            and event.get("type") == "session.status"
+                            and event.get("conversation_id") == session_id
+                        )
+                        if native_status_event and event.get("status") == "running":
+                            live_native_response_id = _provider_response_id(event)
+                        if arrived_after_message_post:
+                            start_watchdog.observe_terminal_response_event(event)
+                            start_watchdog.observe_progress_event(event)
+                            # Persist observation provenance with the same journal
+                            # pair as the event, before any crash-prone snapshot or
+                            # harvest work. Provider payloads cannot set this field.
+                            bridge_event["metadata"]["reconciliation"].update(
+                                {
+                                    "postDispatchRawEventIndex": journal.raw_count - 1,
+                                    **start_watchdog.heartbeat_fields(),
+                                }
+                            )
+                        if (
+                            normalization.diagnostic is not None
+                            and len(event_diagnostics) < _MAX_EVENT_DIAGNOSTICS
+                        ):
+                            event_diagnostics.append(normalization.diagnostic)
+                        journal.append(bridge_event)
+                        normalized = bridge_event["normalizedStatus"]
+                        frame = _TurnFrame(
+                            event=event,
+                            frame_type=bridge_event["type"],
+                            normalized_status=normalized,
+                            observed_at=bridge_event["timestamp"],
+                            arrived_after_message_post=arrived_after_message_post,
+                            completed_response_id=(
+                                live_native_response_id
+                                if native_status_event
+                                and event.get("status") == "idle"
+                                and not event.get("error")
+                                and live_native_response_id
+                                == _provider_response_id(event)
+                                else None
+                            ),
+                        )
+                        if (
+                            not frame.only_shows_liveness
+                            or frame.frame_type in _LIVENESS_FRAME_TYPES
+                        ):
+                            uncommitted.append((frame, size))
+                        # Commit the redacted batch and its index before waiting
+                        # for the provider or passing on a turn-ending status;
+                        # only while further frames are already queued may a
+                        # bounded batch share one commit, so a fast stream cannot
+                        # outpace persistence.
+                        if (
+                            stream_queue.empty()
+                            or journal.flush_due
+                            or normalized in _JOURNAL_FLUSH_NOW_STATUSES
+                        ):
+                            await journal.flush()
+                            for committed, committed_size in uncommitted:
+                                waiting = turn_frames.newest
+                                if (
+                                    committed.only_shows_liveness
+                                    and waiting is not None
+                                    and waiting.only_shows_liveness
+                                ):
+                                    # One observation answers both.
+                                    waiting.frame_type = committed.frame_type
+                                else:
+                                    await turn_frames.put(committed, committed_size)
+                            uncommitted.clear()
+                        _safe_heartbeat(
+                            {
+                                "omnigentSessionId": session_id,
+                                "normalizedStatus": normalized,
+                                "eventsCaptured": event_count["value"],
+                                "firstMessagePosted": True,
+                                "eventType": bridge_event["type"],
+                                **start_watchdog.heartbeat_fields(),
+                            }
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    failure = exc
+                    if isinstance(exc, Exception):
+                        # A failing stream must not strand events it delivered.
+                        with suppress(Exception):
+                            await journal.flush()
+                finally:
+                    turn_frames.end(failure)
+
+            async def stop_stream(*, keep_received: bool) -> None:
+                """Stop reading, and journal the frames that had already arrived."""
+                turn_frames.abandon()
+                try:
+                    await cancel_and_wait(heartbeat_task)
+                    await cancel_and_wait(stream_task)
+                    if stream_queue is not None:
+                        # A task cancelled before its first step ends nothing.
+                        stream_queue.end()
+                    if keep_received and journal_task is not None:
+                        _done, unfinished = await asyncio.wait(
+                            {journal_task}, timeout=_JOURNAL_DRAIN_SECONDS
+                        )
+                        if unfinished:
+                            _logger.warning(
+                                "Frames of Omnigent session %s were received but "
+                                "not journaled within %.0fs",
+                                session_id,
+                                _JOURNAL_DRAIN_SECONDS,
+                            )
+                finally:
+                    await cancel_and_wait(journal_task)
+                if stream_queue is not None:
+                    _logger.info(
+                        "Omnigent stream of session %s closed: %d events, at most "
+                        "%d (%d bytes) waiting for the journal",
+                        session_id,
+                        event_count["value"],
+                        stream_queue.peak_items,
+                        stream_queue.peak_bytes,
+                    )
+                if observation_diagnostics:
+                    external_state["observationDiagnostics"] = observation_diagnostics
+
             native_completion_disqualified = (
                 external_state["retry"]["sessionResolution"] != "created"
                 or pre_dispatch_item_ids != frozenset()
@@ -4325,8 +4615,9 @@ async def run_omnigent_execution(
 
                 nonlocal terminal_status, terminal_snapshot_override
                 nonlocal next_terminal_reconciliation_at
-                # Snapshot reads and terminal decisions follow committed evidence.
-                await journal.flush()
+                nonlocal terminal_edge, terminal_edge_source
+                # A silent stream flushes nothing, so look for a failed upload here.
+                journal.check_storage()
                 observed_at = asyncio.get_running_loop().time()
                 next_terminal_reconciliation_at = (
                     observed_at + _TERMINAL_RECONCILIATION_INTERVAL_SECONDS
@@ -4380,99 +4671,33 @@ async def run_omnigent_execution(
                     "source": source,
                     "status": terminal_status,
                 }
-                await _append_reconciled_terminal_snapshot(
-                    journal=journal,
-                    request=request,
-                    bridge_session_id=bridge_session_id,
-                    session_id=session_id,
-                    terminal_status=terminal_status,
-                    snapshot=terminal_snapshot_override,
-                    source=source,
-                    event_count=event_count,
-                )
+                terminal_edge, terminal_edge_source = terminal_snapshot_override, source
                 heartbeat_status["value"] = terminal_status
                 return True
 
             try:
-                async for stream_item in _optional_stream_events(stream_events):
-                    if stream_item is _STREAM_IDLE_TICK:
+                if turn_open:
+                    journal_task = asyncio.create_task(journal_frames())
+                else:
+                    turn_frames.end()
+                async for frame in _turn_frames(
+                    turn_frames,
+                    last_received_at=lambda: frame_received_at,
+                    idle_tick_seconds=_TERMINAL_RECONCILIATION_INTERVAL_SECONDS,
+                ):
+                    if frame is _STREAM_IDLE_TICK:
                         # The stream is open but silent. Neither the start
                         # budget nor terminal reconciliation may wait on a frame
                         # that is not coming.
                         if await observe_marked_turn("stream_idle_snapshot"):
                             break
                         continue
-                    event, arrived_after_message_post = stream_item
-                    event_count["value"] += 1
-                    raw_events.append(retained_omnigent_event(event))
-                    normalized_bridge_event = build_omnigent_bridge_event(
-                        payload=event,
-                        sequence=event_count["value"],
-                        request=request,
-                        omnigent_session_id=session_id,
-                        bridge_session_id=bridge_session_id,
-                    )
-                    event_type = str(event.get("type") or "")
-                    if (
-                        event_type == "stream.resume_gap"
-                        or event_type.startswith("session.child")
-                        or child_session_from_event(event, parent_session_id=session_id)
-                    ):
-                        # Archived children are omitted by child_sessions, but
-                        # native registration publishes this live signal before
-                        # returning. Keep the veto even after a child disappears.
-                        native_completion_disqualified = True
-                    native_status_event = (
-                        arrived_after_message_post
-                        and not native_completion_disqualified
-                        and external_state["retry"]["firstMessageOutcome"] == "posted"
-                        and not observation_diagnostics
-                        and event.get("type") == "session.status"
-                        and event.get("conversation_id") == session_id
-                    )
-                    if native_status_event and event.get("status") == "running":
-                        live_native_response_id = _provider_response_id(event)
-                    if arrived_after_message_post:
-                        start_watchdog.observe_terminal_response_event(event)
-                        start_watchdog.observe_progress_event(event)
-                        # Persist observation provenance with the same journal
-                        # pair as the event, before any crash-prone snapshot or
-                        # harvest work. Provider payloads cannot set this field.
-                        normalized_bridge_event.event["metadata"]["reconciliation"][
-                            "postDispatchRawEventIndex"
-                        ] = (len(raw_events) - 1)
-                        normalized_bridge_event.event["metadata"][
-                            "reconciliation"
-                        ].update(start_watchdog.heartbeat_fields())
-                    if normalized_bridge_event.diagnostic is not None:
-                        event_diagnostics.append(normalized_bridge_event.diagnostic)
-                    journal.append(normalized_bridge_event.event)
-                    normalized = normalized_bridge_event.event["normalizedStatus"]
-                    # Commit the redacted batch and its index before the loop
-                    # waits for the provider or acts on a turn-ending status;
-                    # only while further frames are already queued may a bounded
-                    # batch share one commit, so a fast stream cannot outpace
-                    # persistence.
-                    if (
-                        stream_queue is None
-                        or stream_queue.empty()
-                        or journal.pending >= _JOURNAL_FLUSH_MAX_EVENTS
-                        or normalized in _JOURNAL_FLUSH_NOW_STATUSES
-                    ):
-                        await journal.flush()
+                    event = frame.event
+                    normalized = frame.normalized_status
+                    arrived_after_message_post = frame.arrived_after_message_post
                     # Bounded and never raises; quota is observation only.
                     await native_account_usage.observe(event)
-                    _safe_heartbeat(
-                        {
-                            "omnigentSessionId": session_id,
-                            "normalizedStatus": normalized,
-                            "eventsCaptured": event_count["value"],
-                            "firstMessagePosted": True,
-                            "eventType": normalized_bridge_event.event["type"],
-                            **start_watchdog.heartbeat_fields(),
-                        }
-                    )
-                    frame_type = normalized_bridge_event.event["type"]
+                    frame_type = frame.frame_type
                     if (
                         frame_type in _LIVENESS_FRAME_TYPES
                         and asyncio.get_running_loop().time()
@@ -4522,7 +4747,7 @@ async def run_omnigent_execution(
                             session_id=session_id,
                             marker=marker,
                             arrived_after_message_post=arrived_after_message_post,
-                            observed_at=normalized_bridge_event.event["timestamp"],
+                            observed_at=frame.observed_at,
                         )
                         if failed_snapshot is not None:
                             terminal_status = "failed"
@@ -4590,15 +4815,7 @@ async def run_omnigent_execution(
                             baseline_item_ids=pre_dispatch_item_ids,
                             event_count=event_count["value"],
                             terminal_status=terminal_event_status,
-                            native_terminal_response_id=(
-                                live_native_response_id
-                                if native_status_event
-                                and event.get("status") == "idle"
-                                and not event.get("error")
-                                and live_native_response_id
-                                == _provider_response_id(event)
-                                else None
-                            ),
+                            native_terminal_response_id=frame.completed_response_id,
                             observation_diagnostics=observation_diagnostics,
                             timeout_seconds=marked_turn_timeout_seconds,
                             start_watchdog=start_watchdog,
@@ -4609,44 +4826,42 @@ async def run_omnigent_execution(
                             continue
                         terminal_status, terminal_snapshot_override = settled
                         if normalized == "idle" and terminal_status == "completed":
-                            completed_snapshot = dict(
+                            terminal_edge = (
                                 terminal_snapshot_override or terminal_snapshot
                             )
-                            completed_snapshot["status"] = "completed"
-                            normalized_bridge_event = build_omnigent_bridge_event(
-                                payload={
-                                    "type": "session.final_snapshot",
-                                    "session": completed_snapshot,
-                                },
-                                sequence=event_count["value"] + 1,
-                                request=request,
-                                omnigent_session_id=session_id,
-                                bridge_session_id=bridge_session_id,
-                            )
-                            journal.append(normalized_bridge_event.event)
-                            event_count["value"] += 1
-                            await journal.flush()
                         heartbeat_status["value"] = terminal_status
                         break
-                    if event_count["value"] % 8 == 0:
-                        _safe_heartbeat(
-                            {
-                                "omnigentSessionId": session_id,
-                                "normalizedStatus": normalized,
-                                "eventsCaptured": event_count["value"],
-                                "firstMessagePosted": True,
-                            }
-                        )
-            except Exception:
-                # A failing stream must not strand events it already delivered.
-                with suppress(Exception):
-                    await journal.flush()
+            except BaseException as exc:
+                # A successor may already own the journal of a revoked delivery.
+                await stop_stream(
+                    keep_received=isinstance(exc, Exception)
+                    or (
+                        isinstance(exc, asyncio.CancelledError)
+                        and not activity_ownership.delivery_was_revoked()
+                    )
+                )
+                if isinstance(exc, Exception):
+                    with suppress(Exception):
+                        await journal.flush()
                 raise
-            finally:
-                await cancel_and_wait(heartbeat_task)
-                await cancel_and_wait(stream_task)
-                if observation_diagnostics:
-                    external_state["observationDiagnostics"] = observation_diagnostics
+            await stop_stream(keep_received=True)
+            if terminal_status is not None and turn_frames.error is not None:
+                _logger.warning(
+                    "Omnigent stream of session %s failed after its turn had ended: %s",
+                    session_id,
+                    type(turn_frames.error).__name__,
+                )
+            if terminal_edge is not None:
+                await _append_terminal_snapshot(
+                    journal=journal,
+                    request=request,
+                    bridge_session_id=bridge_session_id,
+                    session_id=session_id,
+                    terminal_status=terminal_status,
+                    snapshot=terminal_edge,
+                    event_count=event_count,
+                    source=terminal_edge_source,
+                )
             # Terminal evidence is committed before the turn's outcome is acted on.
             await journal.flush(wait_for_storage=True)
 
@@ -4787,18 +5002,15 @@ async def run_omnigent_execution(
                     # how the run ended; otherwise diagnostics/Workflow Chat would
                     # see a terminal session row with no terminal event (§7.2).
                     # An interactive session that finished still projects idle.
-                    normalized_bridge_event = build_omnigent_bridge_event(
-                        payload={
-                            "type": "session.final_snapshot",
-                            "session": {**final_snapshot, "status": terminal_status},
-                        },
-                        sequence=event_count["value"] + 1,
+                    await _append_terminal_snapshot(
+                        journal=journal,
                         request=request,
-                        omnigent_session_id=session_id,
                         bridge_session_id=bridge_session_id,
+                        session_id=session_id,
+                        terminal_status=terminal_status,
+                        snapshot=final_snapshot,
+                        event_count=event_count,
                     )
-                    journal.append(normalized_bridge_event.event)
-                    event_count["value"] += 1
                     await journal.flush(wait_for_storage=True)
             if terminal_status is None:
                 raise OmnigentContractError(
@@ -4822,8 +5034,7 @@ async def run_omnigent_execution(
                         first_message_response_identifiers=(
                             first_message_response_identifiers
                         ),
-                        raw_events=raw_events,
-                        normalized_events=normalized_events,
+                        journal=journal,
                         terminal_status=terminal_status,
                         diagnostics={
                             "failureClass": failure_class_for_terminal_status(
@@ -4894,9 +5105,7 @@ async def run_omnigent_execution(
     except asyncio.CancelledError:
         await cancel_and_wait(heartbeat_task)
         await cancel_and_wait(stream_task)
-        from moonmind.omnigent.activity_ownership import delivery_was_revoked
-
-        if run_store is not None and delivery_was_revoked():
+        if run_store is not None and activity_ownership.delivery_was_revoked():
             # Close this delivery's transports, retaining the durable bridge
             # identity and remote session for its Temporal retry. Explicit
             # workflow cancellation still owns stop/capture/delete below.
@@ -4921,8 +5130,7 @@ async def run_omnigent_execution(
                     first_message_response=first_message_response,
                     first_message_posted=first_message_posted,
                     first_message_response_identifiers=first_message_response_identifiers,
-                    raw_events=raw_events,
-                    normalized_events=normalized_events,
+                    journal=journal,
                     capture_policy=capture_policy,
                     external_state=external_state,
                     before_deletion=delete_after_harvest,
@@ -4950,7 +5158,6 @@ async def run_omnigent_execution(
                 await run_store.mark_terminal(
                     request.idempotency_key,
                     status="failed",
-                    events=normalized_events,
                 )
         failure_class = classify_omnigent_failure(
             OmnigentFailureReason.REQUIRED_ARTIFACT_PERSISTENCE_FAILED
@@ -4969,8 +5176,7 @@ async def run_omnigent_execution(
                 first_message_response=first_message_response,
                 first_message_posted=first_message_posted,
                 first_message_response_identifiers=first_message_response_identifiers,
-                raw_events=raw_events,
-                normalized_events=normalized_events,
+                journal=journal,
                 terminal_status="failed",
                 diagnostics={
                     "error": str(exc),
@@ -5066,8 +5272,7 @@ async def run_omnigent_execution(
                 first_message_response=first_message_response,
                 first_message_posted=first_message_posted,
                 first_message_response_identifiers=first_message_response_identifiers,
-                raw_events=raw_events,
-                normalized_events=normalized_events,
+                journal=journal,
                 terminal_status="failed",
                 diagnostics=diagnostics,
                 harvest_resources=False,
@@ -5136,8 +5341,7 @@ async def run_omnigent_execution(
             first_message_response=first_message_response,
             first_message_posted=first_message_posted,
             first_message_response_identifiers=first_message_response_identifiers,
-            raw_events=raw_events,
-            normalized_events=normalized_events,
+            journal=journal,
             terminal_status="failed",
             diagnostics={
                 "error": str(exc),
@@ -5190,8 +5394,7 @@ async def run_omnigent_execution(
             first_message_response=first_message_response,
             first_message_posted=first_message_posted,
             first_message_response_identifiers=first_message_response_identifiers,
-            raw_events=raw_events,
-            normalized_events=normalized_events,
+            journal=journal,
             terminal_status="failed",
             diagnostics={
                 "error": str(exc),
@@ -5225,7 +5428,6 @@ async def run_omnigent_execution(
                 request.idempotency_key,
                 status="failed",
                 terminal_refs=terminal_refs,
-                events=normalized_events,
             )
         return AgentRunResult(
             outputRefs=bundle.output_refs,
@@ -5326,8 +5528,7 @@ async def run_omnigent_execution(
                 first_message_response=first_message_response,
                 first_message_posted=first_message_posted,
                 first_message_response_identifiers=first_message_response_identifiers,
-                raw_events=raw_events,
-                normalized_events=normalized_events,
+                journal=journal,
                 terminal_status="failed",
                 diagnostics=diagnostics,
                 harvest_resources=bool(client and session_id),
@@ -5348,8 +5549,7 @@ async def run_omnigent_execution(
             status_code is None
             and not isinstance(exc, OmnigentLaunchReconciliationError)
             and not first_message_posted
-            and not raw_events
-            and not normalized_events
+            and (journal is None or not journal.event_count)
         ):
             if first_message is None or not session_id:
                 # POST never attempted (failure before message/session).
@@ -5402,6 +5602,9 @@ async def run_omnigent_execution(
                 **bundle.metadata_refs,
             },
         )
+    finally:
+        if journal is not None:
+            await journal.close()
 
 
 __all__ = [

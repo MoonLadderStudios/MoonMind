@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from moonmind.omnigent.execute import _enqueue_stream_events, _queued_stream_events
+from moonmind.omnigent.execute import _enqueue_stream_events, _stream_queue
 from moonmind.workflows.adapters.omnigent_client import OmnigentClientError
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["before_dispatch", "authorization_denied"])
 async def test_stream_reconciliation_keeps_nonrecoverable_errors_visible(case):
-    queue = asyncio.Queue()
+    queue = _stream_queue()
     posted = asyncio.Event()
     diagnostics = []
     error = OmnigentClientError("original observation failure", status_code=403)
@@ -36,7 +36,7 @@ async def test_stream_reconciliation_keeps_nonrecoverable_errors_visible(case):
         )
     )
     with pytest.raises(OmnigentClientError) as raised:
-        async for _event in _queued_stream_events(queue=queue, stream_task=task):
+        while await queue.get() is not None:
             pass
     await task
     assert raised.value is error

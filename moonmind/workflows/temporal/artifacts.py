@@ -5145,13 +5145,18 @@ class TemporalArtifactService:
                     f"({self._direct_upload_max_bytes}) for direct uploads"
                 )
             mode = db_models.TemporalArtifactUploadMode.MULTIPART
-            upload_id = await _run_in_storage_executor(
-                None,
-                lambda: self._store.create_multipart_upload(
-                    storage_key=storage_key,
-                    content_type=content_type,
-                ),
-            )
+            try:
+                upload_id = await _run_in_storage_executor(
+                    None,
+                    lambda: self._store.create_multipart_upload(
+                        storage_key=storage_key,
+                        content_type=content_type,
+                    ),
+                )
+            except Exception as exc:
+                _raise_storage_error(
+                    exc, artifact_id=artifact_id, operation="create_upload"
+                )
         else:
             upload_url = f"/api/artifacts/{artifact_id}/content"
 
@@ -5557,47 +5562,133 @@ class TemporalArtifactService:
                 "multipart payload must not be empty"
             )
 
-        upload_id = artifact.upload_id
-        parts: list[dict[str, Any]] = []
-        try:
+        async def pieces() -> AsyncIterator[bytes]:
             for offset in range(0, len(payload), _MULTIPART_WRITE_CHUNK_BYTES):
-                part_number = len(parts) + 1
-                chunk = payload[offset : offset + _MULTIPART_WRITE_CHUNK_BYTES]
+                yield payload[offset : offset + _MULTIPART_WRITE_CHUNK_BYTES]
+
+        return await self.complete(
+            artifact_id=artifact_id,
+            principal=principal,
+            parts=await self._upload_parts(artifact, pieces()),
+        )
+
+    async def _upload_parts(
+        self, artifact: db_models.TemporalArtifact, parts: AsyncIterator[bytes]
+    ) -> list[dict[str, Any]]:
+        """Upload one multipart artifact's parts, or abort the upload."""
+
+        artifact_id = artifact.artifact_id
+        storage_key = artifact.storage_key
+        upload_id = artifact.upload_id
+        uploaded: list[dict[str, Any]] = []
+        try:
+            async for part in parts:
+                part_number = len(uploaded) + 1
                 etag = await _run_in_storage_executor(
                     None,
-                    lambda part_number=part_number, chunk=chunk: (
+                    lambda part_number=part_number, part=part: (
                         self._store.upload_multipart_part(
-                            storage_key=artifact.storage_key,
+                            storage_key=storage_key,
                             upload_id=upload_id,
                             part_number=part_number,
-                            payload=chunk,
+                            payload=part,
                         )
                     ),
                 )
-                parts.append({"part_number": part_number, "etag": etag})
-        except Exception:
+                uploaded.append({"part_number": part_number, "etag": etag})
+        except Exception as exc:
             try:
                 await _run_in_storage_executor(
                     None,
                     lambda: self._store.abort_multipart_upload(
-                        storage_key=artifact.storage_key,
+                        storage_key=storage_key,
                         upload_id=upload_id,
                     ),
                 )
             except Exception as abort_exc:  # pragma: no cover - cleanup is best effort
                 logger.warning(
                     "Failed to abort trusted multipart artifact upload artifact_id=%s: %s",
-                    artifact.artifact_id,
+                    artifact_id,
                     abort_exc,
                 )
+            artifact = await self._repository.get_artifact(artifact_id)
             artifact.status = db_models.TemporalArtifactStatus.FAILED
             await self._finish_mutation()
-            raise
+            _raise_storage_error(exc, artifact_id=artifact_id, operation="upload_part")
+        return uploaded
 
-        return await self.complete(
-            artifact_id=artifact_id,
+    async def write_pieces_complete(
+        self,
+        *,
+        principal: str,
+        pieces: AsyncIterator[bytes],
+        content_type: str | None = None,
+        link: dict[str, Any] | ExecutionRef | None = None,
+        metadata_json: dict[str, Any] | None = None,
+        retention_days: int | None = None,
+    ) -> db_models.TemporalArtifact:
+        """Publish a trusted in-process payload without holding all of it.
+
+        Its size is known only once it ends. A payload within the direct-upload
+        limit is written whole; a larger one is uploaded part by part while its
+        pieces arrive.
+        """
+
+        self._require_standalone_use()
+        digest = hashlib.sha256()
+        size = 0
+        buffer = bytearray()
+
+        async def receive() -> bool:
+            nonlocal size
+            piece = await anext(pieces, None)
+            if piece is None:
+                return False
+            digest.update(piece)
+            size += len(piece)
+            buffer.extend(piece)
+            return True
+
+        more = True
+        while more and size <= self._direct_upload_max_bytes:
+            more = await receive()
+        artifact, _upload = await self.create(
             principal=principal,
-            parts=parts,
+            content_type=content_type,
+            size_bytes=size,
+            sha256=None if more else digest.hexdigest(),
+            link=link,
+            metadata_json=metadata_json,
+            retention_days=retention_days,
+        )
+        artifact_id = artifact.artifact_id
+        if artifact.upload_mode is not db_models.TemporalArtifactUploadMode.MULTIPART:
+            return await self.write_payload_complete(
+                artifact_id=artifact_id,
+                principal=principal,
+                payload=bytes(buffer),
+                content_type=content_type,
+            )
+
+        async def parts() -> AsyncIterator[bytes]:
+            more = True
+            while more:
+                while more and len(buffer) < _MULTIPART_WRITE_CHUNK_BYTES:
+                    more = await receive()
+                while len(buffer) >= _MULTIPART_WRITE_CHUNK_BYTES or (
+                    buffer and not more
+                ):
+                    part = bytes(buffer[:_MULTIPART_WRITE_CHUNK_BYTES])
+                    del buffer[:_MULTIPART_WRITE_CHUNK_BYTES]
+                    yield part
+
+        uploaded = await self._upload_parts(artifact, parts())
+        # Completion reads the stored object back and compares it with these.
+        artifact = await self._repository.get_artifact(artifact_id)
+        artifact.size_bytes = size
+        artifact.sha256 = digest.hexdigest()
+        return await self.complete(
+            artifact_id=artifact_id, principal=principal, parts=uploaded
         )
 
     async def complete(
@@ -5635,7 +5726,11 @@ class TemporalArtifactService:
         if artifact.status is db_models.TemporalArtifactStatus.DELETED:
             raise TemporalArtifactStateError("artifact is deleted")
 
-        payload: bytes
+        validates_image = _requires_image_payload_validation(
+            content_type=artifact.content_type,
+            metadata=artifact.metadata_json,
+        )
+        payload: bytes | None = None
         if artifact.upload_mode is db_models.TemporalArtifactUploadMode.MULTIPART:
             self._require_standalone_use()
             if not artifact.upload_id:
@@ -5654,17 +5749,25 @@ class TemporalArtifactService:
                         parts=normalized_parts,
                     ),
                 )
-            except Exception:
+            except Exception as exc:
                 artifact.status = db_models.TemporalArtifactStatus.FAILED
                 await self._finish_mutation()
-                raise
-            payload = await _run_in_storage_executor(
-                None, self._store.read_bytes, artifact.storage_key
-            )
+                _raise_storage_error(
+                    exc, artifact_id=artifact_id, operation="complete_upload"
+                )
+            if (
+                validates_image
+                or artifact.redaction_level
+                is db_models.TemporalArtifactRedactionLevel.RESTRICTED
+            ):
+                payload = await self._read_storage_bytes(artifact, operation="complete")
+            else:
+                digest, actual_size = await self._stored_digest_and_size(artifact)
         else:
             payload = await self._read_single_put_payload_with_retry(artifact)
 
-        digest, actual_size = self._compute_digest_and_size(payload)
+        if payload is not None:
+            digest, actual_size = self._compute_digest_and_size(payload)
         if (
             artifact.upload_mode is db_models.TemporalArtifactUploadMode.SINGLE_PUT
             and actual_size > self._direct_upload_max_bytes
@@ -5684,10 +5787,7 @@ class TemporalArtifactService:
             artifact.status = db_models.TemporalArtifactStatus.FAILED
             await self._finish_mutation()
             raise
-        if _requires_image_payload_validation(
-            content_type=artifact.content_type,
-            metadata=artifact.metadata_json,
-        ):
+        if validates_image:
             try:
                 _validate_attachment_payload(
                     content_type=artifact.content_type,
@@ -5718,6 +5818,28 @@ class TemporalArtifactService:
             artifact.artifact_id,
         )
         return artifact
+
+    async def _stored_digest_and_size(
+        self, artifact: db_models.TemporalArtifact
+    ) -> tuple[str, int]:
+        """Hash a stored object without holding it in memory."""
+
+        storage_key = artifact.storage_key
+
+        def read() -> tuple[str, int]:
+            digest = hashlib.sha256()
+            size = 0
+            for chunk in self._store.read_chunks(storage_key):
+                digest.update(chunk)
+                size += len(chunk)
+            return digest.hexdigest(), size
+
+        try:
+            return await _run_in_storage_executor(None, read)
+        except Exception as exc:
+            _raise_storage_error(
+                exc, artifact_id=artifact.artifact_id, operation="complete", read=True
+            )
 
     async def _read_single_put_payload_with_retry(
         self,

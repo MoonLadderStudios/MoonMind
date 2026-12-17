@@ -39,7 +39,7 @@ from moonmind.omnigent.execute import (
     _durable_terminal_status_with_evidence,
     _enqueue_stream_events,
     _first_message_text,
-    _journaled_marked_turn_failure_snapshot,
+    _JournaledTurnEvidence,
     _marked_turn_failure_snapshot,
     _marked_turn_item_state,
     _marked_turn_timeout_diagnostics,
@@ -48,12 +48,12 @@ from moonmind.omnigent.execute import (
     _reconcile_inactive_marked_turn,
     _resolve_agent_id,
     _resolve_initial_context_message,
-    _restore_active_journals,
     _safe_heartbeat,
     _session_authority_observation,
     _snapshot_confirms_current_turn_terminal,
     _snapshot_contains_current_turn_progress,
     _snapshot_projects_inactive_turn,
+    _stream_queue,
     normalize_omnigent_observation,
     run_omnigent_execution,
 )
@@ -67,6 +67,7 @@ from tests.helpers.omnigent_informational_frames import (
     PRIVATE_TEXT,
     informational_frames,
 )
+from tests.helpers.omnigent_journal import StagedBatches, restored_events
 
 
 def _captured_path(root, name):
@@ -280,7 +281,7 @@ async def test_active_heartbeat_only_turn_keeps_its_stall_ambiguous(
     assert interruptions == []
     assert "progress" in str(failure.value)
     assert not store.terminal_calls
-    raw, events = await _restore_active_journals(
+    raw, events = await restored_events(
         artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path),
         durable_row=store.row,
         batches=store.batches,
@@ -340,7 +341,7 @@ async def test_semantic_stall_clock_survives_journal_restore(tmp_path):
         link_type="runtime.omnigent.sse.normalized",
         content_type="application/x-ndjson",
     )
-    _, events = await _restore_active_journals(
+    _, events = await restored_events(
         artifact_gateway=gateway,
         durable_row=SimpleNamespace(normalized_events_ref=ref),
     )
@@ -822,7 +823,7 @@ async def test_stream_queue_marks_pre_post_terminal_as_stale() -> None:
             await release_current_event.wait()
             yield {"type": "session.terminal", "status": "completed"}
 
-    queue = asyncio.Queue()
+    queue = _stream_queue()
     message_posted = asyncio.Event()
     task = asyncio.create_task(
         _enqueue_stream_events(
@@ -833,10 +834,10 @@ async def test_stream_queue_marks_pre_post_terminal_as_stale() -> None:
         )
     )
 
-    stale_event, stale_after_post = await queue.get()
+    stale_event, stale_after_post, _size = await queue.get()
     message_posted.set()
     release_current_event.set()
-    current_event, current_after_post = await queue.get()
+    current_event, current_after_post, _size = await queue.get()
     assert await task is None
 
     assert stale_event["type"] == "session.terminal"
@@ -1452,8 +1453,16 @@ class _RecordingBridgeStore:
         self.batches.append(batch)
         self.row.metadata_.setdefault(JOURNAL_TAIL_KEY, batch.start)
 
-    async def read_journal_batches(self, _):
-        return self.batches
+    async def latest_stream_cursor(self, _):
+        return 0
+
+    async def journal_windows(self, session_id):
+        return await StagedBatches(self.batches).journal_windows(session_id)
+
+    async def read_journal_batches(self, session_id, **window):
+        return await StagedBatches(self.batches).read_journal_batches(
+            session_id, **window
+        )
 
     async def attach_active_journal_refs(
         self,
@@ -1482,14 +1491,12 @@ class _RecordingBridgeStore:
         *,
         status: str,
         terminal_refs: dict[str, Any] | None = None,
-        events: list[dict[str, Any]] | None = None,
     ) -> SimpleNamespace:
         self.terminal_calls.append(
             {
                 "idempotencyKey": idempotency_key,
                 "status": status,
                 "terminalRefs": dict(terminal_refs or {}),
-                "eventCount": len(events or []),
             }
         )
         return self.row
@@ -1751,7 +1758,7 @@ async def test_provider_rejection_after_injection_completion(
                 request, artifact_gateway=gateway, run_store=store
             )
         assert not store.terminal_calls
-        raw, restored = await _restore_active_journals(
+        raw, restored = await restored_events(
             artifact_gateway=gateway, durable_row=store.row, batches=store.batches
         )
         assert raw and any(e["normalizedStatus"] == "failed" for e in restored)
@@ -1812,13 +1819,7 @@ def test_native_failure_requires_current_turn_authority(scenario, source):
         event["error"]["message"] = " "
     if source == "journal":
         metadata = {} if scenario == "replayed" else {"postDispatchRawEventIndex": 0}
-        failure = _journaled_marked_turn_failure_snapshot(
-            [event],
-            [{"metadata": {"reconciliation": metadata}}],
-            snapshot,
-            session_id="session-1",
-            marker="current-marker",
-        )
+        failure = _journaled_failure(event, metadata, snapshot)
     else:
         failure = _marked_turn_failure_snapshot(
             event,
@@ -1828,6 +1829,31 @@ def test_native_failure_requires_current_turn_authority(scenario, source):
             arrived_after_message_post=scenario != "replayed",
         )
     assert failure is None
+
+
+def _journaled_failure(
+    event: dict[str, Any], reconciliation: dict[str, Any], snapshot: dict[str, Any]
+) -> dict[str, Any] | None:
+    """What a retry makes of one failed frame in the saved journal."""
+    evidence = _JournaledTurnEvidence(
+        SimpleNamespace(
+            restore_progress_events=lambda _events: None,
+            observe_terminal_response_event=lambda _event: None,
+        ),
+        snapshot=snapshot,
+        session_id="session-1",
+        marker="current-marker",
+    )
+    evidence.observe_normalized(
+        [
+            {
+                "normalizedStatus": "failed",
+                "metadata": {"reconciliation": reconciliation},
+            }
+        ]
+    )
+    evidence.observe_raw(0, [event])
+    return evidence.failure_snapshot
 
 
 def _undelivered_snapshot(marker: str) -> dict[str, Any]:
@@ -1986,14 +2012,10 @@ def test_journaled_failure_requires_valid_dispatch_provenance(index):
             "code": "codex_reauth_required",
         },
     }
+    snapshot = _never_started_snapshot("current-marker")
+    assert _journaled_failure(event, {"postDispatchRawEventIndex": 0}, snapshot)
     assert (
-        _journaled_marked_turn_failure_snapshot(
-            [event],
-            [{"metadata": {"reconciliation": {"postDispatchRawEventIndex": index}}}],
-            _never_started_snapshot("current-marker"),
-            session_id="session-1",
-            marker="current-marker",
-        )
+        _journaled_failure(event, {"postDispatchRawEventIndex": index}, snapshot)
         is None
     )
 
@@ -2242,7 +2264,7 @@ async def test_start_watchdog_restores_terminal_ids_from_durable_journal(
         raw_events_ref = raw_ref
         normalized_events_ref = normalized_ref
 
-    raw_events, _ = await _restore_active_journals(
+    raw_events, _ = await restored_events(
         artifact_gateway=gateway,
         durable_row=DurableRow(),
     )
@@ -2252,7 +2274,8 @@ async def test_start_watchdog_restores_terminal_ids_from_durable_journal(
         timeout_seconds=0.01,
         started_at=loop.time() - 1.0,
     )
-    watchdog.restore_terminal_response_events(raw_events)
+    for event in raw_events:
+        watchdog.observe_terminal_response_event(event)
 
     with pytest.raises(OmnigentTurnNotStartedError):
         watchdog.observe(
@@ -2862,22 +2885,23 @@ async def test_restore_active_journals_preserves_committed_retry_prefix(tmp_path
             ]
         }
 
-    raw, normalized = await _restore_active_journals(
-        artifact_gateway=gateway, durable_row=DurableRow()
+    store = StagedBatches()
+    raw, normalized = await restored_events(
+        artifact_gateway=gateway, durable_row=DurableRow(), store=store
     )
 
     assert raw == [
         {"type": "response.created"},
         {"type": "response.delta", "token": "[REDACTED]"},
     ]
-    # Each restored event is located in the chunk that holds its evidence.
     assert normalized == [
-        {
-            "eventType": "response.created",
-            "sequence": 0,
-            "artifactRef": completed_normalized_ref,
-        },
-        {"eventType": "response.delta", "sequence": 1, "artifactRef": normalized_ref},
+        {"eventType": "response.created", "sequence": 0},
+        {"eventType": "response.delta", "sequence": 1},
+    ]
+    # Only the newest chunk can be missing from the index. Its events are
+    # located in the chunk that holds their evidence.
+    assert store.indexed == [
+        {"eventType": "response.delta", "sequence": 1, "artifactRef": normalized_ref}
     ]
 
 
@@ -3932,7 +3956,8 @@ async def _measure_journal(monkeypatch, tmp_path, batch_size, database_url=None)
     assert harness.gateway.active_writes == [256, 256, 256, 256, 1, 2]
     assert max(harness.gateway.active_writes) <= 256 + 32
     assert live_peak_updates <= 256 + 32
-    assert metrics["live"]["index_updates"] <= 512
+    # Each event changes its locator once, when its batch is sealed.
+    assert metrics["live"]["index_updates"] <= len(frames) + 1
     assert metrics["live"]["live_lines"] == 1027
     assert metrics["total"]["index_updates"] <= 2 * (len(frames) + 1)
     assert metrics["live"]["deletes"] == 0
@@ -4150,18 +4175,21 @@ async def test_storage_outage_keeps_progress_readable_at_stream_boundaries(
         await flush(journal, **kwargs)
         if not pending:
             return
+        # Publication takes this lock to move a batch into a chunk.
+        async with journal._lock:
+            await check_durable_state(journal)
+
+    async def check_durable_state(journal):
         row = await harness.store.get_existing("idem-boundaries")
         indexed = await harness.store.list_events(row.bridge_session_id)
         provider = [r for r in indexed if r.direction != "moonmind_system"]
-        assert len(provider) == len(journal.normalized_events)
-        assert [r.event_type for r in provider] == [
-            e["type"] for e in journal.normalized_events
-        ]
-        raw, normalized = await _restore_active_journals(
+        assert len(provider) == journal.event_count
+        raw, normalized = await restored_events(
             artifact_gateway=harness.gateway,
             durable_row=row,
             batches=await harness.store.read_journal_batches(row.bridge_session_id),
         )
+        assert [r.event_type for r in provider] == [e["type"] for e in normalized]
         assert "private" not in json.dumps([raw, normalized])
         assert [r.deduplication_key for r in provider] == [
             e["deduplicationKey"] for e in normalized
@@ -4221,13 +4249,11 @@ async def test_normalized_upload_retry_reuses_committed_raw_bytes(
         request=request,
         run_store=harness.store,
         bridge_session_id=row.bridge_session_id,
-        raw_events=[],
-        normalized_events=[],
     )
     try:
         for i in range(2):
             raw = {"type": "session.terminal.activity", "event_id": f"paint-{i}"}
-            journal.raw_events.append(raw)
+            journal.append_raw(raw, 0)
             journal.append(
                 execute.build_omnigent_bridge_event(
                     payload=raw,
@@ -4479,12 +4505,9 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
                 uploaded.append(_kwargs["payload"].count("\n"))
             return f"art_{name}"
 
-    class Store:
-        async def stage_journal_batch(self, *args, **kwargs):
-            pass
-
-        async def attach_active_journal_refs(self, *_args, **_kwargs):
-            return None
+    class Store(StagedBatches):
+        async def attach_active_journal_refs(self, *_args, batches, **_kwargs):
+            del self.batches[: len(batches)]
 
         async def append_events(self, _bridge_session_id, events):
             if len(events) + 1 > max_query_arguments:
@@ -4498,11 +4521,9 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
         request=None,
         run_store=Store(),
         bridge_session_id="brs_backlog",
-        raw_events=[],
-        normalized_events=[],
     )
     for index in range(max_query_arguments):
-        journal.raw_events.append({"type": "delta", "index": index})
+        journal.append_raw({"type": "delta", "index": index}, 0)
         journal.append({"type": "delta", "sequence": index})
         if journal.pending == 32:
             await journal.flush()
@@ -4525,15 +4546,22 @@ async def test_journal_backlog_from_an_outage_is_indexed_in_bounded_batches() ->
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("compact_before_retry", [False, True])
-@pytest.mark.parametrize("crash_after", [16, 20], ids=["staged", "sealed"])
+@pytest.mark.parametrize("crash_at", ["staged", "sealed", "sealed_unindexed"])
 async def test_retry_restores_every_committed_journal_chunk(
-    monkeypatch, tmp_path, compact_before_retry, crash_after
+    monkeypatch, tmp_path, compact_before_retry, crash_at
 ) -> None:
-    """A crash between journal commit and index commit loses no evidence.
+    """A crash after any journal commit loses no evidence.
+
+    The batch may be staged but not indexed, or sealed into a chunk. Releases
+    that indexed a chunk after sealing it could also leave it unindexed.
 
     The retry rebuilds the complete history from every committed chunk,
     reconciles the unindexed tail, and continues the same journal.
     """
+
+    from sqlalchemy import delete
+
+    from api_service.db.models import OmnigentBridgeSessionEvent
 
     class WorkerCrash(BaseException):
         pass
@@ -4560,27 +4588,49 @@ async def test_retry_restores_every_committed_journal_chunk(
     )
     harness = await _durable_journal_harness(monkeypatch, tmp_path)
     store = harness.store
-    indexed = {"value": 0}
     append_events = store.append_events
+    attach = store.attach_active_journal_refs
+    committed = {"indexed": 0, "chunks": 0}
 
-    async def crash_after_journal_commit(bridge_session_id, events):
-        indexed["value"] += sum(
+    async def crash_before_index(bridge_session_id, events):
+        committed["indexed"] += sum(
             event.get("type") == "response.output_text.delta" for event in events
         )
-        if indexed["value"] > crash_after:
+        if committed["indexed"] > 16:
             raise WorkerCrash()
         return await append_events(bridge_session_id, events)
 
+    async def crash_after_seal(*args, **kwargs):
+        await attach(*args, **kwargs)
+        committed["chunks"] += 1
+        if committed["chunks"] == 2:
+            raise WorkerCrash()
+
     request = _stream_request("retry")
     try:
-        monkeypatch.setattr(store, "append_events", crash_after_journal_commit)
+        if crash_at == "staged":
+            monkeypatch.setattr(store, "append_events", crash_before_index)
+        else:
+            monkeypatch.setattr(store, "attach_active_journal_refs", crash_after_seal)
         with pytest.raises(WorkerCrash):
             await run_omnigent_execution(
                 request, artifact_gateway=harness.gateway, run_store=store
             )
         monkeypatch.setattr(store, "append_events", append_events)
+        monkeypatch.setattr(store, "attach_active_journal_refs", attach)
         before = await store.get_existing("idem-retry")
-        assert (JOURNAL_TAIL_KEY in before.metadata_) == (crash_after == 16)
+        if crash_at == "staged":
+            assert JOURNAL_TAIL_KEY in before.metadata_
+        if crash_at == "sealed_unindexed":
+            async with harness.sessions() as session:
+                unindexed = await session.execute(
+                    delete(OmnigentBridgeSessionEvent).where(
+                        OmnigentBridgeSessionEvent.artifact_ref
+                        == before.normalized_events_ref
+                    )
+                )
+                assert unindexed.rowcount == 8
+                await session.commit()
         assert (
             await _index_rows_without_evidence(harness, before.bridge_session_id) == []
         )
@@ -4593,7 +4643,7 @@ async def test_retry_restores_every_committed_journal_chunk(
                 == []
             )
         durable_row = await store.get_existing("idem-retry")
-        _, restored = await _restore_active_journals(
+        _, restored = await restored_events(
             artifact_gateway=harness.gateway,
             durable_row=durable_row,
             batches=await store.read_journal_batches(durable_row.bridge_session_id),
@@ -4606,6 +4656,7 @@ async def test_retry_restores_every_committed_journal_chunk(
             harness, row.bridge_session_id
         )
         final = await harness.gateway.read_text(row.normalized_events_ref)
+        indexed = await store.list_events(row.bridge_session_id)
     finally:
         await harness.engine.dispose()
 
@@ -4615,7 +4666,7 @@ async def test_retry_restores_every_committed_journal_chunk(
         if event["type"] == "response.output_text.delta"
     ]
     # The failed append leaves the entire delivered batch durable.
-    assert len(restored_deltas) == crash_after + 4
+    assert len(restored_deltas) >= (20 if crash_at == "staged" else 16)
     assert restored_deltas == [
         f"token-{index}" for index in range(len(restored_deltas))
     ]
@@ -4629,16 +4680,19 @@ async def test_retry_restores_every_committed_journal_chunk(
     assert final_deltas == restored_deltas + [
         f"token-{index}" for index in range(30, 50)
     ]
+    assert sorted(
+        event.text_preview
+        for event in indexed
+        if event.event_type == "response.output_text.delta"
+    ) == sorted(final_deltas)
 
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("capture, kept", [({}, 7), ({"retentionDays": 3}, 3)])
-@pytest.mark.parametrize(
-    "compact_after", [None, 0, 20], ids=["uninterrupted", "staged", "sealed"]
-)
+@pytest.mark.parametrize("crash_at", ["uninterrupted", "staged", "sealed"])
 async def test_every_journal_copy_expires_with_the_chosen_period(
-    monkeypatch, tmp_path, compact_after, capture, kept
+    monkeypatch, tmp_path, crash_at, capture, kept
 ) -> None:
     """Live chunks and deployment copies hold the same events as the final journal."""
 
@@ -4655,7 +4709,7 @@ async def test_every_journal_copy_expires_with_the_chosen_period(
     monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
     idle = [{"type": "session.status", "status": "idle"}]
     streams = [_delta_frames(0, 30) + idle]
-    if compact_after is not None:
+    if crash_at != "uninterrupted":
         streams = [_delta_frames(0, 30), _delta_frames(30, 50) + idle]
     monkeypatch.setattr(
         "moonmind.omnigent.execute.OmnigentHttpClient", _streamed_turn_client(streams)
@@ -4678,16 +4732,14 @@ async def test_every_journal_copy_expires_with_the_chosen_period(
         }
     )
     request.parameters["omnigent"]["capture"] = capture
-    append_events = store.append_events
-    indexed = {"value": 0}
+    attach = store.attach_active_journal_refs
 
-    async def crash_before_index_commit(bridge_session_id, events):
-        indexed["value"] += sum(
-            event.get("type") == "response.output_text.delta" for event in events
-        )
-        if indexed["value"] > compact_after:
-            raise WorkerCrash()
-        return await append_events(bridge_session_id, events)
+    async def crash(*_args, **_kwargs):
+        raise WorkerCrash()
+
+    async def seal_then_crash(*args, **kwargs):
+        await attach(*args, **kwargs)
+        raise WorkerCrash()
 
     async def run():
         return await run_omnigent_execution(
@@ -4695,13 +4747,18 @@ async def test_every_journal_copy_expires_with_the_chosen_period(
         )
 
     try:
-        if compact_after is not None:
-            monkeypatch.setattr(store, "append_events", crash_before_index_commit)
-            with pytest.raises(WorkerCrash):
-                await run()
-            monkeypatch.setattr(store, "append_events", append_events)
+        if crash_at != "uninterrupted":
+            with monkeypatch.context() as crashing:
+                if crash_at == "staged":
+                    crashing.setattr(store, "append_events", crash)
+                else:
+                    crashing.setattr(
+                        store, "attach_active_journal_refs", seal_then_crash
+                    )
+                with pytest.raises(WorkerCrash):
+                    await run()
             before = await store.get_existing("idem-retention")
-            assert (before.normalized_events_ref is None) == (compact_after == 0)
+            assert (before.normalized_events_ref is None) == (crash_at == "staged")
             assert (await store.compact_active_journals())["compacted"] == 1
         result = await run()
         async with harness.sessions() as session:

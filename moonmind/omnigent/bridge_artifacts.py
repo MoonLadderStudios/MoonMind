@@ -16,15 +16,15 @@ import os.path
 import re
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from moonmind.omnigent.bridge_security import redact_raw_events
 from moonmind.omnigent.capture_settings import (
     DEFAULT_RETENTION_DAYS,
     CaptureSettings,
@@ -81,6 +81,10 @@ _MAX_OMNIGENT_CHILD_SESSIONS = 1000
 _MAX_OMNIGENT_PREVIEW_BYTES = 256 * 1024
 _OMNIGENT_HARVEST_TIMEOUT_SECONDS = 30
 _OMNIGENT_HARVEST_MAX_ATTEMPTS = 3
+# Larger artifacts are read in pieces. A sealed journal chunk is smaller; only
+# the journals that a deployment consolidated reach this size.
+_WHOLE_READ_MAX_BYTES = 10 * 1024 * 1024
+_READ_PIECE_BYTES = 1024 * 1024
 _CAPTURE_MANIFEST_SCHEMA_VERSION = "moonmind.omnigent.capture_manifest.v1"
 _RESOURCE_PROJECTION_SCHEMA_VERSION = "moonmind.omnigent.resource_projection.v1"
 _GATEWAY_PRINCIPAL = "service:omnigent-generic-host"
@@ -926,11 +930,36 @@ class OmnigentArtifactGateway:
     ) -> str:
         raise NotImplementedError
 
+    async def write_pieces(
+        self,
+        *,
+        request: AgentExecutionRequest,
+        name: str,
+        pieces: AsyncIterator[str],
+        link_type: str,
+        content_type: str = "text/plain",
+    ) -> str:
+        """Write one artifact from text that arrives in pieces.
+
+        Only a store that can upload in parts saves memory by it.
+        """
+        return await self.write_text(
+            request=request,
+            name=name,
+            payload="".join([piece async for piece in pieces]),
+            link_type=link_type,
+            content_type=content_type,
+        )
+
     async def read_text(self, artifact_ref: str) -> str:
         raise NotImplementedError
 
     async def read_bytes(self, artifact_ref: str) -> bytes:
         return (await self.read_text(artifact_ref)).encode("utf-8")
+
+    async def read_pieces(self, artifact_ref: str) -> AsyncIterator[bytes]:
+        """Read one artifact without holding a large one whole."""
+        yield await self.read_bytes(artifact_ref)
 
     async def read_as_workflow(self, artifact_ref: str, *, workflow_id: str) -> bytes:
         """Read with only the access that workflow's own history readers have."""
@@ -1305,10 +1334,7 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 link=execution_link,
                 retention_days=self._retention_days,
                 metadata_json={
-                    "artifact_type": "omnigent.generic_host_evidence",
-                    "name": _safe_artifact_name(name),
-                    "link_type": str(link_type)[:255],
-                    "correlation_id": str(request.correlation_id)[:255],
+                    **self._evidence_metadata(request, name=name, link_type=link_type),
                     **saved_metadata,
                 },
             )
@@ -1319,6 +1345,47 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 content_type=content_type,
             )
         return f"artifact:{completed.artifact_id}"
+
+    async def write_pieces(
+        self,
+        *,
+        request: AgentExecutionRequest,
+        name: str,
+        pieces: AsyncIterator[str],
+        link_type: str,
+        content_type: str = "text/plain",
+    ) -> str:
+        from moonmind.workflows.temporal.artifacts import (
+            TemporalArtifactRepository,
+            TemporalArtifactService,
+        )
+
+        async with self._session_factory() as session:
+            completed = await TemporalArtifactService(
+                TemporalArtifactRepository(session),
+                transaction_ownership=ArtifactTransactionOwnership.STANDALONE,
+            ).write_pieces_complete(
+                principal=self._principal,
+                pieces=(piece.encode("utf-8") async for piece in pieces),
+                content_type=content_type,
+                link=self._execution_link(request, name=name, link_type=link_type),
+                retention_days=self._retention_days,
+                metadata_json=self._evidence_metadata(
+                    request, name=name, link_type=link_type
+                ),
+            )
+        return f"artifact:{completed.artifact_id}"
+
+    @staticmethod
+    def _evidence_metadata(
+        request: AgentExecutionRequest, *, name: str, link_type: str
+    ) -> dict[str, str]:
+        return {
+            "artifact_type": "omnigent.generic_host_evidence",
+            "name": _safe_artifact_name(name),
+            "link_type": str(link_type)[:255],
+            "correlation_id": str(request.correlation_id)[:255],
+        }
 
     async def read_text(self, artifact_ref: str) -> str:
         return (await self.read_bytes(artifact_ref)).decode("utf-8")
@@ -1383,6 +1450,39 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 or ArtifactAccessContext.for_service(self._principal),
             )
         return payload
+
+    async def read_pieces(self, artifact_ref: str) -> AsyncIterator[bytes]:
+        from moonmind.workflows.temporal.artifacts import (
+            TemporalArtifactRepository,
+            TemporalArtifactService,
+        )
+
+        artifact_id = self._artifact_id(artifact_ref)
+        chunks: Iterator[bytes] | None = None
+        async with self._session_factory() as session:
+            repository = TemporalArtifactRepository(session)
+            artifact = await repository.get_artifact(artifact_id)
+            if (artifact.size_bytes or 0) > _WHOLE_READ_MAX_BYTES:
+                _artifact, chunks = await TemporalArtifactService(
+                    repository,
+                    transaction_ownership=ArtifactTransactionOwnership.STANDALONE,
+                ).read_chunks(
+                    artifact_id=artifact_id,
+                    access=self._read_access
+                    or ArtifactAccessContext.for_service(self._principal),
+                    chunk_size=_READ_PIECE_BYTES,
+                )
+        if chunks is None:
+            yield await self.read_bytes(artifact_ref)
+            return
+        try:
+            while piece := await asyncio.to_thread(next, chunks, b""):
+                yield piece
+        finally:
+            # A cancelled read is still running in its thread. It refuses to be
+            # closed now, and is closed when the thread lets go of it.
+            with suppress(ValueError):
+                chunks.close()
 
     async def read_as_workflow(self, artifact_ref: str, *, workflow_id: str) -> bytes:
         return await self._read_for_execution(
@@ -3116,7 +3216,7 @@ async def _capture_child_sessions(
     artifact_gateway: OmnigentArtifactGateway,
     request: AgentExecutionRequest,
     session_id: str,
-    raw_events: list[dict[str, Any]],
+    children: ObservedChildSessions,
     final_snapshot: dict[str, Any],
     settings: CaptureSettings,
     manifest: dict[str, Any],
@@ -3135,8 +3235,6 @@ async def _capture_child_sessions(
 
     evidence_enabled = settings.enabled("evidence")
     save_children = settings.enabled("childSessions")
-    children = ObservedChildSessions(session_id)
-    children.observe_events(raw_events)
     for child in delegated_child_sessions(final_snapshot):
         children.observe(child, "transcript")
     listed: dict[str, Mapping[str, Any]] | None = None
@@ -3434,13 +3532,12 @@ def _reconcile_changed_file_evidence(manifest: dict[str, Any]) -> None:
             changed_file["diffUnavailable"] = unavailable
 
 
-def _associate_resource_events(
-    manifest: dict[str, Any], normalized_events: list[dict[str, Any]]
+def _note_resource_events(
+    sequence_by_path: dict[tuple[str, str], int], events: list[dict[str, Any]]
 ) -> None:
-    """Attach harvested changed files to the durable announcing event sequence."""
+    """Remember which event first announced each changed or session file."""
 
-    sequence_by_path: dict[tuple[str, str], int] = {}
-    for event in normalized_events:
+    for event in events:
         event_type = str(event.get("type") or event.get("eventType") or "")
         if event_type not in {"resource.changed_file", "resource.session_file"}:
             continue
@@ -3449,6 +3546,13 @@ def _associate_resource_events(
         sequence = event.get("sequence")
         if path and isinstance(sequence, int):
             sequence_by_path.setdefault((event_type, path), sequence)
+
+
+def _associate_resource_events(
+    manifest: dict[str, Any], sequence_by_path: Mapping[tuple[str, str], int]
+) -> None:
+    """Attach harvested files to the durable sequence of their announcing event."""
+
     for changed_file in manifest.get("changedFiles") or []:
         if not isinstance(changed_file, dict):
             continue
@@ -3575,6 +3679,34 @@ def _capture_resource_projection(manifest: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class CapturedJournal(Protocol):
+    """The event history a capture publishes, read again from where it is stored."""
+
+    @property
+    def event_count(self) -> int:
+        """How many normalized events the history holds."""
+
+    def read(self, kind: str) -> AsyncIterator[str]:
+        """Yield the ``raw`` or ``normalized`` JSONL in order, in whole lines."""
+
+
+def parse_jsonl(payload: str) -> list[dict[str, Any]]:
+    """Parse a previously published journal without accepting non-object rows."""
+
+    items: list[dict[str, Any]] = []
+    for line in payload.splitlines():
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            _LOGGER.warning("Skipping corrupted JSONL line in Omnigent journal")
+            continue
+        if isinstance(value, dict):
+            items.append(value)
+    return items
+
+
 async def _build_capture_bundle_impl(
     *,
     client: OmnigentHttpClient | None,
@@ -3588,8 +3720,7 @@ async def _build_capture_bundle_impl(
     first_message_response: dict[str, Any] | None,
     first_message_posted: bool,
     first_message_response_identifiers: dict[str, str] | None,
-    raw_events: list[dict[str, Any]],
-    normalized_events: list[dict[str, Any]],
+    journal: CapturedJournal | None,
     terminal_status: str,
     diagnostics: dict[str, Any],
     harvest_resources: bool,
@@ -3664,21 +3795,38 @@ async def _build_capture_bundle_impl(
             payload=initial_snapshot,
             link_type="runtime.omnigent.snapshot.initial",
         )
-    # §16 rule 5: redact secret-like fields on the raw-event persistence path
-    # so the artifact system stays a safe evidence boundary.
-    if stream_enabled:
-        refs["rawSseStreamRef"] = await artifact_gateway.write_text(
+    children = ObservedChildSessions(session_id)
+    announced: dict[tuple[str, str], int] = {}
+
+    async def journal_pieces(
+        kind: str, observe: Callable[[list[dict[str, Any]]], None]
+    ) -> AsyncIterator[str]:
+        # One pass both saves the history and finds what the rest of the
+        # capture needs from it, so neither has to hold it.
+        if journal is not None:
+            async for piece in journal.read(kind):
+                observe(parse_jsonl(piece))
+                yield piece
+
+    # The journal redacts secret-like fields before it keeps an event (§16 rule 5).
+    for kind, ref_key, observe in (
+        ("raw", "rawSseStreamRef", children.observe_events),
+        (
+            "normalized",
+            "normalizedEventStreamRef",
+            partial(_note_resource_events, announced),
+        ),
+    ):
+        pieces = journal_pieces(kind, observe)
+        if not stream_enabled:
+            async for _piece in pieces:
+                pass
+            continue
+        refs[ref_key] = await artifact_gateway.write_pieces(
             request=request,
-            name="runtime.omnigent.sse.raw.jsonl",
-            payload=_jsonl(redact_raw_events(raw_events)),
-            link_type="runtime.omnigent.sse.raw",
-            content_type="application/x-ndjson",
-        )
-        refs["normalizedEventStreamRef"] = await artifact_gateway.write_text(
-            request=request,
-            name="runtime.omnigent.sse.normalized.jsonl",
-            payload=_jsonl(normalized_events),
-            link_type="runtime.omnigent.sse.normalized",
+            name=f"runtime.omnigent.sse.{kind}.jsonl",
+            pieces=pieces,
+            link_type=f"runtime.omnigent.sse.{kind}",
             content_type="application/x-ndjson",
         )
     if snapshots_enabled:
@@ -3743,7 +3891,7 @@ async def _build_capture_bundle_impl(
         artifact_gateway=artifact_gateway,
         request=request,
         session_id=session_id,
-        raw_events=raw_events,
+        children=children,
         final_snapshot=final_snapshot,
         settings=settings,
         manifest=manifest,
@@ -3808,7 +3956,7 @@ async def _build_capture_bundle_impl(
                 refs=refs,
                 budget=budget,
             )
-    _associate_resource_events(manifest, normalized_events)
+    _associate_resource_events(manifest, announced)
     _reconcile_changed_file_evidence(manifest)
     optional_harvest_failed = _optional_resource_harvest_failed(manifest)
     require_full_evidence = settings.enabled("requireFullEvidence")
@@ -3932,7 +4080,9 @@ async def _build_capture_bundle_impl(
             "omnigentAgentId": agent_id,
             "terminalStatus": terminal_status,
             "lastCommittedBridgeEventCursor": (
-                str(len(normalized_events)) if normalized_events else None
+                str(journal.event_count)
+                if journal is not None and journal.event_count
+                else None
             ),
             "firstMessage": first_message_state,
             "retry": external_state.get("retry", {}),
@@ -4115,6 +4265,7 @@ __all__ = [
     "build_omnigent_terminal_refs",
     "build_omnigent_result",
     "last_session_item_id",
+    "parse_jsonl",
     "saved_transcript_gap",
     "_build_capture_bundle",
     "_compact_summary",

@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from api_service.db.models import (
     Base,
     MoonMindWorkflowState,
+    TemporalArtifact,
     TemporalArtifactRedactionLevel,
     TemporalArtifactRetentionClass,
     TemporalArtifactStatus,
@@ -1981,6 +1983,144 @@ async def test_write_payload_complete_persists_trusted_multipart_bytes(
             assert completed.size_bytes == len(payload)
             assert completed.sha256 == hashlib.sha256(payload).hexdigest()
             assert stored_payload == payload
+
+
+async def _pieces(payload: bytes, size: int):
+    for offset in range(0, len(payload), size):
+        yield payload[offset : offset + size]
+
+
+@pytest.mark.parametrize("size", [0, 3, 10, 11, 47])
+async def test_pieces_become_one_artifact_without_being_held_together(
+    tmp_path: Path, monkeypatch, size
+) -> None:
+    """A payload above the direct limit is uploaded while it is produced."""
+
+    monkeypatch.setattr(artifact_module, "_MULTIPART_WRITE_CHUNK_BYTES", 8)
+    payload = bytes(range(97, 97 + 23)) * 3
+    payload = payload[:size]
+    parts: list[int] = []
+
+    class Store(_MultipartMemoryStore):
+        def put_part(self, upload_id, part_number, part):
+            parts.append(len(part))
+            return super().put_part(upload_id, part_number, part)
+
+        def read_bytes(self, storage_key):
+            assert not parts, "a large object was read back whole"
+            return super().read_bytes(storage_key)
+
+    async with temporal_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            store = Store()
+            service = TemporalArtifactService(
+                TemporalArtifactRepository(session),
+                store=store,
+                direct_upload_max_bytes=10,
+            )
+            completed = await service.write_pieces_complete(
+                principal="system",
+                pieces=_pieces(payload, 3),
+                content_type="application/x-ndjson",
+                metadata_json={"name": "journal"},
+                retention_days=7,
+            )
+
+    assert completed.status.value == "complete"
+    assert completed.size_bytes == size
+    assert completed.sha256 == hashlib.sha256(payload).hexdigest()
+    assert store._objects[completed.storage_key] == payload
+    assert parts == ([] if size <= 10 else [8] * (size // 8) + [size % 8])
+    assert completed.metadata_json["name"] == "journal"
+
+
+@pytest.mark.parametrize("failing", ["create", "part", "complete", "source"])
+async def test_an_interrupted_piece_upload_is_aborted_and_reported(
+    tmp_path: Path, monkeypatch, failing
+) -> None:
+    """Callers wait out a storage outage, so it must be recognizable as one."""
+
+    monkeypatch.setattr(artifact_module, "_MULTIPART_WRITE_CHUNK_BYTES", 8)
+    full = ClientError({"Error": {"Code": "XMinioStorageFull"}}, "UploadPart")
+
+    class Store(_MultipartMemoryStore):
+        def create_multipart_upload(self, **kwargs):
+            if failing == "create":
+                raise full
+            return super().create_multipart_upload(**kwargs)
+
+        def put_part(self, upload_id, part_number, part):
+            if failing == "part" and part_number == 2:
+                raise full
+            return super().put_part(upload_id, part_number, part)
+
+        def complete_multipart_upload(self, **kwargs):
+            if failing == "complete":
+                raise full
+            super().complete_multipart_upload(**kwargs)
+
+    async def pieces():
+        async for piece in _pieces(b"x" * 40, 3):
+            yield piece
+        if failing == "source":
+            raise ValueError("the source failed")
+
+    async with temporal_db(tmp_path) as session_maker:
+        async with session_maker() as session:
+            store = Store()
+            service = TemporalArtifactService(
+                TemporalArtifactRepository(session),
+                store=store,
+                direct_upload_max_bytes=10,
+            )
+            with pytest.raises(
+                ValueError
+                if failing == "source"
+                else artifact_module.TemporalArtifactStorageFullError
+            ):
+                await service.write_pieces_complete(principal="system", pieces=pieces())
+            rows = list(await session.scalars(select(TemporalArtifact)))
+
+    assert store._objects == {}
+    if failing in {"part", "source"}:
+        assert store._uploads == {}
+    assert [row.status.value for row in rows] == (
+        [] if failing == "create" else ["failed"]
+    )
+
+
+async def test_pieces_can_come_from_the_only_database_connection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The journal is read from the database while its upload is open."""
+
+    monkeypatch.setattr(artifact_module, "_MULTIPART_WRITE_CHUNK_BYTES", 8)
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path}/one.db",
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=2,
+    )
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def pieces():
+        for _ in range(12):
+            async with sessions() as session:
+                value = await session.scalar(text("SELECT 12345"))
+            yield str(value).encode()
+
+    try:
+        async with sessions() as session:
+            completed = await TemporalArtifactService(
+                TemporalArtifactRepository(session),
+                store=_MultipartMemoryStore(),
+                direct_upload_max_bytes=10,
+            ).write_pieces_complete(principal="system", pieces=pieces())
+    finally:
+        await engine.dispose()
+    assert completed.size_bytes == 60
 
 
 async def test_content_addressed_checkpoint_blobs_keep_logical_retention_authority(

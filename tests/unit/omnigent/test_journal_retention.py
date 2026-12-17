@@ -623,9 +623,8 @@ async def test_complete_terminal_journals_replace_chunk_history(journals):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interrupt_commit", [False, True])
-@pytest.mark.parametrize("rebuild_events", [False, True])
 async def test_terminal_event_payloads_survive_expired_chunk_cleanup(
-    journals, monkeypatch, interrupt_commit, rebuild_events
+    journals, monkeypatch, interrupt_commit
 ):
     store, session_id, sessions, service, blobs, publish = journals
     events = [
@@ -677,7 +676,6 @@ async def test_terminal_event_payloads_survive_expired_chunk_cleanup(
                     "journal-test",
                     status="completed",
                     terminal_refs=terminal_refs,
-                    events=events if rebuild_events else None,
                 )
         # Reattachment sees the previous durable index and protected chunks.
         store = bridge_store.OmnigentBridgeSessionStore(sessions)
@@ -698,7 +696,6 @@ async def test_terminal_event_payloads_survive_expired_chunk_cleanup(
         "journal-test",
         status="completed",
         terminal_refs=terminal_refs,
-        events=events if rebuild_events else None,
     )
     async with sessions() as session:
         result = await service(session).sweep_lifecycle(
