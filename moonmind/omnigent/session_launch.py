@@ -214,10 +214,36 @@ async def prepare_workflow_session_create(
     return payload, None
 
 
+def _is_stale_cursor(exc: OmnigentClientError) -> bool:
+    """Whether Omnigent refused a page because its cursor session was deleted."""
+    body = exc.response_body
+    error = body.get("error") if isinstance(body, Mapping) else None
+    return (
+        exc.status_code == 400
+        and isinstance(error, Mapping)
+        and error.get("code") == "stale_cursor"
+    )
+
+
 async def _find_context_fork(client, *, agent_id, title, source_id):
+    """Return the one session proven to be this fork, or None if there is none.
+
+    The title search only narrows what is read. It also matches longer titles,
+    and older servers ignore it, so every returned session is checked here.
+    """
     after, cursors, matches = None, set(), set()
     for _ in range(_MAX_LEGACY_SESSION_PAGES):
-        page = await client.list_sessions(agent_id=agent_id, after=after)
+        try:
+            page = await client.list_sessions(
+                agent_id=agent_id, after=after, title_contains=title
+            )
+        except OmnigentClientError as exc:
+            if after is None or not _is_stale_cursor(exc):
+                raise
+            # The position in the list is lost. Start over, and drop earlier
+            # matches because the deleted session may be one of them.
+            after, cursors, matches = None, set(), set()
+            continue
         if (
             not isinstance(page, Mapping)
             or not isinstance(page.get("data"), list)

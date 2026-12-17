@@ -1,5 +1,6 @@
 """A requested same-epoch context cannot quietly become a new conversation."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,10 +8,17 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from moonmind.omnigent.session_launch import prepare_workflow_session_create
+from moonmind.omnigent.session_launch import (
+    OmnigentLaunchReconciliationError,
+    prepare_workflow_session_create,
+)
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentResolvedTarget,
     build_omnigent_selection,
+)
+from moonmind.workflows.adapters.omnigent_client import (
+    OmnigentClientError,
+    OmnigentHttpClient,
 )
 from tests.unit.omnigent.test_session_launch_reconciliation import _request
 
@@ -157,6 +165,298 @@ async def test_incomplete_lookup_never_authorizes_a_new_fork():
     client.list_sessions.return_value = {"data": []}
     with pytest.raises(OmnigentLaunchReconciliationError, match="incomplete"):
         await prepare()
+    client.fork_session.assert_not_awaited()
+    assert "runtimeContextForkIntent" not in sink.binding.phaseResults
+
+
+FORK_TITLE = "MoonMind context " + hashlib.sha256(b"new-binding").hexdigest()[:40]
+TITLE_SEARCH = {"search_query", "search_scope"}
+STALE_CURSOR = {"error": {"code": "stale_cursor", "message": "cursor is gone"}}
+
+
+def _fork_row(**changes):
+    return {
+        "id": "fork",
+        "title": FORK_TITLE,
+        "agent_id": "agent",
+        "labels": {"omnigent.fork.source_id": "source"},
+        "archived": True,
+        **changes,
+    }
+
+
+def _unrelated(count):
+    return [
+        {
+            "id": f"unrelated-{index}",
+            "title": f"Other work {index}" if index % 3 else None,
+            "agent_id": "agent",
+            "labels": {},
+            "archived": bool(index % 2),
+        }
+        for index in range(count)
+    ]
+
+
+class _SessionCatalog:
+    """Omnigent's ``GET /v1/sessions``, reached through the real HTTP client.
+
+    Title search is a case-insensitive substring match, and a cursor whose
+    session was deleted is refused, as in ``list_conversations`` of Omnigent's
+    store. ``ignored`` names parameters that this server does not know.
+    ``cursor_deletions`` is how many pages lose their last session right after
+    they were read. ``refusal`` answers every request after the first
+    ``pages_before_refusal``.
+    """
+
+    def __init__(self, sessions, *, ignored=(), cursor_deletions=0):
+        self.sessions = list(sessions)
+        self.ignored = set(ignored)
+        self.cursor_deletions = cursor_deletions
+        self.refusal = None
+        self.pages_before_refusal = 0
+        self.lose_fork_receipt = False
+        self.queries = []
+        self.rows_returned = 0
+
+    def answer(self, request):
+        assert request.url.path == "/v1/sessions"
+        self.queries.append(dict(request.url.params))
+        if self.refusal and len(self.queries) > self.pages_before_refusal:
+            status, body = self.refusal
+            return httpx.Response(status, json=body)
+        query = {
+            name: value
+            for name, value in self.queries[-1].items()
+            if name not in self.ignored
+        }
+        search = query.get("search_query", "").lower()
+        rows = [
+            row
+            for row in self.sessions
+            if row["agent_id"] == query.get("agent_id", row["agent_id"])
+            and search in (row["title"] or "").lower()
+            and (query.get("include_archived") == "true" or not row.get("archived"))
+        ]
+        start = 0
+        if "after" in query:
+            ids = [row["id"] for row in rows]
+            if query["after"] not in ids:
+                return httpx.Response(400, json=STALE_CURSOR)
+            start = ids.index(query["after"]) + 1
+        end = start + int(query["limit"])
+        page = rows[start:end]
+        self.rows_returned += len(page)
+        if end < len(rows) and self.cursor_deletions:
+            self.cursor_deletions -= 1
+            self.sessions.remove(page[-1])
+        return httpx.Response(
+            200,
+            json={
+                "data": page,
+                "last_id": page[-1]["id"] if page else None,
+                "has_more": end < len(rows),
+            },
+        )
+
+
+def _catalog_fixture(sessions, *, fork_attempted, **catalog_options):
+    """Continue a context against a catalog, after an unconfirmed fork or before any."""
+    client, sink, _snapshot, prepare = _fork_fixture()
+    catalog = _SessionCatalog(sessions, **catalog_options)
+    client.list_sessions = OmnigentHttpClient(
+        base_url="https://omnigent.test",
+        transport=httpx.MockTransport(catalog.answer),
+    ).list_sessions
+    create = client.fork_session.side_effect
+
+    async def fork(*args):
+        catalog.sessions.append(await create(*args))
+        if catalog.lose_fork_receipt:
+            raise httpx.ReadTimeout("fork receipt lost")
+        return catalog.sessions[-1]
+
+    client.fork_session.side_effect = fork
+    if fork_attempted:
+        sink.binding.phaseResults["runtimeContextForkIntent"] = {
+            "sourceSessionId": "source",
+            "title": FORK_TITLE,
+        }
+    return client, sink, catalog, prepare
+
+
+@pytest.mark.asyncio
+async def test_unrelated_history_costs_neither_the_first_fork_nor_its_recovery():
+    client, sink, catalog, prepare = _catalog_fixture(
+        _unrelated(100_500), fork_attempted=False
+    )
+    catalog.lose_fork_receipt = True
+    with pytest.raises(httpx.ReadTimeout):
+        await prepare()
+    assert (len(catalog.queries), catalog.rows_returned) == (1, 0)
+    client.fork_session.assert_awaited_once()
+
+    catalog.sessions[-1]["archived"] = True
+    _payload, attached = await prepare()
+    assert attached == sink.binding.omnigentSessionId == "fork"
+    assert (len(catalog.queries), catalog.rows_returned) == (2, 1)
+    client.fork_session.assert_awaited_once()
+    title_query = {
+        "limit": "1000",
+        "kind": "any",
+        "include_archived": "true",
+        "agent_id": "agent",
+        "search_query": FORK_TITLE,
+        "search_scope": "title",
+    }
+    assert catalog.queries == [title_query, title_query]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fork_exists", [True, False])
+async def test_sessions_that_only_resemble_the_fork_title_are_not_the_fork(fork_exists):
+    similar = [
+        _fork_row(id="suffix", title=FORK_TITLE + " copy"),
+        _fork_row(id="prefix", title="Re: " + FORK_TITLE),
+        _fork_row(id="case", title=FORK_TITLE.upper()),
+    ]
+    client, _sink, catalog, prepare = _catalog_fixture(
+        similar + [_fork_row()] * fork_exists, fork_attempted=True
+    )
+    if fork_exists:
+        _payload, attached = await prepare()
+        assert attached == "fork"
+    else:
+        with pytest.raises(OmnigentLaunchReconciliationError, match="unconfirmed"):
+            await prepare()
+    assert catalog.rows_returned == len(similar) + fork_exists
+    client.fork_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sessions", "refusal"),
+    [
+        ([_fork_row(), _fork_row(id="second")], "multiple effects"),
+        (
+            [_fork_row(labels={"omnigent.fork.source_id": "other"})],
+            "conflicts with its source",
+        ),
+        ([_fork_row(agent_id="other")], "conflicts with its source"),
+    ],
+    ids=["duplicate", "other-source", "other-agent"],
+)
+async def test_ambiguous_or_foreign_fork_is_refused(sessions, refusal):
+    client, sink, _catalog, prepare = _catalog_fixture(
+        sessions, fork_attempted=False, ignored={"agent_id"}
+    )
+    with pytest.raises(OmnigentLaunchReconciliationError, match=refusal):
+        await prepare()
+    client.fork_session.assert_not_awaited()
+    assert "runtimeContextForkIntent" not in sink.binding.phaseResults
+
+
+@pytest.mark.asyncio
+async def test_server_that_ignores_title_search_is_read_to_the_end():
+    client, _sink, catalog, prepare = _catalog_fixture(
+        _unrelated(2_500) + [_fork_row()], fork_attempted=True, ignored=TITLE_SEARCH
+    )
+    _payload, attached = await prepare()
+    assert attached == "fork"
+    assert (len(catalog.queries), catalog.rows_returned) == (3, 2_501)
+    client.fork_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_history_past_the_page_budget_never_authorizes_a_fork(monkeypatch):
+    monkeypatch.setattr("moonmind.omnigent.session_launch._MAX_LEGACY_SESSION_PAGES", 2)
+    client, sink, catalog, prepare = _catalog_fixture(
+        _unrelated(2_500), fork_attempted=False, ignored=TITLE_SEARCH
+    )
+    with pytest.raises(OmnigentLaunchReconciliationError, match="page budget"):
+        await prepare()
+    assert len(catalog.queries) == 2
+    client.fork_session.assert_not_awaited()
+    assert "runtimeContextForkIntent" not in sink.binding.phaseResults
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (422, {"detail": "unknown parameter search_scope"}),
+        (504, {"error": {"code": "timeout", "message": "search timed out"}}),
+        (400, STALE_CURSOR),
+    ],
+    ids=["unsupported", "timeout", "stale-without-cursor"],
+)
+async def test_refused_title_search_is_not_taken_for_absence(refusal):
+    client, sink, catalog, prepare = _catalog_fixture([], fork_attempted=False)
+    catalog.refusal = refusal
+    with pytest.raises(OmnigentClientError, match=f"HTTP {refusal[0]}"):
+        await prepare()
+    assert len(catalog.queries) == 1
+    client.fork_session.assert_not_awaited()
+    assert "runtimeContextForkIntent" not in sink.binding.phaseResults
+
+
+@pytest.mark.asyncio
+async def test_other_refusal_during_the_walk_does_not_restart_it():
+    client, _sink, catalog, prepare = _catalog_fixture(
+        _unrelated(1_500), fork_attempted=False, ignored=TITLE_SEARCH
+    )
+    catalog.refusal = (400, {"error": {"code": "invalid_input", "message": "no"}})
+    catalog.pages_before_refusal = 1
+    with pytest.raises(OmnigentClientError, match="HTTP 400"):
+        await prepare()
+    assert len(catalog.queries) == 2
+    client.fork_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lookup_restarts_after_its_cursor_session_is_deleted():
+    client, _sink, catalog, prepare = _catalog_fixture(
+        _unrelated(2_500) + [_fork_row()],
+        fork_attempted=True,
+        ignored=TITLE_SEARCH,
+        cursor_deletions=1,
+    )
+    _payload, attached = await prepare()
+    assert attached == "fork"
+    assert ["after" in query for query in catalog.queries] == [
+        False,
+        True,
+        False,
+        True,
+        True,
+    ]
+    client.fork_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restarted_lookup_forgets_a_fork_that_was_deleted_meanwhile():
+    sessions = _unrelated(1_500)
+    sessions.insert(999, _fork_row())
+    client, _sink, _catalog, prepare = _catalog_fixture(
+        sessions, fork_attempted=True, ignored=TITLE_SEARCH, cursor_deletions=1
+    )
+    with pytest.raises(OmnigentLaunchReconciliationError, match="unconfirmed"):
+        await prepare()
+    client.fork_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restarts_share_the_page_budget(monkeypatch):
+    monkeypatch.setattr("moonmind.omnigent.session_launch._MAX_LEGACY_SESSION_PAGES", 6)
+    client, sink, catalog, prepare = _catalog_fixture(
+        _unrelated(2_500),
+        fork_attempted=False,
+        ignored=TITLE_SEARCH,
+        cursor_deletions=100,
+    )
+    with pytest.raises(OmnigentLaunchReconciliationError, match="page budget"):
+        await prepare()
+    assert len(catalog.queries) == 6
     client.fork_session.assert_not_awaited()
     assert "runtimeContextForkIntent" not in sink.binding.phaseResults
 
