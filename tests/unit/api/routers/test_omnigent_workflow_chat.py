@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -44,7 +45,9 @@ from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.omnigent.bridge_config import (
     HOST_PROTOCOL_MODE_EMBEDDED,
     HOST_PROTOCOL_MODE_PROXY,
+    parse_bridge_config,
 )
+from moonmind.omnigent.bridge_proxy import OmnigentBridgeSessionProxy
 from moonmind.omnigent.control_plane.records import ControlPlaneOutcome
 from moonmind.omnigent.control_plane.turn_admission import (
     CanonicalTurnAdmissionRejected,
@@ -67,6 +70,7 @@ from moonmind.omnigent.workflow_chat_facade import (
     required_capability_for_event,
 )
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from tests.helpers.omnigent_children import ChildSessionProvider, child_created
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -3302,3 +3306,376 @@ def test_native_upload_rejects_unreviewed_multipart_fields(parts) -> None:
     assert response.status_code == 400
     assert "private-value" not in response.text
     assert not any(entry["kind"] == "claim" for entry in store.lifecycle)
+
+
+# --- Child sessions ----------------------------------------------------------
+
+
+_CHILD_LIST = f"v1/sessions/{_CHAT_BINDING_ID}/child_sessions"
+
+
+def _children(*names: str) -> ChildSessionProvider:
+    return ChildSessionProvider(*names, parent=_PROVIDER_SESSION_ID)
+
+
+def _live_children_chat(
+    provider: ChildSessionProvider,
+    *,
+    row: SimpleNamespace | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> TestClient:
+    """Open the chat of a running session through the production proxy."""
+
+    proxy = OmnigentBridgeSessionProxy(
+        run_store=AsyncMock(),
+        client=OmnigentHttpClient(
+            base_url="https://omnigent.test",
+            transport=transport or provider.transport(),
+            connect_outage_grace_seconds=0,
+        ),
+        artifact_gateway=AsyncMock(),
+        default_agent_name="codex",
+        config=parse_bridge_config({}),
+    )
+    return _build(proxy=proxy, store=_FakeStore(row=row or _row()))[0]
+
+
+def _saved_children_chat(
+    monkeypatch,
+    root: Path,
+    provider: ChildSessionProvider,
+    *raw_events: dict[str, Any],
+    **row: Any,
+) -> TestClient:
+    """Capture ``provider``'s finished session, then open its saved chat."""
+
+    bundle = asyncio.run(
+        capture_finished_session(
+            provider, root, raw_events=list(raw_events), harvest_resources=True
+        )
+    )
+    saved = {
+        "capture_manifest_ref": bundle.capture_manifest_ref,
+        **row,
+    }
+    final_snapshot_ref = bundle.metadata_refs["finalSnapshotRef"]
+    return _saved_chat(monkeypatch, root, _saved_row(final_snapshot_ref, **saved))
+
+
+def _without(capability: str, row: SimpleNamespace) -> SimpleNamespace:
+    """Return ``row`` with one capability withdrawn from its caller only."""
+
+    grants = {name: name != capability for name in CAPABILITY_NAMES}
+    row.metadata_["callerAuthorities"] = {str(_USER_ID): grants}
+    return row
+
+
+@pytest.mark.parametrize("phase", ["live", "saved"])
+def test_child_view_names_children_by_opaque_binding_local_ids(
+    phase, monkeypatch, tmp_path
+) -> None:
+    provider = _children("conv_a", "conv_b")
+    client = (
+        _live_children_chat(provider)
+        if phase == "live"
+        else _saved_children_chat(monkeypatch, tmp_path, provider)
+    )
+
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["object"] == "list"
+    assert body["has_more"] is False
+    assert len({row["id"] for row in body["data"]}) == 2
+    for row in body["data"]:
+        # The provider's id is replaced inside a name too.
+        assert row["session_name"] == f"{row['id']}-task"
+        assert row["parent_session_id"] == _CHAT_BINDING_ID
+        assert row["tool"] == "researcher"
+        assert row["current_task_status"] == "completed"
+    for private in ("conv_a", "conv_b", _PROVIDER_SESSION_ID, "private words"):
+        assert private not in response.text
+    assert "runner-secret" not in response.text
+    # Every request named the bound parent; no child was opened for the view.
+    assert phase == "saved" or provider.fetched() == []
+
+
+def test_child_ids_stay_the_same_when_the_session_ends_and_differ_by_binding(
+    monkeypatch, tmp_path
+) -> None:
+    provider = _children("conv_a")
+    live = _live_children_chat(provider).get(_path(_CHILD_LIST)).json()
+    saved = (
+        _saved_children_chat(monkeypatch, tmp_path, provider)
+        .get(_path(_CHILD_LIST))
+        .json()
+    )
+    other = (
+        _live_children_chat(provider, row=_row(chat_binding_id="brs-2"))
+        .get(_path("v1/sessions/brs-2/child_sessions", binding="brs-2"))
+        .json()
+    )
+
+    assert live["data"][0]["id"] == saved["data"][0]["id"]
+    assert live["data"][0]["id"] != other["data"][0]["id"]
+
+
+@pytest.mark.parametrize("phase", ["live", "saved"])
+def test_verified_empty_child_list_is_an_empty_list(
+    phase, monkeypatch, tmp_path
+) -> None:
+    client = (
+        _live_children_chat(_children())
+        if phase == "live"
+        else _saved_children_chat(monkeypatch, tmp_path, _children())
+    )
+
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert response.json()["has_more"] is False
+
+
+@pytest.mark.parametrize(
+    ("upstream", "status", "code"),
+    [
+        (503, 503, "omnigent_chat_child_sessions_unavailable"),
+        (403, 503, "omnigent_chat_child_sessions_unavailable"),
+        (404, 501, "omnigent_chat_child_sessions_unsupported"),
+    ],
+)
+def test_live_child_view_that_cannot_be_read_is_not_an_empty_list(
+    upstream, status, code
+) -> None:
+    provider = _children("conv_a")
+    provider.listing_status = upstream
+
+    response = _live_children_chat(provider).get(_path(_CHILD_LIST))
+
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code
+    assert _PROVIDER_SESSION_ID not in response.text
+
+
+def test_live_child_view_gives_up_on_a_stalled_listing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "moonmind.omnigent.bridge_proxy.CHILD_LISTING_TIMEOUT_SECONDS", 0.05
+    )
+
+    async def stall(_request: httpx.Request) -> httpx.Response:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    client = _live_children_chat(_children(), transport=httpx.MockTransport(stall))
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 503
+    assert (
+        response.json()["detail"]["code"] == "omnigent_chat_child_sessions_unavailable"
+    )
+
+
+def test_live_child_view_marks_a_partial_list() -> None:
+    provider = _children("conv_a")
+    provider.more_children = True
+
+    body = _live_children_chat(provider).get(_path(_CHILD_LIST)).json()
+
+    assert len(body["data"]) == 1
+    assert body["has_more"] is True
+
+
+def test_child_view_before_the_session_starts_is_not_an_empty_list() -> None:
+    provider = _children()
+    client = _live_children_chat(provider, row=_row(omnigent_session_id=""))
+
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "omnigent_chat_session_not_ready"
+    assert provider.requests == []
+
+
+def test_saved_child_view_lists_a_child_known_only_from_its_creation(
+    monkeypatch, tmp_path
+) -> None:
+    """The child was archived, and it was still working when last heard from."""
+
+    provider = _children("conv_a")
+    provider.archived = {"conv_a"}
+    client = _saved_children_chat(
+        monkeypatch,
+        tmp_path,
+        provider,
+        child_created("conv_a", parent=_PROVIDER_SESSION_ID),
+        {
+            "type": "session.child_session.updated",
+            "conversation_id": _PROVIDER_SESSION_ID,
+            "child_session_id": "conv_a",
+            "child": {"busy": True, "current_task_status": "in_progress"},
+        },
+    )
+
+    [row] = client.get(_path(_CHILD_LIST)).json()["data"]
+
+    assert row["tool"] == "researcher"
+    assert row["session_name"] == f"{row['id']}-task"
+    # An ended session has no working agents, and their outcome is not known.
+    assert row["busy"] is False
+    assert row["current_task_status"] is None
+
+
+@pytest.mark.parametrize("known_children", [True, False])
+def test_saved_child_view_after_a_failed_lookup(
+    known_children, monkeypatch, tmp_path
+) -> None:
+    provider = _children("conv_a", "conv_b")
+    provider.listing_status = 503
+    events = (
+        [child_created("conv_a", parent=_PROVIDER_SESSION_ID)] if known_children else []
+    )
+    client = _saved_children_chat(monkeypatch, tmp_path, provider, *events)
+
+    response = client.get(_path(_CHILD_LIST))
+
+    if known_children:
+        assert response.status_code == 200
+        assert len(response.json()["data"]) == 1
+        assert response.json()["has_more"] is True
+    else:
+        assert response.status_code == 503
+        assert (
+            response.json()["detail"]["code"]
+            == "omnigent_chat_child_sessions_unavailable"
+        )
+
+
+@pytest.mark.parametrize(
+    "problem", ["no_manifest", "lost", "older", "left_out", "foreign"]
+)
+def test_saved_child_view_without_usable_evidence_is_unavailable(
+    problem, monkeypatch, tmp_path
+) -> None:
+    provider = _children()
+    client = _saved_children_chat(
+        monkeypatch,
+        tmp_path,
+        provider,
+        **({"capture_manifest_ref": None} if problem == "no_manifest" else {}),
+    )
+    [path] = tmp_path.rglob("output.omnigent.capture_manifest.json")
+    manifest = json.loads(path.read_text())
+    if problem == "lost":
+        path.unlink()
+    elif problem == "older":
+        # Captures made before the listing was read cannot vouch for "none",
+        # and they also saved ids that no event had announced as children.
+        del manifest["childSessionsListed"]
+        manifest["childSessionEvidence"] = [{"childSessionId": "conv_x"}]
+        path.write_text(json.dumps(manifest))
+    elif problem == "left_out":
+        # The run's settings turned child capture off; only the count is kept.
+        manifest["childSessions"] = 2
+        path.write_text(json.dumps(manifest))
+    elif problem == "foreign":
+        manifest["omnigentSessionId"] = "conv_other"
+        path.write_text(json.dumps(manifest))
+
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 503, response.text
+    assert (
+        response.json()["detail"]["code"] == "omnigent_chat_child_sessions_unavailable"
+    )
+
+
+def test_saved_child_view_omits_children_of_children(monkeypatch, tmp_path) -> None:
+    """A capture before deletion saves the whole subtree; this view is one level."""
+
+    provider = _children("conv_a")
+    client = _saved_children_chat(monkeypatch, tmp_path, provider)
+    [path] = tmp_path.rglob("output.omnigent.capture_manifest.json")
+    manifest = json.loads(path.read_text())
+    manifest["childSessionEvidence"].append(
+        {
+            "childSessionId": "conv_nested",
+            "parentSessionId": "conv_a",
+            "observedIn": ["transcript"],
+            "summary": {},
+        }
+    )
+    manifest["childSessions"] = 2
+    path.write_text(json.dumps(manifest))
+
+    body = client.get(_path(_CHILD_LIST)).json()
+    assert len(body["data"]) == 1
+    assert body["has_more"] is False
+
+
+@pytest.mark.parametrize("phase", ["live", "saved"])
+def test_child_view_needs_its_own_permission(phase, monkeypatch, tmp_path) -> None:
+    """Reading the parent's transcript does not include its children."""
+
+    provider = _children("conv_a")
+    if phase == "live":
+        client = _live_children_chat(provider, row=_without("viewSubagents", _row()))
+    else:
+        metadata = _without("viewSubagents", _row()).metadata_
+        client = _saved_children_chat(
+            monkeypatch, tmp_path, provider, metadata_=metadata
+        )
+    asked_before = len(provider.requests)
+
+    response = client.get(_path(_CHILD_LIST))
+
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "omnigent_chat_operation_denied"
+    assert detail["requiredCapability"] == "viewSubagents"
+    assert detail["disabledReason"] == "caller_not_authorized"
+    assert "conv_a" not in response.text
+    assert len(provider.requests) == asked_before
+    # The parent's own transcript stays readable.
+    assert client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}")).status_code == 200
+
+
+@pytest.mark.parametrize("phase", ["live", "saved"])
+@pytest.mark.parametrize("named_by", ["shown_id", "provider_id"])
+def test_seeing_a_child_never_grants_access_to_it(
+    phase, named_by, monkeypatch, tmp_path
+) -> None:
+    provider = _children("conv_a")
+    client = (
+        _live_children_chat(provider)
+        if phase == "live"
+        else _saved_children_chat(monkeypatch, tmp_path, provider)
+    )
+    [row] = client.get(_path(_CHILD_LIST)).json()["data"]
+    child = row["id"] if named_by == "shown_id" else "conv_a"
+    asked_before = len(provider.requests)
+
+    attempts = [
+        client.get(_path(f"v1/sessions/{child}")),
+        client.get(_path(f"v1/sessions/{child}/items")),
+        client.get(_path(f"v1/sessions/{child}/stream")),
+        client.get(_path(f"v1/sessions/{child}/child_sessions")),
+        client.post(
+            _path(f"v1/sessions/{child}/events"),
+            json={"type": "message", "data": {"text": "hello"}},
+        ),
+        client.post(
+            _path(f"v1/sessions/{child}/events"), json={"type": "stop_session"}
+        ),
+        client.post(
+            _path(f"v1/sessions/{_CHAT_BINDING_ID}/events"),
+            json={"type": "stop_session", "session_id": child},
+        ),
+    ]
+
+    assert [attempt.status_code for attempt in attempts] == [403] * len(attempts)
+    assert {attempt.json()["detail"]["code"] for attempt in attempts} == {
+        "omnigent_chat_session_substitution"
+    }
+    assert len(provider.requests) == asked_before

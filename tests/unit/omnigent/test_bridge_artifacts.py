@@ -29,6 +29,13 @@ from moonmind.workflows.adapters.omnigent_client import (
     OmnigentHttpClient,
     OmnigentResourceTooLargeError,
 )
+from tests.helpers.omnigent_children import (
+    PARENT,
+    ChildSessionProvider,
+    child_created,
+    child_updated,
+    delegated_item,
+)
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -570,7 +577,7 @@ async def test_bridge_resource_harvester_writes_section_12_artifacts(tmp_path) -
     manifest, gateway = await _harvest(
         FakeHarvestClient(),
         tmp_path,
-        raw_events=[{"type": "session.child.created", "childSessionId": "child-1"}],
+        raw_events=[child_created("child-1", parent="session-1")],
     )
     refs = manifest["artifactRefs"]
 
@@ -595,3 +602,281 @@ async def test_bridge_resource_harvester_writes_section_12_artifacts(tmp_path) -
         await gateway.read_text(refs["childSessionSnapshotRef:child-1"])
     )
     assert child_snapshot["id"] == "child-1"
+
+
+# --- Child sessions ----------------------------------------------------------
+
+
+async def _capture_children(
+    provider: ChildSessionProvider, root: Path, *raw_events: dict[str, Any]
+) -> tuple[dict[str, Any], LocalOmnigentArtifactGateway]:
+    """Run the ordinary capture of a finished parent; return its manifest."""
+
+    bundle = await capture_finished_session(
+        provider, root, raw_events=list(raw_events), harvest_resources=True
+    )
+    gateway = LocalOmnigentArtifactGateway(root=root)
+    return json.loads(await gateway.read_text(bundle.capture_manifest_ref)), gateway
+
+
+def _saved_children(manifest: dict[str, Any]) -> list[str]:
+    return [item["childSessionId"] for item in manifest["childSessionEvidence"]]
+
+
+@pytest.mark.asyncio
+async def test_creation_event_alone_saves_an_archived_child(tmp_path) -> None:
+    """A child that was closed at once is named by nothing but its creation."""
+
+    provider = ChildSessionProvider("conv_a")
+    provider.archived = {"conv_a"}
+
+    manifest, gateway = await _capture_children(
+        provider, tmp_path, child_created("conv_a")
+    )
+
+    [child] = manifest["childSessionEvidence"]
+    assert child["childSessionId"] == "conv_a"
+    assert child["parentSessionId"] == PARENT
+    assert child["observedIn"] == ["session.created"]
+    assert json.loads(await gateway.read_text(child["snapshotRef"]))["id"] == "conv_a"
+    assert manifest["childSessions"] == 1
+    assert manifest["evidenceCompleteness"]["status"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_repeated_child_updates_save_one_child_once(tmp_path) -> None:
+    provider = ChildSessionProvider("conv_a")
+
+    manifest, gateway = await _capture_children(
+        provider,
+        tmp_path,
+        child_created("conv_a"),
+        child_updated("conv_a", busy=True, current_task_status="in_progress"),
+        child_updated("conv_a", busy=False, current_task_status="completed"),
+        child_updated("conv_a", busy=False, current_task_status="completed"),
+    )
+
+    assert _saved_children(manifest) == ["conv_a"]
+    assert manifest["childSessionEvidence"][0]["observedIn"] == [
+        "session.created",
+        "session.child_session.updated",
+        "child_listing",
+    ]
+    assert provider.fetched() == ["conv_a"]
+    assert len(list(tmp_path.rglob("conv_a.json"))) == 1
+    journal = (await gateway.read_text(manifest["childSessionsRef"])).splitlines()
+    assert [json.loads(line)["childSessionId"] for line in journal] == ["conv_a"]
+
+
+@pytest.mark.asyncio
+async def test_listing_fills_in_children_the_stream_missed(tmp_path) -> None:
+    """A reconnect can skip the announcement of one child and not of another."""
+
+    provider = ChildSessionProvider("conv_seen", "conv_missed")
+
+    manifest, _gateway = await _capture_children(
+        provider, tmp_path, child_created("conv_seen")
+    )
+
+    assert _saved_children(manifest) == ["conv_seen", "conv_missed"]
+    assert manifest["childSessionEvidence"][1]["observedIn"] == ["child_listing"]
+    assert all(item["snapshotRef"] for item in manifest["childSessionEvidence"])
+    assert provider.fetched() == ["conv_seen", "conv_missed"]
+    assert manifest["childSessionsListed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [True, False])
+async def test_transcript_names_an_archived_child_the_stream_missed(
+    tmp_path, nested
+) -> None:
+    """The listing hides it, so only the parent's transcript still names it."""
+
+    provider = ChildSessionProvider("conv_a")
+    provider.archived = {"conv_a"}
+    provider.items = [delegated_item("conv_a", nested=nested)]
+
+    manifest, _gateway = await _capture_children(provider, tmp_path)
+
+    [child] = manifest["childSessionEvidence"]
+    assert child["childSessionId"] == "conv_a"
+    assert child["observedIn"] == ["transcript"]
+    assert child["snapshotRef"]
+
+
+@pytest.mark.asyncio
+async def test_failed_child_lookup_keeps_announced_children_and_says_so(
+    tmp_path,
+) -> None:
+    provider = ChildSessionProvider("conv_a", "conv_b")
+    provider.listing_status = 503
+
+    manifest, _gateway = await _capture_children(
+        provider, tmp_path, child_created("conv_a")
+    )
+
+    assert _saved_children(manifest) == ["conv_a"]
+    assert manifest["childSessionEvidence"][0]["snapshotRef"]
+    assert "503" in manifest["childSessionsUnavailable"]
+    assert manifest["childSessionsListed"] is False
+    completeness = manifest["evidenceCompleteness"]
+    assert completeness["status"] == "degraded"
+    assert "childSessionsUnavailable" in completeness["unavailableReasons"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listing_status", [503, 404])
+async def test_no_known_children_is_not_reported_as_none_when_unchecked(
+    tmp_path, listing_status
+) -> None:
+    provider = ChildSessionProvider("conv_a")
+    provider.listing_status = listing_status
+
+    manifest, _gateway = await _capture_children(provider, tmp_path)
+
+    assert manifest["childSessions"] == 0
+    assert manifest["childSessionsListed"] is False
+    assert manifest["evidenceCompleteness"]["status"] == "degraded"
+    # The listing is optional evidence: its loss never fails the run.
+    assert "optionalResourceHarvest" not in manifest
+
+
+@pytest.mark.asyncio
+async def test_checked_session_without_children_is_complete(tmp_path) -> None:
+    manifest, _gateway = await _capture_children(ChildSessionProvider(), tmp_path)
+
+    assert manifest["childSessions"] == 0
+    assert manifest["childSessionsListed"] is True
+    assert manifest["evidenceCompleteness"]["status"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_creation_evidence_outlives_an_unreadable_child(tmp_path) -> None:
+    provider = ChildSessionProvider("conv_gone")
+    provider.archived = provider.unreadable = {"conv_gone"}
+
+    manifest, gateway = await _capture_children(
+        provider,
+        tmp_path,
+        child_created("conv_gone"),
+        child_updated("conv_gone", tool="researcher", session_name="auth"),
+    )
+
+    [child] = manifest["childSessionEvidence"]
+    assert child["childSessionId"] == "conv_gone"
+    assert "404" in child["unavailable"]
+    # Without labels, nothing shows that the name is not a vendor's thread id.
+    assert child["summary"] == {"tool": "researcher"}
+    assert manifest["evidenceCompleteness"]["status"] == "degraded"
+    [line] = (await gateway.read_text(manifest["childSessionsRef"])).splitlines()
+    assert json.loads(line)["observedIn"] == [
+        "session.created",
+        "session.child_session.updated",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_capture_never_opens_a_session_that_is_not_this_parents_child(
+    tmp_path,
+) -> None:
+    provider = ChildSessionProvider("conv_a")
+    provider.extra_rows = [
+        {**provider.row("conv_a"), "id": "conv_x1", "parent_session_id": "conv_other"}
+    ]
+
+    manifest, _gateway = await _capture_children(
+        provider,
+        tmp_path,
+        child_created("conv_a"),
+        # Announced on another session's behalf.
+        child_created("conv_x2", parent="conv_other"),
+        child_updated("conv_x3", parent="conv_other"),
+        # Ids that a child's own fields mention are not its identity.
+        child_updated("conv_a", labels={"sessionId": "conv_x4"}, session_id="conv_x5"),
+        # The session's own creation, and an unrelated notice with a child id.
+        {"type": "session.created", "conversation_id": PARENT},
+        {"type": "session.status", "child_session_id": "conv_x6"},
+        # A malformed frame must not cost the capture.
+        {**child_created("conv_x7"), "conversation_id": {"id": PARENT}},
+    )
+
+    assert _saved_children(manifest) == ["conv_a"]
+    assert provider.fetched() == ["conv_a"]
+    assert "conv_x1" not in json.dumps(manifest)
+    assert manifest["incompleteListings"] == {"childSessions": "unidentified_entry"}
+
+
+@pytest.mark.asyncio
+async def test_child_reads_are_bounded_and_the_rest_is_marked(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(bridge_artifacts, "_MAX_OMNIGENT_HARVEST_ITEMS", 2)
+    provider = ChildSessionProvider("conv_a", "conv_b", "conv_c")
+    provider.archived = {"conv_a"}
+    provider.more_children = True
+
+    manifest, _gateway = await _capture_children(
+        provider, tmp_path, child_created("conv_a")
+    )
+
+    assert _saved_children(manifest) == ["conv_a", "conv_b", "conv_c"]
+    assert provider.fetched() == ["conv_a", "conv_b"]
+    assert "At most 2" in manifest["childSessionEvidence"][2]["unavailable"]
+    assert manifest["incompleteListings"] == {"childSessions": "listing_truncated"}
+    assert manifest["childSessionsListed"] is False
+    assert manifest["evidenceCompleteness"]["status"] == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_stalled_child_listing_leaves_time_for_the_files(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(bridge_artifacts, "CHILD_LISTING_TIMEOUT_SECONDS", 0.05)
+
+    class StalledListing(FakeHarvestClient):
+        async def list_session_child_sessions(self, *_: Any, **__: Any) -> Any:
+            await asyncio.Event().wait()
+
+    manifest, _gateway = await asyncio.wait_for(
+        _harvest(StalledListing(), tmp_path), timeout=10
+    )
+
+    assert "deadline" in manifest["childSessionsUnavailable"]
+    assert manifest["changedFiles"][0]["artifactRef"]
+    assert manifest["sessionFiles"][0]["artifactRef"]
+
+
+@pytest.mark.asyncio
+async def test_saved_child_summary_keeps_only_reviewed_fields(tmp_path) -> None:
+    provider = ChildSessionProvider("conv_a", "conv_native")
+    provider.archived = {"conv_native"}
+    manifest, _gateway = await _capture_children(
+        provider,
+        tmp_path,
+        child_updated(
+            "conv_native",
+            tool="Explore",
+            session_name="vendor-thread-id",
+            labels={"omnigent.wrapper": "codex-native-ui-subagent"},
+        ),
+    )
+
+    named = {
+        item["childSessionId"]: item["summary"]
+        for item in manifest["childSessionEvidence"]
+    }
+    assert named["conv_a"] == {
+        "tool": "researcher",
+        "session_name": "conv_a-task",
+        "created_at": 1_760_000_000,
+        "updated_at": 1_760_000_100,
+        "current_task_status": "completed",
+        "busy": False,
+        "pending_elicitations_count": 0,
+    }
+    # A mirrored native child's session name is its vendor's raw thread id.
+    assert named["conv_native"]["tool"] == "Explore"
+    assert "vendor-thread-id" not in json.dumps(manifest)
+    text = json.dumps(manifest)
+    assert "private words" not in text
+    assert "runner-secret" not in text

@@ -30,6 +30,12 @@ from moonmind.omnigent.capture_settings import (
     CaptureSettings,
     resolve_capture_settings,
 )
+from moonmind.omnigent.child_sessions import (
+    CHILD_LISTING_TIMEOUT_SECONDS,
+    ObservedChildSessions,
+    delegated_child_sessions,
+    listed_child_sessions,
+)
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.failure_classification import (
@@ -3023,15 +3029,15 @@ def saved_transcript_gap(snapshot: Mapping[str, Any]) -> str | None:
     return None
 
 
-async def _list_child_session_ids(
+async def _list_session_subtree(
     client: OmnigentHttpClient, session_id: str, *, deadline: float
-) -> list[str]:
-    """List the subtree that deleting this session would delete with it.
+) -> dict[str, dict[str, Any]]:
+    """List every session that deleting this one would delete with it.
 
     The child route hides an archived child and everything below it, and agents
     archive the children they close. The session list still names them, but only
     where the caller has a grant of its own, so both are read. A sub-agent
-    mirrored from a native CLI has no such grant; see `_delegated_session_ids`.
+    mirrored from a native CLI has no such grant; see `delegated_child_sessions`.
     """
 
     page = await _capture_read(
@@ -3044,10 +3050,14 @@ async def _list_child_session_ids(
         deadline=deadline,
     )
     entries, more = _listing_entries(page)
-    ids = [str(item.get("id") or "") for item in entries or [] if isinstance(item, dict)]
-    if entries is None or more or len(ids) < len(entries) or not all(ids):
+    if (
+        entries is None
+        or more
+        or not all(isinstance(item, dict) and item.get("id") for item in entries)
+    ):
         raise OmnigentContractError("Omnigent child-session listing is incomplete")
-    parents: dict[str, str] = {}
+    subtree = {str(item["id"]): item for item in entries}
+    sessions: dict[str, dict[str, Any]] = {}
     after: str | None = None
     while True:
         page = await _capture_read(
@@ -3060,34 +3070,22 @@ async def _list_child_session_ids(
             for item in entries
         ):
             raise OmnigentContractError("Omnigent session listing is incomplete")
-        known = len(parents)
-        parents.update((str(i["id"]), str(i["parent_session_id"])) for i in entries)
+        known = len(sessions)
+        sessions.update((str(item["id"]), item) for item in entries)
         if not more:
             break
         after = str(page.get("last_id") or "")
-        if not after or len(parents) == known:
+        if not after or len(sessions) == known:
             raise OmnigentContractError("Omnigent session listing did not advance")
-    subtree = dict.fromkeys([session_id, *ids])
-    while found := [
-        child
-        for child, parent in parents.items()
-        if parent in subtree and child not in subtree
-    ]:
-        subtree.update(dict.fromkeys(found))
-    return [child for child in subtree if child != session_id]
-
-
-def _delegated_session_ids(snapshot: dict[str, Any]) -> list[str]:
-    """Return the sub-agents that a transcript records delegating work to."""
-
-    return [
-        str(item["resource_id"])
-        for item in snapshot.get("items") or []
-        if isinstance(item, dict)
-        and item.get("resource_type") == "session"
-        and str(item.get("event_type") or "").startswith("session.subagent.")
-        and item.get("resource_id")
-    ]
+    while found := {
+        child: item
+        for child, item in sessions.items()
+        if child not in subtree
+        and child != session_id
+        and str(item["parent_session_id"]) in {session_id, *subtree}
+    }:
+        subtree.update(found)
+    return subtree
 
 
 async def _complete_child_snapshot(
@@ -3110,6 +3108,155 @@ async def _complete_child_snapshot(
     if files is None or files or more:
         raise OmnigentContractError("child session files are not captured")
     return snapshot
+
+
+async def _capture_child_sessions(
+    *,
+    client: OmnigentHttpClient | None,
+    artifact_gateway: OmnigentArtifactGateway,
+    request: AgentExecutionRequest,
+    session_id: str,
+    raw_events: list[dict[str, Any]],
+    final_snapshot: dict[str, Any],
+    settings: CaptureSettings,
+    manifest: dict[str, Any],
+    refs: dict[str, str],
+    deadline: float,
+    read_listing: bool,
+    before_deletion: bool,
+) -> None:
+    """Save each child session once, from every source that can name it.
+
+    The stream names a child that was archived since, the listing one whose
+    announcement was missed, and the transcript a native sub-agent that is both.
+    A child stays recorded when its own session cannot be read. Only a capture
+    before deletion follows the children's own sub-agents.
+    """
+
+    evidence_enabled = settings.enabled("evidence")
+    save_children = settings.enabled("childSessions")
+    children = ObservedChildSessions(session_id)
+    children.observe_events(raw_events)
+    for child in delegated_child_sessions(final_snapshot):
+        children.observe(child, "transcript")
+    listed: dict[str, Mapping[str, Any]] | None = None
+    if (
+        client is not None
+        and session_id
+        and evidence_enabled
+        and (before_deletion or (save_children and read_listing))
+    ):
+        gap: str | None = None
+        try:
+            if before_deletion:
+                listed = await _list_session_subtree(
+                    client, session_id, deadline=deadline
+                )
+            else:
+                page = await _capture_read(
+                    partial(
+                        client.list_session_child_sessions,
+                        limit=_MAX_OMNIGENT_HARVEST_ITEMS,
+                    ),
+                    session_id,
+                    deadline=min(
+                        deadline, time.monotonic() + CHILD_LISTING_TIMEOUT_SECONDS
+                    ),
+                )
+                rows, gap = listed_child_sessions(
+                    page,
+                    parent_session_id=session_id,
+                    limit=_MAX_OMNIGENT_HARVEST_ITEMS,
+                )
+                listed = {row["id"]: row for row in rows}
+        except Exception as exc:
+            manifest["childSessionsUnavailable"] = _compact_summary(
+                exc, fallback="child sessions unavailable"
+            )
+        for child, row in (listed or {}).items():
+            children.observe(
+                child,
+                "child_listing",
+                parent_session_id=str(row.get("parent_session_id") or ""),
+                details=row,
+            )
+        _note_incomplete_listing(manifest, "childSessions", gap)
+        if gap:
+            listed = None
+    # Without this, "no children" only means that none were seen.
+    manifest["childSessionsListed"] = listed is not None
+    if save_children and len(children):
+        read_limit = (
+            _MAX_OMNIGENT_CHILD_SESSIONS
+            if before_deletion
+            else _MAX_OMNIGENT_HARVEST_ITEMS
+        )
+        evidence: list[dict[str, Any]] = []
+        pending = children.ids()
+        for position, child in enumerate(pending):
+            try:
+                if client is None:
+                    raise OmnigentContractError("Omnigent could not be reached.")
+                if position >= read_limit:
+                    raise OmnigentContractError(
+                        f"At most {read_limit} child sessions are saved."
+                    )
+                snapshot = await _capture_read(
+                    client.get_session, child, deadline=deadline
+                )
+                if before_deletion:
+                    snapshot = await _complete_child_snapshot(
+                        client, child, snapshot, deadline=deadline
+                    )
+                    # This loop then reaches the child's own sub-agents.
+                    pending += [
+                        nested
+                        for nested in delegated_child_sessions(snapshot)
+                        if children.observe(
+                            nested, "transcript", parent_session_id=child
+                        )
+                    ]
+            except Exception as exc:
+                outcome = {
+                    "unavailable": _compact_summary(
+                        exc, fallback="child session snapshot unavailable"
+                    )
+                }
+            else:
+                children.describe(child, snapshot)
+                outcome = {
+                    "snapshotRef": await _capture_artifact_json(
+                        artifact_gateway,
+                        request,
+                        refs,
+                        key=f"childSessionSnapshotRef:{child}",
+                        name=f"runtime.omnigent.child_sessions/{child}.json",
+                        payload=snapshot,
+                        link_type="runtime.omnigent.child_session.snapshot",
+                    )
+                }
+            evidence.append({**children.evidence(child), **outcome})
+        manifest["childSessionEvidence"] = evidence
+        refs["childSessionsRef"] = await artifact_gateway.write_text(
+            request=request,
+            name="runtime.omnigent.child_sessions.jsonl",
+            payload=_jsonl(evidence),
+            link_type="runtime.omnigent.child_sessions",
+            content_type="application/x-ndjson",
+        )
+        manifest["childSessionsRef"] = refs["childSessionsRef"]
+    manifest["childSessions"] = len(children)
+
+
+def _child_evidence_is_partial(manifest: Mapping[str, Any]) -> bool:
+    return bool(
+        manifest.get("childSessionsUnavailable")
+        or manifest.get("childSessionsIncomplete")
+        or any(
+            item.get("unavailable")
+            for item in manifest.get("childSessionEvidence") or []
+        )
+    )
 
 
 def _missing_evidence(
@@ -3152,9 +3299,7 @@ def _missing_evidence(
         f"{kind}_{reason}"
         for kind, reason in sorted((manifest.get("incompleteListings") or {}).items())
     )
-    if manifest.get("childSessionsUnavailable") or any(
-        item.get("unavailable") for item in manifest.get("childSessionEvidence") or []
-    ):
+    if _child_evidence_is_partial(manifest):
         missing.append("childSessions_unavailable")
     return tuple(missing)
 
@@ -3178,39 +3323,6 @@ def _session_file_id(item: dict[str, Any]) -> str:
     return str(
         item.get("id") or item.get("file_id") or item.get("fileId") or ""
     ).strip()
-
-
-def _child_session_ids(
-    events: list[dict[str, Any]],
-    *,
-    parent_session_id: str,
-) -> list[str]:
-    ids: list[str] = []
-    seen: set[str] = set()
-    for event in events:
-        event_type = str(event.get("type") or event.get("eventType") or "").lower()
-        if "child" not in event_type:
-            continue
-        stack: list[Any] = [event]
-        while stack:
-            value = stack.pop()
-            if isinstance(value, dict):
-                for key, nested in value.items():
-                    normalized_key = key.replace("_", "").lower()
-                    if normalized_key in {"sessionid", "childsessionid"}:
-                        candidate = str(nested or "").strip()
-                        if (
-                            candidate
-                            and candidate != parent_session_id
-                            and candidate not in seen
-                        ):
-                            ids.append(candidate)
-                            seen.add(candidate)
-                    else:
-                        stack.append(nested)
-            elif isinstance(value, list):
-                stack.extend(value)
-    return ids
 
 
 def _redacted_endpoint_url(value: str | None) -> str | None:
@@ -3626,88 +3738,20 @@ async def _build_capture_bundle_impl(
     # All remote evidence shares the declared capture deadline. Artifact
     # publication remains outside its cancellation scope and keeps saved work.
     harvest_deadline = time.monotonic() + _OMNIGENT_HARVEST_TIMEOUT_SECONDS
-    child_session_ids = _child_session_ids(raw_events, parent_session_id=session_id)
-    if before_deletion and evidence_enabled:
-        # These name children whose events this process never saw.
-        listed: list[str] = []
-        try:
-            listed = await _list_child_session_ids(
-                client, session_id, deadline=harvest_deadline
-            )
-        except Exception as exc:
-            manifest["childSessionsUnavailable"] = _compact_summary(
-                exc, fallback="child sessions unavailable"
-            )
-        child_session_ids = list(
-            dict.fromkeys(
-                [*child_session_ids, *listed, *_delegated_session_ids(final_snapshot)]
-            )
-        )
-    if settings.enabled("childSessions") and child_session_ids:
-        child_snapshots: list[dict[str, str]] = []
-        if client is not None:
-            for child_session_id in child_session_ids:
-                try:
-                    child_snapshot = await _capture_read(
-                        client.get_session, child_session_id, deadline=harvest_deadline
-                    )
-                    if before_deletion:
-                        child_snapshot = await _complete_child_snapshot(
-                            client,
-                            child_session_id,
-                            child_snapshot,
-                            deadline=harvest_deadline,
-                        )
-                        # This loop then reaches the child's own sub-agents.
-                        child_session_ids += [
-                            nested
-                            for nested in dict.fromkeys(
-                                _delegated_session_ids(child_snapshot)
-                            )
-                            if nested not in child_session_ids
-                        ]
-                except Exception as exc:
-                    child_snapshots.append(
-                        {
-                            "childSessionId": child_session_id,
-                            "unavailable": _compact_summary(
-                                exc,
-                                fallback="child session snapshot unavailable",
-                            ),
-                        }
-                    )
-                    continue
-                child_snapshot_ref = await _capture_artifact_json(
-                    artifact_gateway,
-                    request,
-                    refs,
-                    key=f"childSessionSnapshotRef:{child_session_id}",
-                    name=f"runtime.omnigent.child_sessions/{child_session_id}.json",
-                    payload=child_snapshot,
-                    link_type="runtime.omnigent.child_session.snapshot",
-                )
-                child_snapshots.append(
-                    {
-                        "childSessionId": child_session_id,
-                        "snapshotRef": child_snapshot_ref,
-                    }
-                )
-        manifest["childSessionEvidence"] = child_snapshots
-        child_ref = await artifact_gateway.write_text(
-            request=request,
-            name="runtime.omnigent.child_sessions.jsonl",
-            payload=_jsonl(
-                [
-                    {"childSessionId": child_session_id}
-                    for child_session_id in child_session_ids
-                ]
-            ),
-            link_type="runtime.omnigent.child_sessions",
-            content_type="application/x-ndjson",
-        )
-        refs["childSessionsRef"] = child_ref
-        manifest["childSessionsRef"] = child_ref
-    manifest["childSessions"] = len(child_session_ids)
+    await _capture_child_sessions(
+        client=client,
+        artifact_gateway=artifact_gateway,
+        request=request,
+        session_id=session_id,
+        raw_events=raw_events,
+        final_snapshot=final_snapshot,
+        settings=settings,
+        manifest=manifest,
+        refs=refs,
+        deadline=harvest_deadline,
+        read_listing=harvest_resources,
+        before_deletion=before_deletion,
+    )
     resources_harvested = bool(
         evidence_enabled and harvest_resources and client is not None and session_id
     )
@@ -3803,7 +3847,13 @@ async def _build_capture_bundle_impl(
         "status": (
             "required_missing"
             if resource_harvest_failure_class
-            else "degraded" if optional_harvest_failed or transcript_gap else "complete"
+            else (
+                "degraded"
+                if optional_harvest_failed
+                or transcript_gap
+                or _child_evidence_is_partial(manifest)
+                else "complete"
+            )
         ),
         "unavailableReasons": unavailable_reasons,
     }

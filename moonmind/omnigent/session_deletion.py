@@ -116,7 +116,9 @@ async def delete_captured_session(
         if exc.status_code != 404 or receipt.deletion_requested_at is None:
             raise
         await store.record_provider_session_deleted(
-            session_id, final_snapshot_ref=receipt.final_snapshot_ref
+            session_id,
+            final_snapshot_ref=receipt.final_snapshot_ref,
+            capture_manifest_ref=receipt.capture_manifest_ref,
         )
         return {"ok": True}
     for workflow_id in sorted(workflow_ids):
@@ -132,7 +134,9 @@ async def delete_captured_session(
             raise
         response = {"ok": True}
     await store.record_provider_session_deleted(
-        session_id, final_snapshot_ref=receipt.final_snapshot_ref
+        session_id,
+        final_snapshot_ref=receipt.final_snapshot_ref,
+        capture_manifest_ref=receipt.capture_manifest_ref,
     )
     return response
 

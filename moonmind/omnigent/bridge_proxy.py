@@ -42,6 +42,10 @@ from moonmind.omnigent.bridge_config import (
 )
 from moonmind.omnigent.bridge_security import BridgeSessionBinding
 from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
+from moonmind.omnigent.child_sessions import (
+    CHILD_LISTING_LIMIT,
+    CHILD_LISTING_TIMEOUT_SECONDS,
+)
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.session_deletion import (
@@ -543,6 +547,25 @@ class OmnigentBridgeSessionProxy:
             snapshot = {}
         snapshot.setdefault("id", session_id)
         return snapshot
+
+    async def list_child_sessions(self, session_id: str) -> Any:
+        """Return one page of a session's direct, unarchived children."""
+
+        self._require_proxy_mode()
+        try:
+            async with asyncio.timeout(CHILD_LISTING_TIMEOUT_SECONDS):
+                return await self._client.list_session_child_sessions(
+                    session_id, limit=CHILD_LISTING_LIMIT
+                )
+        except TimeoutError as exc:
+            raise OmnigentBridgeError(
+                "Omnigent did not list the child sessions in time",
+                failure_class="integration_error",
+                status_code=504,
+                code="omnigent_bridge_upstream_timeout",
+            ) from exc
+        except OmnigentClientError as exc:
+            raise _bridge_client_error(exc, optional=True) from exc
 
     async def get_session_owner(self, session_id: str) -> BridgeSessionBinding | None:
         """Return the MoonMind identity bound to a provider ``session_id``.

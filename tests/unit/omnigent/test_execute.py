@@ -62,6 +62,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRuntimeStepExecutionLaunch,
     RuntimeCommandInvocation,
 )
+from tests.helpers.omnigent_children import child_created
 from tests.helpers.omnigent_informational_frames import (
     PRIVATE_TEXT,
     informational_frames,
@@ -7143,10 +7144,7 @@ async def test_run_omnigent_execution_records_missing_resource_harvest_and_child
             return {"pending_id": "pending-1"}
 
         async def stream_events(self, session_id: str):
-            yield {
-                "type": "session.child.created",
-                "data": {"childSessionId": "child-1"},
-            }
+            yield child_created("child-1", parent="session-1")
             yield {"type": "response.completed"}
 
         async def get_session(self, session_id: str) -> dict[str, object]:

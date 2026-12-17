@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ from moonmind.workflows.adapters.omnigent_client import (
     OmnigentClientError,
     OmnigentPatchUnsupportedError,
 )
+from tests.helpers.omnigent_children import delegated_item
 
 pytestmark = pytest.mark.asyncio
 
@@ -706,21 +708,13 @@ async def test_bridge_saves_archived_children_before_deletion(db, tmp_path) -> N
     assert provider.deletions == 1
 
 
+@pytest.mark.parametrize("nested", [True, False])
 async def test_bridge_saves_archived_native_sub_agents_before_deletion(
-    db, tmp_path
+    nested, db, tmp_path
 ) -> None:
     """No listing names these once archived; only their parent's transcript does."""
 
-    def delegated(child: str) -> dict[str, Any]:
-        return {
-            "id": f"delegated-{child}",
-            "type": "resource_event",
-            "event_type": "session.subagent.delegated",
-            "resource_id": child,
-            "resource_type": "session",
-            "resource": {"title": "Explore"},
-        }
-
+    delegated = partial(delegated_item, nested=nested)
     store, maker = db
     await _seed(store)
     provider = _Omnigent(
@@ -771,7 +765,7 @@ async def test_bridge_deletes_shared_session_once_and_keeps_history(
             for row in await session.scalars(select(OmnigentBridgeSession)):
                 row.final_snapshot_ref = ref
             await session.commit()
-    provider = _Omnigent()
+    provider = _Omnigent(children={"child-1": []})
     proxy = _proxy(store, provider, gateway)
 
     assert (await proxy.harvest_session(SESSION))["status"] == "completed"
@@ -784,6 +778,11 @@ async def test_bridge_deletes_shared_session_once_and_keeps_history(
         assert row.metadata_[PROVIDER_SESSION_DELETED_KEY]
         history = await _history(monkeypatch, row, tmp_path / "a")
         assert [item["id"] for item in history] == ["item-1"]
+        agents = await bridge_router._saved_child_sessions_page(
+            row, chat_binding_id="brs-1"
+        )
+        assert len(agents["data"]) == 1
+        assert agents["has_more"] is False
     binding = await store.resolve_chat_binding(workflow_id="mm:w1")
     assert binding.state == CHAT_BINDING_STATE_ENDED
 

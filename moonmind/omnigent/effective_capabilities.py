@@ -67,6 +67,9 @@ _VIEW_ONLY_CAPABILITIES = frozenset(
     {"viewTranscript", "readResources", "viewSubagents"}
 )
 
+#: What saved evidence alone can serve once the runtime is gone.
+_HISTORICAL_CAPABILITIES = frozenset({"viewTranscript", "viewSubagents"})
+
 _OWNER_CAPABILITIES = frozenset(CAPABILITY_NAMES) - frozenset(
     {"resolveElicitation", "harvestEvidence", "cleanupSession"}
 )
@@ -351,16 +354,11 @@ def resolve_bridge_row_capabilities(
         upstream_capabilities=dict(evidence.get("upstream") or {}),
         profile_capabilities=dict(evidence.get("agentProfile") or {}),
         launch_capabilities=dict(evidence.get("launchPolicy") or {}),
-        state_capabilities=(
-            {
-                "viewTranscript": (state.get("capabilities") or {}).get(
-                    "viewTranscript"
-                )
-                is True
-            }
-            if historical
-            else dict(state.get("capabilities") or {})
-        ),
+        state_capabilities={
+            name: granted
+            for name, granted in (state.get("capabilities") or {}).items()
+            if not historical or name in _HISTORICAL_CAPABILITIES
+        },
         caller_capabilities=caller_capabilities,
         session_status=getattr(row, "status", None),
     )
