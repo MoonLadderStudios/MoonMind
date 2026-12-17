@@ -67,6 +67,9 @@ CODE_ENFORCEMENT_UNAVAILABLE = "omnigent_chat_enforcement_unavailable"
 # closed rather than being reported as a benign deduplication, so the changed
 # message is never silently dropped.
 CODE_IDEMPOTENCY_CONFLICT = "omnigent_chat_idempotency_conflict"
+# The session's children are unknown, which is not the same as having none.
+CODE_CHILD_SESSIONS_UNAVAILABLE = "omnigent_chat_child_sessions_unavailable"
+CODE_CHILD_SESSIONS_UNSUPPORTED = "omnigent_chat_child_sessions_unsupported"
 
 
 class WorkflowChatFacadeError(OmnigentBridgeError):
@@ -104,6 +107,7 @@ CAP_SEND_MESSAGE = "sendMessage"
 CAP_INTERRUPT_TURN = "interruptTurn"
 CAP_RESOLVE_ELICITATION = "resolveElicitation"
 CAP_READ_RESOURCES = "readResources"
+CAP_VIEW_SUBAGENTS = "viewSubagents"
 
 # Higher-risk capabilities with no status-derived default. They require an
 # explicit grant from the durable effective-capability projection and remain
@@ -290,7 +294,7 @@ FACADE_OPERATIONS: tuple[FacadeOperation, ...] = (
         rf"v1/sessions/{_SESSION}/child_sessions",
         name="list_child_sessions",
         method="GET",
-        requires_provider_session=False,
+        capability=CAP_VIEW_SUBAGENTS,
     ),
     # Session snapshot / bootstrap / history.
     _op(rf"v1/sessions/{_SESSION}", name="get_session", method="GET"),
@@ -604,9 +608,12 @@ __all__ = [
     "CAP_READ_RESOURCES",
     "CAP_RESOLVE_ELICITATION",
     "CAP_SEND_MESSAGE",
+    "CAP_VIEW_SUBAGENTS",
     "CAP_VIEW_TRANSCRIPT",
     "CODE_BINDING_UNKNOWN",
     "CODE_CALLER_UNAUTHORIZED",
+    "CODE_CHILD_SESSIONS_UNAVAILABLE",
+    "CODE_CHILD_SESSIONS_UNSUPPORTED",
     "CODE_CONTENT_BLOCKED",
     "CODE_ENFORCEMENT_UNAVAILABLE",
     "CODE_IDEMPOTENCY_CONFLICT",

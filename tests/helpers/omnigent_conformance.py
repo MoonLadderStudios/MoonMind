@@ -8,11 +8,14 @@ host through the bridge facade or execution adapter.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from dataclasses import dataclass, field
 from typing import Any
 
 from aiohttp import web
+
+from tests.helpers.omnigent_children import child_created
 
 BRIDGE_CONFORMANCE_SCENARIOS: tuple[str, ...] = (
     "successful_session_with_streamed_assistant_output",
@@ -323,9 +326,9 @@ class FakeOmnigentServer:
             return response
         await response.write(b'data: {"session":{"status":"running"}}\n\n')
         if self.include_child_session_event:
+            parent = request.match_info["session_id"]
             await response.write(
-                b'data: {"type":"session.child.created",'
-                b'"session":{"id":"child-1"}}\n\n'
+                f"data: {json.dumps(child_created('child-1', parent))}\n\n".encode()
             )
         if self.stream_disconnect:
             await response.write_eof()

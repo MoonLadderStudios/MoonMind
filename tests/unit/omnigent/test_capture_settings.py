@@ -30,6 +30,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactService,
     TemporalArtifactValidationError,
 )
+from tests.helpers.omnigent_children import child_created
 from tests.unit.omnigent.test_session_deletion import (  # noqa: F401 -- fixtures
     SESSION,
     _cancel_run,
@@ -51,7 +52,7 @@ RECOVERY_RECORDS = {
 JOURNALS = {"runtime.omnigent.sse.raw", "runtime.omnigent.sse.normalized"}
 FINAL_SNAPSHOT = "output.omnigent.snapshot.final"
 CHILD = {"runtime.omnigent.child_session.snapshot", "runtime.omnigent.child_sessions"}
-CHILD_EVENT = {"type": "session.child.created", "childSessionId": "child-1"}
+CHILD_EVENT = child_created("child-1", parent=SESSION)
 
 GROUP_ARTIFACTS = {
     "snapshots": {FINAL_SNAPSHOT, "runtime.omnigent.snapshot.initial"},

@@ -13,6 +13,7 @@ from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
 from moonmind.omnigent.execute import run_omnigent_execution
 from moonmind.omnigent.transport import OmnigentTransportPool
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from tests.helpers.omnigent_children import child_created
 
 
 @pytest.mark.asyncio
@@ -75,9 +76,9 @@ async def test_stream_failure_captures_work_without_repeating_provider_effects(
             await posted.wait()
             if stall == "snapshot":
                 yield (
-                    b'data: {"type":"session.child.created",'
-                    b'"data":{"childSessionId":"child-1"}}\n\n'
-                    + b":"
+                    b"data: "
+                    + json.dumps(child_created("child-1", "session-1")).encode()
+                    + b"\n\n:"
                     + b"x" * (64 * 1024)
                     + b"\n\n"
                 )
@@ -116,6 +117,8 @@ async def test_stream_failure_captures_work_without_repeating_provider_effects(
                 headers={"Content-Type": "text/event-stream"},
                 stream=InterruptedStream(),
             )
+        if path == f"{session_path}/child_sessions":
+            return httpx.Response(200, json={"data": [], "has_more": False})
         if path.startswith(resources_path) and not resources_available:
             return httpx.Response(503, json={"error": "resources unavailable"})
         if path == f"{workspace_path}/changes":
@@ -264,9 +267,12 @@ async def test_stream_failure_captures_work_without_repeating_provider_effects(
                 assert "child-1" in await gateway.read_text(
                     result.metadata["rawSseStreamRef"]
                 )
-                assert "child-1" in await gateway.read_text(
+                # The normalized journal feeds Chat, so it omits the child's id.
+                normalized = await gateway.read_text(
                     result.metadata["normalizedEventStreamRef"]
                 )
+                assert "session.created" in normalized
+                assert "child-1" not in normalized
             if stall in {"file", "diff"}:
                 assert (
                     await gateway.read_bytes(manifest["changedFiles"][0]["artifactRef"])

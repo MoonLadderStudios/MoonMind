@@ -63,6 +63,7 @@ from moonmind.omnigent.capture_settings import (
     DEFAULT_RETENTION_DAYS,
     resolve_capture_settings,
 )
+from moonmind.omnigent.child_sessions import child_session_from_event
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.failure_classification import (
     OmnigentFailureReason,
@@ -4415,10 +4416,7 @@ async def run_omnigent_execution(
                     if (
                         event_type == "stream.resume_gap"
                         or event_type.startswith("session.child")
-                        or (
-                            event_type == "session.created"
-                            and event.get("child_session_id")
-                        )
+                        or child_session_from_event(event, parent_session_id=session_id)
                     ):
                         # Archived children are omitted by child_sessions, but
                         # native registration publishes this live signal before

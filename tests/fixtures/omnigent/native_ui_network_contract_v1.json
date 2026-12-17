@@ -83,8 +83,8 @@
       "apiBaseDiscovery"
     ]
   },
-  "contractSha256": "f8db251f4de1712e6c8fe260011c2c34c4b94d6e7bca5c87f6399e1354ebd814",
-  "moonmindFacadeDigest": "0b457458e4bef162f62ec98a4c039eef1fb3b7c4ba15f142431897c7f6971922",
+  "contractSha256": "7f2b44ea3af577eaafe8787b65507bff710390b6f3606bf43953a12734d02181",
+  "moonmindFacadeDigest": "9a58bf5cc1d740d51e5b407ea0b051cbbe6ec777cfe96cb91e9f3422404a2e81",
   "routes": [
     "liveness",
     "native_server_info",

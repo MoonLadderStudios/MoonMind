@@ -362,7 +362,7 @@ async def test_cleaned_runtime_keeps_only_its_captured_transcript_readable(
     await _assert_no_session_supervisor_intervention(journey)
     binding = await store.resolve_chat_binding(workflow_id=row.moonmind_workflow_id)
     assert binding.state == "ended"
-    assert binding.capabilities == {"viewTranscript": True}
+    assert binding.capabilities == {"viewTranscript": True, "viewSubagents": True}
     assert binding.read_only
     monkeypatch.setattr(bridge, "async_session_maker", journey.session_factory)
     path = f"/api/workflow-chat-bindings/{binding.chat_binding_id}/omnigent/v1/sessions/{binding.chat_binding_id}"

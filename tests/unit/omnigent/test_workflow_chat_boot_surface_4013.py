@@ -143,6 +143,17 @@ class _FakeProxy:
     async def list_agents(self):
         return []
 
+    async def list_child_sessions(self, session_id: str):
+        assert session_id == _PROVIDER_SESSION_ID
+        child = {
+            "id": "prov-boot-child",
+            "parent_session_id": session_id,
+            "tool": "researcher",
+            "session_name": "auth",
+            "labels": {},
+        }
+        return {"object": "list", "data": [child], "has_more": False}
+
 
 class _FakeService:
     def __init__(self, owner_id):
@@ -230,7 +241,7 @@ def test_boot_projections_are_binding_local_and_redacted() -> None:
         # Every visible session identifier is the opaque chatBindingId.
         if suffix.endswith(("/agent", "/default")):
             assert body["chatBindingId"] == _CHAT_BINDING_ID
-    # Local projections never forward upstream with provider credentials.
+    # None of these reads opens the provider session itself.
     assert proxy.sessions == []
 
 
@@ -242,11 +253,13 @@ def test_harness_catalog_is_empty_and_non_enumerating() -> None:
     assert body["has_more"] is False
 
 
-def test_child_sessions_are_empty_and_non_enumerating() -> None:
+def test_child_sessions_are_listed_under_the_binding_only() -> None:
     client, _ = _build()
     body = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/child_sessions")).json()
     assert body["object"] == "list"
-    assert body["data"] == []
+    [child] = body["data"]
+    assert child["session_name"] == "auth"
+    assert child["parent_session_id"] == _CHAT_BINDING_ID
 
 
 # --- AC6: denied essential reads carry a redacted reason ------------------------

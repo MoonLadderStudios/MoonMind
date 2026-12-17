@@ -168,6 +168,45 @@ def test_bridge_row_adapter_uses_only_execution_bound_authority():
     assert set(stale.disabled_reasons.values()) == {"session_epoch_stale"}
 
 
+def test_ended_runtime_keeps_only_what_saved_evidence_can_serve():
+    """Seeing the saved child list is its own grant, and controls nothing."""
+
+    def resolve(**recorded):
+        grants = {**_all(), **recorded}
+        row = SimpleNamespace(
+            status="completed",
+            _chat_historical_authority_fresh=True,
+            provider_profile_id="provider-1",
+            credential_generation=4,
+            effective_launch_snapshot_json={
+                "executionProfileRef": "agent-profile://p/versions/7",
+                "executionProfileDigest": "sha256:agent",
+                "launchPolicyRef": "policy://launch/3",
+                "snapshotRef": "artifact://launch",
+                "policyAuthority": {
+                    "snapshotRef": "artifact://policy",
+                    "policyDigest": "sha256:policy",
+                },
+            },
+            metadata_={
+                "runtimeAuthority": {"bindingId": "binding-1"},
+                "capabilityAuthority": {
+                    "fresh": True,
+                    "providerProfileGeneration": 4,
+                    "upstream": _all(),
+                    "agentProfile": _all(),
+                    "launchPolicy": _all(),
+                    "state": {"sessionEpoch": 2, "capabilities": grants},
+                },
+            },
+        )
+        result = resolve_bridge_row_capabilities(row, caller_capabilities=_all())
+        return {name for name, allowed in result.capabilities.items() if allowed}
+
+    assert resolve() == {"viewTranscript", "viewSubagents"}
+    assert resolve(viewSubagents=False) == {"viewTranscript"}
+
+
 def test_bridge_row_adapter_fails_closed_without_capability_authority():
     row = SimpleNamespace(
         status="active",

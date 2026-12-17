@@ -3828,14 +3828,18 @@ class OmnigentBridgeSessionStore:
             return list(session_ids)
 
     async def record_provider_session_deleted(
-        self, session_id: str, *, final_snapshot_ref: str | None = None
+        self,
+        session_id: str,
+        *,
+        final_snapshot_ref: str | None = None,
+        capture_manifest_ref: str | None = None,
     ) -> None:
         """Clear a deleted provider binding so create retries cannot reuse it.
 
         Chat reads history from the newest row sharing the session, so every
-        row gets the transcript that replaced the provider's copy. A row that
-        was still open can no longer receive its own ending, so it ends here
-        and its saved history resolves as ended.
+        row gets the capture that replaced the provider's copy. A row that was
+        still open can no longer receive its own ending, so it ends here and its
+        saved history resolves as ended.
         """
 
         async with self._session_factory() as session:
@@ -3848,6 +3852,9 @@ class OmnigentBridgeSessionStore:
                 }
                 row.omnigent_session_id = None
                 row.final_snapshot_ref = final_snapshot_ref or row.final_snapshot_ref
+                row.capture_manifest_ref = (
+                    capture_manifest_ref or row.capture_manifest_ref
+                )
                 if row.status not in _TERMINAL_STATUSES:
                     row.status = coalesce_bridge_status("canceled")
             await session.commit()

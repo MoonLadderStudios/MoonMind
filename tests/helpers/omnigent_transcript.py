@@ -15,6 +15,7 @@ from moonmind.omnigent.bridge_artifacts import (
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+from tests.helpers.omnigent_children import ChildSessionProvider
 
 SNAPSHOT_ITEMS = 100
 
@@ -145,11 +146,13 @@ class TranscriptProvider:
 
 
 async def capture_finished_session(
-    provider: TranscriptProvider,
+    provider: TranscriptProvider | ChildSessionProvider,
     root: Path,
     *,
     transport: httpx.MockTransport | None = None,
     final_snapshot: dict[str, Any] | None = None,
+    raw_events: list[dict[str, Any]] | None = None,
+    harvest_resources: bool = False,
 ) -> OmnigentCaptureBundle:
     """Run the ordinary capture of a completed turn, saving below ``root``."""
 
@@ -174,9 +177,9 @@ async def capture_finished_session(
         first_message_response=None,
         first_message_posted=True,
         first_message_response_identifiers=None,
-        raw_events=[],
+        raw_events=raw_events or [],
         normalized_events=[],
         terminal_status="completed",
         diagnostics={},
-        harvest_resources=False,
+        harvest_resources=harvest_resources,
     )

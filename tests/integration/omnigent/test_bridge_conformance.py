@@ -47,6 +47,7 @@ from moonmind.workflows.adapters.omnigent_client import (
     OmnigentClientError,
     OmnigentHttpClient,
 )
+from tests.helpers.omnigent_children import child_created
 from tests.helpers.omnigent_conformance import (
     BRIDGE_CONFORMANCE_SCENARIOS,
     CONFORMANCE_PROFILE_VERSION,
@@ -286,8 +287,7 @@ async def test_scenario_08_child_session_event_capture(
 
     events = [event async for event in harness.client.stream_events(created["id"])]
 
-    assert any(event.get("type") == "session.child.created" for event in events)
-    assert any(event.get("session", {}).get("id") == "child-1" for event in events)
+    assert child_created("child-1", created["id"]) in events
 
 
 async def test_scenario_09_cancellation_via_interrupt_and_stop_session(

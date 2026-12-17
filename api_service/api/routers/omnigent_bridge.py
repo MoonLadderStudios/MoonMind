@@ -131,6 +131,12 @@ from moonmind.omnigent.bridge_store import (
     BridgeProjectionAmbiguousError,
     OmnigentBridgeSessionStore,
 )
+from moonmind.omnigent.child_sessions import (
+    CHILD_LISTING_LIMIT,
+    chat_child_sessions,
+    live_child_sessions,
+    saved_child_sessions,
+)
 from moonmind.omnigent.control_plane.turn_sources import TurnSource
 from moonmind.omnigent.effective_capabilities import (
     CAPABILITY_NAMES,
@@ -179,6 +185,8 @@ from moonmind.omnigent.settings import (
 from moonmind.omnigent.workflow_chat_facade import (
     CAP_RESOLVE_ELICITATION,
     CODE_BINDING_UNKNOWN,
+    CODE_CHILD_SESSIONS_UNAVAILABLE,
+    CODE_CHILD_SESSIONS_UNSUPPORTED,
     CODE_CONTENT_BLOCKED,
     CODE_ENFORCEMENT_UNAVAILABLE,
     CODE_IDEMPOTENCY_CONFLICT,
@@ -3198,6 +3206,24 @@ def _transcript_gap_notice(gap: str, oldest_item: Any) -> dict[str, Any]:
     return notice
 
 
+async def _read_captured_evidence(row: Any, ref: str) -> dict[str, Any]:
+    """Read one saved document with no more access than the row's own workflow."""
+
+    gateway = (
+        LocalOmnigentArtifactGateway()
+        if ref.startswith("artifact://omnigent/")
+        else TemporalOmnigentArtifactGateway(
+            async_session_maker,
+            principal=f"workflow:{row.moonmind_workflow_id}",
+            access=ArtifactAccessContext.for_execution(row.moonmind_workflow_id),
+        )
+    )
+    captured = json.loads(await gateway.read_text(ref))
+    if not isinstance(captured, dict):
+        raise ValueError("Invalid captured evidence")
+    return captured
+
+
 async def _captured_terminal_snapshot(row: Any) -> dict[str, Any] | None:
     """Read authorized history, distinguishing diagnostic-only captures."""
     from moonmind.workflows.temporal.artifacts import TemporalArtifactError
@@ -3206,18 +3232,7 @@ async def _captured_terminal_snapshot(row: Any) -> dict[str, Any] | None:
     try:
         if not ref:
             raise OmnigentArtifactError("No captured final snapshot")
-        gateway = (
-            LocalOmnigentArtifactGateway()
-            if ref.startswith("artifact://omnigent/")
-            else TemporalOmnigentArtifactGateway(
-                async_session_maker,
-                principal=f"workflow:{row.moonmind_workflow_id}",
-                access=ArtifactAccessContext.for_execution(row.moonmind_workflow_id),
-            )
-        )
-        captured = json.loads(await gateway.read_text(ref))
-        if not isinstance(captured, dict):
-            raise ValueError("Invalid captured transcript")
+        captured = await _read_captured_evidence(row, ref)
         provider_id = _durable_provider_session_id(row)
         if not provider_id or captured.get("id") not in (None, provider_id):
             raise ValueError("Captured transcript identity mismatch")
@@ -3252,6 +3267,75 @@ async def _captured_terminal_snapshot(row: Any) -> dict[str, Any] | None:
             status_code=503,
             code="omnigent_bridge_terminal_evidence_unavailable",
         ) from exc
+
+
+def _child_sessions_unavailable() -> WorkflowChatFacadeError:
+    return WorkflowChatFacadeError(
+        "The agents of this session could not be determined.",
+        failure_class="integration_error",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        code=CODE_CHILD_SESSIONS_UNAVAILABLE,
+    )
+
+
+async def _saved_child_sessions_page(
+    row: Any, *, chat_binding_id: str
+) -> dict[str, Any]:
+    """List the children that an ended session's capture recorded."""
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactError
+
+    ref = str(getattr(row, "capture_manifest_ref", None) or "").strip()
+    provider_session_id = _durable_provider_session_id(row)
+    if not ref or not provider_session_id:
+        raise _child_sessions_unavailable()
+    try:
+        manifest = await _read_captured_evidence(row, ref)
+    except (OmnigentArtifactError, TemporalArtifactError, OSError, ValueError) as exc:
+        raise _child_sessions_unavailable() from exc
+    children = (
+        saved_child_sessions(manifest, parent_session_id=provider_session_id)
+        if manifest.get("omnigentSessionId") == provider_session_id
+        else None
+    )
+    if children is None:
+        raise _child_sessions_unavailable()
+    rows, partial = children
+    return chat_child_sessions(
+        rows,
+        partial=partial,
+        parent_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
+
+
+async def _live_child_sessions_page(
+    facade: Any, *, provider_session_id: str, chat_binding_id: str
+) -> dict[str, Any]:
+    """List a running session's children from the provider's own listing."""
+
+    try:
+        page = await facade.list_child_sessions(provider_session_id)
+    except OmnigentBridgeError as exc:
+        if exc.code == "omnigent_bridge_capability_unavailable":
+            raise WorkflowChatFacadeError(
+                "This Omnigent server cannot list the agents of a session.",
+                failure_class="integration_error",
+                status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                code=CODE_CHILD_SESSIONS_UNSUPPORTED,
+            ) from exc
+        raise _child_sessions_unavailable() from exc
+    children = live_child_sessions(
+        page, parent_session_id=provider_session_id, limit=CHILD_LISTING_LIMIT
+    )
+    if children is None:
+        raise _child_sessions_unavailable()
+    rows, partial = children
+    return chat_child_sessions(
+        rows,
+        partial=partial,
+        parent_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
 
 
 async def _durable_terminal_items_page(
@@ -5021,10 +5105,14 @@ async def _dispatch_workflow_chat_facade(
             or decode_embedded_retained_session(dict(row.metadata_ or {}))["isEmbedded"]
         )
     )
+    serve_saved_child_sessions = (
+        operation.name == "list_child_sessions" and is_read_only(session_status)
+    )
     if (
         operation.requires_provider_session
         and not provider_session_id
         and not serve_durable_terminal_snapshot
+        and not serve_saved_child_sessions
     ):
         raise WorkflowChatFacadeError(
             "The Workflow Chat binding has no active provider session yet.",
@@ -5092,14 +5180,8 @@ async def _dispatch_workflow_chat_facade(
             "readOnly": is_read_only(session_status),
             "providerSessionAvailable": bool(provider_session_id),
         }
-    if operation.name == "list_child_sessions":
-        return {
-            "object": "list",
-            "data": [],
-            "first_id": None,
-            "last_id": None,
-            "has_more": False,
-        }
+    if serve_saved_child_sessions:
+        return await _saved_child_sessions_page(row, chat_binding_id=chat_binding_id)
 
     # A retired transport never reconnects through the current proxy. Its
     # binding-local journal and captured terminal history remain readable.
@@ -5119,6 +5201,13 @@ async def _dispatch_workflow_chat_facade(
             failure_class="system_error",
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             code="omnigent_bridge_mode_unsupported",
+        )
+
+    if operation.name == "list_child_sessions":
+        return await _live_child_sessions_page(
+            facade,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
         )
 
     # 7. Live/replay stream from the durable journal (cursor + reauth semantics).
