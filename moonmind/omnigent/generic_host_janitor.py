@@ -8,16 +8,16 @@ deadline, so one slow drain or workspace save cannot stop the rest of the pass.
 A pass reads one bounded page each of bindings, host leases and bridge rows,
 and returns where it stopped. The next pass resumes there, so rows that never
 clear cannot keep later ones waiting. A failure is logged with its original
-exception. A binding whose owner has closed also gets the failure code, written
-within a short allowance so a stalled store cannot hold up the pass. A bridge
-row still marked open after its exact owner run closed, and after its binding
-is cleaned, is then given a terminal status, so its journals expire through the
-ordinary artifact lifecycle. A provider-session deletion that was requested but
-never confirmed is finished for up to a day, by the same checks that first
-allowed it. The janitor never reconciles whether a calculated machine resource
-budget is trustworthy: there is no automatic resource accounting, only fixed
-per-container limits enforced directly by Docker and the host-count admission
-in ``moonmind.omnigent.host_capacity``.
+exception. A binding whose owner has closed also gets the failure code. Page
+reads and that write have short allowances, so a stalled store cannot hold up
+the pass. A bridge row still marked open after its exact owner run closed, and
+after its binding is cleaned, is then given a terminal status, so its journals
+expire through the ordinary artifact lifecycle. A provider-session deletion
+that was requested but never confirmed is finished for up to a day, by the same
+checks that first allowed it. The janitor never reconciles whether a calculated
+machine resource budget is trustworthy: there is no automatic resource
+accounting, only fixed per-container limits enforced directly by Docker and the
+host-count admission in ``moonmind.omnigent.host_capacity``.
 """
 
 from __future__ import annotations
@@ -153,6 +153,7 @@ class GenericOmnigentHostJanitor:
         binding_budget_seconds: float = 120,
         pass_budget_seconds: float = 150,
         failure_record_budget_seconds: float = 10,
+        read_budget_seconds: float = 10,
         bridge_sessions: Any = None,
         bridge_owner_closure: Any = temporal_bridge_owner_closure,
         delete_session: Any = None,
@@ -165,6 +166,7 @@ class GenericOmnigentHostJanitor:
         self._binding_budget = binding_budget_seconds
         self._pass_budget = pass_budget_seconds
         self._failure_record_budget = failure_record_budget_seconds
+        self._read_budget = read_budget_seconds
         self._bridge_sessions = bridge_sessions
         self._bridge_owner_closure = bridge_owner_closure
         self._delete_session = delete_session
@@ -177,7 +179,9 @@ class GenericOmnigentHostJanitor:
         out of time hands the lead to the next kind, so in any three passes each
         kind either finishes its page or leads, and a lead finishes at least one
         row. A row with ``n`` rows of its kind ahead of it is therefore reached
-        within ``3 * (n + 1)`` passes, however the others behave.
+        within ``3 * (n + 1)`` passes, however the others behave. The default
+        read allowances leave a lead its whole binding budget even when every
+        other read stalls. A kind that could not be read keeps its position.
         """
 
         loop = asyncio.get_running_loop()
@@ -274,10 +278,16 @@ class GenericOmnigentHostJanitor:
         deadline: float,
         failures: list[dict[str, str]],
     ) -> Any:
-        """Read the next page of one kind of stale row, or ``None`` on failure."""
+        """Read the next page of one kind of stale row, or ``None`` on failure.
 
+        Every page is read before any row is worked on, so each read has its own
+        allowance inside the pass: a stalled store must not use up the turns of
+        the kinds that can be read.
+        """
+
+        remaining = deadline - asyncio.get_running_loop().time()
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout(min(self._read_budget, remaining)):
                 if stage == "bridgeSessions":
                     if self._bridge_sessions is None:
                         return ()

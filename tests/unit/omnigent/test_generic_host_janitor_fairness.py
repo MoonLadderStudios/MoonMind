@@ -242,7 +242,12 @@ class Backlog:
             await session.commit()
 
     async def run_pass(
-        self, resume=None, *, pass_budget=PASS_BUDGET, binding_budget=BINDING_BUDGET
+        self,
+        resume=None,
+        *,
+        pass_budget=PASS_BUDGET,
+        binding_budget=BINDING_BUDGET,
+        read_budget=PASS_BUDGET,
     ):
         # A new janitor each time: only the returned position outlives a pass,
         # in the JSON form a workflow result takes.
@@ -254,6 +259,7 @@ class Backlog:
             owner_has_closed=self._owner_has_closed,
             binding_budget_seconds=binding_budget,
             pass_budget_seconds=pass_budget,
+            read_budget_seconds=read_budget,
             bridge_sessions=self.bridge,
             bridge_owner_closure=self._bridge_owner_closure,
         ).run(resume=resume)
@@ -449,6 +455,42 @@ async def test_unreadable_bindings_are_still_recovered_through_their_leases(
 
     assert [failure["stage"] for failure in summary["failures"]] == ["runtimeBindings"]
     assert backlog.reconciled == [healthy]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", ["runtimeBindings", "hostLeases", "bridgeSessions"])
+async def test_stalled_read_leaves_the_other_kinds_their_turn(
+    backlog, monkeypatch, stalled
+):
+    """One store that never answers must not use up the pass for the others."""
+
+    [binding] = await backlog.add_bindings(1)
+    [leased] = await backlog.add_lease_only(1)
+    [row] = await backlog.add_bridge_rows(1)
+
+    async def never(**_page):
+        await _never()
+
+    repository, read = {
+        "runtimeBindings": (backlog.bindings, "list_recoverable"),
+        "hostLeases": (backlog.leases, "list_recoverable"),
+        "bridgeSessions": (backlog.bridge, "list_stale_open_generic_sessions"),
+    }[stalled]
+    monkeypatch.setattr(repository, read, never)
+
+    summary = await backlog.run_pass(
+        {"lead": stalled, stalled: "last-finished"}, pass_budget=5, read_budget=1
+    )
+
+    assert summary["failures"] == [{"stage": stalled, "reason": "TimeoutError"}]
+    reached = {
+        "runtimeBindings": binding in backlog.reconciled,
+        "hostLeases": leased in backlog.reconciled,
+        "bridgeSessions": await backlog.bridge_status(row) == "canceled",
+    }
+    assert reached == {stage: stage != stalled for stage in reached}
+    # The kind that could not be read resumes where it was.
+    assert summary["resume"][stalled] == "last-finished"
 
 
 @pytest.mark.asyncio
