@@ -129,7 +129,7 @@ async def aclose_shared_pool_client() -> None:
 #: unbounded streams can starve control/cleanup operations that share the
 #: pool. A larger fixed global maximum alone is not a reservation: instead,
 #: streams are admitted through this process-wide bound while ordinary
-#: control requests (``_request``/``_request_bytes``) never wait on it. That
+#: control requests (``_request``/``_request_resource``) never wait on it. That
 #: is the provable control budget — at most ``limit`` connections are ever
 #: stream-held, and the remainder of the pool is always available for
 #: registration, attestation, session, readiness, cancellation, and cleanup
