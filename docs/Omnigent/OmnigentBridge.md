@@ -187,9 +187,9 @@ Effective capabilities intersect upstream support, immutable launch policy, sess
 
 ## 12. Resource harvesting and artifacts
 
-The harvester copies changed, workspace and session files, diffs, and child sessions into `output.omnigent.*` and `runtime.omnigent.child_sessions*` artifacts. Truncated previews count as unavailable. Diff capture publishes `output.omnigent.patch_unavailable.json` when the server has no complete patch. Live resource browsing in Chat is non-authoritative.
+The harvester copies changed, workspace and session files, diffs, and child sessions into `output.omnigent.*` and `runtime.omnigent.child_sessions*` artifacts. It pages through file listings, up to 100 entries each and 30 seconds in all; index artifacts keep every page. One cut short is `degraded` evidence, with the reason. Truncated previews count as unavailable; missing patches are optional. Live resource browsing in Chat is non-authoritative.
 
-Deleting the provider session afterwards is opt-in, separately for operator cancellation and the delete route. It removes the only other copy, so it needs a complete receipt on the bridge row: the full transcript, child sessions and every enabled file listing were saved, the owning workflow can read them back, and the session has not continued since. Unsupported diffs are optional. Otherwise the provider copy stays, with the reason recorded. A lost acknowledgement is settled by looking for the session; the janitor retries for a day. Revoked delivery never deletes.
+Deleting the provider session afterwards is opt-in, separately for operator cancellation and the delete route. It removes the only other copy, so the bridge row needs a complete receipt: transcript, child sessions and enabled file listings were saved in full, the owning workflow can read them back, and the session has not continued since. Otherwise the provider copy stays, with the reason. A lost acknowledgement is settled by looking for the session; the janitor retries for a day. Revoked delivery never deletes.
 
 ## 13. Artifact outputs
 

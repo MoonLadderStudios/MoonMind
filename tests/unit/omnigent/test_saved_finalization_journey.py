@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -24,6 +26,7 @@ from sqlalchemy.pool import StaticPool
 
 from api_service.db.models import Base
 from moonmind.omnigent.bridge_artifacts import TemporalOmnigentArtifactGateway
+from moonmind.omnigent.execute import run_omnigent_execution
 from moonmind.omnigent.realizers.generic_host import GenericOmnigentHostRealizer
 from moonmind.omnigent.runtime_bindings import (
     InMemoryStableRuntimeBindingStore,
@@ -36,6 +39,7 @@ from moonmind.schemas.agent_runtime_models import (
     AgentRunResult,
     OmnigentExecutionPlanBinding,
 )
+from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
 from moonmind.workflows.temporal.artifacts import (
     LocalTemporalArtifactStore,
     TemporalArtifactService,
@@ -44,6 +48,7 @@ from moonmind.workflows.temporal.runtime.workspace_locators import (
     SandboxWorkspaceRecord,
     SandboxWorkspaceRecordStore,
 )
+from tests.helpers.omnigent_files import SESSION, FileServer
 
 WORKFLOW_ID = "saved-finalization"
 STEP_ID = f"{WORKFLOW_ID}:run-1:implement:execution:1"
@@ -342,5 +347,106 @@ async def test_saved_candidate_survives_owned_cleanup_and_finishes_without_rerun
         phases = (await store.get(binding.bindingId)).phaseResults
         assert phases["saved"] == saved
         assert phases["restoration"]["restorationEvidenceRef"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_required_file_listing_keeps_the_saved_workspace(
+    tmp_path, monkeypatch
+):
+    """A run that fails for missing file evidence still saves its workspace."""
+
+    class FinishedTurn(OmnigentHttpClient):
+        async def list_agents(self):
+            return {"items": [{"id": "agent-1", "name": "codex-native-ui"}]}
+
+        async def create_session(self, payload):
+            return {"id": SESSION}
+
+        async def post_event(self, session_id, payload):
+            return {}
+
+        async def stream_events(self, session_id):
+            yield {"type": "response.completed"}
+
+        async def get_session(self, session_id):
+            return {"id": session_id, "status": "completed", "summary": "done"}
+
+    server = FileServer(50, page_size=20, fault="error")
+    monkeypatch.setenv("OMNIGENT_ENABLED", "true")
+    monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+    monkeypatch.setattr(
+        "moonmind.omnigent.execute.OmnigentHttpClient",
+        lambda **_: FinishedTurn(
+            base_url="https://omnigent.test",
+            transport=httpx.MockTransport(server.answer),
+            connect_outage_grace_seconds=0,
+        ),
+    )
+    root = tmp_path / "worker"
+    workspace, head = _candidate_workspace(root)
+    monkeypatch.setattr(
+        TemporalArtifactService,
+        "_build_store_from_settings",
+        staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "durable")),
+    )
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        gateway = TemporalOmnigentArtifactGateway(session_factory=sessions)
+        computed = await run_omnigent_execution(
+            AgentExecutionRequest(
+                agentKind="external",
+                agentId="omnigent",
+                correlationId=WORKFLOW_ID,
+                idempotencyKey="strict-harvest",
+                parameters={
+                    "omnigent": {
+                        "agent": {"agentName": "codex-native-ui"},
+                        "session": {"allowEmptyWorkspace": True},
+                        "prompt": {"text": "Do the task"},
+                        "capture": {"requireFullEvidence": True},
+                    }
+                },
+            ),
+            artifact_gateway=gateway,
+        )
+        assert computed.failure_class == "system_error"
+        assert (
+            computed.provider_error_code
+            == "omnigent_required_resource_evidence_missing"
+        )
+
+        request = await _request(gateway)
+        store = InMemoryStableRuntimeBindingStore()
+        binding = await store.create_initial(
+            execution_plan_ref=request.step_execution.omnigent_execution_plan.plan_ref,
+            idempotency_key=request.idempotency_key,
+            provider_leases={},
+        )
+        sink = RuntimeBindingSessionAuthoritySink(store, binding)
+        await sink.record_phase("workspace", {"workspaceSpec": request.workspace_spec})
+        publisher = OmnigentWorkspacePublicationService(root, artifact_gateway=gateway)
+        realizer, _released = _owned_cleanup_realizer(store, publisher)
+
+        finished = await realizer._finish_execution(request, sink, computed)
+
+        assert finished.failure_class == "system_error"
+        assert finished.metadata["workPreserved"] is True
+        saved = finished.metadata["savedWorkspaceCheckpoint"]
+        archive = await gateway.read_bytes(saved["archiveRef"])
+        assert "sha256:" + hashlib.sha256(archive).hexdigest() == saved["archiveDigest"]
+        # The harvest reads Omnigent's copy and leaves the workspace itself alone.
+        assert _git(workspace, "rev-parse", "HEAD") == head
+        assert (workspace / "app.py").read_text() == "print('uncommitted edit')\n"
+        # The failed listing still saved the files it had read.
+        manifest = json.loads(
+            await gateway.read_bytes(computed.metadata["captureManifestRef"])
+        )
+        assert len(manifest["workspaceFiles"]) == 20
+        assert len(manifest["sessionFiles"]) == 50
     finally:
         await engine.dispose()

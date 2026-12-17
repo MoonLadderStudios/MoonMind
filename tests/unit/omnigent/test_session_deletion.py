@@ -71,6 +71,7 @@ class _Omnigent:
         self.more_files = False
         self.children: dict[str, list[dict[str, Any]]] = {}
         self.child_files: list[dict[str, Any]] = []
+        self.more_child_files = False
         # Children whose parent is not the session itself, and closed children.
         self.parents: dict[str, str] = {}
         self.archived: set[str] = set()
@@ -193,7 +194,7 @@ class _Omnigent:
 
     async def list_session_files(self, session_id: str, **_: Any) -> dict[str, Any]:
         if session_id in self.children:
-            return {"data": self.child_files, "has_more": False}
+            return {"data": self.child_files, "has_more": self.more_child_files}
         self._read("list_session_files")
         return {"data": self.files, "has_more": self.more_files}
 
@@ -355,6 +356,10 @@ SAVE_FAILURES = {
     "session_listing": ({"failures": {"list_sessions": _error(503)}}, None),
     "child_files": (
         {"children": {"child-1": []}, "child_files": [{"id": "child-file"}]},
+        None,
+    ),
+    "child_files_held_back": (
+        {"children": {"child-1": []}, "more_child_files": True},
         None,
     ),
     "archived_child_files": (

@@ -953,14 +953,14 @@ class OmnigentHttpClient:
         )
 
     async def list_workspace_files(
-        self, session_id: str, *, limit: int | None = None
+        self, session_id: str, *, limit: int | None = None, after: str | None = None
     ) -> dict[str, Any]:
-        """List the workspace root. Stock servers return 20 entries by default."""
+        """Read one page of the workspace root, 20 entries unless asked for more."""
         return await self._request(
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/filesystem",
-            **({"params": {"limit": limit}} if limit else {}),
+            **_page_params(limit, after),
         )
 
     async def get_workspace_file(self, session_id: str, path: str) -> bytes:
@@ -1023,13 +1023,13 @@ class OmnigentHttpClient:
         return response.content
 
     async def list_session_files(
-        self, session_id: str, *, limit: int | None = None
+        self, session_id: str, *, limit: int | None = None, after: str | None = None
     ) -> dict[str, Any]:
-        """List session files. Stock servers return 20 entries by default."""
+        """Read one page of session files, 20 entries unless asked for more."""
         return await self._request(
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}/resources/files",
-            **({"params": {"limit": limit}} if limit else {}),
+            **_page_params(limit, after),
         )
 
     async def get_session_file_content(self, session_id: str, file_id: str) -> bytes:
@@ -1353,6 +1353,12 @@ class OmnigentHttpClient:
             return self._redact(str(exc))
         detail = str(exc).strip() or type(exc).__name__
         return self._redact(f"Omnigent transport error: {detail}")
+
+
+def _page_params(limit: int | None, after: str | None) -> dict[str, Any]:
+    params = {"limit": limit, "after": after}
+    params = {key: value for key, value in params.items() if value}
+    return {"params": params} if params else {}
 
 
 def _is_json_resource_response(response: httpx.Response) -> bool:

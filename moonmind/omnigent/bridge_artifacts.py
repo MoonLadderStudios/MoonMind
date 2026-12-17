@@ -1839,39 +1839,14 @@ async def _capture_artifact_json(
     return ref
 
 
-async def capture_artifact_json(
-    gateway: OmnigentArtifactGateway,
-    request: AgentExecutionRequest,
-    refs: dict[str, str],
-    *,
-    key: str,
-    name: str,
-    payload: Any,
-    link_type: str,
-) -> str:
-    return await _capture_artifact_json(
-        gateway,
-        request,
-        refs,
-        key=key,
-        name=name,
-        payload=payload,
-        link_type=link_type,
-    )
-
-
 def _compact_summary(value: object | None, *, fallback: str) -> str:
     text = str(value or fallback).strip() or fallback
     return text[:4096]
 
 
 # Diff/patch capture is capability-probed and never fatal on its own (§12.3), so
-# `workspaceDiffsUnavailable`/`patchUnavailable` are intentionally excluded here.
-_HARVEST_UNAVAILABLE_KEYS = (
-    "changedFilesUnavailable",
-    "workspaceFilesUnavailable",
-    "sessionFilesUnavailable",
-)
+# `workspaceDiffs` is intentionally excluded here.
+_HARVESTED_FILE_KINDS = ("changedFiles", "workspaceFiles", "sessionFiles")
 
 
 def _capture_requires_full_evidence(capture_policy: dict[str, Any] | None) -> bool:
@@ -1881,19 +1856,23 @@ def _capture_requires_full_evidence(capture_policy: dict[str, Any] | None) -> bo
 
 
 def _optional_resource_harvest_failed(manifest: dict[str, Any]) -> bool:
-    """True when an optional resource-harvest step recorded an unavailable row.
+    """True when an optional resource-harvest step did not save every listed file.
 
     Diff/patch capability probes are excluded because §12.3 keeps them
     non-fatal; only changed-file, workspace-file, and session-file harvest
     failures count toward the §17 optional-resource-harvest outcome.
     """
 
-    if any(manifest.get(key) for key in _HARVEST_UNAVAILABLE_KEYS):
+    if any(
+        manifest.get(f"{kind}{state}")
+        for kind in _HARVESTED_FILE_KINDS
+        for state in ("Unavailable", "Incomplete")
+    ):
         return True
     return any(
         isinstance(item, dict) and item.get("unavailable")
-        for group in ("changedFiles", "workspaceFiles", "sessionFiles")
-        for item in (manifest.get(group) or [])
+        for kind in _HARVESTED_FILE_KINDS
+        for item in (manifest.get(kind) or [])
     )
 
 
@@ -2310,326 +2289,6 @@ def _assert_no_provider_native_refs(refs: list[str]) -> None:
         )
 
 
-class BridgeResourceHarvester:
-    """Harvest Omnigent resources into MoonMind-owned artifact refs."""
-
-    def __init__(
-        self,
-        *,
-        client: Any,
-        artifact_gateway: OmnigentArtifactGateway,
-        request: AgentExecutionRequest,
-        session_id: str,
-        manifest: dict[str, Any],
-        refs: dict[str, str],
-    ) -> None:
-        self._client = client
-        self._artifact_gateway = artifact_gateway
-        self._request = request
-        self._session_id = session_id
-        self._manifest = manifest
-        self._refs = refs
-
-    async def harvest_child_sessions(self, raw_events: list[dict[str, Any]]) -> None:
-        child_session_ids = _child_session_ids(
-            raw_events,
-            parent_session_id=self._session_id,
-        )
-        self._manifest["childSessions"] = len(child_session_ids)
-        if not child_session_ids:
-            return
-        child_ref = await self._artifact_gateway.write_text(
-            request=self._request,
-            name="runtime.omnigent.child_sessions.jsonl",
-            payload=_jsonl(
-                [
-                    {"childSessionId": child_session_id}
-                    for child_session_id in child_session_ids
-                ]
-            ),
-            link_type="runtime.omnigent.child_sessions",
-            content_type="application/x-ndjson",
-        )
-        self._refs["childSessionsRef"] = child_ref
-        self._manifest["childSessionsRef"] = child_ref
-        child_snapshots: list[dict[str, str]] = []
-        if self._client is not None:
-            for child_session_id in child_session_ids:
-                try:
-                    child_snapshot = await self._client.get_session(child_session_id)
-                except Exception as exc:
-                    child_snapshots.append(
-                        {
-                            "childSessionId": child_session_id,
-                            "unavailable": _compact_summary(
-                                exc,
-                                fallback="child session snapshot unavailable",
-                            ),
-                        }
-                    )
-                    continue
-                child_snapshot_ref = await capture_artifact_json(
-                    self._artifact_gateway,
-                    self._request,
-                    self._refs,
-                    key=f"childSessionSnapshotRef:{child_session_id}",
-                    name=f"runtime.omnigent.child_sessions/{child_session_id}.json",
-                    payload=child_snapshot,
-                    link_type="runtime.omnigent.child_session.snapshot",
-                )
-                child_snapshots.append(
-                    {
-                        "childSessionId": child_session_id,
-                        "snapshotRef": child_snapshot_ref,
-                    }
-                )
-        self._manifest["childSessionEvidence"] = child_snapshots
-
-    async def harvest_resources(
-        self,
-        *,
-        capture_policy: dict[str, Any] | None,
-    ) -> None:
-        changed_items: list[dict[str, Any]] = []
-        if _capture_enabled(capture_policy, "changedFiles"):
-            changed_items = await self.harvest_changed_files()
-        if _capture_enabled(capture_policy, "workspaceFiles"):
-            await self.harvest_workspace_files()
-        await self.harvest_workspace_diffs(changed_items=changed_items)
-        if _capture_enabled(capture_policy, "sessionFiles"):
-            await self.harvest_session_files()
-        _reconcile_changed_file_evidence(self._manifest)
-
-    async def harvest_changed_files(self) -> list[dict[str, Any]]:
-        try:
-            changed = await self._client.list_changed_files(self._session_id)
-        except Exception as exc:
-            self._manifest["changedFilesUnavailable"] = _compact_summary(
-                exc,
-                fallback="changed files unavailable",
-            )
-            return []
-        index_ref = await capture_artifact_json(
-            self._artifact_gateway,
-            self._request,
-            self._refs,
-            key="changedFilesIndexRef",
-            name="output.omnigent.changed_files.index.json",
-            payload=changed,
-            link_type="output.omnigent.changed_files.index",
-        )
-        self._manifest["changedFilesIndexRef"] = index_ref
-        file_items = _resource_items(changed)[:_MAX_OMNIGENT_HARVEST_ITEMS]
-        harvested: list[dict[str, Any]] = []
-        for item in file_items:
-            path = str(
-                item.get("path")
-                or item.get("file_path")
-                or item.get("filePath")
-                or item.get("name")
-                or ""
-            ).strip()
-            if not path:
-                continue
-            try:
-                content = await self._client.get_workspace_file(self._session_id, path)
-            except Exception as exc:
-                harvested.append(
-                    {
-                        "path": path,
-                        "unavailable": _compact_summary(
-                            exc,
-                            fallback="changed file content unavailable",
-                        ),
-                    }
-                )
-                continue
-            if unavailable := _content_limit_reason(content):
-                harvested.append({"path": path, "unavailable": unavailable})
-                continue
-            ref = await self._artifact_gateway.write_bytes(
-                request=self._request,
-                name=f"output.omnigent.changed_files/{path}",
-                payload=content,
-                link_type="output.omnigent.changed_file",
-            )
-            harvested.append({"path": path, "artifactRef": ref})
-        self._manifest["changedFiles"] = harvested
-        self._manifest.setdefault("patchUnavailable", True)
-        return file_items
-
-    async def harvest_workspace_files(self) -> None:
-        try:
-            files = await self._client.list_workspace_files(self._session_id)
-        except Exception as exc:
-            self._manifest["workspaceFilesUnavailable"] = _compact_summary(
-                exc,
-                fallback="workspace files unavailable",
-            )
-            return
-        index_ref = await capture_artifact_json(
-            self._artifact_gateway,
-            self._request,
-            self._refs,
-            key="workspaceFilesIndexRef",
-            name="output.omnigent.workspace_files.index.json",
-            payload=files,
-            link_type="output.omnigent.workspace_files.index",
-        )
-        self._manifest["workspaceFilesIndexRef"] = index_ref
-        harvested: list[dict[str, Any]] = []
-        for item in _resource_items(files)[:_MAX_OMNIGENT_HARVEST_ITEMS]:
-            path = _resource_path(item)
-            if not path:
-                continue
-            if str(item.get("type") or item.get("kind") or "").strip().lower() in {
-                "dir",
-                "directory",
-                "folder",
-            }:
-                harvested.append({"path": path, "skipped": "directory"})
-                continue
-            try:
-                content = await self._client.get_workspace_file(self._session_id, path)
-            except Exception as exc:
-                harvested.append(
-                    {
-                        "path": path,
-                        "unavailable": _compact_summary(
-                            exc,
-                            fallback="workspace file content unavailable",
-                        ),
-                    }
-                )
-                continue
-            if unavailable := _content_limit_reason(content):
-                harvested.append({"path": path, "unavailable": unavailable})
-                continue
-            ref = await self._artifact_gateway.write_bytes(
-                request=self._request,
-                name=f"output.omnigent.workspace_files/{path}",
-                payload=content,
-                link_type="output.omnigent.workspace_file",
-            )
-            harvested.append({"path": path, "artifactRef": ref})
-        self._manifest["workspaceFiles"] = harvested
-
-    async def harvest_workspace_diffs(
-        self,
-        *,
-        changed_items: list[dict[str, Any]],
-    ) -> None:
-        paths = [
-            path for path in (_resource_path(item) for item in changed_items) if path
-        ][:_MAX_OMNIGENT_HARVEST_ITEMS]
-        if not paths:
-            self._manifest["workspaceDiffs"] = []
-            self._manifest["patchUnavailable"] = True
-            return
-        harvested: list[dict[str, Any]] = []
-        for path in paths:
-            try:
-                diff = await self._client.get_workspace_diff(self._session_id, path)
-            except Exception as exc:
-                self._manifest["workspaceDiffsUnavailable"] = _compact_summary(
-                    exc,
-                    fallback="workspace diff capability unavailable",
-                )
-                self._manifest["patchUnavailable"] = True
-                return
-            if unavailable := _content_limit_reason(diff):
-                harvested.append({"path": path, "unavailable": unavailable})
-                continue
-            ref = await self._artifact_gateway.write_bytes(
-                request=self._request,
-                name=f"output.omnigent.workspace_diffs/{path}.diff",
-                payload=diff,
-                link_type="output.omnigent.workspace_diff",
-                content_type="text/x-diff",
-            )
-            harvested.append({"path": path, "artifactRef": ref})
-        self._manifest["workspaceDiffs"] = harvested
-        self._manifest["patchUnavailable"] = not bool(harvested)
-
-    async def harvest_session_files(self) -> None:
-        try:
-            files = await self._client.list_session_files(self._session_id)
-        except Exception as exc:
-            self._manifest["sessionFilesUnavailable"] = _compact_summary(
-                exc,
-                fallback="session files unavailable",
-            )
-            return
-        index_ref = await capture_artifact_json(
-            self._artifact_gateway,
-            self._request,
-            self._refs,
-            key="sessionFilesIndexRef",
-            name="output.omnigent.session_files.index.json",
-            payload=files,
-            link_type="output.omnigent.session_files.index",
-        )
-        self._manifest["sessionFilesIndexRef"] = index_ref
-        harvested: list[dict[str, Any]] = []
-        for item in _resource_items(files)[:_MAX_OMNIGENT_HARVEST_ITEMS]:
-            file_id = str(
-                item.get("id") or item.get("file_id") or item.get("fileId") or ""
-            ).strip()
-            filename = str(item.get("filename") or item.get("name") or file_id).strip()
-            if not file_id:
-                continue
-            try:
-                content = await self._client.get_session_file_content(
-                    self._session_id,
-                    file_id,
-                )
-            except Exception as exc:
-                harvested.append(
-                    {
-                        "fileId": file_id,
-                        "filename": filename,
-                        "unavailable": _compact_summary(
-                            exc,
-                            fallback="session file content unavailable",
-                        ),
-                    }
-                )
-                continue
-            if unavailable := _content_limit_reason(content):
-                harvested.append(
-                    {
-                        "fileId": file_id,
-                        "filename": filename,
-                        "unavailable": unavailable,
-                    }
-                )
-                continue
-            ref = await self._artifact_gateway.write_bytes(
-                request=self._request,
-                name=f"output.omnigent.session_files/{file_id}/{filename}",
-                payload=content,
-                link_type="output.omnigent.session_file",
-            )
-            metadata_ref = await capture_artifact_json(
-                self._artifact_gateway,
-                self._request,
-                self._refs,
-                key=f"sessionFileMetadataRef:{file_id}",
-                name=f"output.omnigent.session_files/{file_id}/metadata.json",
-                payload=item,
-                link_type="output.omnigent.session_file.metadata",
-            )
-            harvested.append(
-                {
-                    "fileId": file_id,
-                    "filename": filename,
-                    "artifactRef": ref,
-                    "metadataRef": metadata_ref,
-                }
-            )
-        self._manifest["sessionFiles"] = harvested
-
-
 def _capture_enabled(capture_policy: dict[str, Any] | None, key: str) -> bool:
     if capture_policy is None:
         return True
@@ -2720,7 +2379,9 @@ async def _harvest_changed_files(
         )
         harvested.append(_harvested_resource(path, ref, content))
     manifest["changedFiles"] = harvested
-    _note_incomplete_listing(manifest, "changedFiles", changed, harvested)
+    _note_incomplete_listing(
+        manifest, "changedFiles", _unpaged_listing_gap(changed, harvested)
+    )
     manifest.setdefault("patchUnavailable", True)
     return file_items
 
@@ -2734,12 +2395,12 @@ async def _harvest_workspace_files(
     manifest: dict[str, Any],
     refs: dict[str, str],
     deadline: float,
-    list_limit: int | None = None,
 ) -> None:
     try:
-        files = await _capture_read(
-            _with_limit(client.list_workspace_files, list_limit),
+        listing = await _read_listing(
+            client.list_workspace_files,
             session_id,
+            identify=_resource_path,
             deadline=deadline,
         )
     except Exception as exc:
@@ -2754,15 +2415,12 @@ async def _harvest_workspace_files(
         refs,
         key="workspaceFilesIndexRef",
         name="output.omnigent.workspace_files.index.json",
-        payload=files,
+        payload=listing.index,
         link_type="output.omnigent.workspace_files.index",
     )
     manifest["workspaceFilesIndexRef"] = index_ref
     harvested: list[dict[str, Any]] = []
-    for item in _resource_items(files)[:_MAX_OMNIGENT_HARVEST_ITEMS]:
-        path = _resource_path(item)
-        if not path:
-            continue
+    for path, item in listing.entries.items():
         if str(item.get("type") or item.get("kind") or "").strip().lower() in {
             "dir",
             "directory",
@@ -2796,7 +2454,9 @@ async def _harvest_workspace_files(
         )
         harvested.append(_harvested_resource(path, ref, content))
     manifest["workspaceFiles"] = harvested
-    _note_incomplete_listing(manifest, "workspaceFiles", files, harvested)
+    _note_incomplete_listing(
+        manifest, "workspaceFiles", listing.incomplete, error=listing.error
+    )
 
 
 async def _harvest_workspace_diffs(
@@ -2863,12 +2523,12 @@ async def _harvest_session_files(
     manifest: dict[str, Any],
     refs: dict[str, str],
     deadline: float,
-    list_limit: int | None = None,
 ) -> None:
     try:
-        files = await _capture_read(
-            _with_limit(client.list_session_files, list_limit),
+        listing = await _read_listing(
+            client.list_session_files,
             session_id,
+            identify=_session_file_id,
             deadline=deadline,
         )
     except Exception as exc:
@@ -2883,18 +2543,13 @@ async def _harvest_session_files(
         refs,
         key="sessionFilesIndexRef",
         name="output.omnigent.session_files.index.json",
-        payload=files,
+        payload=listing.index,
         link_type="output.omnigent.session_files.index",
     )
     manifest["sessionFilesIndexRef"] = index_ref
     harvested: list[dict[str, Any]] = []
-    for item in _resource_items(files)[:_MAX_OMNIGENT_HARVEST_ITEMS]:
-        file_id = str(
-            item.get("id") or item.get("file_id") or item.get("fileId") or ""
-        ).strip()
+    for file_id, item in listing.entries.items():
         filename = str(item.get("filename") or item.get("name") or file_id).strip()
-        if not file_id:
-            continue
         try:
             content = await _capture_read(
                 client.get_session_file_content, session_id, file_id, deadline=deadline
@@ -2946,7 +2601,9 @@ async def _harvest_session_files(
             }
         )
     manifest["sessionFiles"] = harvested
-    _note_incomplete_listing(manifest, "sessionFiles", files, harvested)
+    _note_incomplete_listing(
+        manifest, "sessionFiles", listing.incomplete, error=listing.error
+    )
 
 
 def _resource_content_type(path: str) -> str:
@@ -2980,10 +2637,6 @@ def _resource_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def _with_limit(read: Callable[..., Any], limit: int | None) -> Callable[..., Any]:
-    return read if limit is None else partial(read, limit=limit)
-
-
 def _listing_entries(payload: Any) -> tuple[list[Any] | None, bool]:
     """Return a listing's raw entries and whether the server held more back."""
 
@@ -3001,24 +2654,137 @@ def _listing_entries(payload: Any) -> tuple[list[Any] | None, bool]:
     return payload, more
 
 
-def _note_incomplete_listing(
-    manifest: dict[str, Any],
-    kind: str,
-    payload: Any,
-    harvested: list[dict[str, Any]],
-) -> None:
-    """Record why ``harvested`` does not account for every listed entry."""
+@dataclass(frozen=True)
+class _Listing:
+    """What reading one paged listing returned, and why it may lack entries."""
+
+    entries: dict[str, dict[str, Any]]
+    pages: list[dict[str, Any]]
+    incomplete: str | None
+    error: str | None
+
+    @property
+    def index(self) -> dict[str, Any]:
+        """Keep each response as the server sent it, so none looks like the whole."""
+
+        return {
+            "pages": self.pages,
+            "incomplete": self.incomplete,
+            "error": self.error,
+        }
+
+
+async def _read_listing(
+    read: Callable[..., Awaitable[Any]],
+    session_id: str,
+    *,
+    identify: Callable[[dict[str, Any]], str],
+    deadline: float,
+) -> _Listing:
+    """Read a listing page by page until it ends, fills the cap or runs out of time.
+
+    Only ``has_more`` tells whether a page is the last: Omnigent ends a page
+    early when its entries are long. It answers a cursor it does not know with
+    the first page, so a page without new entries means that the cursor failed.
+    A failed first page raises; a later one keeps the pages before it.
+    """
+
+    entries: dict[str, dict[str, Any]] = {}
+    pages: list[dict[str, Any]] = []
+    after: str | None = None
+    incomplete: str | None = None
+    error: str | None = None
+    unidentified = False
+    while True:
+        try:
+            page = await _capture_read(
+                partial(read, limit=_MAX_OMNIGENT_HARVEST_ITEMS, after=after),
+                session_id,
+                deadline=deadline,
+            )
+        except Exception as exc:
+            if not pages:
+                raise
+            incomplete = (
+                "listing_deadline_exceeded"
+                if isinstance(exc, TimeoutError)
+                else "listing_read_failed"
+            )
+            error = _compact_summary(exc, fallback="listing page unavailable")
+            break
+        pages.append({"after": after, "response": page})
+        found, more = _listing_entries(page)
+        if found is None:
+            incomplete = "unrecognized_listing"
+            break
+        known = len(entries)
+        for entry in found:
+            identity = identify(entry) if isinstance(entry, dict) else ""
+            if identity:
+                entries.setdefault(identity, entry)
+            else:
+                unidentified = True
+        if len(entries) > _MAX_OMNIGENT_HARVEST_ITEMS or (
+            more and len(entries) == _MAX_OMNIGENT_HARVEST_ITEMS
+        ):
+            incomplete = "listing_truncated"
+            break
+        if not more:
+            if unidentified:
+                incomplete = "unidentified_entry"
+            break
+        after = str(page.get("last_id") or "")
+        if not after or len(entries) == known:
+            incomplete = "listing_cursor_invalid"
+            break
+    return _Listing(
+        entries=dict(list(entries.items())[:_MAX_OMNIGENT_HARVEST_ITEMS]),
+        pages=pages,
+        incomplete=incomplete,
+        error=error,
+    )
+
+
+def _unpaged_listing_gap(payload: Any, harvested: list[dict[str, Any]]) -> str | None:
+    """Say why ``harvested`` does not account for every entry of one response."""
 
     entries, more = _listing_entries(payload)
     if entries is None:
-        reason = "unrecognized_listing"
-    elif more or len(entries) > _MAX_OMNIGENT_HARVEST_ITEMS:
-        reason = "listing_truncated"
-    elif len(harvested) < len(entries):
-        reason = "unidentified_entry"
-    else:
+        return "unrecognized_listing"
+    if more or len(entries) > _MAX_OMNIGENT_HARVEST_ITEMS:
+        return "listing_truncated"
+    return "unidentified_entry" if len(harvested) < len(entries) else None
+
+
+_INCOMPLETE_LISTING_MESSAGES = {
+    "listing_truncated": (
+        f"At most {_MAX_OMNIGENT_HARVEST_ITEMS} listed entries are saved, "
+        "and this listing has more."
+    ),
+    "listing_deadline_exceeded": "Time ran out before the whole listing was read.",
+    "listing_read_failed": "A later page of the listing could not be read.",
+    "listing_cursor_invalid": (
+        "Omnigent said the listing continues but did not return the next entries."
+    ),
+    "unrecognized_listing": "Omnigent did not answer with a listing.",
+    "unidentified_entry": "Some listed entries have no path or ID to save them by.",
+}
+
+
+def _note_incomplete_listing(
+    manifest: dict[str, Any],
+    kind: str,
+    reason: str | None,
+    *,
+    error: str | None = None,
+) -> None:
+    """Record that a listing has entries this capture did not see or save."""
+
+    if reason is None:
         return
     manifest.setdefault("incompleteListings", {})[kind] = reason
+    message = _INCOMPLETE_LISTING_MESSAGES[reason]
+    manifest[f"{kind}Incomplete"] = f"{message} {error}" if error else message
 
 
 def _patch_is_unsupported(exc: Exception) -> bool:
@@ -3184,10 +2950,10 @@ async def _complete_child_snapshot(
     )
     if gap := snapshot[TRANSCRIPT_GAP_KEY]:
         raise OmnigentContractError(f"child session is incomplete: {gap}")
-    files, _more = _listing_entries(
+    files, more = _listing_entries(
         await _capture_read(client.list_session_files, session_id, deadline=deadline)
     )
-    if files is None or files:
+    if files is None or files or more:
         raise OmnigentContractError("child session files are not captured")
     return snapshot
 
@@ -3247,6 +3013,12 @@ def _resource_path(item: dict[str, Any]) -> str:
         .strip()
         .strip("/")
     )
+
+
+def _session_file_id(item: dict[str, Any]) -> str:
+    return str(
+        item.get("id") or item.get("file_id") or item.get("fileId") or ""
+    ).strip()
 
 
 def _child_session_ids(
@@ -3450,26 +3222,18 @@ def _capture_resource_groups(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         )
         if manifest.get(ref_key)
     ]
-    unavailable_by_group = {
-        "changed_files": "changedFilesUnavailable",
-        "diffs": "workspaceDiffsUnavailable",
-        "workspace_files": "workspaceFilesUnavailable",
-        "session_files": "sessionFilesUnavailable",
-    }
     groups: list[dict[str, Any]] = []
     for key, title, manifest_key in definitions:
         raw_items = manifest.get(manifest_key, [])
         items = list(raw_items) if isinstance(raw_items, list) else []
         if key == "manifests":
             items.extend(index_items)
-        unavailable_key = unavailable_by_group.get(key)
-        if unavailable_key and manifest.get(unavailable_key):
-            items.append(
-                {
-                    "label": f"{title} unavailable",
-                    "unavailable": str(manifest[unavailable_key]),
-                }
-            )
+        for state in ("unavailable", "incomplete"):
+            if reason := manifest.get(f"{manifest_key}{state.title()}"):
+                # First, because the panel shows only the start of a long group.
+                items.insert(
+                    0, {"label": f"{title} {state}", "unavailable": str(reason)}
+                )
         groups.append({"groupKey": key, "title": title, "items": items})
     return groups
 
@@ -3480,7 +3244,8 @@ def _capture_resource_projection(manifest: dict[str, Any]) -> dict[str, Any]:
     groups: list[dict[str, Any]] = []
     for group in _capture_resource_groups(manifest):
         resources: list[dict[str, Any]] = []
-        for item in group["items"][:_MAX_OMNIGENT_HARVEST_ITEMS]:
+        # A full group also has a row that says what it is missing.
+        for item in group["items"][: _MAX_OMNIGENT_HARVEST_ITEMS + 1]:
             if not isinstance(item, dict):
                 continue
             artifact_ref = str(
@@ -3777,7 +3542,6 @@ async def _build_capture_bundle_impl(
     resources_harvested = bool(
         evidence_enabled and harvest_resources and client is not None and session_id
     )
-    list_limit = _MAX_OMNIGENT_HARVEST_ITEMS if before_deletion else None
     if resources_harvested:
         changed_items: list[dict[str, Any]] = []
         if _capture_enabled(capture_policy, "changedFiles"):
@@ -3799,7 +3563,6 @@ async def _build_capture_bundle_impl(
                 manifest=manifest,
                 refs=refs,
                 deadline=harvest_deadline,
-                list_limit=list_limit,
             )
         await _harvest_workspace_diffs(
             client=client,
@@ -3820,7 +3583,6 @@ async def _build_capture_bundle_impl(
                 manifest=manifest,
                 refs=refs,
                 deadline=harvest_deadline,
-                list_limit=list_limit,
             )
     _associate_resource_events(manifest, normalized_events)
     _reconcile_changed_file_evidence(manifest)
@@ -3855,7 +3617,7 @@ async def _build_capture_bundle_impl(
     unavailable_reasons = {
         key: value
         for key, value in manifest.items()
-        if key.endswith("Unavailable") and value
+        if key.endswith(("Unavailable", "Incomplete")) and value
     }
     manifest["evidenceCompleteness"] = {
         "status": (
@@ -4115,7 +3877,6 @@ def _jsonl(events: list[dict[str, Any]]) -> str:
 
 
 __all__ = [
-    "BridgeResourceHarvester",
     "LocalOmnigentArtifactGateway",
     "OmnigentArtifactError",
     "OmnigentArtifactGateway",
@@ -4123,7 +3884,6 @@ __all__ = [
     "OmnigentContractError",
     "build_omnigent_terminal_refs",
     "build_omnigent_result",
-    "capture_artifact_json",
     "last_session_item_id",
     "saved_transcript_gap",
     "_build_capture_bundle",
