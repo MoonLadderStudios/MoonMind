@@ -1483,7 +1483,11 @@ def _is_json_resource_response(response: httpx.Response) -> bool:
 def _iter_validated_sse_frame(frame: bytes | bytearray) -> Iterable[dict[str, Any]]:
     """Validate every data line before yielding, without retaining parsed rows."""
 
-    for emit in (False, True):
+    # Only data lines can be malformed, so an ordinary frame with one of them has
+    # nothing left to check once that line is parsed. Several lines are parsed
+    # twice, because holding every parsed row can cost far more than the frame.
+    data_lines = frame.startswith(b"data:") + frame.count(b"\ndata:")
+    for emit in (False, True) if data_lines > 1 else (True,):
         start = 0
         while start < len(frame):
             newline = frame.find(b"\n", start)
