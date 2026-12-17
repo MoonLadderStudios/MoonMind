@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -16,7 +17,7 @@ from typing import Any, Literal
 import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_service.api.instance_access import access_user_id, is_instance_operator
@@ -1498,12 +1499,11 @@ async def get_omnigent_execution_readiness(
 ) -> OmnigentExecutionReadiness:
     """Compile generic launchability with the planner's catalog/selector data."""
 
-    from api_service.db.base import async_session_maker
     from api_service.db.models import OmnigentAgentProfile, OmnigentAgentProfileVersion
     from api_service.services.profile_execution_selection import (
         configuration_accepts_profile,
     )
-    from moonmind.omnigent.harness_platform.agent_profile import validate_agent_profile
+    from moonmind.omnigent.harness_platform.agent_profile import OmnigentAgentProfileV2
     from moonmind.omnigent.harness_platform.catalog import (
         TrustState,
         assert_catalog_refresh_attests,
@@ -1546,23 +1546,52 @@ async def get_omnigent_execution_readiness(
         for profile in provider_profiles
         if _can_view_profile(profile, current_user)
     ]
-    catalogs = DbHarnessCatalogRepository(async_session_maker)
-    selector = OmnigentHostClassSelector()
-    rollout_catalog = resolve_runtime_target_catalog()
-    targets: list[GenericExecutionTargetReadiness] = []
-    for profile_row in profiles:
-        version = await session.scalar(
-            select(OmnigentAgentProfileVersion).where(
-                OmnigentAgentProfileVersion.profile_id == profile_row.profile_id,
-                OmnigentAgentProfileVersion.version == profile_row.active_version,
+    versions = {
+        version.profile_id: version
+        for version in (
+            await session.execute(
+                select(OmnigentAgentProfileVersion).where(
+                    tuple_(
+                        OmnigentAgentProfileVersion.profile_id,
+                        OmnigentAgentProfileVersion.version,
+                    ).in_([(row.profile_id, row.active_version) for row in profiles])
+                )
             )
-        )
+        ).scalars()
+    }
+    selected: list[tuple[OmnigentAgentProfileVersion, OmnigentAgentProfileV2]] = []
+    for profile_row in profiles:
+        version = versions.get(profile_row.profile_id)
         if (
             version is None
             or version.document.get("schemaVersion")
             != "moonmind.omnigent-agent-profile.v2"
         ):
             continue
+        try:
+            # Admission validates v2 strictly too. The v1 decoder would accept
+            # a broken v2 document and offer a target admission then refuses.
+            profile = OmnigentAgentProfileV2.model_validate(version.document)
+        except ValidationError:
+            continue
+        selected.append((version, profile))
+    # Profiles share endpoints and catalogs, so each is read once for this
+    # response, on this request's connection. Nothing outlives the response:
+    # the next poll reads trust again.
+    catalogs = DbHarnessCatalogRepository(lambda: nullcontext(session))
+    latest_refs = await catalogs.latest_refs(
+        profile.endpointRef for _, profile in selected
+    )
+    loaded_catalogs = await catalogs.load_many(
+        {
+            *latest_refs.values(),
+            *(profile.harness.catalogRef for _, profile in selected),
+        }
+    )
+    selector = OmnigentHostClassSelector()
+    rollout_catalog = resolve_runtime_target_catalog()
+    targets: list[GenericExecutionTargetReadiness] = []
+    for version, profile in selected:
         reasons: list[GateReason] = []
         if not generic_host_enabled():
             reasons.append(_reason("generic_realizer_not_ready"))
@@ -1571,10 +1600,6 @@ async def get_omnigent_execution_readiness(
             or version.validation_result.get("ready") is not True
         ):
             reasons.append(_reason("agent_profile_not_ready"))
-        try:
-            profile = validate_agent_profile(dict(version.document))
-        except Exception:
-            continue
         if profile.harness.id == "opencode-native" and not opencode_support_enabled():
             reasons.append(_reason("opencode_support_not_qualified"))
         # One versioned rollout authority decides whether this exact harness x
@@ -1600,8 +1625,8 @@ async def get_omnigent_execution_readiness(
         )
         if rollout_blocked:
             reasons.append(_reason("runtime_provider_rollout_unavailable"))
-        catalog = await catalogs.load(profile.harness.catalogRef)
-        fresh_catalog = await catalogs.latest(profile.endpointRef)
+        catalog = loaded_catalogs.get(profile.harness.catalogRef)
+        fresh_catalog = loaded_catalogs.get(latest_refs.get(profile.endpointRef))
         harness = None
         trust = None
         if catalog is None or fresh_catalog is None:
@@ -1710,10 +1735,10 @@ async def get_omnigent_execution_readiness(
             reasons.append(_reason("host_class_unavailable"))
         targets.append(
             GenericExecutionTargetReadiness(
-                ref=f"{profile_row.profile_id}@{version.version}",
+                ref=f"{version.profile_id}@{version.version}",
                 harnessId=profile.harness.id,
                 agentProfileRef={
-                    "profileId": profile_row.profile_id,
+                    "profileId": version.profile_id,
                     "version": version.version,
                     "digest": version.digest,
                 },

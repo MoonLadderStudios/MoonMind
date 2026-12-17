@@ -754,6 +754,26 @@ export function omnigentReadinessRefetchInterval(
     : false;
 }
 
+export const OMNIGENT_EXECUTION_READINESS_REFRESH_MS = 5_000;
+export const OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS = 60_000;
+
+/**
+ * Follow an unresolved selection promptly and an available one slowly. Trust,
+ * rollout and catalog freshness can all be withdrawn later, so an available
+ * selection is still rechecked; admission decides from current state on submit.
+ */
+export function omnigentExecutionReadinessRefetchInterval(
+  target:
+    | { available: boolean; compatibleProviderProfiles: ReadonlyArray<{ profileId: string }> }
+    | undefined,
+  providerProfileRef: string,
+): number {
+  return target?.available &&
+    target.compatibleProviderProfiles.some((profile) => profile.profileId === providerProfileRef)
+    ? OMNIGENT_EXECUTION_READINESS_SETTLED_REFRESH_MS
+    : OMNIGENT_EXECUTION_READINESS_REFRESH_MS;
+}
+
 interface ProviderModelEffortTier {
   label?: string | null;
   model?: string | null;
@@ -6138,6 +6158,14 @@ function WorkflowStartPageContent({
         : false,
   });
 
+  const findSelectedGenericTarget = (readiness: OmnigentExecutionReadinessV3 | undefined) =>
+    readiness?.executionTargets?.find(
+      (target) =>
+        target.agentProfileRef.profileId === currentAgentProfileId &&
+        (authoredOmnigentAgentProfileVersion === undefined ||
+          (target.agentProfileRef.version === selectedOmnigentAgentProfileVersion?.version &&
+            target.agentProfileRef.digest === selectedOmnigentAgentProfileVersion?.digest)),
+    );
   const omnigentExecutionReadinessQuery = useQuery({
     queryKey: ["workflow-start", "omnigent-execution-readiness-v3"],
     enabled: runtime === "omnigent" && selectedProfileIsGenericV2,
@@ -6149,15 +6177,13 @@ function WorkflowStartPageContent({
     },
     staleTime: 0,
     refetchOnWindowFocus: true,
-    refetchInterval: 5000,
+    // A failed refresh keeps the last answer, which no longer proves anything.
+    refetchInterval: (query) => omnigentExecutionReadinessRefetchInterval(
+      query.state.status === "success" ? findSelectedGenericTarget(query.state.data) : undefined,
+      providerProfile,
+    ),
   });
-  const selectedGenericOmnigentTarget = omnigentExecutionReadinessQuery.data?.executionTargets?.find(
-    (target) =>
-      target.agentProfileRef.profileId === currentAgentProfileId &&
-      (authoredOmnigentAgentProfileVersion === undefined ||
-        (target.agentProfileRef.version === selectedOmnigentAgentProfileVersion?.version &&
-          target.agentProfileRef.digest === selectedOmnigentAgentProfileVersion?.digest)),
-  );
+  const selectedGenericOmnigentTarget = findSelectedGenericTarget(omnigentExecutionReadinessQuery.data);
   const submittedOmnigentAgentProfileVersion = authoredOmnigentAgentProfileVersion;
   const submittedOmnigentAgentProfileDigest = selectedOmnigentAgentProfileVersion?.digest;
   // Profile inventory is independent of transient host/catalog readiness.

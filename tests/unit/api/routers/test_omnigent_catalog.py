@@ -388,13 +388,13 @@ async def test_generic_readiness_requires_both_feature_gates_and_real_launch_dat
         def __init__(self, _session_factory):
             pass
 
-        async def load(self, catalog_ref):
-            assert catalog_ref == snapshot.catalogRef
-            return catalog_result
+        async def latest_refs(self, endpoint_refs):
+            assert set(endpoint_refs) == {"default"}
+            return {"default": snapshot.catalogRef}
 
-        async def latest(self, endpoint_ref):
-            assert endpoint_ref == "default"
-            return catalog_result
+        async def load_many(self, catalog_refs):
+            assert set(catalog_refs) == {snapshot.catalogRef}
+            return {snapshot.catalogRef: catalog_result}
 
     monkeypatch.setattr(catalog_service, "DbHarnessCatalogRepository", Repository)
     monkeypatch.setattr(catalog, "_can_view_profile", lambda *_: True)
@@ -428,6 +428,7 @@ async def test_generic_readiness_requires_both_feature_gates_and_real_launch_dat
         owner_id=None,
     )
     version = SimpleNamespace(
+        profile_id="omnigent-opencode-default",
         version=1,
         digest="sha256:" + "8" * 64,
         document=document,
@@ -451,13 +452,12 @@ async def test_generic_readiness_requires_both_feature_gates_and_real_launch_dat
 
     class Session:
         def __init__(self):
-            self._results = iter((_Result([profile_row]), _Result([provider])))
+            self._results = iter(
+                (_Result([profile_row]), _Result([provider]), _Result([version]))
+            )
 
         async def execute(self, _statement):
             return next(self._results)
-
-        async def scalar(self, _statement):
-            return version
 
     current_user = SimpleNamespace(id=None, is_superuser=True)
     monkeypatch.setenv("MOONMIND_OMNIGENT_GENERIC_HOST_ENABLED", "false")
@@ -576,11 +576,11 @@ async def test_catalog_identity_changes_do_not_hide_configured_profiles(
         def __init__(self, _session_factory):
             pass
 
-        async def load(self, _catalog_ref):
-            return catalog_result
+        async def latest_refs(self, _endpoint_refs):
+            return {"default": snapshot.catalogRef}
 
-        async def latest(self, _endpoint_ref):
-            return catalog_result
+        async def load_many(self, _catalog_refs):
+            return {snapshot.catalogRef: catalog_result}
 
     monkeypatch.setattr(catalog_service, "DbHarnessCatalogRepository", Repository)
     monkeypatch.setattr(catalog, "_can_view_profile", lambda *_: True)
@@ -595,6 +595,7 @@ async def test_catalog_identity_changes_do_not_hide_configured_profiles(
         owner_id=None,
     )
     version = SimpleNamespace(
+        profile_id="omnigent-opencode-default",
         version=1,
         digest="sha256:" + "8" * 64,
         document={
@@ -637,13 +638,12 @@ async def test_catalog_identity_changes_do_not_hide_configured_profiles(
 
     class Session:
         def __init__(self, provider):
-            self._results = iter((_Result([profile_row]), _Result([provider])))
+            self._results = iter(
+                (_Result([profile_row]), _Result([provider]), _Result([version]))
+            )
 
         async def execute(self, _statement):
             return next(self._results)
-
-        async def scalar(self, _statement):
-            return version
 
     current_user = SimpleNamespace(id=None, is_superuser=True)
     stale = await catalog.get_omnigent_execution_readiness(
@@ -1774,11 +1774,11 @@ def _mm3833_generic_readiness(monkeypatch, document, providers):
         def __init__(self, _session_factory):
             pass
 
-        async def load(self, _catalog_ref):
-            return catalog_result
+        async def latest_refs(self, _endpoint_refs):
+            return {"default": snapshot.catalogRef}
 
-        async def latest(self, _endpoint_ref):
-            return catalog_result
+        async def load_many(self, _catalog_refs):
+            return {snapshot.catalogRef: catalog_result}
 
     monkeypatch.setattr(catalog_service, "DbHarnessCatalogRepository", Repository)
     monkeypatch.setattr(catalog, "_can_view_profile", lambda *_: True)
@@ -1800,6 +1800,7 @@ def _mm3833_generic_readiness(monkeypatch, document, providers):
         owner_id=None,
     )
     version = SimpleNamespace(
+        profile_id="operator-opencode",
         version=1,
         digest="sha256:" + "8" * 64,
         document=document,
@@ -1808,13 +1809,12 @@ def _mm3833_generic_readiness(monkeypatch, document, providers):
 
     class Session:
         def __init__(self):
-            self._results = iter((_Result([profile_row]), _Result(providers)))
+            self._results = iter(
+                (_Result([profile_row]), _Result(providers), _Result([version]))
+            )
 
         async def execute(self, _statement):
             return next(self._results)
-
-        async def scalar(self, _statement):
-            return version
 
     return document, Session()
 
