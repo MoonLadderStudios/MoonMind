@@ -178,7 +178,7 @@ async def measure(
                 "delta": f"{index:08d}{FRAME_TEXT}",
             }
 
-        async def get_session(self, _session_id):
+        async def get_session(self, _session_id, **_):
             state["snapshots"] += 1
             if not state["posts"]:
                 return {"status": "idle", "items": []}

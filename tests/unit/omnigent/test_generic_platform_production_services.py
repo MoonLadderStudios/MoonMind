@@ -5114,7 +5114,7 @@ async def test_generic_host_retains_leases_through_active_tool_only_response() -
     class Client:
         calls = 0
 
-        async def get_session(self, _session_id):
+        async def get_session(self, _session_id, **_):
             assert "host-cleaned" not in harness.events
             assert "provider-released" not in harness.events
             self.calls += 1

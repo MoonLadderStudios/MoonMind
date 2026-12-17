@@ -1301,3 +1301,37 @@ async def test_deletion_evidence_reads_ask_for_more_than_the_server_default() ->
         (f"{session}/items", {"limit": "1000", "order": "desc"}),
         (f"{session}/items", {"limit": "1000", "order": "desc", "after": "item-9"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_session_read_sends_only_the_options_its_caller_chose() -> None:
+    reads: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/sessions/sess_1"
+        reads.append(dict(request.url.params))
+        return httpx.Response(200, json={"id": "sess_1"})
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test", transport=httpx.MockTransport(handler)
+    )
+    await client.get_session("sess_1")
+    await client.get_session("sess_1", include_usage=False)
+    await client.get_session(
+        "sess_1",
+        include_items=True,
+        include_liveness=False,
+        include_usage=True,
+        refresh_state=True,
+    )
+
+    assert reads == [
+        {},
+        {"include_usage": "false"},
+        {
+            "include_items": "true",
+            "include_liveness": "false",
+            "include_usage": "true",
+            "refresh_state": "true",
+        },
+    ]

@@ -3088,13 +3088,43 @@ def _durable_terminal_snapshot(
     return snapshot
 
 
+# The session read options reviewed for a binding. No other name is forwarded.
+_SESSION_READ_OPTIONS = (
+    "include_items",
+    "include_liveness",
+    "include_usage",
+    "refresh_state",
+)
+
+
+def _session_read_options(query_params: Any) -> dict[str, bool]:
+    """Return the reviewed read options that the native UI sent."""
+
+    options: dict[str, bool] = {}
+    for name in _SESSION_READ_OPTIONS:
+        values = query_params.getlist(name)
+        if not values:
+            continue
+        if values not in (["true"], ["false"]):
+            raise WorkflowChatFacadeError(
+                "The session read options are invalid.",
+                failure_class="user_error",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code=CODE_MALFORMED_PAYLOAD,
+            )
+        options[name] = values == ["true"]
+    return options
+
+
 async def _terminal_bootstrap_snapshot(
     row: Any,
     *,
     chat_binding_id: str,
     capabilities: dict[str, bool],
     facade: Any,
+    read_options: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
+    read_options = read_options or {}
     snapshot = _durable_terminal_snapshot(
         row,
         chat_binding_id=chat_binding_id,
@@ -3104,14 +3134,19 @@ async def _terminal_bootstrap_snapshot(
         return snapshot
     captured = await _captured_terminal_snapshot(row)
     if captured is not None:
-        # Like a live snapshot, carry the latest items; the rest are paged.
-        newest = captured["items"][-OMNIGENT_SNAPSHOT_ITEM_LIMIT:]
+        # Like a live snapshot, carry the latest items; the rest are paged. The
+        # saved usage costs nothing to include, which spares a second read.
+        newest = (
+            captured["items"][-OMNIGENT_SNAPSHOT_ITEM_LIMIT:]
+            if read_options.get("include_items", True)
+            else []
+        )
         return {**captured, "items": newest, **snapshot}
     if facade is None:
         # Legacy embedded harvests can contain only durable diagnostics. Their
         # metadata remains readable without a transport or an invented transcript.
         return snapshot
-    return await facade.get_session(row.omnigent_session_id)
+    return await facade.get_session(row.omnigent_session_id, **read_options)
 
 
 def _terminal_items_query(query_params: Any) -> tuple[int, str | None, str | None, str]:
@@ -5280,6 +5315,7 @@ async def _dispatch_workflow_chat_facade(
 
     # 9. Session snapshot / bootstrap / history.
     if operation.name == "get_session":
+        read_options = _session_read_options(request.query_params)
         if serve_durable_terminal_snapshot:
             # Captured history survives runtime and provider cleanup.
             snapshot = await _terminal_bootstrap_snapshot(
@@ -5287,6 +5323,7 @@ async def _dispatch_workflow_chat_facade(
                 chat_binding_id=chat_binding_id,
                 capabilities=capabilities,
                 facade=facade,
+                read_options=read_options,
             )
             snapshot["capabilities"] = capabilities
             snapshot["readOnly"] = True
@@ -5295,7 +5332,7 @@ async def _dispatch_workflow_chat_facade(
                 provider_session_id=_durable_provider_session_id(row),
                 chat_binding_id=chat_binding_id,
             )
-        snapshot = await facade.get_session(provider_session_id)
+        snapshot = await facade.get_session(provider_session_id, **read_options)
         virtualized = _virtualize_facade_payload(
             snapshot,
             provider_session_id=provider_session_id,

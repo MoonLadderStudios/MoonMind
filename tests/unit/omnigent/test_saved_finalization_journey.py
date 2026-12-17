@@ -370,7 +370,7 @@ async def test_incomplete_required_file_listing_keeps_the_saved_workspace(
         async def stream_events(self, session_id):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **_):
             return {"id": session_id, "status": "completed", "summary": "done"}
 
     server = FileServer(50, page_size=20, fault="error")

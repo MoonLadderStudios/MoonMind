@@ -3799,6 +3799,7 @@ async def omnigent_observe_snapshot_activity(
         _MARKED_TOOL_ONLY_QUIET_PERIOD_SECONDS,
         _MARKED_TURN_QUIET_PERIOD_SECONDS,
         _marked_turn_item_state,
+        _observe_session,
         _persisted_pre_dispatch_item_ids,
         _snapshot_projects_inactive_turn,
     )
@@ -3894,7 +3895,7 @@ async def omnigent_observe_snapshot_activity(
     http_client, client = await _omnigent_client_context()
     try:
         try:
-            snapshot = await client.get_session(session.provider_session_ref)
+            snapshot = await _observe_session(client, session.provider_session_ref)
         except Exception:
             # A provider restart or transport outage is not terminal evidence.
             # Durable host/lease observations still let ordered cleanup release

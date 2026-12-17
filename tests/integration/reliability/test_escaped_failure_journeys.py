@@ -755,7 +755,7 @@ async def test_missed_terminal_edge_reconciles_from_idle_retry_snapshot(
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             client_calls.append(session_id)
             return snapshot
 
@@ -843,7 +843,7 @@ async def test_evicted_turn_marker_preserves_terminal_authority() -> None:
     ) is expected["acceptCurrentTurnTerminal"]
 
     class CappedSnapshotClient:
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             return terminal_snapshot
 
     status, snapshot = await _await_marked_turn_terminal(
@@ -882,7 +882,7 @@ async def test_running_session_requests_continuation_after_quiet_tool_output() -
     assert state["unfinishedToolCall"] is expected["unfinishedToolCall"]
 
     class StableRunningSnapshotClient:
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             return terminal_snapshot
 
     with pytest.raises(OmnigentSameSessionContinuationRequired) as excinfo:
@@ -921,7 +921,7 @@ async def test_running_session_without_continuation_owner_waits_for_terminal(
     class Client:
         calls = 0
 
-        async def get_session(self, _session_id):
+        async def get_session(self, _session_id, **_):
             self.calls += 1
             return active if self.calls < 20 else inactive
 
@@ -3996,7 +3996,7 @@ async def test_replayed_terminal_event_waits_for_current_marked_turn() -> None:
                 *manifest["busyIdleSnapshots"],
             ]
 
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             index = min(self.calls, len(self.snapshots) - 1)
             self.calls += 1
             return self.snapshots[index]
@@ -4071,7 +4071,7 @@ async def test_accepted_turn_that_never_starts_fails_within_start_budget(
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             self.calls += 1
             return idle_snapshot
 
@@ -4140,7 +4140,7 @@ async def test_accepted_turn_that_never_starts_fails_within_start_budget(
                 yield {"type": "session.heartbeat"}
                 await asyncio.sleep(0.005)
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if not self.posted.is_set():
                 return {
                     "status": "idle",
@@ -4347,7 +4347,7 @@ async def test_transient_injection_response_does_not_hide_never_started_turn() -
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             self.calls += 1
             if self.calls == 1:
                 return active_snapshot
@@ -4396,7 +4396,7 @@ async def test_terminal_response_cannot_retain_live_turn_authority(
     )
 
     class StaleActiveClient:
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, object]:
             return snapshot
 
     loop = asyncio.get_running_loop()

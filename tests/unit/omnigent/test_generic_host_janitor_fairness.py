@@ -247,7 +247,7 @@ class Backlog:
         *,
         pass_budget=PASS_BUDGET,
         binding_budget=BINDING_BUDGET,
-        read_budget=PASS_BUDGET,
+        read_budget=None,
     ):
         # A new janitor each time: only the returned position outlives a pass,
         # in the JSON form a workflow result takes.
@@ -259,7 +259,8 @@ class Backlog:
             owner_has_closed=self._owner_has_closed,
             binding_budget_seconds=binding_budget,
             pass_budget_seconds=pass_budget,
-            read_budget_seconds=read_budget,
+            # A pass given longer on a busy machine gives its reads longer too.
+            read_budget_seconds=pass_budget if read_budget is None else read_budget,
             bridge_sessions=self.bridge,
             bridge_owner_closure=self._bridge_owner_closure,
         ).run(resume=resume)

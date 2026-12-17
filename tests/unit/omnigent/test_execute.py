@@ -211,7 +211,7 @@ async def test_active_heartbeat_only_turn_keeps_its_stall_ambiguous(
             provider_state["posted"] = True
             return await super().post_event(session_id, payload)
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **_):
             assert not self.http_client.is_closed
             snapshot = _never_started_snapshot(marker)
             if provider_state["posted"]:
@@ -874,7 +874,7 @@ async def test_snapshot_polling_waits_for_marked_turn_running_transition() -> No
             ]
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             index = min(self.calls, len(self.snapshots) - 1)
             self.calls += 1
             return self.snapshots[index]
@@ -918,7 +918,7 @@ async def test_snapshot_polling_accepts_marked_progress_while_session_is_idle() 
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return terminal
 
     status, snapshot = await _await_marked_turn_terminal(
@@ -967,7 +967,7 @@ async def test_snapshot_polling_uses_pre_dispatch_item_ids_when_marker_is_evicte
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return terminal
 
     assert not _snapshot_contains_current_turn_progress(terminal, marker=marker)
@@ -1017,7 +1017,7 @@ async def test_snapshot_polling_preserves_marked_provider_failure() -> None:
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return failed
 
     status, snapshot = await _await_marked_turn_terminal(
@@ -1197,7 +1197,7 @@ async def test_snapshot_polling_waits_for_quiet_after_stale_idle_tool_output() -
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             index = min(self.calls, len(snapshots) - 1)
             self.calls += 1
             return snapshots[index]
@@ -1255,7 +1255,7 @@ async def test_snapshot_polling_fails_fast_when_accepted_turn_never_starts() -> 
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             return idle_without_work
 
@@ -1302,7 +1302,7 @@ async def test_snapshot_polling_rearms_after_transient_active_response() -> None
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             if self.calls == 1:
                 return transient_active
@@ -1348,7 +1348,7 @@ async def test_snapshot_polling_start_watchdog_defers_to_active_projection(
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return running_without_items
 
     with pytest.raises(OmnigentSessionStillRunningError) as excinfo:
@@ -1400,7 +1400,7 @@ async def test_snapshot_polling_start_watchdog_requires_fresh_post_deadline_read
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             if self.calls == 1:
                 # Started before the 0.02s deadline, completes after it while
@@ -1610,7 +1610,7 @@ def _never_started_client(
                     yield {"type": "session.heartbeat", "status": "running"}
                     await asyncio.sleep(0.005)
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if not self.posted.is_set():
                 return {
                     "status": "idle",
@@ -1965,7 +1965,7 @@ async def test_undelivered_startup_failure_does_not_wait_for_turn_start_budget(
                 await asyncio.sleep(0)
             await asyncio.Event().wait()
 
-        async def get_session(self, session_id):
+        async def get_session(self, session_id, **_):
             if not posted.is_set():
                 return {"status": "idle", "active_response_id": None, "items": []}
             return _undelivered_snapshot(marker)
@@ -2348,7 +2348,7 @@ async def test_reconcile_inactive_marked_turn_observes_supplied_snapshot_first()
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             raise AssertionError("the supplied snapshot must be observed, not re-read")
 
     loop = asyncio.get_running_loop()
@@ -2385,7 +2385,7 @@ async def test_reconcile_inactive_marked_turn_fires_only_on_fresh_read() -> None
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             return idle_without_work
 
@@ -2431,7 +2431,7 @@ async def test_snapshot_polling_start_watchdog_requires_visible_boundary() -> No
     }
 
     class Client:
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             return idle_unmarked
 
     with pytest.raises(OmnigentSessionStillRunningError) as excinfo:
@@ -2480,7 +2480,7 @@ async def test_snapshot_polling_start_watchdog_accepts_late_first_item() -> None
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             return idle_without_work if self.calls <= 3 else completed
 
@@ -2551,7 +2551,7 @@ async def test_snapshot_polling_does_not_count_slow_stale_read_as_quiet() -> Non
         def __init__(self) -> None:
             self.calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             if self.calls == 2:
                 # This stale response arrives after the entire quiet period.
@@ -3388,7 +3388,7 @@ async def test_run_omnigent_execution_waits_for_terminal_result(
             yield {"session": {"status": "running"}}
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "session-1"
             return {
                 "status": "completed",
@@ -3541,7 +3541,7 @@ async def test_run_omnigent_execution_accepts_native_idle_turn_edge(
             await self.posted.wait()
             yield {"type": "session.status", "status": "idle"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return (
                 terminal_snapshot
                 if self.posted.is_set()
@@ -3747,7 +3747,7 @@ def _streamed_turn_client(attempt_streams: list[list[dict[str, Any]]]) -> type:
                     raise frame
                 yield frame
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if not state["posted"]:
                 return {"status": "idle", "items": []}
             return {
@@ -4893,7 +4893,7 @@ def _post_timeout_client(*, with_marker: bool, marker: str) -> type:
         ) -> dict[str, object]:
             return {"id": "session-1"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if not shared["post_attempted"]:
                 return {
                     "status": "idle",
@@ -5056,7 +5056,7 @@ async def test_run_omnigent_execution_uses_nested_session_parameters(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {
                 "status": "completed",
                 "summary": "done",
@@ -5143,7 +5143,7 @@ async def test_run_omnigent_execution_derives_managed_workspace_from_workspace_s
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -5300,7 +5300,7 @@ async def test_run_omnigent_execution_harvests_before_delete_on_cancellation(
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             calls.append(("get_session", session_id))
             return {"id": session_id, "status": "running", "items": []}
 
@@ -5496,7 +5496,7 @@ async def test_run_omnigent_execution_dereferences_instruction_ref_when_prompt_t
             assert session_id == "session-1"
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "session-1"
             return {"status": "completed", "summary": "done"}
 
@@ -5557,7 +5557,7 @@ async def test_run_omnigent_execution_preserves_inline_instruction_ref(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -5658,7 +5658,7 @@ async def test_run_omnigent_execution_raises_when_stream_ends_still_running(
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "session-1"
             return {"status": "running"}
 
@@ -5740,7 +5740,7 @@ async def test_stream_end_polls_unfinished_current_turn_before_completion(
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             snapshot = snapshots[min(self.snapshot_index, len(snapshots) - 1)]
             self.snapshot_index += 1
             return snapshot
@@ -5820,7 +5820,7 @@ async def test_run_omnigent_execution_reuses_heartbeat_session_on_retry(
             assert session_id == "existing-session"
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "reattached"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -5917,7 +5917,7 @@ async def test_run_omnigent_execution_reconciles_idle_snapshot_before_retry_stre
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "existing-session"
             return terminal_snapshot
 
@@ -6028,7 +6028,7 @@ async def test_run_omnigent_execution_reconciles_idle_snapshot_from_heartbeat(
                 "heartbeat reconciliation must finish without another SSE edge"
             )
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "session-1"
             if not self.posted.is_set():
                 return {
@@ -6184,7 +6184,7 @@ async def test_run_omnigent_execution_preserves_durable_failed_terminal_on_retry
             if False:
                 yield {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "existing-session"
             return {
                 "status": "idle",
@@ -6272,7 +6272,7 @@ async def test_run_omnigent_execution_continues_existing_session_with_new_messag
             yield {"type": "turn.started"}
             yield {"type": "turn.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "existing-session"
             return {"status": "completed", "summary": "continuation complete"}
 
@@ -6365,7 +6365,7 @@ async def test_run_omnigent_execution_reuses_persisted_session_on_retry(
             assert session_id == "persisted-session"
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "durably reattached"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -6500,7 +6500,7 @@ async def test_run_omnigent_execution_reuses_persisted_item_frontier_on_retry(
             assert session_id == "persisted-session"
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             assert session_id == "persisted-session"
             return terminal_snapshot
 
@@ -6568,7 +6568,7 @@ async def test_run_omnigent_execution_reports_disabled_idempotency_marker(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -6663,7 +6663,7 @@ async def test_run_omnigent_execution_reconciles_posting_state_without_duplicate
             assert session_id == "persisted-session"
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if session_id == "persisted-session":
                 return {
                     "status": "completed",
@@ -6748,7 +6748,7 @@ async def test_run_omnigent_execution_fails_closed_when_posting_state_cannot_rec
             calls.append("post_event")
             return {}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "running", "summary": "no marker present"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -6839,7 +6839,7 @@ async def test_run_omnigent_execution_digest_mismatch_is_non_retryable_with_diag
         ) -> dict[str, object]:
             raise AssertionError("digest mismatch must not post")
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "running", "summary": "existing session"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -6903,7 +6903,7 @@ async def test_run_omnigent_execution_harvests_changed_and_session_files(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {
                 "status": "completed",
                 "summary": "done",
@@ -7030,7 +7030,7 @@ async def test_run_omnigent_execution_honors_workspace_files_capture_opt_out(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
         async def list_changed_files(
@@ -7120,7 +7120,7 @@ async def test_run_omnigent_execution_caps_resource_harvest(
         async def stream_events(self, session_id: str):
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
         async def list_changed_files(
@@ -7204,7 +7204,7 @@ async def test_run_omnigent_execution_records_missing_resource_harvest_and_child
             yield child_created("child-1", parent="session-1")
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             if session_id == "child-1":
                 return {"status": "completed", "summary": "child done"}
             return {"status": "completed", "summary": "done"}
@@ -7278,7 +7278,7 @@ class _HarvestFailureClient:
     async def stream_events(self, session_id: str):
         yield {"type": "response.completed"}
 
-    async def get_session(self, session_id: str) -> dict[str, object]:
+    async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
         return {"status": "completed", "summary": "done"}
 
     async def list_changed_files(
@@ -7389,7 +7389,7 @@ async def test_run_omnigent_execution_required_artifact_persistence_is_system_er
         async def create_session(self, payload: dict[str, object]) -> dict[str, object]:
             return {"id": "session-1"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "running"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -7488,7 +7488,7 @@ async def test_snapshot_derived_terminal_status_is_indexed(
             yield {"session": {"status": "running"}}
             yield {"session": {"status": "running"}}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             # The provider's final snapshot is terminal.
             return {"status": "completed", "summary": "done"}
 
@@ -7677,7 +7677,7 @@ async def test_run_omnigent_execution_redacts_raw_events_before_persistence(
             yield {"type": "host.capabilities", "api_token": "sk-should-not-persist"}
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {"status": "completed", "summary": "done"}
 
     monkeypatch.setenv("OMNIGENT_ENABLED", "true")
@@ -8197,7 +8197,7 @@ async def test_snapshot_polling_waits_for_codex_native_turn_to_leave_running() -
     class Client:
         calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             # Stay quiet on the commentary far longer than the quiet period.
             return commentary_only if self.calls <= 40 else finished
@@ -8230,7 +8230,7 @@ async def test_running_codex_native_tool_output_does_not_request_continuation() 
     class Client:
         calls = 0
 
-        async def get_session(self, _session_id: str) -> dict[str, Any]:
+        async def get_session(self, _session_id: str, **_: bool) -> dict[str, Any]:
             self.calls += 1
             return tool_only if self.calls <= 40 else finished
 
@@ -8280,7 +8280,7 @@ async def test_omnigent_result_discloses_a_replaced_session_model(
             yield {"session": {"status": "running"}}
             yield {"type": "response.completed"}
 
-        async def get_session(self, session_id: str) -> dict[str, object]:
+        async def get_session(self, session_id: str, **_: bool) -> dict[str, object]:
             return {
                 "status": "completed",
                 "summary": "done",

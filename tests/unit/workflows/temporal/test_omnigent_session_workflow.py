@@ -1573,7 +1573,15 @@ async def test_snapshot_requires_stable_marked_turn_before_idle_terminal(
             )
 
     class FakeClient:
-        async def get_session(self, _session_id: str) -> dict[str, object]:
+        async def get_session(
+            self, _session_id: str, **options: bool
+        ) -> dict[str, object]:
+            # The decision needs the items and liveness, and never the usage.
+            assert options == {
+                "include_items": True,
+                "include_liveness": True,
+                "include_usage": False,
+            }
             if not client_state["available"]:
                 raise RuntimeError("provider unavailable")
             return snapshot
