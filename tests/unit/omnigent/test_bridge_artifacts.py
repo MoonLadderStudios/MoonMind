@@ -152,7 +152,7 @@ class FakeHarvestClient:
         return f"diff --git a/{path} b/{path}\n".encode("utf-8")
 
     async def list_session_files(self, _session_id: str, **_: Any) -> dict[str, Any]:
-        return {"items": [{"id": "file-1", "filename": "session.log"}]}
+        return {"items": [{"id": "file-1", "filename": "session.txt"}]}
 
     async def get_session_file_content(
         self, _session_id: str, _file_id: str, **_: Any
@@ -170,12 +170,25 @@ class OversizedHarvestClient(FakeHarvestClient):
     get_workspace_file = get_workspace_diff = get_session_file_content = _refuse
 
 
+class RecordingGateway(LocalOmnigentArtifactGateway):
+    """Remembers the name and link type behind every ref it returns."""
+
+    def __init__(self, *, root: Path) -> None:
+        super().__init__(root=root)
+        self.saved: dict[str, tuple[str, str]] = {}
+
+    async def write_bytes(self, *, name: str, link_type: str, **kwargs: Any) -> str:
+        ref = await super().write_bytes(name=name, link_type=link_type, **kwargs)
+        self.saved[ref] = (name, link_type)
+        return ref
+
+
 async def _harvest(
     client: Any, root: Path, *, raw_events: list[dict[str, Any]] | None = None
-) -> tuple[dict[str, Any], LocalOmnigentArtifactGateway]:
+) -> tuple[dict[str, Any], RecordingGateway]:
     """Capture a finished session's resources and return the saved manifest."""
 
-    gateway = LocalOmnigentArtifactGateway(root=root)
+    gateway = RecordingGateway(root=root)
     bundle = await _build_capture_bundle_impl(
         client=client,
         artifact_gateway=gateway,
@@ -569,7 +582,7 @@ async def test_resource_harvester_does_not_persist_content_over_byte_limit(
             "harvest limit" in item.get("unavailable", "") for item in manifest[group]
         )
     assert not list(tmp_path.rglob("app.py"))
-    assert not list(tmp_path.rglob("session.log"))
+    assert not list(tmp_path.rglob("session.txt"))
 
 
 @pytest.mark.asyncio
@@ -582,22 +595,77 @@ async def test_bridge_resource_harvester_writes_section_12_artifacts(tmp_path) -
     refs = manifest["artifactRefs"]
 
     assert manifest["childSessions"] == 1
-    assert manifest["changedFiles"][0]["path"] == "src/app.py"
-    assert manifest["workspaceFiles"][1] == {"path": "src", "skipped": "directory"}
-    assert manifest["workspaceDiffs"][0]["path"] == "src/app.py"
-    assert manifest["sessionFiles"][0]["filename"] == "session.log"
     assert manifest["patchUnavailable"] is False
-    assert (
-        manifest["changedFiles"][0]["diffArtifactRef"]
-        == manifest["workspaceDiffs"][0]["artifactRef"]
-    )
-    assert refs["changedFilesIndexRef"].endswith(
-        "/output.omnigent.changed_files.index.json"
-    )
-    assert refs["childSessionsRef"].endswith("/runtime.omnigent.child_sessions.jsonl")
+    [changed] = manifest["changedFiles"]
+    [workspace, directory] = manifest["workspaceFiles"]
+    [diff] = manifest["workspaceDiffs"]
+    [session_file] = manifest["sessionFiles"]
+    assert directory == {"path": "src", "skipped": "directory"}
+    assert changed["diffArtifactRef"] == diff["artifactRef"]
+    assert session_file["fileId"] == "file-1"
+    assert session_file["filename"] == "session.txt"
 
-    diff = await gateway.read_text(manifest["workspaceDiffs"][0]["artifactRef"])
-    assert diff == "diff --git a/src/app.py b/src/app.py\n"
+    for item, name, link_type, content_type, content in (
+        (
+            changed,
+            "changed_files/src/app.py",
+            "changed_file",
+            "text/x-python",
+            b"print('fake')\n",
+        ),
+        (
+            workspace,
+            "workspace_files/README.md",
+            "workspace_file",
+            "text/markdown",
+            b"# Fake repo\n",
+        ),
+        (
+            diff,
+            "workspace_diffs/src/app.py.diff",
+            "workspace_diff",
+            "text/x-diff",
+            b"diff --git a/src/app.py b/src/app.py\n",
+        ),
+        (
+            session_file,
+            "session_files/file-1/session.txt",
+            "session_file",
+            "text/plain",
+            b"session file evidence\n",
+        ),
+    ):
+        ref = item["artifactRef"]
+        assert gateway.saved[ref] == (
+            f"output.omnigent.{name}",
+            f"output.omnigent.{link_type}",
+        )
+        assert await gateway.read_bytes(ref) == content
+        assert item["contentType"] == content_type
+        assert item["sizeBytes"] == len(content)
+    assert changed["path"] == diff["path"] == "src/app.py"
+    assert workspace["path"] == "README.md"
+
+    metadata_ref = session_file["metadataRef"]
+    assert gateway.saved[metadata_ref] == (
+        "output.omnigent.session_files/file-1/metadata.json",
+        "output.omnigent.session_file.metadata",
+    )
+    assert json.loads(await gateway.read_text(metadata_ref)) == {
+        "id": "file-1",
+        "filename": "session.txt",
+    }
+
+    for key, index in (
+        ("changedFilesIndexRef", "output.omnigent.changed_files.index"),
+        ("workspaceFilesIndexRef", "output.omnigent.workspace_files.index"),
+        ("sessionFilesIndexRef", "output.omnigent.session_files.index"),
+    ):
+        assert gateway.saved[refs[key]] == (f"{index}.json", index)
+    assert gateway.saved[refs["childSessionsRef"]] == (
+        "runtime.omnigent.child_sessions.jsonl",
+        "runtime.omnigent.child_sessions",
+    )
     child_snapshot = json.loads(
         await gateway.read_text(refs["childSessionSnapshotRef:child-1"])
     )
