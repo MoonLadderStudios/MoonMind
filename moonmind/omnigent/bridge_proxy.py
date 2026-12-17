@@ -65,6 +65,7 @@ from moonmind.workflows.adapters.omnigent_agent_adapter import (
 from moonmind.workflows.adapters.omnigent_client import (
     OmnigentClientError,
     OmnigentHttpClient,
+    OmnigentResourceTooLargeError,
 )
 from moonmind.workflows.temporal.artifacts import TemporalArtifactError
 
@@ -770,32 +771,35 @@ class OmnigentBridgeSessionProxy:
         self._require_proxy_mode()
         if value is not None:
             value = _safe_resource_identifier(value)
+        # An index keeps the client's own limit: it is cut to its first entries
+        # below, so a long one is usable although it exceeds what is returned.
+        limit = _MAX_FACADE_RESOURCE_BYTES
         operations = {
             "changed_files": lambda: self._client.list_changed_files(session_id),
             "workspace_files": lambda: self._client.list_workspace_files(session_id),
             "workspace_file": lambda: self._client.get_workspace_file(
-                session_id, value or ""
+                session_id, value or "", max_bytes=limit
             ),
             "workspace_diff": lambda: self._client.get_workspace_diff(
-                session_id, value or ""
+                session_id, value or "", max_bytes=limit
             ),
             "session_files": lambda: self._client.list_session_files(session_id),
             "session_file": lambda: self._client.get_session_file_content(
-                session_id, value or ""
+                session_id, value or "", max_bytes=limit
             ),
         }
         try:
             result = await operations[operation]()
+        except OmnigentResourceTooLargeError as exc:
+            raise OmnigentBridgeError(
+                "Upstream resource exceeds the bridge response limit",
+                failure_class="integration_error",
+                status_code=502,
+                code="omnigent_bridge_response_too_large",
+            ) from exc
         except OmnigentClientError as exc:
             raise _bridge_client_error(exc, optional=True) from exc
         if isinstance(result, bytes):
-            if len(result) > _MAX_FACADE_RESOURCE_BYTES:
-                raise OmnigentBridgeError(
-                    "Upstream resource exceeds the bridge response limit",
-                    failure_class="integration_error",
-                    status_code=502,
-                    code="omnigent_bridge_response_too_large",
-                )
             return result
         bounded = _bound_resource_lists(result)
         try:

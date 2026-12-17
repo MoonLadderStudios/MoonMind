@@ -7,9 +7,11 @@ STORY-002 store.
 
 from __future__ import annotations
 
+from itertools import repeat
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from moonmind.omnigent.bridge_artifacts import OmnigentArtifactGateway
@@ -28,7 +30,11 @@ from moonmind.omnigent.bridge_proxy import (
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentAgentSelection,
 )
-from moonmind.workflows.adapters.omnigent_client import OmnigentClientError
+from moonmind.workflows.adapters.omnigent_client import (
+    OmnigentClientError,
+    OmnigentHttpClient,
+)
+from tests.helpers.omnigent_files import CHUNK, WireBody
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -798,6 +804,39 @@ async def test_resource_index_total_size_is_bounded() -> None:
     with pytest.raises(OmnigentBridgeError) as excinfo:
         await _proxy(_FakeStore(), client).get_resource("workspace_files", "sess-1")
     assert excinfo.value.code == "omnigent_bridge_response_too_large"
+
+
+@pytest.mark.parametrize(
+    ("operation", "limit"),
+    [
+        ("workspace_file", 4 * 1024 * 1024),
+        ("workspace_diff", 4 * 1024 * 1024),
+        ("session_file", 4 * 1024 * 1024),
+        # A longer index is cut to 250 entries, so it may be larger when read.
+        ("changed_files", 10 * 1024 * 1024),
+        ("workspace_files", 10 * 1024 * 1024),
+        ("session_files", 10 * 1024 * 1024),
+    ],
+)
+async def test_oversized_resource_is_refused_while_it_is_read(operation, limit) -> None:
+    body = WireBody(repeat(b"x" * CHUNK, 1024))
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, stream=body, headers={"Content-Disposition": "attachment"}
+            )
+        ),
+    )
+    value = None if operation.endswith("files") else "report"
+
+    with pytest.raises(OmnigentBridgeError) as excinfo:
+        await _proxy(_FakeStore(), client).get_resource(operation, "sess-1", value)
+
+    assert excinfo.value.code == "omnigent_bridge_response_too_large"
+    assert excinfo.value.status_code == 502
+    assert limit < body.sent <= limit + CHUNK
+    assert body.closed
 
 
 @pytest.mark.parametrize(
