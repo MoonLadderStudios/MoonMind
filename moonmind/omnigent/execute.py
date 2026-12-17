@@ -58,6 +58,7 @@ from moonmind.omnigent.bridge_store import (
     OmnigentBridgeSessionStore,
     OmnigentDigestMismatchError,
 )
+from moonmind.omnigent.capture_settings import resolve_capture_settings
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.failure_classification import (
     OmnigentFailureReason,
@@ -3432,8 +3433,8 @@ async def run_omnigent_execution(
         native_prompt = _NativePermissionPrompt()
         profile_authorization = _profile_authorization_evidence(request)
         external_state.update(profile_authorization)
-        delete_after_harvest = bool(
-            selection.capture.get("deleteOmnigentSessionAfterHarvest", False)
+        delete_after_harvest = resolve_capture_settings(capture_policy).enabled(
+            "deleteOmnigentSessionAfterHarvest"
         )
         async with omnigent_httpx_client(transport_pool) as httpx_client:
             client = OmnigentHttpClient(

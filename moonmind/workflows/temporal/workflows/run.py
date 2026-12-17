@@ -40,6 +40,7 @@ with workflow.unsafe.imports_passed_through():
         DispatchPoolContextReceipt,
         resolve_execution_budget,
     )
+    from moonmind.omnigent.capture_settings import CAPTURE_SETTING_NAMES
     from moonmind.omnigent.stock_agents import (
         CLAUDE_STOCK_AGENT_NAME,
         CODEX_STOCK_AGENT_NAME,
@@ -886,6 +887,8 @@ RUN_OMNIGENT_CHECKPOINT_BRANCH_TURN_REQUEST_PATCH = (
 RUN_OMNIGENT_AUTHORED_SELECTION_COMPILER_PATCH = (
     "run-omnigent-authored-selection-compiler-v1"
 )
+# Guards the capture settings that older workers refused in authored selections.
+RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH = "run-omnigent-capture-settings-v1"
 RUN_OMNIGENT_AGENT_PROFILE_SNAPSHOT_COMPILER_PATCH = (
     "run-omnigent-agent-profile-snapshot-compiler-v1"
 )
@@ -27889,6 +27892,13 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             if not isinstance(nested, Mapping):
                 raise ValueError(f"{path}.{key} must be an object")
             nested_unknown = sorted(set(nested) - set(nested_allowlist))
+            if (
+                key == "capture"
+                and nested_unknown
+                and CAPTURE_SETTING_NAMES.issuperset(nested_unknown)
+                and self._workflow_patch_enabled(RUN_OMNIGENT_CAPTURE_SETTINGS_PATCH)
+            ):
+                continue
             if nested_unknown:
                 raise ValueError(
                     f"{path}.{key} contains unsupported authored fields: "

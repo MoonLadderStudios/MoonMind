@@ -34,6 +34,7 @@ from moonmind.core.artifacts import temporal_artifact_id
 from moonmind.omnigent.bridge_artifacts import (
     link_verified_execution_plan_inputs_in_session,
 )
+from moonmind.omnigent.capture_settings import supported_capture_settings
 from moonmind.omnigent.harness_platform.execution_plan import (
     OmnigentExecutionPlanEnvelope,
     verify_execution_plan_envelope,
@@ -861,6 +862,11 @@ async def prepare_selected_pool_plan(
                 session,
                 provider_profile_ref=profile_id,
                 launch_policy_ref=None,
+                authored_capture=supported_capture_settings(
+                    (canonical.parameters.get("omnigent") or {}).get("capture")
+                ),
+                # This step already started; a limit applies when it runs.
+                recorded_overrides=True,
                 consumer_type="workflow",
                 consumer_id=f"{workflow_id}:{request.step_execution.logical_step_id}",
                 user=None,

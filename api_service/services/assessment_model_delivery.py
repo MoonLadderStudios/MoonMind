@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from moonmind.omnigent.capture_settings import supported_capture_settings
 from moonmind.security.assessment_projects import AssessmentProjectSnapshot
 from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactAuthorizationError,
@@ -351,7 +352,7 @@ async def resolve_review_delivery(*, source, runtime, session, artifacts, access
             "version": selected.get("version"),
             "providerProfileRef": runtime["providerProfileRef"],
             "launchPolicyRef": plan.launchPolicyRef,
-            "overrides": {"capture": dict(plan.capturePolicy)},
+            "overrides": {"capture": supported_capture_settings(plan.capturePolicy)},
         }
     profile = provider_profile_ref_from_mapping(runtime)
     if not profile:

@@ -36,6 +36,7 @@ from api_service.services.assessment_projects import (
     validate_assessment_project_parameter,
 )
 from api_service.services.omnigent_agent_profile_selection import (
+    authored_capture_settings,
     compile_agent_profile_snapshot_parameters,
     refresh_managed_bootstrap_snapshot,
     refresh_schedule_deployment_snapshot,
@@ -55,6 +56,7 @@ from api_service.services.provider_profile_runtime import (
     resolve_launch_target_profile_selection,
 )
 from moonmind.config.settings import settings
+from moonmind.omnigent.capture_settings import supported_capture_settings
 from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.runtime_intent import (
     RuntimeIntentValidationError,
@@ -2238,10 +2240,22 @@ class RecurringWorkflowsService:
             raise RecurringWorkflowValidationError(
                 "an authenticated actor is required for agent profile selection"
             )
+        capture = (
+            {"authored_capture": authored_capture_settings(initial_parameters)}
+            if require_actor
+            # A saved definition was admitted before these settings were checked.
+            else {
+                "authored_capture": supported_capture_settings(
+                    (initial_parameters.get("omnigent") or {}).get("capture")
+                ),
+                "recorded_overrides": True,
+            }
+        )
         if agent_profile_selection is not None:
             snapshot = await resolve_agent_profile_snapshot(
                 self._session, selection=agent_profile_selection,
                 consumer_type="schedule", consumer_id=str(definition_id), user=actor,
+                **capture,
             )
         elif retained_snapshot is not None:
             snapshot = retained_snapshot
@@ -2263,6 +2277,7 @@ class RecurringWorkflowsService:
                 provider_profile_ref=authored_profile.profile_id,
                 launch_policy_ref=(initial_parameters.get("omnigent") or {}).get("launchPolicyRef"),
                 consumer_type="schedule", consumer_id=str(definition_id), user=actor,
+                **capture,
                 **({"replace_existing_usage": True} if replaces_usage else {}),
             )
         initial_parameters = dict(target.get("initialParameters") or {})

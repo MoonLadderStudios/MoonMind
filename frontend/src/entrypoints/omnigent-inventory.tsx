@@ -115,10 +115,12 @@ function normalizedDocumentDiff(from: Record<string, unknown>, to: Record<string
   return changes.length ? changes.map((path) => `${path}: ${JSON.stringify(before[path])} → ${JSON.stringify(after[path])}`).join('\n') : 'No document differences.';
 }
 
+const retiredCaptureSettings = ['artifactClasses', 'maxLogBytes', 'evidenceCompleteness'];
+
 /**
- * Seed the policy editor from a recorded version. Native retrieval is retired
- * (MoonLadderStudios/MoonMind#4103), so a historical `rag` section stays
- * readable in the version detail but is not carried into a new version.
+ * Seed the policy editor from a recorded version. Retired settings stay
+ * readable in the version detail but are not carried into a new version,
+ * which would reject them.
  */
 function policyEditorDocument(document: unknown): string {
   if (!document || typeof document !== 'object' || Array.isArray(document)) {
@@ -126,6 +128,11 @@ function policyEditorDocument(document: unknown): string {
   }
   const current = { ...(document as Record<string, unknown>) };
   delete current.rag;
+  if (current.capture && typeof current.capture === 'object') {
+    current.capture = Object.fromEntries(
+      Object.entries(current.capture).filter(([key]) => !retiredCaptureSettings.includes(key)),
+    );
+  }
   return JSON.stringify(current, null, 2);
 }
 

@@ -4760,6 +4760,62 @@ async def test_resumed_host_reissues_gh_projection_before_session_starts() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize(
+    ("requested", "allowed", "kept"),
+    [(90, 10, 10), (None, 10, 10), (5, 10, 5), (90, 30, 30), (None, 30, 30)],
+)
+async def test_session_evidence_is_kept_within_the_launch_policy_limit(
+    requested, allowed, kept, resumed
+) -> None:
+    """An already admitted plan follows its launch policy's limit when it runs."""
+
+    from moonmind.omnigent.capture_settings import resolve_capture_settings
+
+    harness = await _generic_publication_harness(_PUSHED_PUBLICATION)
+    payload = _exact_plan("opencode-go/model").payload.model_dump(
+        mode="json", by_alias=True
+    )
+    payload["capturePolicy"] = {"retentionDays": requested} if requested else {}
+    plan = create_execution_plan_envelope(payload)
+    captures: list[dict[str, object]] = []
+
+    async def session_driver(request, *, session_authority_sink):
+        captures.append(request.parameters["omnigent"]["capture"])
+        await session_authority_sink.session_created("session-1")
+        return AgentRunResult(
+            summary="done", metadata={"omnigentSessionId": "session-1"}
+        )
+
+    harness.realizer._session_driver = session_driver
+    if resumed:
+        # The launch recorded its limit; a resume never re-reads the policy.
+        await _prime_attested_host_binding(
+            harness, plan, host_context_extra={"captureRetentionCeilingDays": allowed}
+        )
+        resolve_host = AsyncMock(
+            side_effect=AssertionError("resume re-resolved current host defaults")
+        )
+    else:
+        host_class, policy = await harness.realizer._resolve_host(plan, request=None)
+        capture = {"required": True, "retentionDays": allowed}
+        resolve_host = AsyncMock(
+            return_value=(host_class, policy.model_copy(update={"capture": capture}))
+        )
+    harness.realizer._resolve_host = resolve_host
+
+    await harness.realizer._execute_lifecycle(harness.publish_request, plan)
+
+    (capture,) = captures
+    settings = resolve_capture_settings(capture)
+    assert settings.retention_days == kept
+    assert ("retentionDays" in settings.ignored) is ((requested or 0) > allowed)
+    (binding,) = harness.runtime_store._bindings.values()
+    lease = await harness.host_leases.get(binding.hostLeaseRef)
+    assert lease.cleanupHandle["captureRetentionCeilingDays"] == allowed
+
+
+@pytest.mark.asyncio
 async def test_stalled_capability_renewal_does_not_block_lease_heartbeats() -> None:
     harness = await _generic_publication_harness(
         _PUSHED_PUBLICATION,

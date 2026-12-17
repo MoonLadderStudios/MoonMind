@@ -298,6 +298,33 @@ async def test_refresh_preserves_resolved_model_over_non_null_snapshot_defaults(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("changed", "accepted"), [({}, True), ({"required": False}, False)])
+async def test_refresh_follows_a_policy_that_only_dropped_retired_capture_settings(
+    deployment_session, changed, accepted,
+):
+    """The first update after the retirement must not stop every schedule."""
+
+    session = deployment_session
+    old, new = (
+        session.policies[f"omnigent-on-demand@{v}"]["boundaries"] for v in (1, 2)
+    )
+    old["capture"] = {
+        "required": True, "redaction": "required", "evidenceCompleteness": "required",
+        "artifactClasses": ["events", "snapshots", "workspace"], "maxLogBytes": 10000000,
+    }
+    new["capture"] = {"required": True, "redaction": "required", **changed}
+
+    refresh = selection.refresh_schedule_deployment_snapshot(
+        session, parameters=session.parameters(), consumer_id="schedule", user=None,
+    )
+    if accepted:
+        assert (await refresh)["omnigent"]["launchPolicyRef"] == "omnigent-on-demand@2"
+    else:
+        with pytest.raises(ValueError, match="launch policy boundaries changed"):
+            await refresh
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["serverImageRef", "hostImageRef"])
 @pytest.mark.parametrize("replacement", [
     "other.example/same-image@sha256:" + "2" * 64,

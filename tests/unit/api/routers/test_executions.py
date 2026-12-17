@@ -5209,6 +5209,56 @@ def test_create_task_shaped_execution_rejects_missing_default_provider_profile(
     service.create_execution.assert_not_awaited()
 
 
+@pytest.mark.parametrize("explicit_configuration", [False, True])
+@pytest.mark.parametrize("step_capture", [None, {"snapshots": False}])
+def test_create_execution_resolves_authored_capture_with_the_profile(
+    step_capture,
+    explicit_configuration,
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+) -> None:
+    test_client, service, _user = client
+    provider = SimpleNamespace(
+        profile_id="codex-openai-oauth", provider_id="openai", runtime_id="codex_cli"
+    )
+    test_client.app.dependency_overrides[get_async_session] = lambda: SimpleNamespace(
+        get=AsyncMock(return_value=provider), commit=AsyncMock(), refresh=AsyncMock()
+    )
+    resolver = AsyncMock(side_effect=HTTPException(409, "reached the resolver"))
+    name = "resolve_agent_profile_snapshot"
+    if not explicit_configuration:
+        name = "resolve_default_agent_profile_snapshot"
+    step = {"id": "one", "instructions": "Run.", "runtime": {"mode": "omnigent"}}
+    if step_capture:
+        step["runtime"]["omnigent"] = {"capture": step_capture}
+    payload = {
+        "targetRuntime": "omnigent",
+        "omnigent": {"capture": {"retentionDays": 5}},
+        "workflow": {
+            "instructions": "Run through Omnigent.",
+            "runtime": {"mode": "omnigent", "profileId": "codex-openai-oauth"},
+            "steps": [step],
+        },
+    }
+    if explicit_configuration:
+        payload["agentProfile"] = {
+            "profileId": "team-codex",
+            "providerProfileRef": "codex-openai-oauth",
+        }
+    with patch(f"api_service.api.routers.executions.{name}", new=resolver):
+        response = test_client.post(
+            "/api/executions", json={"type": "workflow", "payload": payload}
+        )
+
+    if step_capture:
+        assert response.status_code == 422, response.text
+        assert "steps[0].runtime.omnigent.capture" in response.text
+        resolver.assert_not_awaited()
+    else:
+        assert response.status_code == 409, response.text
+        assert resolver.await_args.kwargs["authored_capture"] == {"retentionDays": 5}
+    service.create_execution.assert_not_awaited()
+
+
 @pytest.mark.parametrize("root_capabilities", [None, [], ["git", "gh"]])
 @pytest.mark.parametrize("capability_location", ["steps", "tool", "skill"])
 def test_create_execution_keeps_resolved_agent_profile_out_of_authored_omnigent(

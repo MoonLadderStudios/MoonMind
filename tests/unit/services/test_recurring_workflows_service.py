@@ -483,6 +483,93 @@ async def test_create_definition_compiles_agent_profile_snapshot_separately(
     assert scheduled_parameters["omnigentExecutionPlan"] == plan_binding
 
 
+@pytest.mark.parametrize("explicit_configuration", [False, True])
+@pytest.mark.parametrize("step_capture", [None, {"snapshots": False}])
+async def test_schedule_admission_carries_authored_capture_settings(
+    step_capture,
+    explicit_configuration,
+    tmp_path: Path,
+    mock_temporal_adapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capture is resolved with the profile, or refused where it would be lost."""
+
+    class Resolved(Exception):
+        pass
+
+    resolver = AsyncMock(side_effect=Resolved)
+    name = "resolve_agent_profile_snapshot"
+    if not explicit_configuration:
+        name = "resolve_default_agent_profile_snapshot"
+    monkeypatch.setattr(
+        f"api_service.services.recurring_workflows_service.{name}", resolver
+    )
+    selection = {"profileId": "team-codex", "providerProfileRef": "codex-openai-oauth"}
+    async with recurring_db(tmp_path) as session_maker, session_maker() as session:
+        session.add(
+            ManagedAgentProviderProfile(
+                profile_id="codex-openai-oauth",
+                runtime_id="codex_cli",
+                provider_id="openai",
+            )
+        )
+        await session.flush()
+        service = RecurringWorkflowsService(
+            session,
+            temporal_client_adapter=mock_temporal_adapter,
+            artifact_service=SimpleNamespace(),
+        )
+        with pytest.raises(Exception) as raised:
+            await service.create_definition(
+                name="Profile schedule",
+                description=None,
+                enabled=True,
+                schedule_type="cron",
+                cron="0 6 * * *",
+                timezone="UTC",
+                scope_type="personal",
+                scope_ref=None,
+                owner_user_id=uuid4(),
+                target={
+                    "workflowType": "MoonMind.UserWorkflow",
+                    "initialParameters": {
+                        "targetRuntime": "omnigent",
+                        "omnigent": {"capture": {"retentionDays": 5}},
+                        "workflow": {
+                            "instructions": "Run the selected profile.",
+                            "runtime": {
+                                "mode": "omnigent",
+                                "profileId": "codex-openai-oauth",
+                            },
+                            "steps": [
+                                {
+                                    "id": "one",
+                                    "instructions": "Run one step.",
+                                    "runtime": {
+                                        "mode": "omnigent",
+                                        **(
+                                            {"omnigent": {"capture": step_capture}}
+                                            if step_capture
+                                            else {}
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                },
+                policy=None,
+                agent_profile_selection=selection if explicit_configuration else None,
+                actor=OperatorAdmission(via="loopback"),
+            )
+    if step_capture:
+        assert "steps[0].runtime.omnigent.capture" in str(raised.value)
+        resolver.assert_not_awaited()
+    else:
+        assert raised.type is Resolved
+        assert resolver.await_args.kwargs["authored_capture"] == {"retentionDays": 5}
+
+
 async def test_create_definition_compiles_a_plan_for_a_default_omnigent_runtime(
     tmp_path: Path,
     mock_temporal_adapter,

@@ -122,6 +122,23 @@ def resolve_capture_settings(recorded: Mapping[str, Any] | None) -> CaptureSetti
     return CaptureSettings(switches=switches, retention_days=days, ignored=ignored)
 
 
+def bind_retention_ceiling(recorded: Mapping[str, Any], ceiling: Any) -> dict[str, Any]:
+    """Add the launch policy's day limit to a plan's settings when it matters.
+
+    The plan itself stays as admitted. A launch policy without a usable limit
+    allows the standard period.
+    """
+
+    limit = _days(ceiling) or DEFAULT_RETENTION_DAYS
+    bound = {**recorded, RETENTION_CEILING_KEY: limit}
+    if (
+        resolve_capture_settings(bound).retention_days
+        == resolve_capture_settings(recorded).retention_days
+    ):
+        return dict(recorded)
+    return bound
+
+
 def validate_capture_settings(authored: Any, *, path: str) -> dict[str, Any]:
     """Return newly authored settings, or say which one cannot be honored.
 
@@ -157,6 +174,22 @@ def validate_capture_settings(authored: Any, *, path: str) -> dict[str, Any]:
     return settings
 
 
+def supported_capture_settings(recorded: Any) -> dict[str, Any]:
+    """Keep the recorded settings that a new request could still author.
+
+    Reusing a saved plan or definition never fails on a setting that had no
+    effect when it was admitted.
+    """
+
+    supported: dict[str, Any] = {}
+    for key, value in recorded.items() if isinstance(recorded, Mapping) else ():
+        try:
+            supported.update(validate_capture_settings({key: value}, path="capture"))
+        except CaptureSettingsError:
+            continue
+    return supported
+
+
 def enforce_retention_ceiling(
     settings: Mapping[str, Any], *, ceiling: Any, path: str, source: str
 ) -> None:
@@ -165,8 +198,8 @@ def enforce_retention_ceiling(
     limit, requested = _days(ceiling), _days(settings.get("retentionDays"))
     if limit is not None and requested is not None and requested > limit:
         raise CaptureSettingsError(
-            f"{path}.retentionDays override exceeds the selected {source} ceiling "
-            f"of {limit} days"
+            f"{path}.retentionDays exceeds the selected {source} ceiling of "
+            f"{limit} days"
         )
 
 
@@ -177,7 +210,9 @@ __all__ = [
     "DEFAULT_RETENTION_DAYS",
     "MANDATORY_RECOVERY_RECORDS",
     "RETENTION_CEILING_KEY",
+    "bind_retention_ceiling",
     "enforce_retention_ceiling",
     "resolve_capture_settings",
+    "supported_capture_settings",
     "validate_capture_settings",
 ]

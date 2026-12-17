@@ -104,13 +104,28 @@ class SessionPolicy(PolicySection):
 
 
 class CapturePolicy(PolicySection):
+    """Capture authority. The optional settings are retired.
+
+    No release ever applied them. They decode only so recorded versions keep
+    their digests; see :func:`reject_retired_policy_sections`.
+    """
+
     required: bool
-    artifact_classes: list[Ref] = Field(alias="artifactClasses", min_length=1)
-    max_log_bytes: PositiveInt = Field(alias="maxLogBytes")
     redaction: Literal["required", "best_effort"]
-    evidence_completeness: Literal["required", "best_effort"] = Field(
-        "required", alias="evidenceCompleteness"
+    artifact_classes: list[Ref] | None = Field(
+        None, alias="artifactClasses", min_length=1
     )
+    max_log_bytes: PositiveInt | None = Field(None, alias="maxLogBytes")
+    evidence_completeness: Literal["required", "best_effort"] | None = Field(
+        None, alias="evidenceCompleteness"
+    )
+
+    @model_validator(mode="after")
+    def _restore_recorded_completeness(self) -> "CapturePolicy":
+        # Recorded digests include this default wherever the other two exist.
+        if self.evidence_completeness is None and self.artifact_classes is not None:
+            self.evidence_completeness = "required"
+        return self
 
 
 class CheckpointPolicy(PolicySection):
@@ -247,13 +262,17 @@ def require_explicit_policy_resources(document: "PolicyDocument") -> "PolicyDocu
     return document
 
 
+_RETIRED_CAPTURE_SETTINGS = ("artifactClasses", "maxLogBytes", "evidenceCompleteness")
+
+
 def reject_retired_policy_sections(document: PolicyDocument) -> PolicyDocument:
     """Reject retired sections for new policy versions (#4103).
 
     MoonMind no longer ships native retrieval, so accepting a new ``rag``
-    section would be an empty success. Static-connected hosts were removed, so
-    a new ``static_compose`` host would never launch. Historical versions that
-    carry either stay decodable; only new authoring is refused here.
+    section would be an empty success, and so would capture settings that no
+    writer applies. Static-connected hosts were removed, so a new
+    ``static_compose`` host would never launch. Historical versions that carry
+    any of them stay decodable; only new authoring is refused here.
     """
 
     if document.rag is not None:
@@ -268,6 +287,18 @@ def reject_retired_policy_sections(document: PolicyDocument) -> PolicyDocument:
             "were removed. Use on_demand_docker with session.cleanup=remove; "
             "historical policy versions remain readable."
         )
+    capture = document.capture.model_dump(by_alias=True, exclude_none=True)
+    if retired := [key for key in _RETIRED_CAPTURE_SETTINGS if key in capture]:
+        raise ValueError(
+            f"{', '.join(f'capture.{key}' for key in retired)}: retired, because "
+            "they never had an effect. Remove them; the Agent Profile's capture "
+            "settings choose what is saved and retention.days how long. Historical "
+            "policy versions remain readable."
+        )
+    if document.capture.redaction != "required":
+        raise ValueError(
+            "capture.redaction must be required: saved evidence is always redacted"
+        )
     return document
 
 
@@ -276,16 +307,21 @@ def without_retired_policy_sections(document: Mapping[str, Any]) -> dict[str, An
 
     payload = copy.deepcopy(dict(document))
     payload.pop("rag", None)
+    for key in _RETIRED_CAPTURE_SETTINGS:
+        payload.get("capture", {}).pop(key, None)
     return payload
 
 
 def normalize_document(document: PolicyDocument | Mapping[str, Any]) -> dict[str, Any]:
     parsed = document if isinstance(document, PolicyDocument) else PolicyDocument.model_validate(document)
     normalized = parsed.model_dump(by_alias=True, mode="json", exclude_none=False)
-    # The absent retired section is omitted rather than recorded as null, so new
-    # documents never mention it and historical digests are unchanged.
+    # Absent retired settings are omitted rather than recorded as null, so new
+    # documents never mention them and historical digests are unchanged.
     if normalized.get("rag") is None:
         normalized.pop("rag", None)
+    for key in _RETIRED_CAPTURE_SETTINGS:
+        if normalized["capture"][key] is None:
+            del normalized["capture"][key]
     return normalized
 
 

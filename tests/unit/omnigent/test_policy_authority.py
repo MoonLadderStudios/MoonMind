@@ -96,8 +96,77 @@ HISTORICAL_RETRIEVAL_POLICY_DIGEST = (
 )
 
 
+RETIRED_CAPTURE_SETTINGS = {
+    "artifactClasses": ["events", "snapshot"],
+    "maxLogBytes": 1000000,
+    "evidenceCompleteness": "required",
+}
+
+
+# Digest of policy_document() as computed by the release that still required
+# these settings. Recorded versions and launch evidence pin it.
+RECORDED_CAPTURE_POLICY_DIGEST = (
+    "sha256:1fe5587e22e2637211a20288b490208dacd79419833ac7a2f87e35284d537f46"
+)
+
+
+def current_policy_document() -> dict:
+    document = on_demand_policy_document()
+    document["capture"] = {"required": True, "redaction": "required"}
+    return document
+
+
+def test_recorded_capture_settings_keep_their_digest():
+    """The digest was computed by the release that still required them."""
+
+    document = policy_document()
+    snapshot = compile_policy_snapshot(
+        policy_id="p", version=1, document=document, validation={"valid": True}
+    )
+
+    assert document_digest(document) == RECORDED_CAPTURE_POLICY_DIGEST
+    assert snapshot["boundaries"]["capture"] == {
+        "required": True,
+        "redaction": "required",
+        **RETIRED_CAPTURE_SETTINGS,
+    }
+
+
+def test_new_policy_documents_do_not_mention_retired_capture_settings():
+    parsed = PolicyDocument.model_validate(current_policy_document())
+
+    assert reject_retired_policy_sections(parsed) is parsed
+    assert normalize_document(parsed)["capture"] == {
+        "required": True,
+        "redaction": "required",
+    }
+    bootstrap = normalize_document(
+        bootstrap_document(
+            host_mode="on_demand_docker", execution_profile_ref="omnigent-codex@1"
+        )
+    )
+    assert not RETIRED_CAPTURE_SETTINGS.keys() & bootstrap["capture"].keys()
+
+
+@pytest.mark.parametrize("setting", RETIRED_CAPTURE_SETTINGS)
+def test_new_policy_versions_reject_each_retired_capture_setting(setting):
+    document = current_policy_document()
+    document["capture"][setting] = RETIRED_CAPTURE_SETTINGS[setting]
+
+    with pytest.raises(ValueError, match=f"capture.{setting}.*retired"):
+        reject_retired_policy_sections(PolicyDocument.model_validate(document))
+
+
+def test_new_policy_versions_reject_optional_redaction():
+    document = current_policy_document()
+    document["capture"]["redaction"] = "best_effort"
+
+    with pytest.raises(ValueError, match="capture.redaction must be required"):
+        reject_retired_policy_sections(PolicyDocument.model_validate(document))
+
+
 def test_new_policy_documents_need_no_native_retrieval_section():
-    parsed = PolicyDocument.model_validate(on_demand_policy_document())
+    parsed = PolicyDocument.model_validate(current_policy_document())
 
     assert parsed.rag is None
     assert "rag" not in normalize_document(parsed)
@@ -123,13 +192,16 @@ def test_new_policy_versions_reject_the_retired_retrieval_section():
         )
 
 
-def test_successors_derived_from_history_drop_only_the_retired_section():
+def test_successors_derived_from_history_drop_only_retired_settings():
     historical = historical_retrieval_policy_document()
 
     successor = without_retired_policy_sections(historical)
 
     assert "rag" not in successor
-    assert successor == policy_document()
+    assert successor == {
+        **policy_document(),
+        "capture": {"required": True, "redaction": "required"},
+    }
     assert historical["rag"]["collectionRefs"] == ["default"]
     # The rag check passes; only the historical static host mode remains.
     with pytest.raises(ValueError, match="static_compose has been retired"):
@@ -144,7 +216,7 @@ def test_new_policy_versions_reject_the_retired_static_host_mode():
     with pytest.raises(ValueError, match="static_compose has been retired"):
         reject_retired_policy_sections(historical)
     reject_retired_policy_sections(
-        PolicyDocument.model_validate(on_demand_policy_document())
+        PolicyDocument.model_validate(current_policy_document())
     )
 
 
@@ -428,6 +500,6 @@ def test_policy_write_schema_cannot_request_retired_retrieval(request_model_name
 def test_policy_authoring_accepts_a_parsed_vector_free_document():
     from api_service.api.routers.omnigent_policies import NewVersion
 
-    parsed = PolicyDocument.model_validate(on_demand_policy_document())
+    parsed = PolicyDocument.model_validate(current_policy_document())
     request = NewVersion(expectedParentRef="p@1", document=parsed)
     assert normalize_document(request.document) == normalize_document(parsed)

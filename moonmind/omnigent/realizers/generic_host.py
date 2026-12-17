@@ -23,6 +23,7 @@ from moonmind.omnigent.control_plane.cleanup_authority import (
     cleanup_claim_token,
 )
 from moonmind.omnigent.attempt_completion import complete_skill_turns
+from moonmind.omnigent.capture_settings import bind_retention_ceiling
 from moonmind.omnigent.credential_materializers import (
     CredentialRuntimeHandle,
     credential_runtime_identity,
@@ -903,6 +904,13 @@ class GenericOmnigentHostRealizer:
                 ],
                 authority_sink=record_host_launch,
             )
+            # Recorded for a resumed host, which keeps its launch's limit.
+            host_context = {
+                **host_context,
+                "captureRetentionCeilingDays": launch_policy.capture.get(
+                    "retentionDays"
+                ),
+            }
             # A resumed host re-issues its gh projection with the writer it
             # launched with, without re-resolving current host defaults.
             github_projection_renewal = (
@@ -931,6 +939,9 @@ class GenericOmnigentHostRealizer:
                 "stateVolumeRef": host_context["stateVolumeRef"],
                 "controlVolumeRef": host_context.get("controlVolumeRef"),
                 "launchGeneration": host_lease.launchGeneration,
+                "captureRetentionCeilingDays": host_context[
+                    "captureRetentionCeilingDays"
+                ],
                 "materializedInputPaths": dict(
                     host_context.get("materializedInputPaths") or {}
                 ),
@@ -2832,7 +2843,10 @@ class GenericOmnigentHostRealizer:
                 rules=denied_tools,
             )
         omnigent["session"] = session
-        omnigent["capture"] = dict(plan.payload.capturePolicy)
+        omnigent["capture"] = bind_retention_ceiling(
+            plan.payload.capturePolicy,
+            host_context.get("captureRetentionCeilingDays"),
+        )
         primary_lease = binding.providerLeases.get("primary-model")
         if primary_lease is None and binding.providerLeases:
             primary_lease = binding.providerLeases[
