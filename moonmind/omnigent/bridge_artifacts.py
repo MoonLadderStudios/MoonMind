@@ -7,6 +7,7 @@ refs and assembles the terminal ``AgentRunResult`` returned to workflows.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -24,6 +25,11 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from moonmind.omnigent.bridge_security import redact_raw_events
+from moonmind.omnigent.capture_settings import (
+    DEFAULT_RETENTION_DAYS,
+    CaptureSettings,
+    resolve_capture_settings,
+)
 from moonmind.omnigent.control_plane import metrics as control_plane_metrics
 from moonmind.omnigent.control_plane import spans as control_plane_spans
 from moonmind.omnigent.failure_classification import (
@@ -875,6 +881,13 @@ class OmnigentCaptureBundle:
 class OmnigentArtifactGateway:
     """Minimal artifact boundary needed by the Omnigent activity."""
 
+    def with_retention(self, days: int) -> "OmnigentArtifactGateway":
+        """Return a gateway whose new artifacts are kept for ``days``.
+
+        A store that never expires artifacts has nothing to change.
+        """
+        return self
+
     async def write_json(
         self,
         *,
@@ -982,6 +995,12 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
         self._read_access = (
             ArtifactAccessContext.require(access) if access is not None else None
         )
+        self._retention_days: int | None = None
+
+    def with_retention(self, days: int) -> "TemporalOmnigentArtifactGateway":
+        bounded = copy.copy(self)
+        bounded._retention_days = days
+        return bounded
 
     async def admit_execution_plan_inputs(self, *, request, plan) -> None:
         identity = request.step_execution
@@ -1278,6 +1297,7 @@ class TemporalOmnigentArtifactGateway(OmnigentArtifactGateway):
                 size_bytes=len(payload),
                 sha256=digest,
                 link=execution_link,
+                retention_days=self._retention_days,
                 metadata_json={
                     "artifact_type": "omnigent.generic_host_evidence",
                     "name": _safe_artifact_name(name),
@@ -1845,12 +1865,6 @@ def _compact_summary(value: object | None, *, fallback: str) -> str:
 _HARVESTED_FILE_KINDS = ("changedFiles", "workspaceFiles", "sessionFiles")
 
 
-def _capture_requires_full_evidence(capture_policy: dict[str, Any] | None) -> bool:
-    if not capture_policy:
-        return False
-    return bool(capture_policy.get("requireFullEvidence", False))
-
-
 def _optional_resource_harvest_failed(manifest: dict[str, Any]) -> bool:
     """True when an optional resource-harvest step did not save every listed file.
 
@@ -2283,12 +2297,6 @@ def _assert_no_provider_native_refs(refs: list[str]) -> None:
         raise OmnigentContractError(
             "Omnigent terminal result cannot expose provider-native refs"
         )
-
-
-def _capture_enabled(capture_policy: dict[str, Any] | None, key: str) -> bool:
-    if capture_policy is None:
-        return True
-    return bool(capture_policy.get(key, True))
 
 
 async def _capture_read(
@@ -3108,21 +3116,26 @@ def _missing_evidence(
     manifest: dict[str, Any],
     refs: dict[str, str],
     *,
-    evidence_enabled: bool,
+    settings: CaptureSettings,
     resources_harvested: bool,
     transcript_gap: str | None,
 ) -> tuple[str, ...]:
     """Name every piece of required evidence that this capture did not save.
 
-    Evidence kinds the run's capture policy turned off are not required, and a
-    server that cannot produce patches is not missing one.
+    File kinds the run's capture settings turned off are not required, and a
+    server that cannot produce patches is not missing one. The conversation
+    itself is always required: turning its capture off keeps the session.
     """
 
-    if not evidence_enabled:
+    if not settings.enabled("evidence"):
         return ("evidence_capture_disabled",)
     missing: list[str] = []
-    if "finalSnapshotRef" not in refs:
+    if not settings.enabled("snapshots"):
+        missing.append("snapshots_capture_disabled")
+    elif "finalSnapshotRef" not in refs:
         missing.append("final_snapshot_missing")
+    if manifest.get("childSessions") and not settings.enabled("childSessions"):
+        missing.append("childSessions_capture_disabled")
     if transcript_gap:
         missing.append(transcript_gap)
     if not resources_harvested:
@@ -3482,13 +3495,23 @@ async def _build_capture_bundle_impl(
     """
 
     refs: dict[str, str] = {}
-    stream_enabled = _capture_enabled(capture_policy, "stream")
-    evidence_enabled = _capture_enabled(capture_policy, "evidence")
+    settings = resolve_capture_settings(capture_policy)
+    stream_enabled = settings.enabled("stream")
+    evidence_enabled = settings.enabled("evidence")
+    snapshots_enabled = settings.enabled("snapshots")
+    # A chosen period applies to the evidence it was chosen for. The records
+    # that recovery and diagnosis need are never shortened with it.
+    recovery_gateway = artifact_gateway
+    if settings.retention_days != DEFAULT_RETENTION_DAYS:
+        recovery_gateway = artifact_gateway.with_retention(
+            settings.recovery_retention_days
+        )
+        artifact_gateway = artifact_gateway.with_retention(settings.retention_days)
     before_deletion = before_deletion and client is not None and bool(session_id)
     bounded_snapshot = final_snapshot
     # A failure report without items claims no transcript, so it has no gap.
     if (
-        evidence_enabled
+        snapshots_enabled
         and client is not None
         and session_id
         and (before_deletion or "items" in final_snapshot)
@@ -3519,7 +3542,7 @@ async def _build_capture_bundle_impl(
             payload=first_message_response,
             link_type="input.omnigent.first_message.response",
         )
-    if evidence_enabled and initial_snapshot is not None:
+    if snapshots_enabled and initial_snapshot is not None:
         await _capture_artifact_json(
             artifact_gateway,
             request,
@@ -3546,7 +3569,7 @@ async def _build_capture_bundle_impl(
             link_type="runtime.omnigent.sse.normalized",
             content_type="application/x-ndjson",
         )
-    if evidence_enabled:
+    if snapshots_enabled:
         save_final_snapshot = partial(
             _capture_artifact_json,
             artifact_gateway,
@@ -3579,6 +3602,7 @@ async def _build_capture_bundle_impl(
         "patchUnavailable": True,
         "capturePolicy": {
             "requested": dict(capture_policy or {}),
+            **settings.as_manifest(),
             "limits": {
                 "maxListEntries": _MAX_OMNIGENT_HARVEST_ITEMS,
                 "maxHarvestedFiles": _MAX_OMNIGENT_HARVEST_ITEMS,
@@ -3594,9 +3618,7 @@ async def _build_capture_bundle_impl(
             "binaryHandling": "metadata_and_authorized_download; preview_when_supported",
             "timeoutSeconds": _OMNIGENT_HARVEST_TIMEOUT_SECONDS,
             "retry": {"maxAttempts": _OMNIGENT_HARVEST_MAX_ATTEMPTS},
-            "optionalEvidenceFailureIsFatal": _capture_requires_full_evidence(
-                capture_policy
-            ),
+            "optionalEvidenceFailureIsFatal": settings.enabled("requireFullEvidence"),
         },
     }
     if transcript_gap:
@@ -3621,7 +3643,7 @@ async def _build_capture_bundle_impl(
                 [*child_session_ids, *listed, *_delegated_session_ids(final_snapshot)]
             )
         )
-    if evidence_enabled and child_session_ids:
+    if settings.enabled("childSessions") and child_session_ids:
         child_snapshots: list[dict[str, str]] = []
         if client is not None:
             for child_session_id in child_session_ids:
@@ -3693,7 +3715,7 @@ async def _build_capture_bundle_impl(
         budget = _HarvestBudget(harvest_deadline, _MAX_OMNIGENT_HARVEST_BYTES)
         saved_files: dict[str, _SavedFile] = {}
         changed_items: list[dict[str, Any]] = []
-        if _capture_enabled(capture_policy, "changedFiles"):
+        if settings.enabled("changedFiles"):
             changed_items = await _harvest_changed_files(
                 client=client,
                 artifact_gateway=artifact_gateway,
@@ -3704,7 +3726,7 @@ async def _build_capture_bundle_impl(
                 budget=budget,
                 saved_files=saved_files,
             )
-        if _capture_enabled(capture_policy, "workspaceFiles"):
+        if settings.enabled("workspaceFiles"):
             await _harvest_workspace_files(
                 client=client,
                 artifact_gateway=artifact_gateway,
@@ -3721,17 +3743,18 @@ async def _build_capture_bundle_impl(
                     else {}
                 ),
             )
-        await _harvest_workspace_diffs(
-            client=client,
-            artifact_gateway=artifact_gateway,
-            request=request,
-            session_id=session_id,
-            changed_items=changed_items,
-            manifest=manifest,
-            refs=refs,
-            budget=budget,
-        )
-        if _capture_enabled(capture_policy, "sessionFiles"):
+        if settings.enabled("workspaceDiffs"):
+            await _harvest_workspace_diffs(
+                client=client,
+                artifact_gateway=artifact_gateway,
+                request=request,
+                session_id=session_id,
+                changed_items=changed_items,
+                manifest=manifest,
+                refs=refs,
+                budget=budget,
+            )
+        if settings.enabled("sessionFiles"):
             await _harvest_session_files(
                 client=client,
                 artifact_gateway=artifact_gateway,
@@ -3744,7 +3767,7 @@ async def _build_capture_bundle_impl(
     _associate_resource_events(manifest, normalized_events)
     _reconcile_changed_file_evidence(manifest)
     optional_harvest_failed = _optional_resource_harvest_failed(manifest)
-    require_full_evidence = _capture_requires_full_evidence(capture_policy)
+    require_full_evidence = settings.enabled("requireFullEvidence")
     resource_harvest_failure_class: str | None = None
     if optional_harvest_failed:
         resource_harvest_failure_class = classify_omnigent_failure(
@@ -3766,7 +3789,7 @@ async def _build_capture_bundle_impl(
         missing_evidence = _missing_evidence(
             manifest,
             refs,
-            evidence_enabled=evidence_enabled,
+            settings=settings,
             resources_harvested=resources_harvested,
             transcript_gap=transcript_gap,
         )
@@ -3792,7 +3815,7 @@ async def _build_capture_bundle_impl(
         "captureManifest": manifest,
     }
     diagnostics_ref = await _capture_artifact_json(
-        artifact_gateway,
+        recovery_gateway,
         request,
         refs,
         key="diagnosticsRef",
@@ -3910,7 +3933,7 @@ async def _build_capture_bundle_impl(
             if value is not None
         }
         external_state_ref = await _capture_artifact_json(
-            artifact_gateway,
+            recovery_gateway,
             request,
             refs,
             key="externalStateRef",
@@ -3929,7 +3952,7 @@ async def _build_capture_bundle_impl(
     ]
     manifest["resourceGroups"] = _capture_resource_groups(manifest)
     manifest_ref = await _capture_artifact_json(
-        artifact_gateway,
+        recovery_gateway,
         request,
         refs,
         key="captureManifestRef",
