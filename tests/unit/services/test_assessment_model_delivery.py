@@ -96,7 +96,7 @@ async def test_explicit_alternate_is_not_frozen_to_previous_provider():
     assert delivery["receipt"]["status"] == "pending_admission"
 
 
-def recorded_model_source():
+def recorded_model_source(**recorded):
     import json
     from pathlib import Path
     from unittest.mock import AsyncMock
@@ -136,6 +136,7 @@ def recorded_model_source():
     plan = create_execution_plan_envelope(
         plan.payload.model_copy(
             update={
+                **recorded,
                 "authority": plan.payload.authority.model_copy(
                     update={"taskInputSnapshotDigest": task_digest}
                 )
@@ -197,6 +198,25 @@ async def test_omitted_runtime_inherits_verified_recipient_without_ambient_defau
     assert delivery["receipt"]["sourcePlanRef"] == plan.planRef
     assert "repository" not in delivery
     assert "credentialBindings" not in delivery
+
+
+@pytest.mark.asyncio
+async def test_inherited_recipient_omits_recorded_settings_that_had_no_effect():
+    """A new review would be refused if it repeated a retired capture value."""
+    from api_service.services.assessment_model_delivery import resolve_review_delivery
+    from tests.artifact_access import access_for_test
+
+    recorded = {"stream": True, "artifactClasses": ["events"], "required": False}
+    selected, session, artifacts, _ = recorded_model_source(capturePolicy=recorded)
+    delivery = await resolve_review_delivery(
+        source=selected,
+        runtime={},
+        session=session,
+        artifacts=artifacts,
+        access=access_for_test("operator"),
+    )
+
+    assert delivery["agentProfile"]["overrides"]["capture"] == {"stream": True}
 
 
 @pytest.mark.asyncio

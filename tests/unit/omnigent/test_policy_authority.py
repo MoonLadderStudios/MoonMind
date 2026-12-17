@@ -1,4 +1,6 @@
+import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -96,6 +98,9 @@ HISTORICAL_RETRIEVAL_POLICY_DIGEST = (
 )
 
 
+RETAINED_PLANS = (
+    Path(__file__).parents[2] / "fixtures/omnigent/retained_profile_bound_plans"
+)
 RETIRED_CAPTURE_SETTINGS = {
     "artifactClasses": ["events", "snapshot"],
     "maxLogBytes": 1000000,
@@ -130,6 +135,24 @@ def test_recorded_capture_settings_keep_their_digest():
         "redaction": "required",
         **RETIRED_CAPTURE_SETTINGS,
     }
+
+
+@pytest.mark.parametrize(
+    "name", ["codex-on-demand-1", "codex-on-demand-16", "operator-codex-2"]
+)
+def test_policies_admitted_by_earlier_releases_keep_their_identity(name):
+    """Admitted plans pin both references; an upgrade may not move either."""
+
+    fixture = json.loads((RETAINED_PLANS / f"{name}.json").read_text())
+    policy = json.loads(fixture["artifacts"]["art_plan_1"])
+    assert set(RETIRED_CAPTURE_SETTINGS) <= set(policy["boundaries"]["capture"])
+
+    assert policy == compile_policy_snapshot(
+        policy_id=policy["policyId"],
+        version=policy["policyVersion"],
+        document=policy["boundaries"],
+        validation=policy["validation"],
+    )
 
 
 def test_new_policy_documents_do_not_mention_retired_capture_settings():

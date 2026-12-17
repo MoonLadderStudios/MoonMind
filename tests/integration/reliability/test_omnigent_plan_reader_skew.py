@@ -6,19 +6,30 @@ import hashlib
 import importlib.util
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api_service.db import base
-from api_service.db.models import Base, TemporalArtifact
+from api_service.db.models import Base, TemporalArtifact, TemporalArtifactStatus
 from api_service.services import omnigent_execution_plan_service as service
 from moonmind.config.settings import settings
-from moonmind.omnigent.bridge_artifacts import link_verified_execution_plan_inputs
+from moonmind.omnigent.bridge_artifacts import (
+    TemporalOmnigentArtifactGateway,
+    link_verified_execution_plan_inputs,
+)
+from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from moonmind.omnigent.harness_platform import execution_plan, stores
+from moonmind.omnigent.realizers.generic_host import GenericOmnigentHostRealizer
+from moonmind.schemas.agent_runtime_models import (
+    AgentExecutionRequest,
+    AgentRuntimeStepExecutionLaunch,
+)
 from moonmind.workflows.temporal.activities import (
     omnigent_session_activities as admission,
 )
@@ -27,7 +38,10 @@ from moonmind.workflows.temporal.activity_runtime import TemporalAgentRuntimeAct
 from moonmind.workflows.temporal.artifacts import (
     ArtifactAccessContext,
     LocalTemporalArtifactStore,
+    TemporalArtifactRepository,
+    TemporalArtifactService,
 )
+from tests.unit.omnigent.test_session_deletion import _cancel_run, _Omnigent
 from tests.unit.services.test_omnigent_execution_plan_service import (  # noqa: F401 -- isolated deployment observation
     _compile_opencode_plan,
     _protected_support_evidence,
@@ -431,5 +445,160 @@ async def test_plan_compiled_by_the_previous_writer_still_admits(tmp_path, monke
             await admission._load_verified_execution_plan(
                 compiled.binding, access=ArtifactAccessContext.for_execution(WORKFLOW)
             )
+    finally:
+        await engine.dispose()
+
+
+async def test_plan_with_settings_that_had_no_effect_survives_the_upgrade(
+    tmp_path, monkeypatch
+):
+    """An older plan still launches, and its cancelled run stays recoverable.
+
+    Earlier releases admitted any capture value and applied few of them. The
+    plan keeps its digest and its recorded values; only supported ones act.
+    """
+
+    recorded = {
+        "stream": True,
+        "required": False,
+        "sessionFiles": False,
+        "retentionDays": 3,
+        "artifactClasses": ["events"],
+        "deleteOmnigentSessionAfterHarvest": False,
+    }
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/plans.db")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        artifacts = ScopedTemporalArtifactService(maker)
+        input_ref, input_digest = await _task_input(artifacts)
+        monkeypatch.setattr(
+            service,
+            "resolve_execution_evidence",
+            lambda plan, **_: (_protected_support_evidence(plan), "supported"),
+        )
+        compiled = await _compile_opencode_plan(
+            monkeypatch,
+            artifacts=artifacts,
+            session_factory=maker,
+            workflow_id=WORKFLOW,
+            task_input_snapshot_ref=input_ref,
+            task_input_snapshot_digest=input_digest,
+            launch_policy_ref="omnigent-on-demand@1",
+            plan_store=stores.DbExecutionPlanStore(maker),
+            profile_capture=recorded,
+            retired_policy_capture={
+                "artifactClasses": ["events"],
+                "maxLogBytes": 1000,
+                "evidenceCompleteness": "best_effort",
+            },
+        )
+        await _admit_inputs(maker, compiled)
+        monkeypatch.setattr(base, "async_session_maker", maker)
+
+        loaded = await admission._load_verified_execution_plan(
+            compiled.binding, access=ArtifactAccessContext.for_execution(WORKFLOW)
+        )
+        assert loaded.planRef == compiled.envelope.planRef
+        assert loaded.payload.capturePolicy == recorded
+        launch = await _read_artifact(
+            artifacts, loaded.payload.effectiveLaunchSnapshotRef
+        )
+        assert launch["capture"]["maxLogBytes"] == 1000
+
+        step = AgentRuntimeStepExecutionLaunch(
+            workflowId=WORKFLOW,
+            runId="reader-run",
+            logicalStepId="implement",
+            executionOrdinal=1,
+            stepExecutionId=f"{WORKFLOW}:reader-run:implement:execution:1",
+            runtimeContextPolicy="fresh_agent_run",
+        )
+        bound = object.__new__(GenericOmnigentHostRealizer)._bind_exact_host(
+            AgentExecutionRequest(
+                agentKind="external",
+                agentId="omnigent",
+                correlationId="corr-1",
+                idempotencyKey="idem-1",
+                stepExecution=step,
+            ),
+            loaded,
+            {
+                "omnigentHostId": "host-1",
+                "captureRetentionCeilingDays": launch["capture"]["retentionDays"],
+            },
+            SimpleNamespace(
+                bindingId="binding-1",
+                providerLeases={},
+                hostBindingRef="host-binding-1",
+                hostLeaseRef="host-lease-1",
+            ),
+        )
+        token = "gh" + "p_" + "a" * 36
+        await _cancel_run(
+            monkeypatch,
+            _Omnigent(items=[{"id": "item-1", "type": "message", "content": token}]),
+            TemporalOmnigentArtifactGateway(maker),
+            OmnigentBridgeSessionStore(maker),
+            capture=bound.parameters["omnigent"]["capture"],
+            step=step,
+        )
+
+        async def saved():
+            async with maker() as session:
+                rows = (await session.execute(select(TemporalArtifact))).scalars()
+                return {
+                    (row.metadata_json or {}).get("link_type"): row.artifact_id
+                    for row in rows
+                    if row.status is TemporalArtifactStatus.COMPLETE
+                }
+
+        async def read(artifact_id):
+            _, payload = await artifacts.read(
+                artifact_id=artifact_id,
+                access=ArtifactAccessContext.for_execution(WORKFLOW),
+            )
+            return payload.decode()
+
+        captured = await saved()
+        manifest = json.loads(
+            await read(captured["output.omnigent.capture_manifest"])
+        )
+        assert set(manifest["capturePolicy"]["ignored"]) == {
+            "required",
+            "artifactClasses",
+        }
+        snapshot = captured["output.omnigent.snapshot.final"]
+        pinned = captured["runtime.omnigent.snapshot.initial"]
+        assert token not in await read(snapshot)
+        assert "output.omnigent.session_files.index" not in captured
+
+        async with maker() as session:
+            store = TemporalArtifactService(TemporalArtifactRepository(session))
+            await store.pin(
+                artifact_id=pinned, principal="service:omnigent", reason="keep"
+            )
+            await store.sweep_lifecycle(
+                principal="service:sweeper",
+                now=datetime.now(UTC) + timedelta(days=10),
+            )
+
+        # The chosen three days apply to optional evidence. What recovery needs,
+        # what someone pinned, and what the plan depends on all remain.
+        remaining = await saved()
+        assert snapshot not in remaining.values()
+        assert pinned in remaining.values()
+        for name in (
+            "output.omnigent.capture_manifest",
+            "checkpoint.omnigent.external_state_ref",
+            "diagnostics.omnigent",
+        ):
+            assert await read(remaining[name])
+        assert "cancel" in (await read(remaining["diagnostics.omnigent"])).lower()
+        reloaded = await admission._load_verified_execution_plan(
+            compiled.binding, access=ArtifactAccessContext.for_execution(WORKFLOW)
+        )
+        assert reloaded.payload.capturePolicy == recorded
     finally:
         await engine.dispose()

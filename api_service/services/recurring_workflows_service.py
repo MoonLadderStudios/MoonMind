@@ -115,6 +115,10 @@ _RETIRED_SCHEDULE_TARGET_POLICY_KEY = "runtimeProviderTargetUpdatePolicy"
 # Repository plans carry their input comparison on the saved target. It never
 # authorizes a launch or substitutes for checking current grants.
 _REPOSITORY_PLAN_INPUTS = "omnigentRepositoryPlanInputs"
+_CAPTURE_IS_ADMITTED = (
+    "omnigent.capture is fixed by the schedule's admitted Agent Profile, so this "
+    "change would have no effect. Create a schedule with the new capture settings."
+)
 # For other schedules: the reusable plan this process last compiled and the
 # digest of the inputs it was compiled from. What a compile reads from the
 # image or process environment (built-in Skills, rollout policy, evidence
@@ -224,6 +228,13 @@ class ManagedScheduleRefresh:
 
     refreshed: int = 0
     failures: tuple[str, ...] = ()
+
+def _requested_capture(target: Mapping[str, Any] | None) -> Any:
+    """Return the capture settings saved or authored in a schedule target."""
+    parameters = (target or {}).get("initialParameters") or {}
+    omnigent = parameters.get("omnigent")
+    return omnigent.get("capture") if isinstance(omnigent, Mapping) else None
+
 
 def _json_object(value: object, *, field_name: str) -> dict[str, Any]:
     if value is None:
@@ -1327,6 +1338,7 @@ class RecurringWorkflowsService:
             agent_profile_selection=None,
             actor=None,
             require_actor=False,
+            capture_recorded=True,
             advanced_from=advanced_from,
         )
         if admitted is None:
@@ -2142,6 +2154,7 @@ class RecurringWorkflowsService:
         require_actor: bool = True,
         advanced_from: Mapping[str, Any] | None = None,
         replace_agent_selection: bool = False,
+        capture_recorded: bool = False,
     ) -> dict[str, Any] | None:
         """Compile the execution plan an Omnigent schedule target launches with.
 
@@ -2154,7 +2167,9 @@ class RecurringWorkflowsService:
         ``replace_agent_selection`` marks an edit that reselected the agent: a
         changed Provider Profile moves the definition's existing usage to its
         newly selected snapshot, and a kept snapshot's own model does not
-        outrank the model the edit resolved.
+        outrank the model the edit resolved. ``capture_recorded`` marks capture
+        settings the saved definition already held: those without an effect are
+        dropped from the plan instead of blocking it.
         """
 
         initial_parameters = dict(target.get("initialParameters") or {})
@@ -2240,17 +2255,19 @@ class RecurringWorkflowsService:
             raise RecurringWorkflowValidationError(
                 "an authenticated actor is required for agent profile selection"
             )
-        capture = (
-            {"authored_capture": authored_capture_settings(initial_parameters)}
-            if require_actor
-            # A saved definition was admitted before these settings were checked.
-            else {
+        if capture_recorded:
+            capture = {
                 "authored_capture": supported_capture_settings(
-                    (initial_parameters.get("omnigent") or {}).get("capture")
+                    _requested_capture(target)
                 ),
                 "recorded_overrides": True,
             }
-        )
+        else:
+            capture = {
+                "authored_capture": authored_capture_settings(initial_parameters)
+            }
+            if retained_snapshot is not None:
+                raise RecurringWorkflowValidationError(_CAPTURE_IS_ADMITTED)
         if agent_profile_selection is not None:
             snapshot = await resolve_agent_profile_snapshot(
                 self._session, selection=agent_profile_selection,
@@ -2718,12 +2735,17 @@ class RecurringWorkflowsService:
                 raise RecurringWorkflowValidationError(
                     "a replaced agent selection cannot carry an execution plan"
                 )
+            capture_recorded = _requested_capture(
+                normalized_target
+            ) == _requested_capture(definition.target)
             if isinstance(current_plan, Mapping) and not replace_agent_selection:
                 if next_parameters.get("omnigentExecutionPlan") != current_plan:
                     raise RecurringWorkflowValidationError(
                         "editing an admitted Omnigent schedule requires an "
                         "explicit replacement plan"
                     )
+                if not capture_recorded:
+                    raise RecurringWorkflowValidationError(_CAPTURE_IS_ADMITTED)
                 if _REPOSITORY_PLAN_INPUTS in definition.target:
                     normalized_target[_REPOSITORY_PLAN_INPUTS] = definition.target[
                         _REPOSITORY_PLAN_INPUTS
@@ -2739,6 +2761,7 @@ class RecurringWorkflowsService:
                     agent_profile_selection=None,
                     actor=actor,
                     replace_agent_selection=replace_agent_selection,
+                    capture_recorded=capture_recorded,
                 )
                 if admitted_target is not None:
                     normalized_target = admitted_target

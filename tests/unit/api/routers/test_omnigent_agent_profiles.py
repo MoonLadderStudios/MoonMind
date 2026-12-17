@@ -17,6 +17,7 @@ from api_service.api.routers.omnigent_agent_profiles import (
     _response,
     router,
 )
+from moonmind.omnigent.capture_settings import CAPTURE_SETTING_NAMES
 from moonmind.omnigent.harness_platform import create_catalog_snapshot
 
 
@@ -37,6 +38,37 @@ def test_normalization_and_digest_are_stable():
     second = dict(reversed(list(first.items())))
     assert _digest(first) == _digest(second)
     assert _digest(first).startswith("sha256:")
+
+
+def test_profile_capture_settings_are_recorded_only_when_set():
+    recorded = document(upstreamId="agent-123")
+    assert _normalized(recorded)["capture"] == {"stream": True, "evidence": True}
+
+    chosen = {
+        "stream": True, "evidence": True, "retentionDays": 9, "required": True,
+        "snapshots": False, "childSessions": False, "changedFiles": False,
+        "workspaceFiles": False, "workspaceDiffs": "capability_probe",
+        "sessionFiles": False, "requireFullEvidence": True,
+        "deleteOmnigentSessionAfterHarvest": False,
+    }
+    assert set(chosen) == CAPTURE_SETTING_NAMES
+    request = VersionCreate(document={**_normalized(recorded), "capture": chosen})
+    assert _normalized(request.document)["capture"] == chosen
+
+
+@pytest.mark.parametrize(
+    ("capture", "message"),
+    [
+        ({"required": False}, "capture.required cannot be false"),
+        ({"snapshots": "yes"}, "capture.snapshots must be true or false"),
+        ({"retentionDays": "30"}, "capture.retentionDays must be a whole number"),
+        ({"artifactClasses": ["events"]}, "artifactClasses"),
+    ],
+)
+def test_profile_authoring_rejects_capture_without_an_effect(capture, message):
+    value = {**_normalized(document(upstreamId="agent-123")), "capture": capture}
+    with pytest.raises(ValidationError, match=message):
+        VersionCreate(document=value)
 
 
 def test_catalog_refresh_preserves_bootstrap_qualified_opencode_model():
