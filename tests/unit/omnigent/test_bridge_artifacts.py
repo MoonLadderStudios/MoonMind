@@ -36,6 +36,7 @@ from tests.helpers.omnigent_children import (
     child_updated,
     delegated_item,
 )
+from tests.helpers.omnigent_journal import SavedJournal
 from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
@@ -201,8 +202,7 @@ async def _harvest(
         first_message_response=None,
         first_message_posted=True,
         first_message_response_identifiers=None,
-        raw_events=raw_events or [],
-        normalized_events=[],
+        journal=SavedJournal(raw_events or []),
         terminal_status="completed",
         diagnostics={},
         harvest_resources=True,
@@ -279,7 +279,7 @@ def test_resource_reconciliation_accepts_explicit_null_lists() -> None:
     manifest = {"workspaceDiffs": None, "changedFiles": None, "sessionFiles": None}
 
     _reconcile_changed_file_evidence(manifest)
-    _associate_resource_events(manifest, [])
+    _associate_resource_events(manifest, {})
 
 
 def test_local_artifact_refs_do_not_advertise_unresolvable_ui_actions() -> None:
@@ -345,8 +345,9 @@ async def test_capture_policy_disables_stream_and_evidence_artifacts(tmp_path) -
         first_message_response={"id": "message-1"},
         first_message_posted=True,
         first_message_response_identifiers={"messageId": "message-1"},
-        raw_events=[{"type": "session.completed"}],
-        normalized_events=[{"type": "session.completed"}],
+        journal=SavedJournal(
+            [{"type": "session.completed"}], [{"type": "session.completed"}]
+        ),
         terminal_status="completed",
         diagnostics={},
         harvest_resources=True,
@@ -392,8 +393,7 @@ async def test_capture_redacts_credentials_from_provider_snapshots(tmp_path) -> 
         first_message_response=None,
         first_message_posted=True,
         first_message_response_identifiers=None,
-        raw_events=[],
-        normalized_events=[],
+        journal=None,
         terminal_status="completed",
         diagnostics={},
         harvest_resources=False,

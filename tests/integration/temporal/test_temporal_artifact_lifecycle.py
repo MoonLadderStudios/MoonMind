@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -157,6 +158,37 @@ async def test_trusted_multipart_payload_round_trips_through_configured_store(
             assert completed.status is TemporalArtifactStatus.COMPLETE
             assert completed.size_bytes == len(payload)
             assert stored_payload == payload
+
+
+async def test_pieces_round_trip_through_configured_store(tmp_path: Path) -> None:
+    """A payload whose size is unknown until it ends is uploaded part by part."""
+
+    line = b"journal line %07d\n"
+    count = 600_000
+
+    async def pieces():
+        for start in range(0, count, 1000):
+            yield b"".join(line % index for index in range(start, start + 1000))
+
+    async with _db(tmp_path) as maker:
+        async with maker() as session:
+            service = TemporalArtifactService(TemporalArtifactRepository(session))
+            completed = await service.write_pieces_complete(
+                principal="system:integration-test",
+                pieces=pieces(),
+                content_type="application/x-ndjson",
+            )
+            _stored, chunks = await service.read_chunks(
+                artifact_id=completed.artifact_id,
+                access=access_for_test("system:integration-test"),
+            )
+            stored = b"".join(chunks)
+
+    assert completed.status is TemporalArtifactStatus.COMPLETE
+    assert completed.upload_mode.value == "multipart"
+    assert completed.size_bytes == len(stored) == count * len(line % 0)
+    assert completed.sha256 == hashlib.sha256(stored).hexdigest()
+    assert stored.splitlines(keepends=True) == [line % index for index in range(count)]
 
 
 async def test_content_addressed_publish_repairs_corrupt_configured_store_blob(

@@ -473,6 +473,9 @@ class ChatBindingResolution(NamedTuple):
     unavailable_reason: str | None
 
 
+_JOURNAL_WINDOW_MAX_CHARS = 4 * 1024 * 1024
+
+
 class JournalBatch(NamedTuple):
     start: int
     raw: str
@@ -484,17 +487,42 @@ class JournalBatch(NamedTuple):
 
 
 async def _journal_batches(
-    session: AsyncSession, session_id: str, *, end: int | None = None
+    session: AsyncSession, session_id: str, *, start: int = 0, end: int | None = None
 ) -> list[JournalBatch]:
     table = OmnigentJournalBatch
     query = (
         select(table.start_offset, table.raw_jsonl, table.normalized_jsonl)
-        .where(table.bridge_session_id == session_id)
+        .where(table.bridge_session_id == session_id, table.start_offset >= start)
         .order_by(table.start_offset)
     )
     if end is not None:
         query = query.where(table.start_offset < end)
     return [JournalBatch(*values) for values in await session.execute(query)]
+
+
+async def _journal_windows(
+    session: AsyncSession, session_id: str
+) -> list[tuple[int, int | None]]:
+    """Split the unsealed tail into reads that a worker can hold.
+
+    A storage outage leaves every event received during it in the tail.
+    """
+    table = OmnigentJournalBatch
+    starts: list[int] = []
+    size = 0
+    for start, length in await session.execute(
+        select(
+            table.start_offset,
+            func.length(table.raw_jsonl) + func.length(table.normalized_jsonl),
+        )
+        .where(table.bridge_session_id == session_id)
+        .order_by(table.start_offset)
+    ):
+        if not starts or size + length > _JOURNAL_WINDOW_MAX_CHARS:
+            starts.append(start)
+            size = 0
+        size += length
+    return list(zip(starts, [*starts[1:], None], strict=True))
 
 
 async def _seal_batches(
@@ -4067,7 +4095,6 @@ class OmnigentBridgeSessionStore:
         *,
         status: str,
         terminal_refs: dict[str, Any] | None = None,
-        events: Sequence[dict[str, Any]] | None = None,
         capture_receipt: CaptureReceipt | None = None,
     ) -> OmnigentBridgeSession:
         async with self._session_factory() as session:
@@ -4125,45 +4152,24 @@ class OmnigentBridgeSessionStore:
                 if {"raw_events_ref", "normalized_events_ref"} <= set(canonical_refs):
                     # The capture bundle's journals hold the complete history.
                     if JOURNAL_TAIL_KEY in (row.metadata_ or {}):
-                        batches = await _journal_batches(session, row.bridge_session_id)
-                        await _seal_batches(
-                            session, row, batches, terminal_normalized_ref
-                        )
+                        for start, end in await _journal_windows(
+                            session, row.bridge_session_id
+                        ) or [(0, None)]:
+                            await _seal_batches(
+                                session,
+                                row,
+                                await _journal_batches(
+                                    session,
+                                    row.bridge_session_id,
+                                    start=start,
+                                    end=end,
+                                ),
+                                terminal_normalized_ref,
+                            )
                     row_metadata = dict(row.metadata_ or {})
                     if row_metadata.pop(SEALED_JOURNAL_CHUNKS_KEY, None) is not None:
                         row.metadata_ = row_metadata
-            if events:
-                # Replace only provider events. Lifecycle rows are independent
-                # terminal evidence and must survive provider stream indexing.
-                await session.execute(
-                    delete(OmnigentBridgeSessionEvent).where(
-                        OmnigentBridgeSessionEvent.bridge_session_id
-                        == row.bridge_session_id,
-                        OmnigentBridgeSessionEvent.direction != "moonmind_system",
-                    )
-                )
-                max_sequence_result = await session.execute(
-                    select(func.max(OmnigentBridgeSessionEvent.sequence)).where(
-                        OmnigentBridgeSessionEvent.bridge_session_id
-                        == row.bridge_session_id
-                    )
-                )
-                offset = int(max_sequence_result.scalar() or 0)
-                provider_events = []
-                for index, event in enumerate(events, start=1):
-                    prepared = dict(event)
-                    prepared["sequence"] = offset + index
-                    if terminal_normalized_ref:
-                        # The final journal contains every provider event. Its
-                        # locator must commit with terminal status, before old
-                        # chunks lose their active recovery protection.
-                        prepared["artifactRef"] = terminal_normalized_ref
-                    provider_events.append(prepared)
-                for event_row in _build_event_rows(
-                    row.bridge_session_id, provider_events
-                ):
-                    session.add(event_row)
-            elif terminal_normalized_ref:
+            if terminal_normalized_ref:
                 # Live ingestion already indexed this turn. Preserve event IDs,
                 # order, lifecycle rows and prior-attempt evidence at capture.
                 await session.execute(
@@ -4201,6 +4207,21 @@ class OmnigentBridgeSessionStore:
             for row in rows:
                 session.expunge(row)
             return rows
+
+    async def latest_stream_cursor(self, bridge_session_id: str) -> int:
+        """Return the highest provider stream position in the event index."""
+
+        event = OmnigentBridgeSessionEvent
+        cursor = event.metadata_["reconciliation"]["streamCursor"].as_integer()
+        async with self._session_factory() as session:
+            return int(
+                await session.scalar(
+                    select(func.max(cursor)).where(
+                        event.bridge_session_id == bridge_session_id
+                    )
+                )
+                or 0
+            )
 
     async def list_event_page(
         self, bridge_session_id: str, *, after: int = 0, limit: int = 100
@@ -4439,10 +4460,21 @@ class OmnigentBridgeSessionStore:
             )
             await session.commit()
 
-    async def read_journal_batches(self, bridge_session_id: str) -> list[JournalBatch]:
-        """Read the unsealed tail for recovery under the bridge session owner."""
+    async def journal_windows(
+        self, bridge_session_id: str
+    ) -> list[tuple[int, int | None]]:
+        """Return the offset ranges in which to read the unsealed tail."""
         async with self._session_factory() as session:
-            return await _journal_batches(session, bridge_session_id)
+            return await _journal_windows(session, bridge_session_id)
+
+    async def read_journal_batches(
+        self, bridge_session_id: str, *, start: int = 0, end: int | None = None
+    ) -> list[JournalBatch]:
+        """Read unsealed batches that begin in one offset range."""
+        async with self._session_factory() as session:
+            return await _journal_batches(
+                session, bridge_session_id, start=start, end=end
+            )
 
     async def compact_active_journals(self) -> dict[str, int]:
         """Publish legacy-readable prefixes while deployment consumers are stopped.

@@ -16,6 +16,7 @@ from moonmind.omnigent.bridge_artifacts import (
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
 from tests.helpers.omnigent_children import ChildSessionProvider
+from tests.helpers.omnigent_journal import SavedJournal
 
 SNAPSHOT_ITEMS = 100
 
@@ -177,8 +178,7 @@ async def capture_finished_session(
         first_message_response=None,
         first_message_posted=True,
         first_message_response_identifiers=None,
-        raw_events=raw_events or [],
-        normalized_events=[],
+        journal=SavedJournal(raw_events or []),
         terminal_status="completed",
         diagnostics={},
         harvest_resources=harvest_resources,

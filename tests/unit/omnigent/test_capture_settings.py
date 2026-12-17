@@ -31,6 +31,7 @@ from moonmind.workflows.temporal.artifacts import (
     TemporalArtifactValidationError,
 )
 from tests.helpers.omnigent_children import child_created
+from tests.helpers.omnigent_journal import SavedJournal
 from tests.unit.omnigent.test_session_deletion import (  # noqa: F401 -- fixtures
     SESSION,
     _cancel_run,
@@ -121,8 +122,7 @@ async def _planned_capture(gateway, provider, capture: dict[str, Any] | None):
         first_message_response=None,
         first_message_posted=True,
         first_message_response_identifiers=None,
-        raw_events=[CHILD_EVENT],
-        normalized_events=[],
+        journal=SavedJournal([CHILD_EVENT]),
         terminal_status="completed",
         diagnostics={},
         harvest_resources=True,

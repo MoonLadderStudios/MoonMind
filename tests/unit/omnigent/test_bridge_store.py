@@ -10,6 +10,7 @@ Source design traceability: OmnigentBridge.md (MM-1152, source issue MM-1140).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -1411,11 +1412,9 @@ async def test_mark_terminal_coalesces_and_preserves_event_stream(store):
         },
     ]
 
+    await store.append_events(created.bridge_session_id, stream)
     terminal = await store.mark_terminal(
-        "idem-1",
-        status="timed_out",
-        terminal_refs={"outputRefs": ["art_final"]},
-        events=stream,
+        "idem-1", status="timed_out", terminal_refs={"outputRefs": ["art_final"]}
     )
     # Session status keeps the terminal value distinct (not collapsed to failed).
     assert terminal.status == "timed_out"
@@ -1439,10 +1438,10 @@ async def test_mark_terminal_coalesces_and_preserves_event_stream(store):
 
 
 @pytest.mark.asyncio
-async def test_mark_terminal_event_indexing_is_idempotent_on_retry(store):
-    # A Temporal activity retry can reattach to the durable session and call
-    # mark_terminal again with the same idempotency key. The event index must not
-    # accumulate duplicate sequences (§7.2).
+async def test_event_indexing_is_idempotent_on_retry(store):
+    # A Temporal activity retry can reattach to the durable session, index the
+    # restored events and call mark_terminal again with the same idempotency key.
+    # The event index must not accumulate duplicate sequences (§7.2).
     request = _request()
     created = await store.get_or_create(
         request=request,
@@ -1460,19 +1459,11 @@ async def test_mark_terminal_event_indexing_is_idempotent_on_retry(store):
         },
     ]
 
-    await store.mark_terminal(
-        "idem-1",
-        status="completed",
-        terminal_refs={"outputRefs": ["art"]},
-        events=stream,
-    )
-    # Retry: same key, same events.
-    await store.mark_terminal(
-        "idem-1",
-        status="completed",
-        terminal_refs={"outputRefs": ["art"]},
-        events=stream,
-    )
+    for _attempt in range(2):
+        await store.append_events(created.bridge_session_id, stream)
+        await store.mark_terminal(
+            "idem-1", status="completed", terminal_refs={"outputRefs": ["art"]}
+        )
 
     events = await store.list_events(created.bridge_session_id)
     assert [e.sequence for e in events] == [1, 2]
@@ -1684,6 +1675,101 @@ async def test_append_events_deduplicates_replay_within_one_reconnect_batch(stor
 
 
 @pytest.mark.asyncio
+async def test_latest_stream_cursor_is_one_value_not_the_index(store):
+    await assert_latest_stream_cursor(store)
+
+
+async def assert_latest_stream_cursor(store) -> None:
+    """Shared with the PostgreSQL suite, where the JSON query differs."""
+
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    session_id = row.bridge_session_id
+    assert await store.latest_stream_cursor(session_id) == 0
+    # Lifecycle rows take index sequences but have no stream position.
+    for code in ("one", "two", "three"):
+        await store.record_lifecycle_event(
+            "idem-1", event_type="profile.resolved", code=code, summary=code
+        )
+    assert await store.latest_stream_cursor(session_id) == 0
+    await store.append_events(
+        session_id,
+        [
+            {
+                "eventType": "response.delta",
+                "deduplicationKey": f"event-{cursor}",
+                "metadata": {"reconciliation": {"streamCursor": cursor}},
+            }
+            for cursor in (2, 11, 9)
+        ],
+    )
+    assert await store.latest_stream_cursor(session_id) == 11
+    assert await store.latest_stream_cursor("another-session") == 0
+
+
+@pytest.mark.asyncio
+async def test_terminal_refs_take_over_a_long_unsealed_tail(store, monkeypatch):
+    """An outage can leave far more in the tail than one read should hold."""
+
+    from moonmind.omnigent import bridge_store
+
+    monkeypatch.setattr(bridge_store, "_JOURNAL_WINDOW_MAX_CHARS", 600)
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    session_id = row.bridge_session_id
+    for start in range(0, 30, 3):
+        events = [
+            {"eventType": "response.delta", "deduplicationKey": f"event-{index}"}
+            for index in range(start, start + 3)
+        ]
+        text = "".join(json.dumps(event) + "\n" for event in events)
+        await store.stage_journal_batch(
+            session_id,
+            bridge_store.JournalBatch(start, text, text),
+            previous_ref=None,
+        )
+        await store.append_events(session_id, events)
+    windows = await store.journal_windows(session_id)
+    assert len(windows) > 3
+    read = [
+        await store.read_journal_batches(session_id, start=start, end=end)
+        for start, end in windows
+    ]
+    assert [batch.start for window in read for batch in window] == list(range(0, 30, 3))
+    assert all(
+        sum(len(batch.raw) + len(batch.normalized) for batch in window) <= 600
+        for window in read
+    )
+
+    await store.mark_terminal(
+        "idem-1",
+        status="completed",
+        terminal_refs={
+            "metadataRefs": {
+                "rawSseStreamRef": "artifact:art_raw",
+                "normalizedEventStreamRef": "artifact:art_normalized",
+            }
+        },
+    )
+    assert await store.read_journal_batches(session_id) == []
+    final = await store.get_existing("idem-1")
+    assert bridge_store.JOURNAL_TAIL_KEY not in (final.metadata_ or {})
+    events = await store.list_events(session_id)
+    assert {event.artifact_ref for event in events} == {"artifact:art_normalized"}
+    assert len(events) == 30
+
+
+@pytest.mark.asyncio
 async def test_terminal_reconciliation_never_deletes_live_rows(store):
     row = await store.get_or_create(
         request=_request(),
@@ -1703,8 +1789,9 @@ async def test_terminal_reconciliation_never_deletes_live_rows(store):
         "deduplicationKey": "provider:event-2",
     }
     await store.append_events(row.bridge_session_id, [live])
-    await store.mark_terminal("idem-1", status="completed", events=[live, terminal])
-    await store.mark_terminal("idem-1", status="completed", events=[live, terminal])
+    for _attempt in range(2):
+        await store.append_events(row.bridge_session_id, [live, terminal])
+        await store.mark_terminal("idem-1", status="completed")
 
     events = await store.list_events(row.bridge_session_id)
     assert [event.sequence for event in events] == [1, 2]
