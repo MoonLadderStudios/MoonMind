@@ -84,6 +84,64 @@ def test_build_omnigent_bridge_event_emits_v1_shape() -> None:
     assert event["artifactRef"] == "artifact://omnigent/corr-1/output.txt"
 
 
+def _native_frame(payload: dict) -> dict | None:
+    event = build_omnigent_bridge_event(
+        payload=payload,
+        sequence=1,
+        request=_request(),
+        omnigent_session_id="sess-1",
+        bridge_session_id="brs-1",
+    ).event
+    return event["metadata"].get("nativeFrame")
+
+
+def test_native_frames_keep_what_the_native_client_reads() -> None:
+    assert _native_frame(
+        {"type": "response.output_text.delta", "sequence_number": 7, "delta": "  a\n"}
+    ) == {"delta": "  a\n"}
+    assert _native_frame(
+        {"type": "session.status", "conversation_id": "sess-1", "status": "idle"}
+    ) == {"conversation_id": "sess-1", "status": "idle"}
+    consumed = {"item_id": "item-1", "type": "message", "data": {"role": "user"}}
+    assert _native_frame({"type": "session.input.consumed", "data": consumed}) == {
+        "data": consumed
+    }
+    # MoonMind's own observations and frames the client does not read.
+    assert _native_frame({"type": "session.status", "status": "running"}) is None
+    assert _native_frame({"type": "response.delta", "data": {"text": "x"}}) is None
+
+
+def test_native_frames_are_redacted_and_bounded() -> None:
+    secret = _native_frame(
+        {"type": "response.output_text.delta", "delta": "key sk-proj-0123456789abc"}
+    )
+    assert "sk-proj-0123456789abc" not in secret["delta"]
+
+    huge = "x" * (300 * 1024)
+    assert _native_frame({"type": "response.output_text.delta", "delta": huge}) is None
+    completed = _native_frame(
+        {
+            "type": "response.completed",
+            "response": {"id": "resp-1", "status": "completed", "output": [huge]},
+        }
+    )
+    # The client rereads the turn's items when it ends.
+    assert completed == {"response": {"id": "resp-1", "status": "completed"}}
+
+
+def test_informational_native_frames_keep_only_retained_evidence() -> None:
+    background = _native_frame(background_tasks_frame(1))
+    assert background == {"conversation_id": "session-1", "background_task_count": 1}
+    status = {**background_tasks_frame(1), "type": "session.status", "status": "idle"}
+    assert _native_frame(status) == {
+        "conversation_id": "session-1",
+        "status": "idle",
+        "background_task_count": 1,
+    }
+    assert _native_frame(side_chat_frame()) is None
+    assert _native_frame(journal_frame("done")) is None
+
+
 @pytest.mark.parametrize(
     "event_type",
     [

@@ -18,17 +18,21 @@ const runPython = (script, ...args) => {
   assert.equal(run.status, 0, run.stderr);
   return run.stdout;
 };
-const render = (mode) => runPython(`
+const render = (mode, live = '') => runPython(`
 import asyncio, sys
 from pathlib import Path
 from api_service.api.routers.omnigent_native_ui import NativeUiUpstream
 from moonmind.omnigent.native_ui import build_chat_bootstrap,render_native_ui_document
 source=NativeUiUpstream(base_url="",asset_root=Path(sys.argv[1]).parent)
 document=asyncio.run(source.fetch("/")).content.decode("utf-8")
-b=build_chat_bootstrap(chat_binding_id="${binding}", mode=sys.argv[2], read_only=True,
- capabilities={"viewTranscript":True,"sendMessage":False}, state="ended")
+live=sys.argv[3]=="live"
+b=build_chat_bootstrap(chat_binding_id="${binding}", mode=sys.argv[2], read_only=not live,
+ capabilities={"viewTranscript":True,"sendMessage":live}, state="available" if live else "ended")
 print(render_native_ui_document(document,bootstrap=b,scoped_base=b["uiBase"]))
-`, path.join(fixture, 'index.html'), mode);
+`, path.join(fixture, 'index.html'), mode, live);
+// MoonMind's actual stream answers for one turn, from the binding-scoped route
+// over journal rows its normalizer built (tests/helpers/workflow_chat_stream.py).
+const stream = JSON.parse(runPython('from tests.helpers.workflow_chat_stream import main; main()'));
 // Capture a 252-item session, remove it, and answer each page the native UI
 // asks for with MoonMind's own terminal reader. "gap" loses the older page.
 const history = (kind) => JSON.parse(runPython(`
@@ -57,7 +61,7 @@ with tempfile.TemporaryDirectory() as root:
     asyncio.run(main(Path(root)))
 `, 'history', kind));
 const histories = { complete: history('complete'), gap: history('gap') };
-const documents = { embedded: render('embedded'), full_page: render('full_page') };
+const documents = { embedded: render('embedded'), full_page: render('full_page'), live: render('full_page', 'live') };
 let scenario = {};
 let apiReads = [];
 let submissionKeys = [];
@@ -84,6 +88,11 @@ const session = {
   readOnly: true, capabilities: { viewTranscript: true, sendMessage: false },
   created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 };
+const liveSession = {
+  ...session, title: 'Synthetic live conversation', readOnly: false, agent_id: 'agent-fixture',
+  capabilities: { viewTranscript: true, sendMessage: true }, runner_online: true, host_online: true,
+};
+const openStream = (res) => res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture.test');
   const reply = (value, status = 200) => {
@@ -104,6 +113,10 @@ const server = createServer(async (req, res) => {
       setTimeout(() => res.destroy(), 10);
       return;
     }
+    if (scenario.live) {
+      scenario.sent();
+      return reply({ queued: true, pending_id: stream.pendingId });
+    }
     return reply({ queued: true, pending_id: 'synthetic-pending' });
   }
   if (req.method !== 'GET') return reply({ error: 'No live actions in this fixture' }, 405);
@@ -117,6 +130,17 @@ const server = createServer(async (req, res) => {
     apiReads.push(route);
     if (route === '/v1/info') return reply({ accounts_enabled: false, needs_setup: false, sharing_mode: 'off', dictation_available: false });
     if (route === '/v1/me') return reply({ user_id: 'workflow-owner', is_admin: false });
+    if (scenario.live && route.endsWith('/stream')) {
+      scenario.streams.push({ route, at: Date.now() });
+      return scenario.serve(scenario.streams.length, req, res);
+    }
+    if (scenario.live && route === `/v1/sessions/${binding}`) return reply(liveSession);
+    if (scenario.live && route === `/v1/sessions/${binding}/agent`) {
+      return reply({ id: 'agent-fixture', object: 'agent', name: 'Fixture agent', harness: 'codex' });
+    }
+    if (scenario.live && route === `/v1/sessions/${binding}/items`) {
+      return reply({ object: 'list', data: scenario.committed ? stream.items : [], has_more: false });
+    }
     if (route === `/v1/sessions/${binding}` || route === `/v1/sessions/${binding}/items`) {
       if (scenario.denied) return reply({ detail: { code: 'omnigent_chat_operation_denied' } }, 403);
       if (scenario.transient && !scenario.retried) { scenario.retried = true; return reply({}, 503); }
@@ -137,6 +161,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === uiBase || url.pathname.startsWith(uiBase + '/c/')) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
+    if (scenario.live) return res.end(documents.live);
     return res.end(documents[url.searchParams.get('embedded') === '1' ? 'embedded' : 'full_page']);
   }
   if (url.pathname.startsWith(uiBase + '/assets/')) {
@@ -290,6 +315,100 @@ try {
     mkdirSync('artifacts/native-chat-sidebar', { recursive: true });
     await page.screenshot({ path: `artifacts/native-chat-sidebar/${test.name}.png` });
     assert.deepEqual(errors, []);
+    console.log(`native compiled app: ${test.name} passed`);
+    await context.close();
+  }
+  // A live turn over MoonMind's own stream answers. The first connection
+  // drops mid-turn; the reconnect replays the committed message, and the
+  // next one confirms the end with [DONE], after which nothing reconnects.
+  const [lost, replay, ended] = stream.scenarios.reconnect;
+  const [revokedOpen, revokedRetry] = stream.scenarios.revoked;
+  for (const test of [
+    {
+      name: 'live-stream',
+      async serve(connection, req, res) {
+        if (connection === 1) {
+          openStream(res);
+          res.write(': keepalive\n\n');
+          await this.sending;
+          res.write(lost.body);
+          await this.dropping;
+          return res.destroy();
+        }
+        if (connection === 2) this.committed = true;
+        openStream(res);
+        return res.end(connection === 2 ? replay.body : ended.body);
+      },
+    },
+    {
+      name: 'live-revoked',
+      async serve(connection, req, res) {
+        if (connection > 1) {
+          res.writeHead(revokedRetry.status, { 'Content-Type': 'application/json' });
+          return res.end(revokedRetry.body);
+        }
+        openStream(res);
+        return res.end(revokedOpen.body);
+      },
+    },
+  ]) {
+    scenario = { ...test, live: true, streams: [], committed: false };
+    scenario.sending = new Promise((resolve) => { scenario.sent = resolve; });
+    scenario.dropping = new Promise((resolve) => { scenario.drop = resolve; });
+    apiReads = [];
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    context.setDefaultTimeout(30000);
+    const page = await context.newPage();
+    const requests = [];
+    const errors = [];
+    page.on('request', (request) => requests.push(new URL(request.url())));
+    page.on('pageerror', (error) => errors.push(error.message));
+    const log = page.getByRole('log');
+    // A reload would drop this mark.
+    const notReloaded = () => page.evaluate(() => window.liveFixtureMark === true);
+    const streamsSettle = async (count) => {
+      for (let waited = 0; scenario.streams.length < count && waited < 30000; waited += 100) await delay(100);
+      assert.equal(scenario.streams.length, count, `Stream connections: ${JSON.stringify(scenario.streams)}`);
+      // A closed stream stays closed: wait past the client's reconnect backoff.
+      await delay(8000);
+      assert.equal(scenario.streams.length, count, 'No stream reopens after the server ended it');
+    };
+    try {
+      await page.goto(`${origin}${uiBase}/c/${binding}?sidebar=closed`);
+      if (test.name === 'live-stream') {
+        await log.waitFor();
+        await page.evaluate(() => { window.liveFixtureMark = true; });
+        const composer = page.locator('textarea:visible').last();
+        await composer.fill(stream.userText);
+        await composer.press('Enter');
+        // Output appears over the open stream, without a reload.
+        await log.getByText(stream.replyParts.slice(0, 2).join('').trim(), { exact: false }).first().waitFor();
+        assert.ok(await notReloaded(), 'Output arrived without a reload');
+        scenario.drop();
+        await log.getByText(stream.reply, { exact: true }).waitFor();
+        await streamsSettle(3);
+        assert.equal(await log.getByText(stream.reply, { exact: true }).count(), 1, 'The reply shows once');
+        assert.equal(await log.getByText(stream.userText, { exact: true }).count(), 1, 'The message shows once');
+        assert.ok(await notReloaded(), 'Reconnect and completion needed no reload');
+      } else {
+        // Authority withdrawn: the open stream ends without [DONE], and the
+        // refused reconnect stops the client.
+        await log.getByText(stream.replyParts.slice(0, 2).join('').trim(), { exact: false }).first().waitFor();
+        await streamsSettle(2);
+      }
+      assert.ok(!(await page.locator('body').innerText()).includes(stream.hiddenText), 'Hidden control rows stay hidden');
+      assert.ok(scenario.streams.every(({ route }) => route === `/v1/sessions/${binding}/stream`), 'Only the bound session is streamed');
+      assert.ok(requests.every((url) => url.origin === origin), 'No direct upstream or third-party traffic');
+      assert.ok(!requests.some((url) => url.pathname.startsWith('/v1/')), 'No unscoped API traffic');
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      const text = await page.locator('body').innerText().catch(() => '');
+      console.log(JSON.stringify({ scenario: test.name, streams: scenario.streams, errors,
+        reads: apiReads.slice(-40), text: text.slice(0, 3000) }));
+      const shot = await page.screenshot({ type: 'jpeg', quality: 40 }).catch(() => null);
+      if (shot) console.log(`screenshot-jpeg-base64:${shot.toString('base64')}`);
+      throw error;
+    }
     console.log(`native compiled app: ${test.name} passed`);
     await context.close();
   }

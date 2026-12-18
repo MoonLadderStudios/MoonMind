@@ -497,11 +497,11 @@ async def test_cached_ingress_transcript_socket_expires_and_reconnects(
 
 async def test_cached_ingress_active_sse_expires(chat, trusted_chat_clock, monkeypatch):
     from moonmind.security.operator_admission import STREAM_REVALIDATION_SECONDS
-    from tests.unit.api.routers.test_omnigent_workflow_chat import _event
+    from tests.unit.api.routers.test_omnigent_workflow_chat import _delta
 
     original_get = chat.store.get_bridge_session
     original_page = chat.store.list_event_page
-    chat.store._events = [_event(1)]
+    chat.store._events = [_delta(1, "a")]
 
     async def get_session(*args, **kwargs):
         trusted_chat_clock.now = 100.0 + STREAM_REVALIDATION_SECONDS
@@ -509,7 +509,7 @@ async def test_cached_ingress_active_sse_expires(chat, trusted_chat_clock, monke
 
     async def page(*args, **kwargs):
         if kwargs["after"] >= 1:
-            chat.store._events = [_event(1), _event(2)]
+            chat.store._events = [_delta(1, "a"), _delta(2, "b")]
             chat.row.status = "completed"
         return await original_page(*args, **kwargs)
 
@@ -526,7 +526,7 @@ async def test_cached_ingress_active_sse_expires(chat, trusted_chat_clock, monke
         assert response.status_code == 200, response.text
         assert "id: 1\n" in response.text
         assert "id: 2\n" not in response.text
-        assert "event: error\n" in response.text
+        assert response.text.endswith(": omnigent_chat_binding_unknown\n\n")
     assert chat.row.status == "active"
     assert chat.proxy.stopped == []
 

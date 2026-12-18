@@ -1895,6 +1895,10 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
+      - name: Read Workflow Chat's stream with the pinned native parser
+        # The route's actual bytes through the pinned client's own SSE parser
+        # and reducer: live output, reconnect, gap, failure and lost access.
+        run: node tools/test_native_chat_stream.mjs
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Login to the release artifact registry

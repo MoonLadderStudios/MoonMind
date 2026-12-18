@@ -137,6 +137,51 @@ _RECOGNIZED_EVENT_PREFIXES = (
     "session.item",
 )
 _RETAINED_TEXT_MAX_LENGTH = 500
+# Native session-stream frames that Workflow Chat replays to the native client:
+# turn lifecycle, streamed content, committed items and session state, each as
+# the raw journal keeps it. Other frames need a capability the facade grants
+# separately (terminals, sub-agents, approvals) or show nothing in a transcript.
+_NATIVE_CHAT_FRAME_TYPES = frozenset(
+    {
+        "response.cancelled",
+        "response.compaction.completed",
+        "response.compaction.failed",
+        "response.compaction.in_progress",
+        "response.completed",
+        "response.created",
+        "response.error",
+        "response.failed",
+        "response.function_call_output.delta",
+        "response.in_progress",
+        "response.incomplete",
+        "response.output_item.done",
+        "response.output_text.delta",
+        "response.queued",
+        "response.reasoning.started",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_text.delta",
+        "response.retry",
+        "session.background_tasks",
+        "session.input.consumed",
+        "session.interrupted",
+        "session.model",
+        "session.status",
+        "session.title",
+        "session.usage",
+    }
+)
+# Omnigent names the conversation in these; one without it is MoonMind's own.
+_CONVERSATION_NAMED_FRAME_TYPES = frozenset(
+    {
+        "session.background_tasks",
+        "session.model",
+        "session.status",
+        "session.title",
+        "session.usage",
+    }
+)
+# A larger frame is left to the client's own snapshot reads.
+_NATIVE_CHAT_FRAME_MAX_CHARS = 256 * 1024
 
 
 class _InformationalFrame(BaseModel):
@@ -343,6 +388,9 @@ def build_omnigent_bridge_event(
         ).hexdigest()
         deduplication_key = f"cursor:{sequence}:{digest}"
     event["metadata"]["reconciliation"] = reconciliation
+    native_frame = _native_chat_frame(event_type, payload)
+    if native_frame is not None:
+        event["metadata"]["nativeFrame"] = native_frame
     event["deduplicationKey"] = bounded_deduplication_key(deduplication_key)
     if diagnostic is not None:
         event["metadata"]["moonmind"]["contractDrift"] = diagnostic
@@ -365,6 +413,52 @@ def _provider_event_id(payload: dict[str, Any]) -> tuple[str | None, bool]:
         if value is not None and str(value).strip():
             return str(value).strip()[:255], False
     return None, False
+
+
+def _native_chat_frame(
+    event_type: str, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return the redacted native frame Workflow Chat may replay for an event.
+
+    The index preview is stripped and cut short, so the stream needs the frame
+    itself.
+    """
+
+    if event_type not in _NATIVE_CHAT_FRAME_TYPES:
+        return None
+    if event_type in _CONVERSATION_NAMED_FRAME_TYPES and not isinstance(
+        payload.get("conversation_id"), str
+    ):
+        return None
+    # Shell entries carry whole command lines; their count stays.
+    frame = redact_raw_events(
+        [
+            {
+                key: value
+                for key, value in retained_omnigent_event(payload).items()
+                if key not in {"type", "sequence_number", "background_tasks"}
+            }
+        ]
+    )[0]
+    if _json_length(frame) <= _NATIVE_CHAT_FRAME_MAX_CHARS:
+        return frame
+    response = frame.get("response")
+    if isinstance(response, dict) and "output" in response:
+        # A turn outcome keeps its identity and status; the client reads the
+        # turn's items from the session when the turn ends.
+        frame = {
+            **frame,
+            "response": {
+                key: value for key, value in response.items() if key != "output"
+            },
+        }
+        if _json_length(frame) <= _NATIVE_CHAT_FRAME_MAX_CHARS:
+            return frame
+    return None
+
+
+def _json_length(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str))
 
 
 class _OptionalResourceDrift(RuntimeError):

@@ -2,7 +2,10 @@
 
 import pytest
 
-from tests.unit.omnigent.test_bridge_store import assert_latest_stream_cursor
+from tests.unit.omnigent.test_bridge_store import (
+    assert_latest_stream_cursor,
+    assert_recent_event_kinds,
+)
 from tests.unit.omnigent.test_execute import (
     _durable_journal_harness,
     _measure_journal,
@@ -32,6 +35,18 @@ async def test_retry_cursor_reads_one_value_from_postgres(
     )
     try:
         await assert_latest_stream_cursor(harness.store)
+    finally:
+        await harness.engine.dispose()
+
+
+async def test_recent_event_kinds_read_frame_fields_from_postgres(
+    monkeypatch, tmp_path, control_plane_postgres_url
+):
+    harness = await _durable_journal_harness(
+        monkeypatch, tmp_path, control_plane_postgres_url
+    )
+    try:
+        await assert_recent_event_kinds(harness.store)
     finally:
         await harness.engine.dispose()
 
