@@ -174,6 +174,11 @@ from moonmind.omnigent.native_ui_compat import (
     upstream_websocket_path,
     validate_native_ui_http_fields,
 )
+from moonmind.omnigent.session_journal import (
+    JournalQueryError,
+    chat_journal_page,
+    journal_query,
+)
 from moonmind.omnigent.settings import (
     OMNIGENT_DISABLED_MESSAGE,
     build_omnigent_gate,
@@ -190,6 +195,10 @@ from moonmind.omnigent.workflow_chat_facade import (
     CODE_CONTENT_BLOCKED,
     CODE_ENFORCEMENT_UNAVAILABLE,
     CODE_IDEMPOTENCY_CONFLICT,
+    CODE_JOURNAL_EXPIRED,
+    CODE_JOURNAL_STALE_CURSOR,
+    CODE_JOURNAL_UNAVAILABLE,
+    CODE_JOURNAL_UNSUPPORTED,
     CODE_MALFORMED_PAYLOAD,
     CODE_OPERATION_DENIED,
     CODE_PAYLOAD_TOO_LARGE,
@@ -3373,6 +3382,103 @@ async def _live_child_sessions_page(
     )
 
 
+_JOURNAL_ERRORS: dict[str, tuple[int, str]] = {
+    CODE_JOURNAL_UNSUPPORTED: (
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "This Omnigent server keeps no task journal.",
+    ),
+    CODE_JOURNAL_EXPIRED: (
+        status.HTTP_410_GONE,
+        "The provider session and its task journal are gone.",
+    ),
+    CODE_JOURNAL_UNAVAILABLE: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "The task journal could not be read.",
+    ),
+    CODE_JOURNAL_STALE_CURSOR: (
+        status.HTTP_400_BAD_REQUEST,
+        "The journal cursor no longer names an entry.",
+    ),
+}
+
+
+def _journal_error(code: str) -> WorkflowChatFacadeError:
+    status_code, message = _JOURNAL_ERRORS[code]
+    return WorkflowChatFacadeError(
+        message,
+        failure_class="user_error" if status_code < 500 else "integration_error",
+        status_code=status_code,
+        code=code,
+    )
+
+
+async def _journal_advertised(
+    row: Any, *, capabilities: Mapping[str, bool], proxy: Any
+) -> bool:
+    """Whether the projected ``/v1/info`` offers the bound session's task journal.
+
+    A native client reads the journal only when this is true. Older clients
+    ignore it, and anything short of an answer from a server that keeps
+    journals hides the feature.
+    """
+
+    if (
+        proxy is None
+        or not capabilities.get("viewTranscript", False)
+        or not str(getattr(row, "omnigent_session_id", "") or "").strip()
+        or decode_embedded_retained_session(dict(row.metadata_ or {}))["isEmbedded"]
+    ):
+        return False
+    try:
+        return await proxy.session_journal_supported()
+    except OmnigentBridgeError:
+        return False
+
+
+async def _session_journal_page(
+    facade: Any,
+    *,
+    query_params: Any,
+    provider_session_id: str,
+    chat_binding_id: str,
+) -> dict[str, Any]:
+    """Read one task journal page of the bound session, as Chat may show it."""
+
+    try:
+        query = journal_query(query_params.multi_items())
+    except JournalQueryError as exc:
+        raise WorkflowChatFacadeError(
+            f"The journal read is not supported: {exc}.",
+            failure_class="user_error",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code=CODE_MALFORMED_PAYLOAD,
+        ) from exc
+    if facade is None:
+        raise _journal_error(CODE_JOURNAL_UNSUPPORTED)
+    try:
+        supported = await facade.session_journal_supported()
+    except OmnigentBridgeError as exc:
+        raise _journal_error(CODE_JOURNAL_UNAVAILABLE) from exc
+    if not supported:
+        raise _journal_error(CODE_JOURNAL_UNSUPPORTED)
+    try:
+        page = await facade.list_session_journal(provider_session_id, query)
+    except OmnigentBridgeError as exc:
+        if exc.code == "omnigent_bridge_stale_cursor":
+            raise _journal_error(CODE_JOURNAL_STALE_CURSOR) from exc
+        if exc.code == "omnigent_bridge_upstream_missing":
+            raise _journal_error(CODE_JOURNAL_EXPIRED) from exc
+        raise _journal_error(CODE_JOURNAL_UNAVAILABLE) from exc
+    shown = chat_journal_page(
+        page,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
+    if shown is None:
+        raise _journal_error(CODE_JOURNAL_UNAVAILABLE)
+    return shown
+
+
 async def _durable_terminal_items_page(
     row: Any,
     *,
@@ -5105,6 +5211,9 @@ async def _dispatch_workflow_chat_facade(
     # server's global account/session authority through a workflow binding.
     if operation.name == "native_server_info":
         return {
+            "session_journal": await _journal_advertised(
+                row, capabilities=capabilities, proxy=proxy
+            ),
             "accounts_enabled": False,
             "single_user": False,
             "login_url": None,
@@ -5217,6 +5326,16 @@ async def _dispatch_workflow_chat_facade(
         }
     if serve_saved_child_sessions:
         return await _saved_child_sessions_page(row, chat_binding_id=chat_binding_id)
+    if operation.name == "session_journal" and not provider_session_id:
+        # Omnigent keeps the journal; MoonMind's capture does not copy it.
+        if is_read_only(session_status):
+            raise _journal_error(CODE_JOURNAL_EXPIRED)
+        raise WorkflowChatFacadeError(
+            "The Workflow Chat binding has no active provider session yet.",
+            failure_class="user_error",
+            status_code=status.HTTP_409_CONFLICT,
+            code=CODE_SESSION_NOT_READY,
+        )
 
     # A retired transport never reconnects through the current proxy. Its
     # binding-local journal and captured terminal history remain readable.
@@ -5230,6 +5349,13 @@ async def _dispatch_workflow_chat_facade(
         facade_embedded or decode_embedded_retained_session(dict(row.metadata_ or {}))["isEmbedded"]
     ):
         return []
+    if operation.name == "session_journal":
+        return await _session_journal_page(
+            facade,
+            query_params=request.query_params,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+        )
     if operation.name != "stream_events" and facade is None and not serve_durable_terminal_snapshot:
         raise WorkflowChatFacadeError(
             "The Omnigent bridge host protocol mode does not support this route.",
