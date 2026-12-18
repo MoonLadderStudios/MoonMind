@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException, status
@@ -26,7 +26,6 @@ from api_service.db.models import (
     RecurringWorkflowScopeType,
 )
 from api_service.services.recurring_workflows_service import (
-    RecurringScheduleRuntimeSummary,
     RecurringWorkflowConflictError,
     RecurringWorkflowsService,
     RecurringWorkflowValidationError,
@@ -130,151 +129,112 @@ def test_recurring_workflow_version_conflict_maps_to_409() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_recurring_workflows_global_requires_operator() -> None:
+async def test_list_recurring_workflows_global_requires_operator(
+    tmp_path: Path,
+) -> None:
     # Single-user (#4351): global scope is instance-visible; no human-owner
     # gate. The shared admission boundary owns access. The deprecated scope
     # value is accepted but never partitions.
-    service = AsyncMock()
-    service.list_definitions.return_value = []
-    user = SimpleNamespace(id=uuid4(), is_superuser=False)
+    mine = _stored_definition(name="Mine", schedule=False)
+    theirs = _stored_definition(owner_id="someone-else", schedule=False)
 
-    response = await recurring_router.list_recurring_workflows(
-        scope="global",
-        limit=50,
-        **LIST_DEFAULTS,
-        service=service,
-        user=user,
-    )
+    async with _listing_api(tmp_path, [mine, theirs], _CountingTemporal()) as get:
+        response = await get(scope="global", limit=50)
 
-    assert response.count == 0
-    service.list_definitions.assert_awaited_once_with(limit=500, offset=0)
+    assert [row["id"] for row in response["items"]] == [str(mine.id)]
+    assert response["count"] == 1
 
 @pytest.mark.asyncio
-async def test_list_recurring_workflows_uses_runtime_schedule_summary() -> None:
-    service = AsyncMock()
+async def test_list_recurring_workflows_uses_runtime_schedule_summary(
+    tmp_path: Path,
+) -> None:
     stale_next_run = datetime(2026, 6, 23, 13, tzinfo=UTC)
     live_next_run = datetime(2026, 6, 24, 13, tzinfo=UTC)
     last_scheduled_for = datetime(2026, 6, 23, 13, tzinfo=UTC)
-    definition = _definition(next_run_at=stale_next_run)
-    service.list_definitions.return_value = [definition]
-    service.runtime_summaries_for_definitions.return_value = {
-        definition.id: RecurringScheduleRuntimeSummary(
-            next_run_at=live_next_run,
-            last_scheduled_for=last_scheduled_for,
-            last_dispatch_status="enqueued",
-            last_dispatch_error=None,
-        )
-    }
-    user = SimpleNamespace(id=definition.owner_user_id, is_superuser=False)
-
-    response = await recurring_router.list_recurring_workflows(
-        scope="personal",
-        limit=50,
-        **LIST_DEFAULTS,
-        service=service,
-        user=user,
+    definition = _stored_definition(next_run_at=stale_next_run)
+    temporal = _CountingTemporal(
+        listed={
+            definition.temporal_schedule_id: _listed_schedule(
+                next_run=live_next_run,
+                actions=[_started_action(last_scheduled_for)],
+            )
+        }
     )
 
-    assert response.items[0].next_run_at == live_next_run
-    assert response.items[0].last_scheduled_for == last_scheduled_for
-    assert response.items[0].last_dispatch_status == "enqueued"
-    assert response.items[0].permissions.can_edit is True
-    assert response.items[0].permissions.can_run_now is True
-    assert response.items[0].permissions.can_delete is True
-    assert response.items[0].actions == response.items[0].permissions
-    assert response.count == 1
-    assert response.next_page_token is None
-    assert response.active_count == 1
-    service.runtime_summaries_for_definitions.assert_awaited_once_with([definition])
-    service.list_definitions.assert_awaited_once_with(limit=500, offset=0)
+    async with _listing_api(tmp_path, [definition], temporal) as get:
+        response = await get(limit=50)
+
+    [row] = response["items"]
+    assert _aware(row["nextRunAt"]) == live_next_run
+    assert _aware(row["lastScheduledFor"]) == last_scheduled_for
+    assert row["lastDispatchStatus"] == "enqueued"
+    assert row["permissions"] == {
+        "canEdit": True,
+        "canRunNow": True,
+        "canDelete": True,
+        "disabledReasons": {},
+    }
+    assert row["actions"] == row["permissions"]
+    assert response["count"] == 1
+    assert response["nextPageToken"] is None
+    assert response["activeCount"] == 1
+    assert temporal.list_calls == 1
 
 @pytest.mark.asyncio
-async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor() -> None:
-    service = AsyncMock()
-    owner_id = uuid4()
-    early = _definition(
-        owner_user_id=owner_id,
-        name="Nightly Repo A",
-        target={
-            "workflowType": "MoonMind.UserWorkflow",
-            "initialParameters": {"repository": "MoonLadderStudios/MoonMind"},
-        },
-        updated_at=datetime(2026, 6, 20, 10, tzinfo=UTC),
-    )
-    late = _definition(
-        owner_user_id=owner_id,
-        name="Nightly Repo B",
-        target={
-            "workflowType": "MoonMind.UserWorkflow",
-            "initialParameters": {"repository": "MoonLadderStudios/MoonMind"},
-        },
-        updated_at=datetime(2026, 6, 21, 10, tzinfo=UTC),
-    )
-    other = _definition(
-        owner_user_id=owner_id,
-        name="Other schedule",
-        target={
-            "workflowType": "MoonMind.UserWorkflow",
-            "initialParameters": {"repository": "example/other"},
-        },
-    )
-    service.list_definitions.return_value = [other, early, late]
-    service.runtime_summaries_for_definitions.return_value = {}
-    user = SimpleNamespace(id=owner_id, is_superuser=False)
+async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor(
+    tmp_path: Path,
+) -> None:
+    def saved(name: str, repository: str, **fields):
+        return _stored_definition(
+            name=name,
+            schedule=False,
+            target={
+                "workflowType": "MoonMind.UserWorkflow",
+                "initialParameters": {"repository": repository},
+            },
+            **fields,
+        )
 
-    first_page = await recurring_router.list_recurring_workflows(
-        scope="personal",
-        limit=1,
-        cursor=None,
-        sort="updatedAt",
-        sort_dir="asc",
-        schedule="nightly",
-        state="active",
-        provider_profile="",
-        target="UserWorkflow",
-        repository="MoonMind",
-        cadence="",
-        next_run="",
-        last_scheduled="",
-        dispatch="",
-        updated="",
-        service=service,
-        user=user,
-    )
+    definitions = [
+        saved("Other schedule", "example/other"),
+        saved(
+            "Nightly Repo A",
+            "MoonLadderStudios/MoonMind",
+            updated_at=datetime(2026, 6, 20, 10, tzinfo=UTC),
+        ),
+        saved(
+            "Nightly Repo B",
+            "MoonLadderStudios/MoonMind",
+            updated_at=datetime(2026, 6, 21, 10, tzinfo=UTC),
+        ),
+    ]
+    query = {
+        "limit": 1,
+        "sort": "updatedAt",
+        "sortDir": "asc",
+        "schedule": "nightly",
+        "state": "active",
+        "target": "UserWorkflow",
+        "repository": "MoonMind",
+    }
 
-    assert first_page.count == 2
-    assert [item.name for item in first_page.items] == ["Nightly Repo A"]
-    assert first_page.next_page_token
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        first_page = await get(**query)
+        second_page = await get(**query, cursor=first_page["nextPageToken"])
 
-    second_page = await recurring_router.list_recurring_workflows(
-        scope="personal",
-        limit=1,
-        cursor=first_page.next_page_token,
-        sort="updatedAt",
-        sort_dir="asc",
-        schedule="nightly",
-        state="active",
-        provider_profile="",
-        target="UserWorkflow",
-        repository="MoonMind",
-        cadence="",
-        next_run="",
-        last_scheduled="",
-        dispatch="",
-        updated="",
-        service=service,
-        user=user,
-    )
-
-    assert second_page.count == 2
-    assert [item.name for item in second_page.items] == ["Nightly Repo B"]
-    assert second_page.next_page_token is None
+    assert first_page["count"] == 2
+    assert [item["name"] for item in first_page["items"]] == ["Nightly Repo A"]
+    assert first_page["nextPageToken"]
+    assert second_page["count"] == 2
+    assert [item["name"] for item in second_page["items"]] == ["Nightly Repo B"]
+    assert second_page["nextPageToken"] is None
 
 
 def _profile_schedule(name: str, profile_id: str | None):
     runtime = {"profileId": profile_id} if profile_id else {}
-    return _definition(
+    return _stored_definition(
         name=name,
+        schedule=False,
         target={
             "workflowType": "MoonMind.UserWorkflow",
             "initialParameters": {"workflow": {"runtime": runtime}},
@@ -282,68 +242,41 @@ def _profile_schedule(name: str, profile_id: str | None):
     )
 
 
-async def _list_over_http(definitions, **query) -> dict:
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    service = AsyncMock()
-    service.list_definitions.return_value = definitions
-    service.runtime_summaries_for_definitions.return_value = {}
-    app = FastAPI()
-    app.include_router(recurring_router.router)
-    app.dependency_overrides[recurring_router._get_service] = lambda: service
-    app.dependency_overrides[recurring_router.get_instance_access] = (
-        lambda: OperatorAdmission(via="loopback")
-    )
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        response = await client.get("/api/recurring-workflows", params=query)
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
 @pytest.mark.asyncio
-async def test_list_recurring_workflows_filters_by_provider_profile() -> None:
-    response = await _list_over_http(
-        [
-            _profile_schedule("Codex", "codex-primary"),
-            _profile_schedule("Claude", "claude-primary"),
-            _profile_schedule("Claude review", "Claude-Review"),
-            _profile_schedule("Tool only", None),
-        ],
-        providerProfile="claude",
-        sort="name",
-        sortDir="asc",
-    )
+async def test_list_recurring_workflows_filters_by_provider_profile(
+    tmp_path: Path,
+) -> None:
+    definitions = [
+        _profile_schedule("Codex", "codex-primary"),
+        _profile_schedule("Claude", "claude-primary"),
+        _profile_schedule("Claude review", "Claude-Review"),
+        _profile_schedule("Tool only", None),
+    ]
+
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        response = await get(providerProfile="claude", sort="name", sortDir="asc")
 
     assert [item["name"] for item in response["items"]] == ["Claude", "Claude review"]
     assert response["count"] == 2
 
 
 @pytest.mark.asyncio
-async def test_list_recurring_workflows_sorts_by_provider_profile_across_pages() -> None:
+async def test_list_recurring_workflows_sorts_by_provider_profile_across_pages(
+    tmp_path: Path,
+) -> None:
     definitions = [
         _profile_schedule("Codex", "codex-primary"),
         _profile_schedule("Tool only", None),
         _profile_schedule("Claude", "Claude-Primary"),
     ]
 
-    names = []
-    cursor = ""
-    for _ in definitions:
-        page = await _list_over_http(
-            definitions,
-            sort="providerProfile",
-            sortDir="desc",
-            limit=1,
-            cursor=cursor,
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        rows, pages = await _walk(
+            get, sort="providerProfile", sortDir="desc", limit=1
         )
-        names += [item["name"] for item in page["items"]]
-        cursor = page["nextPageToken"]
 
-    assert names == ["Codex", "Claude", "Tool only"]
-    assert cursor is None
+    assert [item["name"] for item in rows] == ["Codex", "Claude", "Tool only"]
+    assert len(pages) == 3
 
 
 @pytest.mark.parametrize(
@@ -391,15 +324,21 @@ async def test_list_recurring_workflows_sorts_by_provider_profile_across_pages()
     ],
 )
 @pytest.mark.asyncio
-async def test_listed_provider_profile_is_the_one_the_filter_matches(target) -> None:
-    definitions = [_definition(target=target), _profile_schedule("Other", "other")]
+async def test_listed_provider_profile_is_the_one_the_filter_matches(
+    tmp_path: Path, target
+) -> None:
+    definitions = [
+        _stored_definition(target=target, schedule=False),
+        _profile_schedule("Other", "other"),
+    ]
 
-    matched = await _list_over_http(definitions, providerProfile="account")
-    assert [item["providerProfile"] for item in matched["items"]] == ["account"]
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        matched = await get(providerProfile="account")
+        assert [item["providerProfile"] for item in matched["items"]] == ["account"]
 
-    for hidden in ("replaced", "agent"):
-        unmatched = await _list_over_http(definitions, providerProfile=hidden)
-        assert unmatched["items"] == []
+        for hidden in ("replaced", "agent"):
+            unmatched = await get(providerProfile=hidden)
+            assert unmatched["items"] == []
 
 
 @pytest.mark.parametrize(
@@ -412,8 +351,13 @@ async def test_listed_provider_profile_is_the_one_the_filter_matches(target) -> 
     ],
 )
 @pytest.mark.asyncio
-async def test_schedule_without_a_provider_profile_lists_none(target) -> None:
-    response = await _list_over_http([_definition(target=target)], sort="providerProfile")
+async def test_schedule_without_a_provider_profile_lists_none(
+    tmp_path: Path, target
+) -> None:
+    definitions = [_stored_definition(target=target, schedule=False)]
+
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        response = await get(sort="providerProfile")
 
     assert [item["providerProfile"] for item in response["items"]] == [None]
 
@@ -1445,25 +1389,60 @@ def _started_action(at: datetime):
 
 
 class _CountingTemporal:
-    """Temporal schedules for the list route; describes are counted per id."""
+    """Temporal schedules for the list route; describes are counted per id.
 
-    def __init__(self, listed=None, described=None, listing_error=None):
+    ``bare`` lists every schedule without details, as a server without
+    advanced visibility does, so each one needs a describe. A describe waits
+    ``delay`` seconds, or until ``release`` is set.
+    """
+
+    def __init__(
+        self,
+        listed=None,
+        described=None,
+        listing_error=None,
+        *,
+        bare=False,
+        delay=0.0,
+        release=None,
+    ):
         self.listed = dict(listed or {})
         self.described = dict(described or {})
         self.listing_error = listing_error
+        self.bare = bare
+        self.delay = delay
+        self.release = release
         self.list_calls = 0
         self.describe_calls: list = []
+        self.outstanding = 0
+        self.peak = 0
+        self.cancelled = 0
 
     async def list_schedules_by_id(self):
         self.list_calls += 1
         if self.listing_error is not None:
             raise self.listing_error
+        if self.bare:
+            return {key: SimpleNamespace(schedule=None, info=None) for key in self.listed}
         return dict(self.listed)
 
     async def describe_schedule(self, *, definition_id):
+        import asyncio
+
         from moonmind.workflows.temporal.schedule_errors import ScheduleNotFoundError
 
         self.describe_calls.append(definition_id)
+        self.outstanding += 1
+        self.peak = max(self.peak, self.outstanding)
+        try:
+            await asyncio.sleep(self.delay)
+            if self.release is not None:
+                await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        finally:
+            self.outstanding -= 1
         # A described schedule carries what its listing entry does.
         result = self.described.get(definition_id) or self.listed.get(
             f"mm-schedule:{definition_id}"
@@ -1495,11 +1474,8 @@ def _stored_definition(*, owner_id=_LIST_OWNER, schedule=True, **fields):
 
 
 @asynccontextmanager
-async def _listing_api(tmp_path: Path, definitions, temporal, *, owner_id=_LIST_OWNER):
-    """Serve the router over HTTP with real stored schedules for one owner."""
-
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
+async def _stored_schedules(tmp_path: Path, definitions):
+    """A SQLite database holding ``definitions``; yields its session maker."""
 
     engine = create_async_engine(
         f"sqlite+aiosqlite:///{tmp_path / 'recurring_list.db'}", future=True
@@ -1511,31 +1487,69 @@ async def _listing_api(tmp_path: Path, definitions, temporal, *, owner_id=_LIST_
         async with session_maker() as session:
             session.add_all(definitions)
             await session.commit()
-
-        async def service():
-            async with session_maker() as session:
-                yield RecurringWorkflowsService(
-                    session, temporal_client_adapter=temporal, owner_id=owner_id
-                )
-
-        app = FastAPI()
-        app.include_router(recurring_router.router)
-        app.dependency_overrides[recurring_router._get_service] = service
-        app.dependency_overrides[recurring_router.get_instance_access] = (
-            lambda: OperatorAdmission(via="loopback")
-        )
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-
-            async def get(**query) -> dict:
-                response = await client.get("/api/recurring-workflows", params=query)
-                assert response.status_code == 200, response.text
-                return response.json()
-
-            yield get
+        yield session_maker
     finally:
         await engine.dispose()
+
+
+def _record_reads(session, reads: list) -> None:
+    """Append each statement's selected columns and returned row count."""
+
+    execute = session.execute
+
+    async def recorded(statement, *args, **kwargs):
+        result = (await execute(statement, *args, **kwargs)).freeze()
+        columns = frozenset(column.name for column in statement.selected_columns)
+        reads.append((columns, len(result.data)))
+        return result()
+
+    session.execute = recorded
+
+
+@asynccontextmanager
+async def _list_api(session_maker, temporal, *, owner_id=_LIST_OWNER, reads=None):
+    """Serve the router over HTTP for one owner's stored schedules."""
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    async def service():
+        async with session_maker() as session:
+            if reads is not None:
+                _record_reads(session, reads)
+            yield RecurringWorkflowsService(
+                session, temporal_client_adapter=temporal, owner_id=owner_id
+            )
+
+    app = FastAPI()
+    app.include_router(recurring_router.router)
+    app.dependency_overrides[recurring_router._get_service] = service
+    app.dependency_overrides[recurring_router.get_instance_access] = (
+        lambda: OperatorAdmission(via="loopback")
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+
+        async def get(**query) -> dict:
+            response = await client.get("/api/recurring-workflows", params=query)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        yield get
+
+
+@asynccontextmanager
+async def _listing_api(
+    tmp_path: Path, definitions, temporal, *, owner_id=_LIST_OWNER, reads=None
+):
+    """Serve the router over HTTP with real stored schedules for one owner."""
+
+    async with _stored_schedules(tmp_path, definitions) as session_maker:
+        async with _list_api(
+            session_maker, temporal, owner_id=owner_id, reads=reads
+        ) as get:
+            yield get
 
 
 async def _walk(get, **query) -> tuple[list[dict], list[dict]]:
@@ -1768,9 +1782,12 @@ async def test_explicitly_absent_next_run_is_not_replaced_by_the_stored_one(
     assert temporal.describe_calls == []
 
 
+@pytest.mark.parametrize(
+    ("sort", "sort_dir"), [("nextRunAt", "asc"), ("name", "desc"), ("cron", "asc")]
+)
 @pytest.mark.asyncio
 async def test_list_keeps_stored_fields_when_temporal_cannot_list(
-    tmp_path: Path,
+    tmp_path: Path, sort: str, sort_dir: str
 ) -> None:
     from datetime import timedelta
 
@@ -1780,11 +1797,13 @@ async def test_list_keeps_stored_fields_when_temporal_cannot_list(
     definitions = [
         _stored_definition(
             name="Stored healthy",
+            cron="0 8 * * *",
             next_run_at=now + timedelta(hours=3),
             last_dispatch_status="enqueued",
         ),
         _stored_definition(
             name="Stored failed",
+            cron="0 9 * * *",
             next_run_at=now + timedelta(days=2),
             last_dispatch_status="dispatch_error",
         ),
@@ -1794,7 +1813,7 @@ async def test_list_keeps_stored_fields_when_temporal_cannot_list(
     )
 
     async with _listing_api(tmp_path, definitions, temporal) as get:
-        page = await get(sort="nextRunAt", sortDir="asc")
+        page = await get(sort=sort, sortDir=sort_dir)
 
     assert [row["name"] for row in page["items"]] == ["Stored healthy", "Stored failed"]
     assert [_aware(row["nextRunAt"]) for row in page["items"]] == [
@@ -1827,22 +1846,345 @@ async def test_list_rows_count_and_metrics_cover_only_the_owner(
         _stored_definition(owner_id="someone-else", name=f"Theirs {index}")
         for index in range(3)
     ]
+    # Only the owner's schedules are listed: a describe of theirs would show.
     temporal = _CountingTemporal(
         listed={
             item.temporal_schedule_id: _listed_schedule(
                 next_run=now + timedelta(hours=1)
             )
-            for item in mine + theirs
+            for item in mine
         }
     )
+    queries = [
+        {"sort": "updatedAt"},
+        {"sort": "name"},
+        {"sort": "providerProfile"},
+        {"sort": "nextRunAt"},
+        {"sort": "state", "schedule": "i"},
+        {"dispatch": "error"},
+        {"repository": "", "cadence": "utc"},
+    ]
 
     async with _listing_api(tmp_path, mine + theirs, temporal) as get:
-        for sort in ("updatedAt", "name"):
-            page = await get(sort=sort)
-            assert sorted(row["name"] for row in page["items"]) == ["Mine 0", "Mine 1"]
-            assert page["count"] == 2
+        for query in queries:
+            page = await get(**query)
+            assert sorted(row["name"] for row in page["items"]) == [
+                "Mine 0",
+                "Mine 1",
+            ], query
+            assert page["count"] == 2, query
             assert _metrics(page) == {
                 "activeCount": 2,
                 "next24hCount": 2,
                 "attentionCount": 2,
+            }, query
+    assert temporal.describe_calls == []
+
+
+# ---------------------------------------------------------------------------
+# MoonLadderStudios/MoonMind#5746: a column sort with only Schedule and
+# Cadence filters orders, pages and counts in the database, and only the
+# page loads whole definitions. The totals read narrow rows of enabled
+# matching schedules. Describes of schedules the listing lacks stay bounded
+# and skip definitions that cannot change the page or the totals.
+# ---------------------------------------------------------------------------
+
+_STATIC_CASES = {
+    "default": {},
+    "name": {"sort": "name", "sortDir": "asc"},
+    "cron": {"sort": "cron", "sortDir": "desc"},
+    "timezone": {"sort": "timezone", "sortDir": "asc"},
+    "schedule filter": {"schedule": "EVEN"},
+    "cadence filter": {"cadence": "europe/"},
+}
+_STATIC_KEYS = {
+    "updatedAt": lambda item: item.updated_at,
+    "name": lambda item: item.name.lower(),
+    "cron": lambda item: item.cron,
+    "timezone": lambda item: item.timezone,
+}
+
+
+def _whole_rows(reads) -> int:
+    # Only a whole definition row carries its policy.
+    return sum(rows for columns, rows in reads if "policy" in columns)
+
+
+@pytest.mark.parametrize("case", list(_STATIC_CASES))
+@pytest.mark.asyncio
+async def test_static_pages_read_only_their_own_definitions(
+    tmp_path: Path, case: str
+) -> None:
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    definitions = [
+        _stored_definition(
+            name=f"{'Even' if index % 2 == 0 else 'odd'} schedule {index}",
+            cron=f"{index % 7} {index % 24} * * *",
+            timezone="Europe/Paris" if index % 3 == 0 else "UTC",
+            enabled=index % 5 != 0,
+            updated_at=now - timedelta(minutes=index % 40),
+        )
+        for index in range(120)
+    ]
+    theirs = [
+        _stored_definition(owner_id="someone-else", name=f"Even theirs {index}")
+        for index in range(10)
+    ]
+    temporal = _CountingTemporal(
+        listed={
+            item.temporal_schedule_id: _listed_schedule(
+                next_run=now + timedelta(hours=1)
+            )
+            for item in definitions + theirs
+        }
+    )
+    query = {"limit": 25, **_STATIC_CASES[case]}
+    sort = query.get("sort", "updatedAt")
+    matching = [
+        item
+        for item in definitions
+        if query.get("schedule", "").lower() in item.name.lower()
+        and query.get("cadence", "").lower() in f"{item.cron} {item.timezone}".lower()
+    ]
+    expected = sorted(
+        matching,
+        key=lambda item: (_STATIC_KEYS[sort](item), str(item.id)),
+        reverse=query.get("sortDir", "desc") == "desc",
+    )
+    enabled = sum(1 for item in matching if item.enabled)
+    reads: list = []
+
+    async with _listing_api(tmp_path, definitions + theirs, temporal, reads=reads) as get:
+        rows: list[dict] = []
+        cursor = None
+        while True:
+            before = len(reads)
+            page = await get(**query, **({"cursor": cursor} if cursor else {}))
+            request_reads = reads[before:]
+            # A count, the page, and the narrow rows the totals need.
+            assert len(request_reads) == 3
+            assert _whole_rows(request_reads) == len(page["items"])
+            narrow = [(columns, n) for columns, n in request_reads if "policy" not in columns]
+            assert sorted(n for _, n in narrow) == sorted([1, enabled])
+            assert all("target" not in columns for columns, _ in narrow)
+            assert page["count"] == len(matching)
+            assert _metrics(page) == {
+                "activeCount": enabled,
+                "next24hCount": enabled,
+                "attentionCount": 0,
             }
+            rows += page["items"]
+            cursor = page["nextPageToken"]
+            if cursor is None:
+                break
+
+    assert [row["id"] for row in rows] == [str(item.id) for item in expected]
+    assert _metrics_from_rows(rows, now)["activeCount"] == enabled
+    assert temporal.list_calls == -(-len(matching) // 25)
+    assert temporal.describe_calls == []
+
+
+def _shown_next_run(definition, temporal: _CountingTemporal) -> datetime | None:
+    """The next run a row shows, from the fake Temporal's own records."""
+
+    listed = temporal.listed.get(definition.temporal_schedule_id)
+    if listed is not None:
+        if listed.schedule.state.paused:
+            return None
+        return next(iter(listed.info.next_action_times), None)
+    if isinstance(temporal.described.get(definition.id), Exception):
+        return definition.next_run_at  # unavailable: the stored time
+    return None  # missing from Temporal
+
+
+_INDEPENDENT_CASES = {
+    "default": (
+        {},
+        lambda item, temporal: item.updated_at,
+        {"activeCount": 10, "next24hCount": 5, "attentionCount": 3},
+    ),
+    "name": (
+        {"sort": "name", "sortDir": "asc"},
+        lambda item, temporal: item.name.lower(),
+        {"activeCount": 10, "next24hCount": 5, "attentionCount": 3},
+    ),
+    "selective filter": (
+        {"schedule": "later"},
+        lambda item, temporal: item.updated_at,
+        {"activeCount": 2, "next24hCount": 0, "attentionCount": 0},
+    ),
+    "runtime order": (
+        {"sort": "nextRunAt", "sortDir": "asc"},
+        lambda item, temporal: _shown_next_run(item, temporal) or datetime.min.replace(
+            tzinfo=UTC
+        ),
+        {"activeCount": 10, "next24hCount": 5, "attentionCount": 3},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_INDEPENDENT_CASES))
+@pytest.mark.asyncio
+async def test_cursor_walk_matches_an_independent_calculation(
+    tmp_path: Path, case: str
+) -> None:
+    now = datetime.now(UTC)
+    definitions, temporal, _ = _attention_population(now)
+    theirs = [_stored_definition(owner_id="someone-else", name="Probe later x")]
+    query, key, expected_metrics = _INDEPENDENT_CASES[case]
+    matching = [
+        item
+        for item in definitions
+        if query.get("schedule", "").lower() in item.name.lower()
+    ]
+    expected = sorted(
+        matching,
+        key=lambda item: (key(item, temporal), str(item.id)),
+        reverse=query.get("sortDir", "desc") == "desc",
+    )
+
+    async with _listing_api(tmp_path, definitions + theirs, temporal) as get:
+        rows, pages = await _walk(get, **query, limit=4)
+
+    assert [row["id"] for row in rows] == [str(item.id) for item in expected]
+    assert {page["count"] for page in pages} == {len(expected)}
+    assert _metrics_from_rows(rows, now) == expected_metrics
+    for page in pages:
+        assert _metrics(page) == expected_metrics
+
+
+_DESCRIBE_CASES = {
+    # A column sort describes enabled matches, which the totals need, and
+    # the page's disabled rows; never another schedule.
+    "column sort": ({"limit": 10}, False, 36),
+    "disabled rows on the page": ({"limit": 3, "sortDir": "asc"}, False, 36),
+    # Runtime orders and filters need every matching schedule's state.
+    "runtime order": ({"limit": 10, "sort": "nextRunAt"}, True, 36),
+    "runtime filter": ({"limit": 10, "state": "active"}, True, 30),
+}
+
+
+@pytest.mark.parametrize("case", list(_DESCRIBE_CASES))
+@pytest.mark.asyncio
+async def test_describes_stay_bounded_and_skip_irrelevant_definitions(
+    tmp_path: Path, case: str
+) -> None:
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    enabled = [
+        _stored_definition(name=f"Match {index}", updated_at=now - timedelta(hours=1))
+        for index in range(30)
+    ]
+    disabled = [
+        _stored_definition(
+            name=f"Match paused {index}",
+            enabled=False,
+            updated_at=now - timedelta(days=1, minutes=index),
+        )
+        for index in range(6)
+    ]
+    others = [_stored_definition(name=f"Other {index}") for index in range(20)]
+    theirs = [
+        _stored_definition(owner_id="someone-else", name=f"Match theirs {index}")
+        for index in range(5)
+    ]
+    everything = enabled + disabled + others + theirs
+    temporal = _CountingTemporal(
+        listed={
+            item.temporal_schedule_id: _listed_schedule(
+                next_run=now + timedelta(hours=1)
+            )
+            for item in everything
+        },
+        bare=True,
+        delay=0.005,
+    )
+    query, by_runtime, count = _DESCRIBE_CASES[case]
+
+    async with _listing_api(tmp_path, everything, temporal) as get:
+        page = await get(schedule="match", **query)
+
+    assert page["count"] == count
+    assert _metrics(page)["next24hCount"] == 30
+    described = set(temporal.describe_calls)
+    assert len(described) == len(temporal.describe_calls)
+    shown_disabled = {UUID(row["id"]) for row in page["items"] if not row["enabled"]}
+    expected = {item.id for item in enabled} | (
+        {item.id for item in disabled} if by_runtime else shown_disabled
+    )
+    assert described == expected
+    assert temporal.peak == 8
+
+
+@pytest.mark.asyncio
+async def test_schedule_filter_matches_the_text_the_row_shows(tmp_path: Path) -> None:
+    definitions = [
+        _stored_definition(name="50% off", schedule=False),
+        _stored_definition(name="under_score", schedule=False),
+        _stored_definition(name="Plain", description="Nightly CLEANUP", schedule=False),
+        _stored_definition(name="Other", schedule=False),
+    ]
+    by_name = {item.name: str(item.id) for item in definitions}
+    plain_id = by_name["Plain"]
+
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+
+        async def names(needle: str) -> list[str]:
+            page = await get(schedule=needle, sort="name", sortDir="asc")
+            assert page["count"] == len(page["items"])
+            return [row["name"] for row in page["items"]]
+
+        assert await names("0%") == ["50% off"]
+        assert await names("R_S") == ["under_score"]
+        assert await names("%") == ["50% off"]
+        assert await names("_") == ["under_score"]
+        assert await names("cleanup") == ["Plain"]
+        # The ID matches as shown, hyphens included, after the name.
+        assert await names(plain_id[6:12].upper()) == ["Plain"]
+        assert await names(f"plain {plain_id[:4]}") == ["Plain"]
+        assert await names(f"{plain_id[-4:]} nightly") == ["Plain"]
+        assert await names("off under") == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_list_request_leaves_no_describe_outstanding(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    definitions = [_stored_definition(name=f"Slow {index}") for index in range(20)]
+    release = asyncio.Event()
+    temporal = _CountingTemporal(
+        listed={
+            item.temporal_schedule_id: _listed_schedule() for item in definitions
+        },
+        bare=True,
+        release=release,
+    )
+
+    async with _stored_schedules(tmp_path, definitions) as session_maker:
+        async with session_maker() as session:
+            request = asyncio.create_task(
+                recurring_router.list_recurring_workflows(
+                    scope="personal",
+                    limit=50,
+                    **LIST_DEFAULTS,
+                    service=RecurringWorkflowsService(
+                        session, temporal_client_adapter=temporal, owner_id=_LIST_OWNER
+                    ),
+                    user=OperatorAdmission(via="loopback"),
+                )
+            )
+            async with asyncio.timeout(5):
+                while temporal.outstanding < 8:
+                    await asyncio.sleep(0.01)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+
+    assert temporal.outstanding == 0
+    assert temporal.cancelled == 8
+    assert len(temporal.describe_calls) == 8

@@ -3196,6 +3196,98 @@ async def test_runtime_summaries_skip_the_listing_without_temporal_schedules(
     mock_temporal_adapter.list_schedules_by_id.assert_not_awaited()
 
 
+def _bare_listing(definitions) -> dict:
+    # Servers without advanced visibility list every schedule without details.
+    return {
+        definition.temporal_schedule_id: SimpleNamespace(schedule=None, info=None)
+        for definition in definitions
+    }
+
+
+async def test_runtime_summaries_keep_outstanding_describes_bounded(
+    mock_temporal_adapter,
+) -> None:
+    """MoonLadderStudios/MoonMind#5746: no describe per schedule at once."""
+
+    import asyncio
+
+    next_run = datetime(2026, 6, 24, 13, tzinfo=UTC)
+    definitions = [_summary_definition() for _ in range(30)]
+    outstanding = peak = 0
+
+    async def describe(*, definition_id):
+        nonlocal outstanding, peak
+        outstanding += 1
+        peak = max(peak, outstanding)
+        try:
+            await asyncio.sleep(0.01)
+        finally:
+            outstanding -= 1
+        if definition_id == definitions[0].id:
+            raise ScheduleOperationError("Temporal unavailable")
+        if definition_id == definitions[1].id:
+            raise ScheduleNotFoundError("Schedule not found")
+        return _temporal_schedule(next_run=next_run)
+
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock(
+        return_value=_bare_listing(definitions)
+    )
+    mock_temporal_adapter.describe_schedule = describe
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
+
+    summaries = await service.runtime_summaries_for_definitions(definitions)
+
+    assert peak == 8
+    assert list(summaries) == [definition.id for definition in definitions]
+    # A failed describe shows stored fields, a missing schedule has no next run.
+    assert summaries[definitions[0].id].next_run_at == definitions[0].next_run_at
+    assert summaries[definitions[1].id].next_run_at is None
+    assert {summaries[item.id].next_run_at for item in definitions[2:]} == {next_run}
+
+
+async def test_cancelling_runtime_summaries_cancels_outstanding_describes(
+    mock_temporal_adapter,
+) -> None:
+    import asyncio
+
+    definitions = [_summary_definition() for _ in range(20)]
+    release = asyncio.Event()
+    started: list = []
+    cancelled = 0
+
+    async def describe(*, definition_id):
+        nonlocal cancelled
+        started.append(definition_id)
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock(
+        return_value=_bare_listing(definitions)
+    )
+    mock_temporal_adapter.describe_schedule = describe
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
+
+    summaries = asyncio.create_task(
+        service.runtime_summaries_for_definitions(definitions)
+    )
+    async with asyncio.timeout(5):
+        while len(started) < 8:
+            await asyncio.sleep(0.01)
+    summaries.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await summaries
+
+    assert len(started) == 8
+    assert cancelled == 8
+
+
 # ---------------------------------------------------------------------------
 # MoonLadderStudios/MoonMind#3788 — a recurring schedule persists the target
 # whose initialParameters a later schedule action launches, so the
