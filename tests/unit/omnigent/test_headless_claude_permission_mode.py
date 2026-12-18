@@ -9,6 +9,10 @@ mm:e7413769-f241-4695-af14-0723d9322cbc on every retry.
 A step also ends with its turn, so nothing owns a deferred ``ScheduleWakeup``
 continuation; the direct Claude strategy denies it for the same reason, and the
 deny holds whatever permission mode the step authored.
+
+An authored mode that can ask a person (``plan``, ``acceptEdits``...) used to
+launch unchanged (MoonLadderStudios/MoonMind#5750); it is now refused before
+the launch, and only modes that never wait for a person are kept.
 """
 
 from types import SimpleNamespace
@@ -39,7 +43,7 @@ def _request(session: dict | None = None) -> AgentExecutionRequest:
 
 
 def _bind_generic(
-    request: AgentExecutionRequest, harness: str
+    request: AgentExecutionRequest, harness: str, **host_context
 ) -> AgentExecutionRequest:
     plan = SimpleNamespace(
         planRef="plan-1",
@@ -65,7 +69,11 @@ def _bind_generic(
     return realizer._bind_exact_host(
         request,
         plan,
-        {"omnigentHostId": "host-1", "workspacePath": "/workspaces/run"},
+        {
+            "omnigentHostId": "host-1",
+            "workspacePath": "/workspaces/run",
+            **host_context,
+        },
         binding,
     )
 
@@ -97,12 +105,14 @@ def test_claude_workflow_session_launches_without_permission_prompts(bind):
 @pytest.mark.parametrize(
     "explicit",
     [
-        ["--permission-mode", "plan"],
-        ["--permission-mode=acceptEdits"],
+        ["--permission-mode", "bypassPermissions"],
+        ["--permission-mode=bypassPermissions"],
+        # dontAsk denies whatever it would have asked about.
+        ["--permission-mode", "dontAsk"],
         ["--dangerously-skip-permissions"],
     ],
 )
-def test_explicit_claude_permission_choice_is_preserved(bind, explicit):
+def test_unattended_claude_permission_choice_is_kept(bind, explicit):
     request = _request({"terminalLaunchArgs": ["--verbose", *explicit]})
 
     assert _launch_args(bind(request, "claude-native")) == [
@@ -114,6 +124,43 @@ def test_explicit_claude_permission_choice_is_preserved(bind, explicit):
 
 @_BINDERS
 @pytest.mark.parametrize(
+    ("explicit", "named"),
+    [
+        (["--permission-mode", "plan"], "--permission-mode plan"),
+        (["--permission-mode=acceptEdits"], "--permission-mode acceptEdits"),
+        (["--permission-mode", "default"], "--permission-mode default"),
+        (["--permission-mode", "manual"], "--permission-mode manual"),
+        # Its classifier can refuse requested work and then hand back to a person.
+        (["--permission-mode", "auto"], "--permission-mode auto"),
+        (["--permission-mode", "someday"], "--permission-mode someday"),
+        (["--permission-mode"], "--permission-mode (no value)"),
+        # Every spelling must agree; the one that asks is not silently dropped.
+        (
+            ["--dangerously-skip-permissions", "--permission-mode", "plan"],
+            "--permission-mode plan",
+        ),
+        # Restricted mode refuses bypassPermissions and leaves writes to a person.
+        (["--restricted"], "--restricted"),
+    ],
+)
+def test_claude_permission_choice_that_can_ask_is_refused(bind, explicit, named):
+    from moonmind.workflows.adapters.omnigent_agent_adapter import (
+        OmnigentLaunchPermissionError,
+    )
+
+    request = _request({"terminalLaunchArgs": ["--verbose", *explicit]})
+    with pytest.raises(OmnigentLaunchPermissionError) as refused:
+        _launch_args(bind(request, "claude-native"))
+
+    message = str(refused.value)
+    assert refused.value.code == "omnigent_launch_permission_prompts"
+    assert named in message
+    assert "--permission-mode bypassPermissions" in message
+    assert "dontAsk" in message
+
+
+@_BINDERS
+@pytest.mark.parametrize(
     ("authored", "merged"),
     [
         (["--disallowedTools", "Bash"], ["--disallowedTools", "Bash,ScheduleWakeup"]),
@@ -121,15 +168,35 @@ def test_explicit_claude_permission_choice_is_preserved(bind, explicit):
             ["--disallowedTools=WebFetch,ScheduleWakeup"],
             ["--disallowedTools", "WebFetch,ScheduleWakeup"],
         ),
+        (
+            ["--disallowed-tools", "Edit"],
+            ["--disallowedTools", "Edit,ScheduleWakeup"],
+        ),
     ],
 )
 def test_wakeup_deny_merges_into_authored_disallowed_tools(bind, authored, merged):
-    request = _request({"terminalLaunchArgs": ["--permission-mode", "plan", *authored]})
+    request = _request(
+        {"terminalLaunchArgs": ["--permission-mode", "dontAsk", *authored]}
+    )
 
     assert _launch_args(bind(request, "claude-native")) == [
         "--permission-mode",
-        "plan",
+        "dontAsk",
         *merged,
+    ]
+
+
+@_BINDERS
+def test_authored_denials_survive_the_default_mode(bind):
+    request = _request(
+        {"terminalLaunchArgs": ["--disallowedTools", "Bash(git push:*)"]}
+    )
+
+    assert _launch_args(bind(request, "claude-native")) == [
+        "--disallowedTools",
+        "Bash(git push:*),ScheduleWakeup",
+        "--permission-mode",
+        "bypassPermissions",
     ]
 
 

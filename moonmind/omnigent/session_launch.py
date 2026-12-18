@@ -14,7 +14,9 @@ from moonmind.omnigent.bridge_store import (
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentExecutionSelection,
+    OmnigentLaunchPermissionError,
     OmnigentResolvedTarget,
+    authors_claude_permission,
     build_omnigent_session_create_payload,
 )
 from moonmind.workflows.adapters.omnigent_client import (
@@ -150,9 +152,21 @@ async def prepare_workflow_session_create(
         raise OmnigentLaunchReconciliationError(
             "Persisted workflow launch defaults are invalid"
         )
-    payload = build_omnigent_session_create_payload(
-        request=request, selection=selection, target=target, launch_defaults=defaults
-    )
+    refusal: OmnigentLaunchPermissionError | None = None
+    try:
+        payload = build_omnigent_session_create_payload(
+            request=request,
+            selection=selection,
+            target=target,
+            launch_defaults=defaults,
+        )
+    except OmnigentLaunchPermissionError as exc:
+        # A session or fork this attempt already has is kept; the refusal stops
+        # only a new one. Reattaching reads identity, never launch arguments.
+        refusal = exc
+        payload = build_omnigent_session_create_payload(
+            request=request, selection=selection, target=target
+        )
     payload["idempotency_key"] = provider_idempotency_key
     attached_id = str(getattr(bridge, "omnigent_session_id", None) or "").strip()
     phases = (
@@ -169,18 +183,17 @@ async def prepare_workflow_session_create(
             bridge_session_id=attached_id,
             run_store=run_store,
             idempotency_key=request.idempotency_key,
+            refusal=refusal,
         )
     if attached_id:
         return payload, attached_id
+    if refusal is not None:
+        raise refusal
     needs_legacy_reconciliation = (
         bridge is not None
         and WORKFLOW_LAUNCH_DEFAULTS_KEY not in metadata
         and selection.agent.harness_override == "claude-native"
-        and not any(
-            arg.split("=", 1)[0]
-            in {"--permission-mode", "--dangerously-skip-permissions"}
-            for arg in selection.session.terminal_launch_args
-        )
+        and not authors_claude_permission(selection.session.terminal_launch_args)
     )
     if needs_legacy_reconciliation:
         recorded_agent = str(getattr(bridge, "omnigent_agent_id", None) or "").strip()
@@ -304,6 +317,7 @@ async def _prepare_context_fork(
     bridge_session_id,
     run_store,
     idempotency_key,
+    refusal=None,
 ):
     """Reconcile one native fork under the existing immutable phase journal."""
     source_id = continuation["sourceSessionId"]
@@ -322,6 +336,8 @@ async def _prepare_context_fork(
             raise OmnigentLaunchReconciliationError(
                 "Context fork delivery is unconfirmed; refusing to repeat it"
             )
+        if refusal is not None:
+            raise refusal
         await sink.record_phase(
             "runtimeContextForkIntent", {"sourceSessionId": source_id, "title": title}
         )

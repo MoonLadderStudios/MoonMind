@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
@@ -105,6 +106,7 @@ from moonmind.utils.logging import redact_sensitive_text
 from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentAdapterError,
     OmnigentAgentSelection,
+    OmnigentLaunchPermissionError,
     build_omnigent_selection,
     resolve_omnigent_target,
 )
@@ -434,10 +436,27 @@ def _safe_prompt_text(text: str) -> str:
     return redact_provider_tokens(redact_sensitive_text(text))[:500]
 
 
+_PERMISSION_MODE_ADVICE = "launch the harness in a no-prompt permission mode"
+
+
+def _policy_ask_tool(preview: object) -> str:
+    """Name the tool a policy card is about, never the arguments it saw."""
+
+    try:
+        name = json.loads(preview).get("name") if isinstance(preview, str) else None
+    except (ValueError, AttributeError):
+        # Omnigent cuts the preview at 1024 characters; the name comes first.
+        start = re.match(r'\{"name": "([^"\\]{1,100})"', preview)
+        name = start[1] if start else None
+    if not isinstance(name, str) or not name.strip():
+        return "a tool call"
+    return f"tool call {_safe_prompt_text(name.strip())[:100]}"
+
+
 def _pending_approval_prompt(
     snapshot: Mapping[str, Any],
-) -> tuple[str, str] | None:
-    """Return the oldest mirrored prompt's id and description, if one waits."""
+) -> tuple[str, str, str] | None:
+    """Return the oldest mirrored prompt's id, description and the fix to name."""
 
     pending = snapshot.get("pending_elicitations")
     if not isinstance(pending, list) or not pending:
@@ -450,7 +469,17 @@ def _pending_approval_prompt(
         if isinstance(value, str) and value.strip()
     ]
     description = _safe_prompt_text(" — ".join(parts)) or "an approval prompt"
-    return str(first.get("elicitation_id") or description), description
+    advice = _PERMISSION_MODE_ADVICE
+    policy = params.get("policy_name")
+    if isinstance(policy, str) and policy.strip():
+        # Omnigent holds a policy's ask for a person whatever the harness's
+        # permission mode (OpenCode asks policy about every call), so only the
+        # policy can be changed.
+        policy = _safe_prompt_text(policy.strip())[:100]
+        tool = _policy_ask_tool(params.get("content_preview"))
+        description += f" (Omnigent policy {policy} asked about {tool})"
+        advice = f"change Omnigent policy {policy} to allow or deny it without asking"
+    return str(first.get("elicitation_id") or description), description, advice
 
 
 # Stands in for an elicitation id, which a terminal-only prompt does not have.
@@ -847,8 +876,9 @@ class _MarkedTurnStartWatchdog:
                 if tool_name
                 else ""
             )
+            advice = _PERMISSION_MODE_ADVICE
         else:
-            prompt_id, prompt = mirrored
+            prompt_id, prompt, advice = mirrored
         if native_since is not None and self.approval_pending_id in {
             None,
             _NATIVE_PROMPT_ID,
@@ -867,8 +897,7 @@ class _MarkedTurnStartWatchdog:
         raise OmnigentApprovalUnansweredError(
             f"Omnigent session waited {waited_seconds}s for an approval nobody "
             f"answered (window {self.approval_wait_timeout_seconds:g}s): {prompt}. "
-            "Workflow steps run unattended; launch the harness in a no-prompt "
-            "permission mode",
+            f"Workflow steps run unattended; {advice}",
             snapshot=snapshot,
             waited_seconds=waited_seconds,
             timeout_seconds=self.approval_wait_timeout_seconds,
@@ -5336,7 +5365,11 @@ async def run_omnigent_execution(
         ):
             # §17: invalid session-create payload -> user_error.
             failure_reason = OmnigentFailureReason.INVALID_SESSION_PAYLOAD
-            provider_error_code = "omnigent_invalid_session_payload"
+            provider_error_code = (
+                exc.code
+                if isinstance(exc, OmnigentLaunchPermissionError)
+                else "omnigent_invalid_session_payload"
+            )
         else:
             # Contract/adapter integration faults surface as the §17
             # integration rows (upstream/host register/connect).
@@ -5372,6 +5405,12 @@ async def run_omnigent_execution(
             diagnosticsRef=bundle.diagnostics_ref,
             failureClass=failure_class,
             providerErrorCode=provider_error_code,
+            # The same arguments are refused again, so a retry cannot help.
+            retryRecommendation=(
+                "do_not_retry"
+                if isinstance(exc, OmnigentLaunchPermissionError)
+                else None
+            ),
             metadata={
                 "normalizedStatus": "failed",
                 "providerName": "omnigent",

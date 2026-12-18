@@ -265,7 +265,7 @@ Authentication is layered: the MoonMind user is authorized by MoonMind, the scop
 | Turn never started | `OMNIGENT_CURRENT_TURN_NOT_STARTED` | `retry_step_execution` (§9.3). |
 | Harness never started | Omnigent's code, e.g. `agent_startup_pending` | Ended Codex login becomes `reauthenticate`. |
 | Host lost for 180s | `OMNIGENT_SESSION_HOST_LOST` | Retry on a fresh host within the remaining ceiling. |
-| Approval unanswered for the stall window | `OMNIGENT_APPROVAL_UNANSWERED` | `do_not_retry`; fix the launch permission mode the prompt reveals. |
+| Approval unanswered for the stall window | `OMNIGENT_APPROVAL_UNANSWERED` | `do_not_retry`; fix the permission mode or policy it names. |
 | Stalled or ambiguous turn | `OMNIGENT_CURRENT_TURN_PROGRESS_STALLED`, `..._TERMINAL_AMBIGUOUS` | Cleanup deferred while work may be live. |
 | Harness failure; timeout; provider quota | `execution_error`; `system_error`; quota cooldown | Preserve provider facts and ordinary retries through recovery; `timed_out` stays distinct. |
 | Optional harvest failure | result plus diagnostics | Unless `requireFullEvidence`. |
