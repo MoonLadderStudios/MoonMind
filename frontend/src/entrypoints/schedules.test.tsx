@@ -1004,6 +1004,77 @@ describe("SchedulesPage", () => {
     expect((screen.getByRole("textbox", { name: "Provider Profile filter value" }) as HTMLInputElement).value).toBe("claude");
   });
 
+  it.each(["asc", "desc"])(
+    "keeps a shared updatedAt %s order across two cursors and a filter",
+    async (direction) => {
+      // MoonLadderStudios/MoonMind#5745: the server orders and pages; the
+      // table keeps its requested direction and renders rows as returned.
+      const firstPage = { names: ["Updated order 1", "Updated order 2"], next: "cursor-2" };
+      const pages: Record<string, { names: string[]; next: string | null }> = {
+        "": firstPage,
+        "cursor-2": { names: ["Updated order 3", "Updated order 4"], next: "cursor-3" },
+        "cursor-3": { names: ["Updated order 5"], next: null },
+      };
+      fetchSpy.mockImplementation(async (input) => {
+        const query = new URLSearchParams(String(input).split("?")[1] || "");
+        const page = pages[query.get("cursor") || ""] || firstPage;
+        const names = query.get("schedule") ? [...page.names].reverse() : page.names;
+        return {
+          ok: true,
+          json: async () => ({
+            items: names.map((name) => ({
+              id: name.replaceAll(" ", "-"),
+              version: 1,
+              name,
+              enabled: true,
+              cron: "0 9 * * *",
+              timezone: "UTC",
+              lastDispatchStatus: null,
+              lastDispatchError: null,
+              nextRunAt: null,
+              lastScheduledFor: null,
+              updatedAt: "2026-06-20T09:00:00Z",
+              target: {},
+              policy: {},
+            })),
+            count: 5,
+            nextPageToken: page.next,
+          }),
+        } as Response;
+      });
+      const shownNames = () => screen.getAllByText(/^Updated order \d$/).map((cell) => cell.textContent);
+      const latestQuery = () => new URLSearchParams(String(fetchSpy.mock.calls.at(-1)?.[0]).split("?")[1]);
+
+      window.history.pushState({}, "Test", `/schedules?sort=updatedAt&sortDir=${direction}`);
+      renderWithClient(<SchedulesPage payload={mockPayload} />);
+
+      await screen.findByText("Updated order 1");
+      expect(shownNames()).toEqual(["Updated order 1", "Updated order 2"]);
+      expect(latestQuery().get("sort")).toBe("updatedAt");
+      expect(latestQuery().get("sortDir")).toBe(direction);
+
+      for (const [cursor, names] of [
+        ["cursor-2", ["Updated order 3", "Updated order 4"]],
+        ["cursor-3", ["Updated order 5"]],
+      ] as const) {
+        fireEvent.click(screen.getByRole("button", { name: "Next" }));
+        await screen.findByText(names[0]);
+        expect(shownNames()).toEqual(names);
+        expect(latestQuery().get("cursor")).toBe(cursor);
+        expect(latestQuery().get("sort")).toBe("updatedAt");
+        expect(latestQuery().get("sortDir")).toBe(direction);
+      }
+
+      fireEvent.click(screen.getByRole("button", { name: "Schedule filter. No filter applied." }));
+      fireEvent.change(screen.getByLabelText("Schedule filter value"), { target: { value: "Updated order" } });
+      await waitFor(() => expect(latestQuery().get("schedule")).toBe("Updated order"));
+      expect(latestQuery().get("cursor")).toBeNull();
+      expect(latestQuery().get("sort")).toBe("updatedAt");
+      expect(latestQuery().get("sortDir")).toBe(direction);
+      await waitFor(() => expect(shownNames()).toEqual(["Updated order 2", "Updated order 1"]));
+    },
+  );
+
   it("loads the recurring schedule detail route by the routed definition id", async () => {
     mockScheduleDetailFetch(fetchSpy, {
       permissions: {

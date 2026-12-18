@@ -667,6 +667,43 @@ class TestDescribeSchedule:
         with pytest.raises(ScheduleOperationError):
             await _make_adapter(mock_client).describe_schedule(definition_id=_TEST_UUID)
 
+class TestListSchedulesById:
+    @staticmethod
+    def _client_listing(
+        entries: list[Any] | None = None, error: Exception | None = None
+    ):
+        async def iterate():
+            for entry in entries or []:
+                yield entry
+            if error is not None:
+                raise error
+
+        client = MagicMock()
+        client.list_schedules = AsyncMock(side_effect=lambda: iterate())
+        return client
+
+    @pytest.mark.asyncio
+    async def test_keys_every_listed_schedule_by_id(self) -> None:
+        first = SimpleNamespace(id=_SCHEDULE_ID)
+        second = SimpleNamespace(id="mm-schedule:other")
+
+        listing = await _make_adapter(
+            self._client_listing([first, second])
+        ).list_schedules_by_id()
+
+        assert listing == {_SCHEDULE_ID: first, "mm-schedule:other": second}
+
+    @pytest.mark.asyncio
+    async def test_listing_failure_wraps(self) -> None:
+        client = self._client_listing(
+            [SimpleNamespace(id=_SCHEDULE_ID)],
+            RPCError("visibility unavailable", RPCStatusCode.UNAVAILABLE, b""),
+        )
+
+        with pytest.raises(ScheduleOperationError, match="Failed to list schedules"):
+            await _make_adapter(client).list_schedules_by_id()
+
+
 class TestPauseSchedule:
     """DOC-REQ-002: pause schedule."""
 

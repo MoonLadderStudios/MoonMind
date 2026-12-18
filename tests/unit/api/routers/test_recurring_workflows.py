@@ -136,7 +136,6 @@ async def test_list_recurring_workflows_global_requires_operator() -> None:
     # value is accepted but never partitions.
     service = AsyncMock()
     service.list_definitions.return_value = []
-    service.count_definitions.return_value = 0
     user = SimpleNamespace(id=uuid4(), is_superuser=False)
 
     response = await recurring_router.list_recurring_workflows(
@@ -148,8 +147,7 @@ async def test_list_recurring_workflows_global_requires_operator() -> None:
     )
 
     assert response.count == 0
-    service.list_definitions.assert_awaited()
-    service.count_definitions.assert_awaited()
+    service.list_definitions.assert_awaited_once_with(limit=500, offset=0)
 
 @pytest.mark.asyncio
 async def test_list_recurring_workflows_uses_runtime_schedule_summary() -> None:
@@ -159,7 +157,6 @@ async def test_list_recurring_workflows_uses_runtime_schedule_summary() -> None:
     last_scheduled_for = datetime(2026, 6, 23, 13, tzinfo=UTC)
     definition = _definition(next_run_at=stale_next_run)
     service.list_definitions.return_value = [definition]
-    service.count_definitions.return_value = 1
     service.runtime_summaries_for_definitions.return_value = {
         definition.id: RecurringScheduleRuntimeSummary(
             next_run_at=live_next_run,
@@ -189,14 +186,7 @@ async def test_list_recurring_workflows_uses_runtime_schedule_summary() -> None:
     assert response.next_page_token is None
     assert response.active_count == 1
     service.runtime_summaries_for_definitions.assert_awaited_once_with([definition])
-    service.list_definitions.assert_any_await(
-        limit=50,
-        offset=0,
-    )
-    service.list_definitions.assert_any_await(
-        limit=500,
-        offset=0,
-    )
+    service.list_definitions.assert_awaited_once_with(limit=500, offset=0)
 
 @pytest.mark.asyncio
 async def test_list_recurring_workflows_filters_sorts_and_returns_opaque_cursor() -> None:
@@ -298,7 +288,6 @@ async def _list_over_http(definitions, **query) -> dict:
 
     service = AsyncMock()
     service.list_definitions.return_value = definitions
-    service.count_definitions.return_value = len(definitions)
     service.runtime_summaries_for_definitions.return_value = {}
     app = FastAPI()
     app.include_router(recurring_router.router)
@@ -1409,3 +1398,451 @@ async def test_schedule_edit_leaving_omnigent_releases_its_agent_profile(
         ]
         assert "omnigentExecutionPlan" not in scheduled
         assert scheduled["profileId"] == "codex_minimax_team"
+
+
+# ---------------------------------------------------------------------------
+# MoonLadderStudios/MoonMind#5745: the list applies the requested order with
+# an ID tie-breaker before paging, and its rows, filters, sort keys and
+# metrics read one effective schedule state, whatever the sort or filter.
+# These run over HTTP against a real owner-scoped service and SQLite rows;
+# only Temporal is a fake, which counts its reads.
+# ---------------------------------------------------------------------------
+
+_LIST_OWNER = "owner-5745"
+_LIST_SORTS = (
+    "updatedAt",
+    "name",
+    "state",
+    "providerProfile",
+    "target",
+    "repository",
+    "cron",
+    "timezone",
+    "nextRunAt",
+    "lastScheduledFor",
+    "dispatch",
+)
+
+
+def _listed_schedule(*, next_run=None, paused=False, actions=()):
+    """A schedule as the Temporal listing reports it."""
+
+    return SimpleNamespace(
+        schedule=SimpleNamespace(state=SimpleNamespace(paused=paused)),
+        info=SimpleNamespace(
+            next_action_times=[next_run] if next_run else [],
+            recent_actions=list(actions),
+        ),
+    )
+
+
+def _started_action(at: datetime):
+    return SimpleNamespace(
+        scheduled_at=at,
+        started_at=at,
+        action=SimpleNamespace(workflow_id=f"mm:{uuid4()}"),
+    )
+
+
+class _CountingTemporal:
+    """Temporal schedules for the list route; describes are counted per id."""
+
+    def __init__(self, listed=None, described=None, listing_error=None):
+        self.listed = dict(listed or {})
+        self.described = dict(described or {})
+        self.listing_error = listing_error
+        self.list_calls = 0
+        self.describe_calls: list = []
+
+    async def list_schedules_by_id(self):
+        self.list_calls += 1
+        if self.listing_error is not None:
+            raise self.listing_error
+        return dict(self.listed)
+
+    async def describe_schedule(self, *, definition_id):
+        from moonmind.workflows.temporal.schedule_errors import ScheduleNotFoundError
+
+        self.describe_calls.append(definition_id)
+        # A described schedule carries what its listing entry does.
+        result = self.described.get(definition_id) or self.listed.get(
+            f"mm-schedule:{definition_id}"
+        )
+        if result is None:
+            raise ScheduleNotFoundError(
+                f"Schedule mm-schedule:{definition_id} not found"
+            )
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _stored_definition(*, owner_id=_LIST_OWNER, schedule=True, **fields):
+    definition_id = fields.pop("id", None) or uuid4()
+    values = {
+        "id": definition_id,
+        "owner_id": owner_id,
+        "name": "Listed schedule",
+        "enabled": True,
+        "cron": "0 9 * * *",
+        "timezone": "UTC",
+        "target": {"workflowType": "MoonMind.UserWorkflow", "initialParameters": {}},
+        "policy": {},
+        "temporal_schedule_id": f"mm-schedule:{definition_id}" if schedule else None,
+    }
+    values.update(fields)
+    return RecurringWorkflowDefinition(**values)
+
+
+@asynccontextmanager
+async def _listing_api(tmp_path: Path, definitions, temporal, *, owner_id=_LIST_OWNER):
+    """Serve the router over HTTP with real stored schedules for one owner."""
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'recurring_list.db'}", future=True
+    )
+    session_maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    try:
+        async with session_maker() as session:
+            session.add_all(definitions)
+            await session.commit()
+
+        async def service():
+            async with session_maker() as session:
+                yield RecurringWorkflowsService(
+                    session, temporal_client_adapter=temporal, owner_id=owner_id
+                )
+
+        app = FastAPI()
+        app.include_router(recurring_router.router)
+        app.dependency_overrides[recurring_router._get_service] = service
+        app.dependency_overrides[recurring_router.get_instance_access] = (
+            lambda: OperatorAdmission(via="loopback")
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def get(**query) -> dict:
+                response = await client.get("/api/recurring-workflows", params=query)
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            yield get
+    finally:
+        await engine.dispose()
+
+
+async def _walk(get, **query) -> tuple[list[dict], list[dict]]:
+    """Follow every cursor; return all rows and each page's response."""
+
+    rows: list[dict] = []
+    pages: list[dict] = []
+    cursor = None
+    while True:
+        page = await get(**query, **({"cursor": cursor} if cursor else {}))
+        pages.append(page)
+        rows += page["items"]
+        cursor = page["nextPageToken"]
+        if cursor is None:
+            return rows, pages
+
+
+def _aware(raw: str | None) -> datetime | None:
+    if raw is None:
+        return None
+    value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _metrics_from_rows(rows: list[dict], now: datetime) -> dict[str, int]:
+    """Count the metrics from what the rows themselves show."""
+
+    from datetime import timedelta
+
+    def status_of(row: dict) -> str:
+        return str(row["lastDispatchStatus"] or "").lower()
+
+    enabled = [row for row in rows if row["enabled"]]
+    return {
+        "activeCount": len(enabled),
+        "next24hCount": sum(
+            1
+            for row in enabled
+            if row["nextRunAt"] is not None
+            and now <= _aware(row["nextRunAt"]) <= now + timedelta(hours=24)
+        ),
+        "attentionCount": sum(
+            1
+            for row in enabled
+            if "error" in status_of(row) or "failed" in status_of(row)
+        ),
+    }
+
+
+def _metrics(page: dict) -> dict[str, int]:
+    return {key: page[key] for key in ("activeCount", "next24hCount", "attentionCount")}
+
+
+@pytest.mark.parametrize("sort_dir", ["asc", "desc"])
+@pytest.mark.asyncio
+async def test_list_applies_update_order_and_id_tie_breaker_before_paging(
+    tmp_path: Path, sort_dir: str
+) -> None:
+    from datetime import timedelta
+
+    base = datetime(2026, 6, 20, 9, tzinfo=UTC)
+    # Three rows share one timestamp and two share another, so the ID decides.
+    offsets = [0, 1, 1, 1, 2, 3, 3]
+    definitions = [
+        _stored_definition(
+            name=f"Ordered {index}", updated_at=base + timedelta(hours=offset)
+        )
+        for index, offset in enumerate(offsets)
+    ]
+    temporal = _CountingTemporal(
+        listed={
+            definition.temporal_schedule_id: _listed_schedule(
+                next_run=datetime.now(UTC) + timedelta(hours=1)
+            )
+            for definition in definitions
+        }
+    )
+    expected = [
+        str(definition.id)
+        for definition in sorted(
+            definitions,
+            key=lambda item: (item.updated_at, str(item.id)),
+            reverse=sort_dir == "desc",
+        )
+    ]
+
+    async with _listing_api(tmp_path, definitions, temporal) as get:
+        unfiltered, unfiltered_pages = await _walk(
+            get, sort="updatedAt", sortDir=sort_dir, limit=3
+        )
+        filtered, filtered_pages = await _walk(
+            get, sort="updatedAt", sortDir=sort_dir, limit=3, schedule="Ordered"
+        )
+
+    # Three pages, so two cursors are followed on each path.
+    assert [len(page["items"]) for page in unfiltered_pages] == [3, 3, 1]
+    assert [len(page["items"]) for page in filtered_pages] == [3, 3, 1]
+    assert [row["id"] for row in unfiltered] == expected
+    assert [row["id"] for row in filtered] == expected
+    assert {page["count"] for page in unfiltered_pages + filtered_pages} == {7}
+
+
+def _attention_population(now: datetime) -> tuple[list, _CountingTemporal, dict]:
+    """Schedules in every state the list shows, with stored times gone stale."""
+
+    from datetime import timedelta
+
+    from moonmind.workflows.temporal.schedule_errors import ScheduleOperationError
+
+    stale_next_run = now + timedelta(hours=2)
+    listed: dict = {}
+    described: dict = {}
+    definitions = []
+
+    def add(label: str, *, listing=None, describe=None, **fields):
+        definition = _stored_definition(
+            name=f"Probe {label} {len(definitions)}",
+            next_run_at=stale_next_run,
+            updated_at=now - timedelta(minutes=len(definitions)),
+            **fields,
+        )
+        definitions.append(definition)
+        if listing is not None:
+            listed[definition.temporal_schedule_id] = listing
+        if describe is not None:
+            described[definition.id] = describe
+
+    for _ in range(3):
+        add(
+            "healthy",
+            listing=_listed_schedule(
+                next_run=now + timedelta(hours=1),
+                actions=[_started_action(now - timedelta(hours=23))],
+            ),
+        )
+    for _ in range(2):
+        add("later", listing=_listed_schedule(next_run=now + timedelta(days=3)))
+    for _ in range(2):
+        add("paused", enabled=False, listing=_listed_schedule(paused=True))
+    # Paused in Temporal while still enabled here: no next run, not stale.
+    add("held", listing=_listed_schedule(paused=True))
+    # Missing from Temporal: the listing lacks it and describe says so.
+    for _ in range(2):
+        add("missing")
+    add(
+        "failed",
+        last_dispatch_status="dispatch_error",
+        last_dispatch_error="Start workflow failed",
+        listing=_listed_schedule(next_run=now + timedelta(hours=1)),
+    )
+    # Temporarily unavailable: shows its stored fields.
+    add("unavailable", describe=ScheduleOperationError("Temporal unavailable"))
+    expected = {"activeCount": 10, "next24hCount": 5, "attentionCount": 3}
+    return definitions, _CountingTemporal(listed=listed, described=described), expected
+
+
+@pytest.mark.asyncio
+async def test_list_metrics_cover_all_matching_rows_whatever_the_sort(
+    tmp_path: Path,
+) -> None:
+    now = datetime.now(UTC)
+    definitions, temporal, expected = _attention_population(now)
+    unlisted = 3  # two missing and one unavailable schedule
+
+    async with _listing_api(tmp_path, definitions, temporal) as get:
+        rows, pages = await _walk(get, sort="updatedAt", sortDir="asc", limit=5)
+        assert len(rows) == len(definitions) == 12
+        assert len(pages) == 3
+        assert _metrics_from_rows(rows, now) == expected
+        for page in pages:
+            assert _metrics(page) == expected
+
+        requests = len(pages)
+        for sort in _LIST_SORTS:
+            for sort_dir in ("asc", "desc"):
+                for filters in ({}, {"schedule": "Probe"}):
+                    page = await get(sort=sort, sortDir=sort_dir, limit=5, **filters)
+                    requests += 1
+                    assert page["count"] == 12, (sort, sort_dir, filters)
+                    assert _metrics(page) == expected, (sort, sort_dir, filters)
+
+    by_name = {row["name"].rsplit(" ", 1)[0]: row for row in rows}
+    assert by_name["Probe held"]["nextRunAt"] is None
+    assert by_name["Probe paused"]["nextRunAt"] is None
+    assert by_name["Probe missing"]["nextRunAt"] is None
+    assert by_name["Probe missing"]["lastDispatchStatus"] == "dispatch_error"
+    assert by_name["Probe failed"]["lastDispatchStatus"] == "dispatch_error"
+    assert _aware(by_name["Probe unavailable"]["nextRunAt"]) == (
+        definitions[-1].next_run_at
+    )
+    # One listing per request; describes only for schedules it lacks.
+    assert temporal.list_calls == requests
+    assert len(temporal.describe_calls) == requests * unlisted
+
+
+@pytest.mark.parametrize("sort", ["updatedAt", "name"])
+@pytest.mark.parametrize("sort_dir", ["asc", "desc"])
+@pytest.mark.asyncio
+async def test_explicitly_absent_next_run_is_not_replaced_by_the_stored_one(
+    tmp_path: Path, sort: str, sort_dir: str
+) -> None:
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    definitions = [
+        _stored_definition(
+            name=f"Stale {index}",
+            next_run_at=now + timedelta(hours=2),
+            last_dispatch_status="dispatch_error",
+            updated_at=now - timedelta(minutes=index),
+        )
+        for index in range(60)
+    ]
+    temporal = _CountingTemporal(
+        listed={item.temporal_schedule_id: _listed_schedule() for item in definitions}
+    )
+
+    async with _listing_api(tmp_path, definitions, temporal) as get:
+        page = await get(sort=sort, sortDir=sort_dir, limit=50)
+        filtered = await get(sort=sort, sortDir=sort_dir, limit=50, nextRun=":")
+
+    assert [row["nextRunAt"] for row in page["items"]] == [None] * 50
+    assert _metrics(page) == {
+        "activeCount": 60,
+        "next24hCount": 0,
+        "attentionCount": 60,
+    }
+    # The filter sees the shown next run, not the stored one.
+    assert filtered["count"] == 0
+    assert temporal.describe_calls == []
+
+
+@pytest.mark.asyncio
+async def test_list_keeps_stored_fields_when_temporal_cannot_list(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from moonmind.workflows.temporal.schedule_errors import ScheduleOperationError
+
+    now = datetime.now(UTC)
+    definitions = [
+        _stored_definition(
+            name="Stored healthy",
+            next_run_at=now + timedelta(hours=3),
+            last_dispatch_status="enqueued",
+        ),
+        _stored_definition(
+            name="Stored failed",
+            next_run_at=now + timedelta(days=2),
+            last_dispatch_status="dispatch_error",
+        ),
+    ]
+    temporal = _CountingTemporal(
+        listing_error=ScheduleOperationError("Temporal unavailable")
+    )
+
+    async with _listing_api(tmp_path, definitions, temporal) as get:
+        page = await get(sort="nextRunAt", sortDir="asc")
+
+    assert [row["name"] for row in page["items"]] == ["Stored healthy", "Stored failed"]
+    assert [_aware(row["nextRunAt"]) for row in page["items"]] == [
+        item.next_run_at for item in definitions
+    ]
+    assert (
+        _metrics(page)
+        == _metrics_from_rows(page["items"], now)
+        == {
+            "activeCount": 2,
+            "next24hCount": 1,
+            "attentionCount": 1,
+        }
+    )
+    assert temporal.describe_calls == []
+
+
+@pytest.mark.asyncio
+async def test_list_rows_count_and_metrics_cover_only_the_owner(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    mine = [
+        _stored_definition(name=f"Mine {index}", last_dispatch_status="dispatch_error")
+        for index in range(2)
+    ]
+    theirs = [
+        _stored_definition(owner_id="someone-else", name=f"Theirs {index}")
+        for index in range(3)
+    ]
+    temporal = _CountingTemporal(
+        listed={
+            item.temporal_schedule_id: _listed_schedule(
+                next_run=now + timedelta(hours=1)
+            )
+            for item in mine + theirs
+        }
+    )
+
+    async with _listing_api(tmp_path, mine + theirs, temporal) as get:
+        for sort in ("updatedAt", "name"):
+            page = await get(sort=sort)
+            assert sorted(row["name"] for row in page["items"]) == ["Mine 0", "Mine 1"]
+            assert page["count"] == 2
+            assert _metrics(page) == {
+                "activeCount": 2,
+                "next24hCount": 2,
+                "attentionCount": 2,
+            }
