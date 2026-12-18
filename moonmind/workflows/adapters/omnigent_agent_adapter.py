@@ -275,45 +275,189 @@ async def resolve_omnigent_target(
 # Workflow launch-default entry whose tools every workflow Claude launch denies.
 CLAUDE_DISALLOWED_TOOLS_DEFAULTS_KEY = "claude-native:disallowedTools"
 
-_CODEX_PERMISSION_FLAGS = frozenset(
-    {
-        "--sandbox",
-        "--ask-for-approval",
-        "--approve-for-me",
-        "--not-so-yolo",
-        "--full-auto",
-        "--dangerously-bypass-approvals-and-sandbox",
-        "--yolo",
-    }
+
+class OmnigentLaunchPermissionError(OmnigentAdapterError):
+    """A workflow launch authored a permission choice that can wait for a person.
+
+    Nobody answers prompts inside a workflow step, so the launch is refused
+    before Omnigent creates or forks a session; a retry is refused the same way.
+    """
+
+    code = "omnigent_launch_permission_prompts"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, failure_class=_INVALID_SESSION_PAYLOAD_FAILURE_CLASS)
+
+
+def _shown(value: str | None) -> str:
+    return "(no value)" if value is None else value[:80]
+
+
+# Codex options that take the next argument as their value, so that value is
+# never read as an option of its own.
+_CODEX_VALUE_OPTIONS = frozenset(
+    "-c --config -s --sandbox -a --ask-for-approval -p --profile --add-dir -m "
+    "--model -C --cd -i --image --local-provider --enable --disable "
+    "--remote-auth-token-env".split()
 )
-_CODEX_PERMISSION_CONFIG_KEYS = frozenset(
-    {"approval_policy", "approvals_reviewer", "sandbox_mode", "default_permissions"}
-)
+_CODEX_CONFIG_SIDES = {
+    "approval_policy": "approval",
+    "approvals_reviewer": "reviewer",
+    "sandbox_mode": "sandbox",
+    "default_permissions": "sandbox",
+}
 
 
-def _authors_codex_permission(args: list[str]) -> bool:
-    """Return whether authored Codex arguments already choose a permission mode."""
+def _codex_config_value(raw: str) -> str:
+    """Read a ``-c key=value`` value the way Codex does: TOML, else literal."""
 
+    import tomllib
+
+    try:
+        value = tomllib.loads(f"value = {raw}")["value"]
+    except tomllib.TOMLDecodeError:
+        return raw.strip().strip("'\"")
+    return value if isinstance(value, str) else raw.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _CodexPermissionOption:
+    # ``approval`` and ``sandbox`` are the two halves of the pair; ``bypass``
+    # covers both, ``reviewer`` picks who answers, ``asking`` presets ask.
+    side: str
+    value: str | None
+    shown: str
+    tokens: list[str]
+
+
+def _codex_permission_options(args: list[str]) -> list[_CodexPermissionOption]:
+    found: list[_CodexPermissionOption] = []
+    index = 0
+    while index < len(args) and args[index] != "--":
+        arg = args[index]
+        if arg.startswith("--"):
+            flag, joined, value = arg.partition("=")
+        elif arg.startswith("-") and len(arg) > 1:
+            flag, value = arg[:2], arg[2:].removeprefix("=")
+            joined = "=" if len(arg) > 2 else ""
+        else:
+            index += 1
+            continue
+        span = 1
+        if flag in _CODEX_VALUE_OPTIONS and not joined:
+            span = 2
+            value = args[index + 1] if index + 1 < len(args) else None
+        tokens = args[index : index + span]
+        index += span
+        if flag in {"-a", "--ask-for-approval"}:
+            shown = f"--ask-for-approval {_shown(value)}"
+            found.append(_CodexPermissionOption("approval", value, shown, tokens))
+        elif flag in {"-s", "--sandbox"}:
+            shown = f"--sandbox {_shown(value)}"
+            found.append(_CodexPermissionOption("sandbox", value, shown, tokens))
+        elif flag in {"-c", "--config"} and value is not None:
+            key, _, raw = value.partition("=")
+            side = _CODEX_CONFIG_SIDES.get(key.strip())
+            if side is not None:
+                setting = _codex_config_value(raw)
+                shown = f"-c {key.strip()}={_shown(setting)}"
+                found.append(_CodexPermissionOption(side, setting, shown, tokens))
+        elif flag in {"--dangerously-bypass-approvals-and-sandbox", "--yolo"}:
+            found.append(_CodexPermissionOption("bypass", None, flag, tokens))
+        elif flag in {"--full-auto", "--approve-for-me", "--not-so-yolo"}:
+            # These ask on request; automatic review still asks about actions
+            # it judges unsafe.
+            found.append(_CodexPermissionOption("asking", None, flag, tokens))
+    return found
+
+
+def _unattended_codex_args(args: list[str], defaults: list[str]) -> list[str]:
+    """Keep an unattended authored choice and fill its omitted half."""
+
+    options = _codex_permission_options(args)
+    sides = {option.side for option in options}
+    never_asks = bool(sides & {"approval", "bypass"})
+    for option in options:
+        if (
+            option.side == "asking"
+            or (option.side == "approval" and option.value != "never")
+            or (option.side == "reviewer" and not never_asks)
+        ):
+            shown = option.shown
+            raise OmnigentLaunchPermissionError(
+                "Workflow steps run unattended, but terminalLaunchArgs choose a "
+                f"Codex permission that can wait for a person: {shown}. Use "
+                "--ask-for-approval never (an authored --sandbox is kept) or "
+                "--dangerously-bypass-approvals-and-sandbox, or leave the "
+                "permission options out for the workflow default."
+            )
+    if "bypass" in sides:
+        return args
+    if not sides:
+        return [*args, *defaults]
+    missing = {"approval", "sandbox"} - sides
+    return [
+        *args,
+        *(
+            token
+            for option in _codex_permission_options(defaults)
+            if option.side in missing
+            for token in option.tokens
+        ),
+    ]
+
+
+# Modes that never wait for a person; dontAsk denies whatever it would ask.
+_UNATTENDED_CLAUDE_MODES = frozenset({"bypassPermissions", "dontAsk"})
+
+
+def _claude_permission_options(args: list[str]) -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
     for index, arg in enumerate(args):
         if arg == "--":
-            return False
-        if arg.split("=", 1)[0] in _CODEX_PERMISSION_FLAGS:
-            return True
-        if arg[:2] in {"-s", "-a"} and not arg.startswith("--"):
-            return True
-        assignment: str | None = None
-        if arg in {"-c", "--config"}:
-            assignment = args[index + 1] if index + 1 < len(args) else ""
-        elif arg.startswith("--config="):
-            assignment = arg.split("=", 1)[1]
-        elif arg[:2] == "-c" and not arg.startswith("--"):
-            assignment = arg[2:].removeprefix("=")
-        if (
-            assignment is not None
-            and assignment.split("=", 1)[0].strip() in _CODEX_PERMISSION_CONFIG_KEYS
+            break
+        flag, joined, attached = arg.partition("=")
+        if flag == "--permission-mode":
+            following = args[index + 1] if index + 1 < len(args) else None
+            found.append(("mode", attached if joined else following))
+        elif arg in {"--dangerously-skip-permissions", "--restricted"}:
+            found.append((arg, None))
+    return found
+
+
+def authors_claude_permission(args: list[str]) -> bool:
+    """Whether authored Claude arguments choose a permission mode themselves."""
+
+    return any(
+        kind in {"mode", "--dangerously-skip-permissions"}
+        for kind, _ in _claude_permission_options(args)
+    )
+
+
+def _unattended_claude_args(args: list[str], defaults: list[str]) -> list[str]:
+    for kind, mode in _claude_permission_options(args):
+        if kind == "--restricted" or (
+            kind == "mode" and mode not in _UNATTENDED_CLAUDE_MODES
         ):
-            return True
-    return False
+            shown = (
+                "--restricted, which refuses bypassPermissions and leaves some "
+                "writes to a person"
+                if kind == "--restricted"
+                else f"--permission-mode {_shown(mode)}"
+            )
+            raise OmnigentLaunchPermissionError(
+                "Workflow steps run unattended, but terminalLaunchArgs choose a "
+                f"Claude permission mode that can wait for a person: {shown}. Use "
+                "--permission-mode bypassPermissions, or dontAsk to deny what it "
+                "would ask about, or leave the mode out for the workflow default."
+            )
+    return args if authors_claude_permission(args) else [*args, *defaults]
+
+
+_UNATTENDED_LAUNCH = {
+    "claude-native": _unattended_claude_args,
+    "codex-native": _unattended_codex_args,
+}
 
 
 def build_omnigent_session_create_payload(
@@ -323,28 +467,29 @@ def build_omnigent_session_create_payload(
     target: OmnigentResolvedTarget,
     launch_defaults: Mapping[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Build the JSON session-create payload sent to Omnigent."""
+    """Build the JSON session-create payload sent to Omnigent.
+
+    With workflow ``launch_defaults``, raises
+    :class:`OmnigentLaunchPermissionError` for an authored permission choice
+    that can wait for a person.
+    """
 
     session = selection.session
     terminal_launch_args = list(session.terminal_launch_args)
-    # Validation has already preserved/rejected the authored string array. Only
-    # workflow execution supplies its durable defaults; interactive API callers
-    # and pre-upgrade workflow rows retain their original arguments.
-    if selection.agent.harness_override == "claude-native":
-        defaults = launch_defaults or {}
-        if not any(
-            arg.split("=", 1)[0]
-            in {"--permission-mode", "--dangerously-skip-permissions"}
-            for arg in terminal_launch_args
-        ):
-            terminal_launch_args.extend(defaults.get("claude-native", []))
+    # Only workflow execution supplies its frozen defaults. Interactive callers,
+    # where a person can answer, and rows frozen before a harness had a default
+    # keep their authored arguments as written.
+    defaults = launch_defaults or {}
+    harness = selection.agent.harness_override or ""
+    if harness in _UNATTENDED_LAUNCH and harness in defaults:
+        terminal_launch_args = _UNATTENDED_LAUNCH[harness](
+            terminal_launch_args, defaults[harness]
+        )
+    if harness == "claude-native":
         merge_disallowed_tools(
             terminal_launch_args,
             defaults.get(CLAUDE_DISALLOWED_TOOLS_DEFAULTS_KEY, []),
         )
-    elif selection.agent.harness_override == "codex-native":
-        if not _authors_codex_permission(terminal_launch_args):
-            terminal_launch_args.extend((launch_defaults or {}).get("codex-native", []))
     title = (
         session.title
         or _clean((request.parameters or {}).get("title"))
@@ -617,8 +762,10 @@ __all__ = [
     "OmnigentAgentSelection",
     "OmnigentExecutionSelection",
     "OmnigentExternalAdapter",
+    "OmnigentLaunchPermissionError",
     "OmnigentResolvedTarget",
     "OmnigentSessionSelection",
+    "authors_claude_permission",
     "build_omnigent_selection",
     "build_omnigent_session_create_payload",
     "resolve_omnigent_target",
