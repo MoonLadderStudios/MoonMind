@@ -2070,6 +2070,22 @@ describe('Workflow Detail Entrypoint', () => {
     expect(screen.queryByRole('heading', { name: /file browser/i })).toBeNull();
   });
 
+  it('removes the native chat frame when another tab is shown, so its reads stop', async () => {
+    window.history.pushState({}, 'Chat Unmount Test', '/workflows/test-123?source=temporal');
+    mockWorkflowDetailSubrouteFetch();
+
+    renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
+
+    expect(await screen.findByTitle(/— Omnigent chat$/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Details' }));
+
+    expect(await screen.findByRole('heading', { name: 'Summary' })).toBeTruthy();
+    // A hidden view keeps no frame: the browser drops the native client's open
+    // requests (agent costs, context breakdown) and nothing reads in the background.
+    expect(screen.queryByTitle(/— Omnigent chat$/)).toBeNull();
+  });
+
   it('MM-801 renders Details as a concise summary with stable segmented tabs', async () => {
     window.history.pushState({}, 'Overview Test', '/workflows/test-123/details?source=temporal');
     mockWorkflowDetailSubrouteFetch();

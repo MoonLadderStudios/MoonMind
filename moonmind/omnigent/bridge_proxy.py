@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, AsyncIterator, Protocol
@@ -53,6 +54,7 @@ from moonmind.omnigent.session_deletion import (
     build_capture_receipt,
     delete_captured_session,
 )
+from moonmind.omnigent.session_breakdowns import BREAKDOWN_READ_TIMEOUT_SECONDS
 from moonmind.omnigent.session_journal import JOURNAL_READ_TIMEOUT_SECONDS
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
@@ -608,20 +610,50 @@ class OmnigentBridgeSessionProxy:
                 code="omnigent_bridge_upstream_timeout",
             ) from exc
         except OmnigentClientError as exc:
-            body = exc.response_body
-            error = body.get("error") if isinstance(body, dict) else None
-            if (
-                exc.status_code == 400
-                and isinstance(error, dict)
-                and error.get("code") == "stale_cursor"
-            ):
-                raise OmnigentBridgeError(
-                    "The journal cursor no longer names an entry",
-                    failure_class="user_error",
-                    status_code=400,
-                    code="omnigent_bridge_stale_cursor",
-                ) from exc
+            if _is_stale_cursor(exc):
+                raise _stale_cursor_error("a journal entry") from exc
             raise _bridge_client_error(exc) from exc
+
+    async def list_session_agent_costs(
+        self, session_id: str, *, limit: int, after: str | None = None
+    ) -> Any:
+        """Return one page of display costs for a session's agent tree."""
+
+        return await self._read_breakdown(
+            "agent costs",
+            lambda: self._client.list_session_agent_costs(
+                session_id, limit=limit, after=after
+            ),
+        )
+
+    async def get_session_context_breakdown(self, session_id: str) -> Any:
+        """Return Omnigent's estimate of what fills a session's context window."""
+
+        return await self._read_breakdown(
+            "context breakdown",
+            lambda: self._client.get_session_context_breakdown(session_id),
+        )
+
+    async def _read_breakdown(
+        self, what: str, read: Callable[[], Awaitable[Any]]
+    ) -> Any:
+        """Make one bounded read of a route that older servers lack (404)."""
+
+        self._require_proxy_mode()
+        try:
+            async with asyncio.timeout(BREAKDOWN_READ_TIMEOUT_SECONDS):
+                return await read()
+        except TimeoutError as exc:
+            raise OmnigentBridgeError(
+                f"Omnigent did not read the {what} in time",
+                failure_class="integration_error",
+                status_code=504,
+                code="omnigent_bridge_upstream_timeout",
+            ) from exc
+        except OmnigentClientError as exc:
+            if _is_stale_cursor(exc):
+                raise _stale_cursor_error("an agent") from exc
+            raise _bridge_client_error(exc, optional=True) from exc
 
     async def get_session_owner(self, session_id: str) -> BridgeSessionBinding | None:
         """Return the MoonMind identity bound to a provider ``session_id``.
@@ -1276,6 +1308,27 @@ def _bridge_client_error(
         failure_class=exc.failure_class,
         status_code=facade_status,
         code=code,
+    )
+
+
+def _is_stale_cursor(exc: OmnigentClientError) -> bool:
+    """Whether Omnigent refused a page cursor that no longer names a row."""
+
+    body = exc.response_body
+    error = body.get("error") if isinstance(body, dict) else None
+    return (
+        exc.status_code == 400
+        and isinstance(error, dict)
+        and error.get("code") == "stale_cursor"
+    )
+
+
+def _stale_cursor_error(row: str) -> OmnigentBridgeError:
+    return OmnigentBridgeError(
+        f"The cursor no longer names {row}",
+        failure_class="user_error",
+        status_code=400,
+        code="omnigent_bridge_stale_cursor",
     )
 
 

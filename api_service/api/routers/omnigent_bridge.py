@@ -18,11 +18,11 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
@@ -174,6 +174,13 @@ from moonmind.omnigent.native_ui_compat import (
     upstream_websocket_path,
     validate_native_ui_http_fields,
 )
+from moonmind.omnigent.session_breakdowns import (
+    BreakdownQueryError,
+    agent_cost_query,
+    chat_agent_costs,
+    chat_context_breakdown,
+    read_agent_cost_tree,
+)
 from moonmind.omnigent.session_journal import (
     JournalQueryError,
     chat_journal_page,
@@ -188,8 +195,14 @@ from moonmind.omnigent.settings import (
     resolved_server_url,
 )
 from moonmind.omnigent.workflow_chat_facade import (
+    CAP_READ_RESOURCES,
     CAP_RESOLVE_ELICITATION,
+    CAP_VIEW_SUBAGENTS,
     CODE_BINDING_UNKNOWN,
+    CODE_BREAKDOWN_ABANDONED,
+    CODE_BREAKDOWN_EXPIRED,
+    CODE_BREAKDOWN_UNAVAILABLE,
+    CODE_BREAKDOWN_UNSUPPORTED,
     CODE_CHILD_SESSIONS_UNAVAILABLE,
     CODE_CHILD_SESSIONS_UNSUPPORTED,
     CODE_CONTENT_BLOCKED,
@@ -3479,6 +3492,194 @@ async def _session_journal_page(
     return shown
 
 
+_BREAKDOWN_READS = frozenset({"session_agent_costs", "session_context_breakdown"})
+_BREAKDOWN_ERRORS: dict[str, tuple[int, str]] = {
+    CODE_BREAKDOWN_UNSUPPORTED: (
+        status.HTTP_404_NOT_FOUND,
+        "Omnigent gives no such breakdown for this session: the server predates it"
+        " or no longer has the session.",
+    ),
+    CODE_BREAKDOWN_EXPIRED: (
+        status.HTTP_410_GONE,
+        "The provider session and its breakdowns are gone.",
+    ),
+    CODE_BREAKDOWN_UNAVAILABLE: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "The breakdown could not be read.",
+    ),
+    # Nobody receives this answer; it names why the read stopped.
+    CODE_BREAKDOWN_ABANDONED: (499, "The browser left before the read ended."),
+}
+_Read = TypeVar("_Read")
+
+
+def _breakdown_error(code: str) -> WorkflowChatFacadeError:
+    status_code, message = _BREAKDOWN_ERRORS[code]
+    return WorkflowChatFacadeError(
+        message,
+        failure_class="user_error" if status_code < 500 else "integration_error",
+        status_code=status_code,
+        code=code,
+    )
+
+
+def _breakdown_read_failed(exc: OmnigentBridgeError) -> WorkflowChatFacadeError:
+    # A server without the route answers 404, as it does for a missing session.
+    if exc.code == "omnigent_bridge_capability_unavailable":
+        return _breakdown_error(CODE_BREAKDOWN_UNSUPPORTED)
+    return _breakdown_error(CODE_BREAKDOWN_UNAVAILABLE)
+
+
+def _stale_agent_cursor() -> JSONResponse:
+    # Omnigent's refusal, whose code the native client restarts its walk on.
+    return JSONResponse(
+        {
+            "error": {
+                "code": "stale_cursor",
+                "message": "The cursor no longer names an agent of this session.",
+            }
+        },
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+async def _until_the_browser_leaves(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _read_while_the_browser_waits(
+    request: Request, read: Awaitable[_Read]
+) -> _Read:
+    """Run one optional read, and stop it if the browser leaves first.
+
+    Starlette keeps running a handler after its client disconnects, so without
+    this a view the person switched away from would keep Omnigent reading until
+    the read's own time limit.
+    """
+
+    reading = asyncio.ensure_future(read)
+    leaving = asyncio.ensure_future(_until_the_browser_leaves(request))
+    try:
+        await asyncio.wait({reading, leaving}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (reading, leaving):
+            task.cancel()
+        await asyncio.gather(reading, leaving, return_exceptions=True)
+    if reading.cancelled():
+        raise _breakdown_error(CODE_BREAKDOWN_ABANDONED)
+    return reading.result()
+
+
+async def _agent_costs_page(
+    facade: Any,
+    *,
+    provider_session_id: str,
+    chat_binding_id: str,
+    show_subagents: bool,
+    limit: int,
+    after: str | None,
+) -> dict[str, Any] | Response:
+    """Read the bound session's whole cost tree and show one page of it.
+
+    The browser's cursor is an id only Chat knows, so each page reads the tree
+    from the start: one Omnigent read below 1,000 agents, at most three.
+    """
+
+    try:
+        tree = await read_agent_cost_tree(
+            lambda page_limit, page_after: facade.list_session_agent_costs(
+                provider_session_id, limit=page_limit, after=page_after
+            )
+        )
+    except OmnigentBridgeError as exc:
+        # The tree changed between Omnigent's pages. A view that is paging
+        # starts over; a first page has nothing to restart.
+        if exc.code == "omnigent_bridge_stale_cursor" and after is not None:
+            return _stale_agent_cursor()
+        raise _breakdown_read_failed(exc) from exc
+    if tree is None:
+        raise _breakdown_error(CODE_BREAKDOWN_UNAVAILABLE)
+    page = chat_agent_costs(
+        tree,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+        show_subagents=show_subagents,
+        limit=limit,
+        after=after,
+    )
+    return _stale_agent_cursor() if page is None else page
+
+
+async def _context_breakdown(
+    facade: Any,
+    *,
+    provider_session_id: str,
+    chat_binding_id: str,
+    show_attachments: bool,
+) -> dict[str, Any]:
+    try:
+        body = await facade.get_session_context_breakdown(provider_session_id)
+    except OmnigentBridgeError as exc:
+        raise _breakdown_read_failed(exc) from exc
+    shown = chat_context_breakdown(
+        body,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+        show_attachments=show_attachments,
+    )
+    if shown is None:
+        raise _breakdown_error(CODE_BREAKDOWN_UNAVAILABLE)
+    return shown
+
+
+async def _session_breakdown(
+    operation_name: str,
+    facade: Any,
+    *,
+    request: Request,
+    provider_session_id: str,
+    chat_binding_id: str,
+    capabilities: Mapping[str, bool],
+) -> dict[str, Any] | Response:
+    """Serve the bound session's agent costs or context breakdown.
+
+    Only a native view's request reads them, never MoonMind itself, and the
+    read stops when the browser leaves.
+    """
+
+    if facade is None:
+        raise _breakdown_error(CODE_BREAKDOWN_UNSUPPORTED)
+    if operation_name == "session_context_breakdown":
+        read: Awaitable[dict[str, Any] | Response] = _context_breakdown(
+            facade,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+            show_attachments=capabilities.get(CAP_READ_RESOURCES, False),
+        )
+    else:
+        try:
+            limit, after = agent_cost_query(
+                request.query_params.multi_items(), chat_binding_id=chat_binding_id
+            )
+        except BreakdownQueryError as exc:
+            raise WorkflowChatFacadeError(
+                f"The agent cost read is not supported: {exc}.",
+                failure_class="user_error",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code=CODE_MALFORMED_PAYLOAD,
+            ) from exc
+        read = _agent_costs_page(
+            facade,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+            show_subagents=capabilities.get(CAP_VIEW_SUBAGENTS, False),
+            limit=limit,
+            after=after,
+        )
+    return await _read_while_the_browser_waits(request, read)
+
+
 async def _durable_terminal_items_page(
     row: Any,
     *,
@@ -5326,10 +5527,16 @@ async def _dispatch_workflow_chat_facade(
         }
     if serve_saved_child_sessions:
         return await _saved_child_sessions_page(row, chat_binding_id=chat_binding_id)
-    if operation.name == "session_journal" and not provider_session_id:
-        # Omnigent keeps the journal; MoonMind's capture does not copy it.
+    if (
+        operation.name == "session_journal" or operation.name in _BREAKDOWN_READS
+    ) and not provider_session_id:
+        # Omnigent keeps these; MoonMind's capture does not copy them.
         if is_read_only(session_status):
-            raise _journal_error(CODE_JOURNAL_EXPIRED)
+            raise (
+                _journal_error(CODE_JOURNAL_EXPIRED)
+                if operation.name == "session_journal"
+                else _breakdown_error(CODE_BREAKDOWN_EXPIRED)
+            )
         raise WorkflowChatFacadeError(
             "The Workflow Chat binding has no active provider session yet.",
             failure_class="user_error",
@@ -5355,6 +5562,15 @@ async def _dispatch_workflow_chat_facade(
             query_params=request.query_params,
             provider_session_id=provider_session_id,
             chat_binding_id=chat_binding_id,
+        )
+    if operation.name in _BREAKDOWN_READS:
+        return await _session_breakdown(
+            operation.name,
+            facade,
+            request=request,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+            capabilities=capabilities,
         )
     if operation.name != "stream_events" and facade is None and not serve_durable_terminal_snapshot:
         raise WorkflowChatFacadeError(

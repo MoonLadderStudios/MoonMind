@@ -76,6 +76,12 @@ CODE_JOURNAL_UNSUPPORTED = "omnigent_chat_journal_unsupported"
 CODE_JOURNAL_EXPIRED = "omnigent_chat_journal_expired"
 CODE_JOURNAL_UNAVAILABLE = "omnigent_chat_journal_unavailable"
 CODE_JOURNAL_STALE_CURSOR = "omnigent_chat_journal_stale_cursor"
+# Agent costs and the context breakdown: the server or its session gives none,
+# the ended session is gone, the read failed, or the browser left before it ended.
+CODE_BREAKDOWN_UNSUPPORTED = "omnigent_chat_breakdown_unsupported"
+CODE_BREAKDOWN_EXPIRED = "omnigent_chat_breakdown_expired"
+CODE_BREAKDOWN_UNAVAILABLE = "omnigent_chat_breakdown_unavailable"
+CODE_BREAKDOWN_ABANDONED = "omnigent_chat_breakdown_abandoned"
 
 
 class WorkflowChatFacadeError(OmnigentBridgeError):
@@ -307,6 +313,20 @@ FACADE_OPERATIONS: tuple[FacadeOperation, ...] = (
     _op(
         rf"v1/sessions/{_SESSION}/journal",
         name="session_journal",
+        method="GET",
+        requires_provider_session=False,
+    ),
+    # Display costs of the session's agent tree and what fills its context
+    # window, on servers that have them. Read only when a native view asks.
+    _op(
+        rf"v1/sessions/{_SESSION}/agent_costs",
+        name="session_agent_costs",
+        method="GET",
+        requires_provider_session=False,
+    ),
+    _op(
+        rf"v1/sessions/{_SESSION}/context-breakdown",
+        name="session_context_breakdown",
         method="GET",
         requires_provider_session=False,
     ),
@@ -625,6 +645,10 @@ __all__ = [
     "CAP_VIEW_SUBAGENTS",
     "CAP_VIEW_TRANSCRIPT",
     "CODE_BINDING_UNKNOWN",
+    "CODE_BREAKDOWN_ABANDONED",
+    "CODE_BREAKDOWN_EXPIRED",
+    "CODE_BREAKDOWN_UNAVAILABLE",
+    "CODE_BREAKDOWN_UNSUPPORTED",
     "CODE_CALLER_UNAUTHORIZED",
     "CODE_CHILD_SESSIONS_UNAVAILABLE",
     "CODE_CHILD_SESSIONS_UNSUPPORTED",

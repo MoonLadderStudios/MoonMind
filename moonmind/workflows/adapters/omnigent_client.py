@@ -730,6 +730,25 @@ class OmnigentHttpClient:
             params={"limit": limit, **query},
         )
 
+    async def list_session_agent_costs(
+        self, session_id: str, *, limit: int, after: str | None = None
+    ) -> dict[str, Any]:
+        """Read one page of display costs for a session and its sub-agents."""
+        params: dict[str, Any] = {"limit": limit}
+        if after is not None:
+            params["after"] = after
+        return await self._request(
+            "GET",
+            f"/v1/sessions/{quote(session_id, safe='')}/agent_costs",
+            params=params,
+        )
+
+    async def get_session_context_breakdown(self, session_id: str) -> dict[str, Any]:
+        """Read Omnigent's estimate of what fills a session's context window."""
+        return await self._request(
+            "GET", f"/v1/sessions/{quote(session_id, safe='')}/context-breakdown"
+        )
+
     async def list_session_items(
         self, session_id: str, *, after: str | None = None
     ) -> dict[str, Any]:
