@@ -1376,3 +1376,30 @@ async def test_journal_and_server_info_reads_send_only_what_the_caller_gives() -
             },
         ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_agent_cost_and_context_reads_send_only_what_the_caller_gives() -> None:
+    """Newer Omnigent servers report agent costs and a context breakdown."""
+
+    requests: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(
+            (request.url.raw_path.decode().partition("?")[0], dict(request.url.params))
+        )
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test", transport=httpx.MockTransport(handler)
+    )
+
+    await client.list_session_agent_costs("conv/1", limit=1000)
+    await client.list_session_agent_costs("conv/1", limit=2, after="conv_b")
+    await client.get_session_context_breakdown("conv/1")
+
+    assert requests == [
+        ("/v1/sessions/conv%2F1/agent_costs", {"limit": "1000"}),
+        ("/v1/sessions/conv%2F1/agent_costs", {"limit": "2", "after": "conv_b"}),
+        ("/v1/sessions/conv%2F1/context-breakdown", {}),
+    ]

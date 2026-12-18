@@ -312,6 +312,18 @@ The journal's live events are transient, and MoonMind's stream keeps only their 
 
 MoonMind does not capture the journal. Once the provider session is gone the read answers `410 omnigent_chat_journal_expired`. A server without journals answers `501 omnigent_chat_journal_unsupported`, and a failed or malformed read answers `503 omnigent_chat_journal_unavailable`, never an empty page.
 
+### 10.2 Agent costs and context window
+
+Newer Omnigent servers report each agent's display cost in a session's tree and estimate what fills the session's context window. The facade serves `GET /v1/sessions/{chatBindingId}/agent_costs` and `.../context-breakdown` read-only for the bound session under `viewTranscript`. MoonMind never reads them on its own: only a native view's request does, the read stops when the browser leaves (switching tabs unmounts Chat), and nothing retries it.
+
+The figures keep Omnigent's meaning. A cost is the agent's priced subtree total, which already includes its sub-agents, so rows are never added together. `estimated_cost_usd` is an ancestor's estimate that the ancestor's total already includes, kept only for an agent without a priced total. Unknown stays null, never zero, and a tree too large for one Omnigent read reports no costs. Context rows say whether each figure is measured, estimated or unknown. None of these is a charge, an exact count or remaining account quota.
+
+Cost rows name the session by the binding id and each sub-agent by its Agents-list id, and the page cursor accepts only those. Because Omnigent pages by provider id, each page rereads the tree: one Omnigent read below 1,000 agents, at most three. Sub-agent rows need `viewSubagents`; attachment file ids and names need `readResources`.
+
+A server without these routes, the bundled one included, answers `404 omnigent_chat_breakdown_unsupported`, which the native cost view treats as "no breakdown". A failed or malformed read answers `503 omnigent_chat_breakdown_unavailable`, and an ended session whose provider session is gone answers `410 omnigent_chat_breakdown_expired`. MoonMind does not capture either read.
+
+A newer native client shows the context breakdown in its composer tray. Its cost tags need `features.session_overview` in `/v1/info`, which also turns on Omnigent's unfinished Session Overview and the routes it calls, so the projected `/v1/info` leaves it off until those are reviewed.
+
 ## 11. Compatibility and diagnostics
 
 The existing MoonMind `ChatSessionView`, raw timeline, bridge event projection, resource evidence panel, and administrative diagnostics remain useful for:

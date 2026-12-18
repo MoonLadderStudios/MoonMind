@@ -27,6 +27,8 @@ _DETAIL_FIELDS = (*_TEXT_FIELDS, *_NUMBER_FIELDS, "busy", "title", "labels")
 _FINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _WRAPPER_LABEL = "omnigent.wrapper"
 _UI_AGENT_TITLE_PREFIX = "ui"
+# What ``chat_child_session_id`` returns.
+CHAT_CHILD_SESSION_ID = re.compile(r"child_[0-9a-f]{32}")
 
 
 def child_session_from_event(
@@ -244,6 +246,13 @@ def saved_child_sessions(
     return (rows, not complete) if rows or complete else None
 
 
+def chat_child_session_id(chat_binding_id: str, child_session_id: str) -> str:
+    """Name a child in Chat: stable for one binding and meaningless elsewhere."""
+
+    digest = hashlib.sha256(f"{chat_binding_id}:{child_session_id}".encode())
+    return "child_" + digest.hexdigest()[:32]
+
+
 def chat_child_sessions(
     rows: Iterable[Mapping[str, Any]],
     *,
@@ -253,14 +262,13 @@ def chat_child_sessions(
 ) -> dict[str, Any]:
     """Build the list that Chat shows, with ids that mean nothing elsewhere.
 
-    The ids identify rows and are stable for one binding. No route accepts them.
+    The ids identify rows and are stable for one binding. No route opens a
+    session by them; the agent cost read takes one only as its page cursor.
     """
 
     rows = list(rows)
     shown_ids = {
-        row["id"]: "child_"
-        + hashlib.sha256(f"{chat_binding_id}:{row['id']}".encode()).hexdigest()[:32]
-        for row in rows
+        row["id"]: chat_child_session_id(chat_binding_id, row["id"]) for row in rows
     }
     replacements = {**shown_ids, parent_session_id: chat_binding_id}
     # Longest first, so that no id is replaced inside a longer one.

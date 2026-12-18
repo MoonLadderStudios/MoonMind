@@ -78,6 +78,8 @@ _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "list_session_child_sessions": (("s",), {}),
     "list_session_items": (("s",), {"after": "i"}),
     "list_session_journal": (("s",), {"limit": 1, "after": "e"}),
+    "list_session_agent_costs": (("s",), {"limit": 1, "after": "c"}),
+    "get_session_context_breakdown": (("s",), {}),
     "post_event": (("s", {"type": "message"}), {}),
     "stream_events": (("s",), {}),
     "resolve_elicitation": (("s", "e", {}), {}),
