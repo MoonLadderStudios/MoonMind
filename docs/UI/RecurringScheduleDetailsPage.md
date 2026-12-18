@@ -165,7 +165,7 @@ Editable fields:
 - schedule name
 - description
 - enabled/paused state
-- cron expression
+- cron expression, optionally filled from a natural-language description with **Convert to cron** ([conversion](../Temporal/WorkflowSchedulingGuide.md#natural-language-conversion))
 - timezone
 - overlap policy
 - catchup policy

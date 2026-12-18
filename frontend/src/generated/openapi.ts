@@ -1633,6 +1633,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/executions/schedule-conversions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Schedule Conversion
+         * @description Start one small, restricted conversion run, or reattach to it.
+         *
+         *     Text that already is a valid cron expression never starts a run. The
+         *     result is read from ``GET /{workflow_id}/schedule-conversion``; nothing
+         *     here creates, enables or runs a schedule.
+         */
+        post: operations["create_schedule_conversion_api_executions_schedule_conversions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/executions/{workflow_id}/schedule-conversion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Schedule Conversion
+         * @description The validated answer of a finished conversion run, or its state.
+         */
+        get: operations["read_schedule_conversion_api_executions__workflow_id__schedule_conversion_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/executions/assessment-proposal": {
         parameters: {
             query?: never;
@@ -12058,6 +12102,48 @@ export interface components {
             frameworks?: string[];
         };
         /**
+         * ScheduleConversionRequest
+         * @description One explicit Convert action from a schedule form.
+         */
+        ScheduleConversionRequest: {
+            /** Requestid */
+            requestId: string;
+            /** Text */
+            text: string;
+            /** Timezone */
+            timezone: string;
+            /** Profileid */
+            profileId?: string | null;
+        };
+        /**
+         * ScheduleConversionResponse
+         * @description One Convert action's state; only ``ok`` carries a schedule.
+         */
+        ScheduleConversionResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "needs_clarification" | "unsupported" | "pending" | "failed" | "unavailable";
+            /** Cron */
+            cron?: string | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Question */
+            question?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Message */
+            message?: string | null;
+            execution?: components["schemas"]["ExecutionModel"] | null;
+            /** Deadlineseconds */
+            deadlineSeconds?: number | null;
+            /** Diagnostics */
+            diagnostics?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
          * ScheduleCreatedResponse
          * @description Response returned when a recurring schedule is created from the create endpoint.
          */
@@ -16848,6 +16934,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExecutionModel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_schedule_conversion_api_executions_schedule_conversions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleConversionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleConversionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_schedule_conversion_api_executions__workflow_id__schedule_conversion_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleConversionResponse"];
                 };
             };
             /** @description Validation Error */

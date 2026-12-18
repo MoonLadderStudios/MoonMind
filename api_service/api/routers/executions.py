@@ -24,6 +24,22 @@ from api_service.auth_providers import get_artifact_access
 from moonmind.core.artifacts import canonical_artifact_ref, temporal_artifact_id
 from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
+from moonmind.workflows.recurring.schedule_conversion import (
+    CONVERSION_CLIENT_DEADLINE_SECONDS,
+    CONVERSION_MAX_REPORT_BYTES,
+    CONVERSION_REPORT_TYPE,
+    CONVERSION_RUNTIME_ID,
+    CONVERSION_TITLE,
+    ConversionAnswerError,
+    ScheduleConversionRequest,
+    ScheduleConversionUnavailable,
+    conversion_identity,
+    conversion_workflow_payload,
+    is_conversion_parameters,
+    parse_conversion_answer,
+    raw_cron_answer,
+    select_small_model,
+)
 from moonmind.workflows.skills.optional_quality_review import (
     OptionalReviewRequest,
     bind_review_selection,
@@ -9834,6 +9850,9 @@ def _normalize_report_output_payload(
 def _report_output_instruction(report_output: Mapping[str, Any]) -> str:
     if not _coerce_bool(report_output.get("enabled"), default=False):
         return ""
+    if report_output.get("reportType") == CONVERSION_REPORT_TYPE:
+        # The schedule conversion answer is one JSON object, not a prose report.
+        return ""
     primary_path = str(report_output.get("primaryPath") or "").strip()
     path_sentence = (
         f" Also write the same report to `{primary_path}` when the runtime "
@@ -15086,6 +15105,324 @@ async def create_optional_quality_review(
     if receipt_ref and receipt_ref not in admitted.artifact_refs:
         admitted.artifact_refs.append(receipt_ref)
     return admitted
+
+
+class ScheduleConversionResponse(BaseModel):
+    """One Convert action's state; only ``ok`` carries a schedule."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    status: Literal[
+        "ok", "needs_clarification", "unsupported", "pending", "failed", "unavailable"
+    ]
+    cron: str | None = None
+    timezone: str | None = None
+    question: str | None = None
+    reason: str | None = None
+    message: str | None = None
+    execution: ExecutionModel | None = None
+    deadline_seconds: int | None = Field(None, alias="deadlineSeconds")
+    diagnostics: dict[str, Any] | None = None
+
+
+def _schedule_conversion_selection(parameters: Mapping[str, Any]) -> Mapping[str, Any]:
+    workflow_payload = _coerce_mapping(
+        parameters.get("workflow") or parameters.get("task")
+    )
+    for step in workflow_payload.get("steps") or ():
+        annotations = _coerce_mapping(_coerce_mapping(step).get("annotations"))
+        selection = annotations.get("scheduleConversion")
+        if isinstance(selection, Mapping):
+            return selection
+    return {}
+
+
+def _schedule_conversion_diagnostics(execution: ExecutionModel) -> dict[str, Any]:
+    selection = _schedule_conversion_selection(execution.input_parameters or {})
+    metrics = execution.run_metrics or {}
+    return {
+        "providerProfileRef": execution.profile_id
+        or selection.get("providerProfileRef"),
+        "model": execution.resolved_model or execution.model or selection.get("model"),
+        "effort": execution.effort or selection.get("effort"),
+        "modelTier": selection.get("modelTier"),
+        "modelFamily": selection.get("modelFamily"),
+        "maxAgentAttempts": 1,
+        "elapsedMs": metrics.get("durationMs"),
+        "usage": metrics.get("cost") or {"status": "not_recorded"},
+    }
+
+
+async def _schedule_conversion_profile(
+    *, session: AsyncSession, profile_id: str | None
+) -> Any:
+    from api_service.services.settings_catalog import SettingsCatalogService
+
+    if profile_id is None:
+        defaults = await SettingsCatalogService(
+            session=session
+        ).workflow_creation_defaults()
+        profile_id = defaults.provider_profile_ref
+    if profile_id:
+        try:
+            return await load_provider_profile_for_runtime(
+                session=session, profile_id=profile_id, selected_runtime=None
+            )
+        except ProviderProfileNotFoundError:
+            raise ScheduleConversionUnavailable(
+                f"Provider Profile {profile_id} was not found."
+            ) from None
+    # No selected or configured default: the default profile of the one
+    # runtime where the helper's tool restriction is enforced.
+    profile = await _load_default_provider_profile_for_runtime(
+        session=session, runtime_id=CONVERSION_RUNTIME_ID
+    )
+    if profile is None:
+        raise ScheduleConversionUnavailable(
+            "No enabled Claude Code Provider Profile is configured."
+        )
+    return profile
+
+
+async def _admitted_conversion_mismatch(
+    *,
+    admitted: ExecutionModel,
+    selection: Any,
+    session: AsyncSession,
+    access: ArtifactAccessContext,
+) -> str | None:
+    """Why the admitted plan differs from the validated selection, if it does."""
+
+    from api_service.services.assessment_model_delivery import _source_plan
+
+    try:
+        canonical = await session.get(
+            TemporalExecutionCanonicalRecord, admitted.workflow_id
+        )
+        if canonical is None:
+            return "the admitted execution could not be read"
+        plan = (
+            await _source_plan(
+                canonical,
+                session=session,
+                artifacts=get_temporal_artifact_service(session),
+                access=access,
+            )
+        ).payload
+    except Exception:  # noqa: BLE001 - any unreadable plan fails closed.
+        return "the admitted launch plan could not be read"
+    planned_model = str(plan.modelConfig.qualifiedId or "").rsplit("/", 1)[-1]
+    if plan.harnessId != "claude-native":
+        return f"it was admitted to the {plan.harnessId} harness"
+    if planned_model != selection.model:
+        return f"it was admitted with {planned_model or 'no model'}"
+    return None
+
+
+@router.post(
+    "/schedule-conversions",
+    response_model=ScheduleConversionResponse,
+)
+async def create_schedule_conversion(
+    payload: ScheduleConversionRequest,
+    service: TemporalExecutionService = Depends(_get_service),
+    session: AsyncSession = Depends(get_async_session),
+    user: OperatorAdmission = Depends(get_instance_access),
+    _submit_enabled: None = Depends(_ensure_submit_enabled),
+    *,
+    access: ArtifactAccessContext = Depends(get_artifact_access),
+) -> ScheduleConversionResponse:
+    """Start one small, restricted conversion run, or reattach to it.
+
+    Text that already is a valid cron expression never starts a run. The
+    result is read from ``GET /{workflow_id}/schedule-conversion``; nothing
+    here creates, enables or runs a schedule.
+    """
+
+    try:
+        raw = raw_cron_answer(payload.text, payload.timezone)
+    except ConversionAnswerError as exc:
+        return ScheduleConversionResponse(status="failed", message=str(exc))
+    if raw is not None:
+        return ScheduleConversionResponse(
+            status="ok", cron=raw.cron, timezone=raw.timezone
+        )
+    # A transport retry of the same Convert reattaches before any profile,
+    # route or model is resolved again.
+    existing = await service.find_create_execution(
+        idempotency_key=conversion_identity(payload),
+        owner_id=None,
+        workflow_type="MoonMind.UserWorkflow",
+    )
+    if existing is not None:
+        record = await _get_owned_execution(
+            service=service,
+            workflow_id=existing.workflow_id,
+            user=user,
+            reading="schedule conversion",
+        )
+        await service.ensure_create_started(record)
+        return ScheduleConversionResponse(
+            status="pending",
+            execution=_serialize_execution(record, user=user),
+            deadlineSeconds=CONVERSION_CLIENT_DEADLINE_SECONDS,
+        )
+    try:
+        profile = await _schedule_conversion_profile(
+            session=session, profile_id=payload.profile_id
+        )
+        from api_service.services.profile_execution_selection import (
+            profile_route_runtime,
+        )
+
+        route = await profile_route_runtime(session, user, profile)
+        if route != "omnigent":
+            raise ScheduleConversionUnavailable(
+                f"Provider Profile {profile.profile_id} launches directly, not "
+                "through Omnigent, where schedule conversion runs."
+            )
+        selection = select_small_model(profile, workflow_settings=settings.workflow)
+    except ScheduleConversionUnavailable as exc:
+        return ScheduleConversionResponse(status="unavailable", message=str(exc))
+    admitted = await create_execution(
+        payload={
+            "type": "workflow",
+            "payload": conversion_workflow_payload(payload, selection),
+        },
+        service=service,
+        session=session,
+        user=user,
+        _submit_enabled=None,
+        principal_context={},
+        authorization=None,
+        execution_fanout=None,
+        access=access,
+    )
+    mismatch = await _admitted_conversion_mismatch(
+        admitted=admitted, selection=selection, session=session, access=access
+    )
+    if mismatch is not None:
+        message = (
+            f"Schedule conversion selected {selection.model}, but {mismatch}; "
+            "the helper run was canceled."
+        )
+        try:
+            await service.cancel_execution(
+                workflow_id=admitted.workflow_id,
+                reason=message,
+                graceful=False,
+            )
+        except Exception:  # noqa: BLE001 - report the mismatch either way.
+            logger.warning(
+                "Could not cancel mismatched schedule conversion %s",
+                admitted.workflow_id,
+                exc_info=True,
+            )
+            message = f"Schedule conversion selected {selection.model}, but {mismatch}."
+        return ScheduleConversionResponse(
+            status="unavailable", message=message, execution=admitted
+        )
+    return ScheduleConversionResponse(
+        status="pending",
+        execution=admitted,
+        deadlineSeconds=CONVERSION_CLIENT_DEADLINE_SECONDS,
+    )
+
+
+@router.get(
+    "/{workflow_id}/schedule-conversion",
+    response_model=ScheduleConversionResponse,
+)
+async def read_schedule_conversion(
+    workflow_id: str,
+    service: TemporalExecutionService = Depends(_get_service),
+    session: AsyncSession = Depends(get_async_session),
+    user: OperatorAdmission = Depends(get_instance_access),
+    *,
+    access: ArtifactAccessContext = Depends(get_artifact_access),
+) -> ScheduleConversionResponse:
+    """The validated answer of a finished conversion run, or its state."""
+
+    record = await _get_owned_execution(
+        service=service,
+        workflow_id=workflow_id,
+        user=user,
+        reading="schedule conversion",
+    )
+    if not is_conversion_parameters(getattr(record, "parameters", None)):
+        raise _execution_not_found(workflow_id)
+    execution = _serialize_execution(record, user=user)
+    diagnostics = _schedule_conversion_diagnostics(execution)
+    if execution.status in {"failed", "canceled"}:
+        return ScheduleConversionResponse(
+            status="failed",
+            message=(
+                "The conversion run was canceled."
+                if execution.status == "canceled"
+                else "The conversion run failed; open it for details."
+            ),
+            execution=execution,
+            diagnostics=diagnostics,
+        )
+    if execution.status != "completed":
+        return ScheduleConversionResponse(
+            status="pending",
+            execution=execution,
+            deadlineSeconds=CONVERSION_CLIENT_DEADLINE_SECONDS,
+            diagnostics=diagnostics,
+        )
+    request = _coerce_mapping(
+        _schedule_conversion_selection(execution.input_parameters or {}).get("request")
+    )
+    try:
+        artifacts = get_temporal_artifact_service(
+            session, transaction_ownership=ArtifactTransactionOwnership.CALLER
+        )
+        report = _select_complete_execution_artifact(
+            await artifacts.list_for_execution(
+                namespace=execution.namespace,
+                workflow_id=execution.workflow_id,
+                run_id=execution.run_id,
+                link_type="report.primary",
+                latest_only=True,
+                access=access,
+            )
+        )
+        if report is None:
+            raise ConversionAnswerError("The conversion run saved no answer.")
+        # The report is restricted; read what this caller may read, as the
+        # run's report view does (normally the redacted preview).
+        *_, read_policy = await artifacts.get_metadata(
+            artifact_id=report.artifact_id, access=access
+        )
+        readable = read_policy.default_read_ref
+        if (readable.size_bytes or 0) > CONVERSION_MAX_REPORT_BYTES:
+            raise ConversionAnswerError(
+                "The answer is larger than a schedule answer can be."
+            )
+        _artifact, body = await artifacts.read(
+            artifact_id=readable.artifact_id, access=access
+        )
+        if len(body) > CONVERSION_MAX_REPORT_BYTES:
+            raise ConversionAnswerError(
+                "The answer is larger than a schedule answer can be."
+            )
+        answer = parse_conversion_answer(
+            body.decode("utf-8", errors="replace"),
+            selected_timezone=str(request.get("timezone") or ""),
+            description=str(request.get("text") or ""),
+            title=CONVERSION_TITLE,
+        )
+    except ConversionAnswerError as exc:
+        return ScheduleConversionResponse(
+            status="failed",
+            message=str(exc),
+            execution=execution,
+            diagnostics=diagnostics,
+        )
+    return ScheduleConversionResponse(
+        **answer.model_dump(), execution=execution, diagnostics=diagnostics
+    )
 
 
 def _fresh_serialized_workflow_request(

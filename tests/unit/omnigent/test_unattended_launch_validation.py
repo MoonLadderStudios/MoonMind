@@ -317,7 +317,26 @@ async def test_attempt_frozen_before_its_harness_default_keeps_its_arguments(
 
 
 @pytest.mark.asyncio
-async def test_refused_step_fails_without_creating_a_session(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("session", "code", "named"),
+    [
+        (
+            {"terminalLaunchArgs": ["-a", "on-request"]},
+            "omnigent_launch_permission_prompts",
+            "--ask-for-approval on-request",
+        ),
+        # Codex cannot deny every tool at launch, so a no-tool step is refused.
+        (
+            {"toolAccess": "none"},
+            "omnigent_tool_access_unsupported",
+            "claude-native",
+        ),
+    ],
+    ids=["asks", "tool-access"],
+)
+async def test_refused_step_fails_without_creating_a_session(
+    monkeypatch, tmp_path, session, code, named
+):
     from moonmind.omnigent.bridge_artifacts import LocalOmnigentArtifactGateway
     from moonmind.omnigent.execute import run_omnigent_execution
     from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
@@ -346,10 +365,7 @@ async def test_refused_step_fails_without_creating_a_session(monkeypatch, tmp_pa
         parameters={
             "omnigent": {
                 "agent": {"agentId": "agent-1", "harnessOverride": "codex-native"},
-                "session": {
-                    "allowEmptyWorkspace": True,
-                    "terminalLaunchArgs": ["-a", "on-request"],
-                },
+                "session": {"allowEmptyWorkspace": True, **session},
                 "prompt": {"text": "Do the task"},
             }
         },
@@ -359,10 +375,10 @@ async def test_refused_step_fails_without_creating_a_session(monkeypatch, tmp_pa
         result = await run_omnigent_execution(
             request, artifact_gateway=LocalOmnigentArtifactGateway(root=tmp_path)
         )
-        assert result.provider_error_code == "omnigent_launch_permission_prompts"
+        assert result.provider_error_code == code
         assert result.failure_class == "user_error"
         assert result.retry_recommendation == "do_not_retry"
-        assert "--ask-for-approval on-request" in result.summary
+        assert named in result.summary
     assert not {"create_session", "fork_session", "post_event"} & set(calls)
 
 

@@ -136,7 +136,9 @@ A prompt that still appears holds the session `running` ([Omnigent Bridge](../Om
 
 Claude sessions also deny `ScheduleWakeup`, merged into any authored `--disallowedTools` whatever the permission mode, because a step ends with its turn and no owner remains to resume a deferred wakeup.
 
-The bridge row freezes launch defaults when the attempt is first persisted, before session creation, and every driver uses that decision, including on a retry after a worker died before attaching the session; rows frozen before a harness default or the deny keep their recorded arguments. For a retained row with no saved default, MoonMind first searches the provider's bounded session inventory by the original MoonMind identity and reattaches a match; conflicts, duplicates, or an incomplete lookup create nothing, and only a confirmed no-match freezes current defaults and creates a session.
+A session authored with `toolAccess: none` runs no tool: Claude launches with `dontAsk` and denies every tool and the `omnigent` MCP server, and other harnesses fail with `omnigent_tool_access_unsupported` before a session exists ([schedule conversion](./WorkflowSchedulingGuide.md#natural-language-conversion)).
+
+The bridge row freezes launch defaults when the attempt is first persisted, before session creation; every driver and retry uses that decision, and rows frozen before a harness default or the deny keep their recorded arguments. For a retained row with no saved default, MoonMind first searches the provider's bounded session inventory by the original MoonMind identity and reattaches a match; conflicts, duplicates, or an incomplete lookup create nothing, and only a confirmed no-match freezes current defaults and creates a session.
 
 A response ending in matched tool output while the session remains active is not terminal evidence. The driver requests same-session continuation only when its caller owns that recovery; other hosts keep polling within the turn deadline.
 

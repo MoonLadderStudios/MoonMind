@@ -14,6 +14,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { DragEvent, ReactElement } from "react";
 import { ModelSelectionFields } from "../components/workflows/ModelSelectionFields";
+import { ScheduleConversionField } from "../components/workflows/ScheduleConversionField";
+import { describeCadence } from "../lib/cronCadence";
 import {
   fetchProviderProfileTierCapabilities,
   fetchProviderProfileTierPreviews,
@@ -13622,6 +13624,15 @@ function WorkflowStartPageContent({
                 id="schedule-recurring-fields"
                 className={scheduleMode === "recurring" ? "stack" : "hidden"}
               >
+                <ScheduleConversionField
+                  executionsEndpoint={temporalListEndpoint}
+                  timezone={scheduleTimezone}
+                  profileId={providerProfile || null}
+                  onConverted={(cron, timezone) => {
+                    setScheduleCron(cron);
+                    setScheduleTimezone(timezone);
+                  }}
+                />
                 <label>
                   Cron Expression
                   <input
@@ -13629,8 +13640,14 @@ function WorkflowStartPageContent({
                     placeholder="*/30 * * * *"
                     value={scheduleCron}
                     onChange={(event) => setScheduleCron(event.target.value)}
+                    aria-describedby="schedule-cron-cadence"
                   />
                 </label>
+                <p id="schedule-cron-cadence" className="small" aria-live="polite">
+                  {scheduleCron.trim()
+                    ? describeCadence(scheduleCron, scheduleTimezone)
+                    : null}
+                </p>
                 <label>
                   Timezone
                   <input
