@@ -5,6 +5,7 @@ import { AssessmentEngagementReview } from "../components/workflows/AssessmentEn
 import { copyAssessmentReview } from "../lib/assessmentEngagement";
 import { Button } from '../components/Button';
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -1521,6 +1522,32 @@ const LegacyObservabilityEventsResponseSchema = z.object({
   sessionSnapshot: SessionSnapshotSchema.nullable().optional(),
 });
 
+/** Sequences after `requestedAfter` and before `earliestAvailable` are no longer retained. */
+const BridgeRetentionGapSchema = z.object({
+  requestedAfter: z.number().int(),
+  earliestAvailable: z.number().int(),
+});
+
+const BridgeTerminalEnvelopeSchema = z
+  .object({
+    schemaVersion: z.literal('moonmind.bridge-session-terminal.v1'),
+    status: z.enum(['completed', 'failed', 'canceled', 'timed_out']),
+    failureClass: z.string().nullable().optional(),
+    failureCode: z.string().nullable().optional(),
+    summary: z.string().nullable().optional(),
+    diagnosticsRef: z.string().nullable().optional(),
+    captureManifestRef: z.string().nullable().optional(),
+    initialSnapshotRef: z.string().nullable().optional(),
+    finalSnapshotRef: z.string().nullable().optional(),
+    rawEventsRef: z.string().nullable().optional(),
+    normalizedEventsRef: z.string().nullable().optional(),
+    externalStateRef: z.string().nullable().optional(),
+    cleanupState: z.string().nullable().optional(),
+    leaseReleaseState: z.string().nullable().optional(),
+    evidenceIncompleteReason: z.string().nullable().optional(),
+  })
+  .passthrough();
+
 const BridgeSessionEventsPageSchema = z
   .object({
     schemaVersion: z.literal('moonmind.bridge-session-events-page.v1'),
@@ -1529,33 +1556,11 @@ const BridgeSessionEventsPageSchema = z
     after: z.number().int().nonnegative(),
     nextCursor: z.string().nullable(),
     hasMore: z.boolean(),
+    hasEarlier: z.boolean().default(false),
     terminal: z.boolean(),
     latestSequence: z.number().int().nonnegative(),
-    retentionGap: z
-      .object({ requestedAfter: z.number().int(), earliestAvailable: z.number().int() })
-      .nullable()
-      .optional(),
-    terminalEnvelope: z
-      .object({
-        schemaVersion: z.literal('moonmind.bridge-session-terminal.v1'),
-        status: z.enum(['completed', 'failed', 'canceled', 'timed_out']),
-        failureClass: z.string().nullable().optional(),
-        failureCode: z.string().nullable().optional(),
-        summary: z.string().nullable().optional(),
-        diagnosticsRef: z.string().nullable().optional(),
-        captureManifestRef: z.string().nullable().optional(),
-        initialSnapshotRef: z.string().nullable().optional(),
-        finalSnapshotRef: z.string().nullable().optional(),
-        rawEventsRef: z.string().nullable().optional(),
-        normalizedEventsRef: z.string().nullable().optional(),
-        externalStateRef: z.string().nullable().optional(),
-        cleanupState: z.string().nullable().optional(),
-        leaseReleaseState: z.string().nullable().optional(),
-        evidenceIncompleteReason: z.string().nullable().optional(),
-      })
-      .passthrough()
-      .nullable()
-      .optional(),
+    retentionGap: BridgeRetentionGapSchema.nullable().optional(),
+    terminalEnvelope: BridgeTerminalEnvelopeSchema.nullable().optional(),
   })
   .transform((page) => ({
     events: page.items,
@@ -1563,7 +1568,9 @@ const BridgeSessionEventsPageSchema = z
     sessionSnapshot: undefined,
     nextCursor: page.nextCursor,
     hasMore: page.hasMore,
+    hasEarlier: page.hasEarlier,
     terminal: page.terminal,
+    retentionGap: page.retentionGap ?? null,
     terminalEnvelope: page.terminalEnvelope ?? null,
   }));
 
@@ -2793,22 +2800,7 @@ function ContextualBridgeResourceLinks({
   </div>;
 }
 
-type BridgeTerminalEnvelope = {
-  status: 'completed' | 'failed' | 'canceled' | 'timed_out';
-  failureClass?: string | null | undefined;
-  failureCode?: string | null | undefined;
-  summary?: string | null | undefined;
-  diagnosticsRef?: string | null | undefined;
-  captureManifestRef?: string | null | undefined;
-  initialSnapshotRef?: string | null | undefined;
-  finalSnapshotRef?: string | null | undefined;
-  rawEventsRef?: string | null | undefined;
-  normalizedEventsRef?: string | null | undefined;
-  externalStateRef?: string | null | undefined;
-  cleanupState?: string | null | undefined;
-  leaseReleaseState?: string | null | undefined;
-  evidenceIncompleteReason?: string | null | undefined;
-};
+type BridgeTerminalEnvelope = z.infer<typeof BridgeTerminalEnvelopeSchema>;
 
 function BridgeTerminalEvidence({ apiBase, envelope }: { apiBase: string; envelope: BridgeTerminalEnvelope }) {
   const evidence = [
@@ -2970,36 +2962,41 @@ async function resolveBridgeSessionProjection({
   };
 }
 
-async function fetchBridgeSessionEvents(
+type BridgeEventsPage = z.infer<typeof BridgeSessionEventsPageSchema>;
+type BridgeRetentionGap = z.infer<typeof BridgeRetentionGapSchema>;
+
+/** Events per bridge history read: the newest page, each earlier page and each catch-up read. */
+const BRIDGE_EVENT_PAGE_LIMIT = 200;
+
+/**
+ * Read one page of bridge events: those after a sequence, or with `tail` the
+ * newest ones (below `before` when given). Null when the session is unknown.
+ */
+async function fetchBridgeSessionEventsPage(
   apiBase: string,
   bridgeSessionId: string,
-): Promise<z.infer<typeof ObservabilityEventsResponseSchema> | null> {
-  const events: z.infer<typeof ObservabilityEventSchema>[] = [];
-  let cursor: string | null = null;
-  let truncated = false;
-  let terminalEnvelope: z.infer<typeof BridgeSessionEventsPageSchema>['terminalEnvelope'] = null;
-  let terminal = false;
-  do {
-    const route = bridgeSessionRoute(apiBase, bridgeSessionId, 'events');
-    const url = cursor ? `${route}?cursor=${encodeURIComponent(cursor)}` : route;
-    let resp: Response;
-    try {
-      resp = await fetchApiResponse(url, { credentials: 'include' }, observabilityRequestMessage);
-    } catch (error) {
-      if (getErrorStatus(error) === 404) return null;
-      throw error;
-    }
-    const page = BridgeSessionEventsPageSchema.parse(await resp.json());
-    events.push(...page.events);
-    truncated ||= page.truncated;
-    terminal ||= page.terminal;
-    terminalEnvelope = page.terminalEnvelope ?? terminalEnvelope;
-    cursor = page.hasMore ? page.nextCursor : null;
-    if (page.hasMore && cursor == null) {
-      throw new Error('Bridge event page hasMore without nextCursor');
-    }
-  } while (cursor != null);
-  return { events, truncated, sessionSnapshot: undefined, terminal, terminalEnvelope };
+  position: { after: number } | { tail: true; before?: number | undefined },
+  signal?: AbortSignal,
+): Promise<BridgeEventsPage | null> {
+  const query = new URLSearchParams({ limit: String(BRIDGE_EVENT_PAGE_LIMIT) });
+  if ('after' in position) {
+    query.set('after', String(position.after));
+  } else {
+    query.set('tail', 'true');
+    if (position.before != null) query.set('before', String(position.before));
+  }
+  let resp: Response;
+  try {
+    resp = await fetchApiResponse(
+      `${bridgeSessionRoute(apiBase, bridgeSessionId, 'events')}?${query.toString()}`,
+      { credentials: 'include', ...(signal ? { signal } : {}) },
+      observabilityRequestMessage,
+    );
+  } catch (error) {
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
+  }
+  return BridgeSessionEventsPageSchema.parse(await resp.json());
 }
 
 async function fetchStepLedger(stepsHref: string): Promise<z.infer<typeof StepLedgerSnapshotSchema>> {
@@ -3303,8 +3300,24 @@ export function mapEventsToTimelineRows(
  * artifact fallback numbers every chunk 0), so they would repeat on every page.
  */
 function earlierEventsCursor(events: readonly ObservabilityEvent[]): number | null {
-  if (events.length === 0 || events.some((event) => !(event.sequence > 0))) return null;
-  return Math.min(...events.map((event) => event.sequence));
+  let oldest: number | null = null;
+  for (const event of events) {
+    if (!(event.sequence > 0)) return null;
+    if (oldest == null || event.sequence < oldest) oldest = event.sequence;
+  }
+  return oldest;
+}
+
+/**
+ * The newest finite sequence among these events and `floor`. A loop, not
+ * `Math.max(...)`: spreading a long history into arguments throws RangeError.
+ */
+function newestEventSequence(events: readonly ObservabilityEvent[], floor: number | null): number | null {
+  let newest = floor;
+  for (const event of events) {
+    if (Number.isFinite(event.sequence) && (newest == null || event.sequence > newest)) newest = event.sequence;
+  }
+  return newest;
 }
 
 // The event index and every live reconnect fold into the visible timeline
@@ -6322,36 +6335,148 @@ function LiveLogsPanel({
  * legacy bridge-control endpoint remains an easier policy bypass around the
  * scoped native path.
  */
-function BridgeSessionLogsPanel({
-  apiBase,
-  bridgeSessionId,
-  isTerminal,
-  projection,
-}: {
+type BridgeSessionLogsPanelProps = {
   apiBase: string;
   bridgeSessionId: string;
   isTerminal: boolean;
   projection: BridgeSessionProjection;
-}) {
+};
+
+/** Rows naming the sequences a retention gap removed; nothing stands in for the events. */
+function bridgeRetentionGapRows(bridgeSessionId: string, gap: BridgeRetentionGap): TimelineRow[] {
+  const first = gap.requestedAfter + 1;
+  const last = gap.earliestAvailable - 1;
+  if (last < first) return [];
+  const missing = first === last ? `Event ${first} is` : `Events ${first}–${last} are`;
+  return [{
+    id: `${bridgeSessionId}-retention-gap-${first}-${last}`,
+    text: `${missing} outside the retained replay window. Use diagnostic artifacts for missing evidence.`,
+    // A session row, so the chat view shows it too, not only the Raw Timeline.
+    stream: 'session',
+    kind: 'retention_gap',
+    // Sorts between the last event before the gap and the first retained one.
+    sequence: gap.earliestAvailable - 0.5,
+    timestamp: null,
+    sessionId: bridgeSessionId,
+    sessionEpoch: null,
+    containerId: null,
+    threadId: null,
+    turnId: null,
+    activeTurnId: null,
+    metadata: { degradedEvidence: true, missingFromSequence: first, missingToSequence: last },
+    rowType: 'session',
+  }];
+}
+
+function bridgeTerminalEnvelopeRow(
+  bridgeSessionId: string,
+  envelope: BridgeTerminalEnvelope,
+  sequence: number,
+): TimelineRow {
+  const refs = [
+    envelope.diagnosticsRef,
+    envelope.captureManifestRef,
+    envelope.initialSnapshotRef,
+    envelope.finalSnapshotRef,
+    envelope.rawEventsRef,
+    envelope.normalizedEventsRef,
+    envelope.externalStateRef,
+  ].filter((ref): ref is string => Boolean(ref));
+  const details = [
+    envelope.failureClass ? `Failure class: ${envelope.failureClass}.` : '',
+    envelope.failureCode ? `Reason: ${envelope.failureCode}.` : '',
+    envelope.evidenceIncompleteReason ? `Evidence incomplete: ${envelope.evidenceIncompleteReason}` : '',
+    envelope.cleanupState ? `Cleanup: ${envelope.cleanupState}.` : '',
+    envelope.leaseReleaseState ? `Lease release: ${envelope.leaseReleaseState}.` : '',
+    /configuration|profile|authori[sz]ation/i.test(`${envelope.failureClass ?? ''} ${envelope.failureCode ?? ''}`)
+      ? 'Remediation: verify the provider profile, credentials, and execution authorization, then retry.'
+      : '',
+  ].filter(Boolean).join(' ');
+  return {
+    id: `${bridgeSessionId}-terminal-envelope`,
+    text: [envelope.summary || `Session ${envelope.status}.`, details].filter(Boolean).join(' '),
+    stream: 'system',
+    kind: envelope.status === 'completed' ? 'response_completed' : 'response_failed',
+    sequence,
+    timestamp: null,
+    sessionId: bridgeSessionId,
+    sessionEpoch: null,
+    containerId: null,
+    threadId: null,
+    turnId: null,
+    activeTurnId: null,
+    metadata: { terminalStatus: envelope.status, artifactRefs: refs, ...envelope },
+    rowType: 'boundary',
+  };
+}
+
+function parseStreamData<T>(schema: z.ZodType<T>, event: MessageEvent): T | null {
+  try {
+    const parsed = schema.safeParse(JSON.parse(String(event.data)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function readErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Each bridge binding gets its own history: a new binding remounts the view,
+ * which aborts the previous binding's reads and stream.
+ */
+export function BridgeSessionLogsPanel(props: BridgeSessionLogsPanelProps) {
+  return <BridgeSessionLogsView key={props.bridgeSessionId} {...props} />;
+}
+
+function BridgeSessionLogsView({
+  apiBase,
+  bridgeSessionId,
+  isTerminal,
+  projection,
+}: BridgeSessionLogsPanelProps) {
   const [logContent, setLogContent] = useState<TimelineRow[]>([]);
+  const [terminalEnvelope, setTerminalEnvelope] = useState<BridgeTerminalEnvelope | null>(null);
+  const [streamEnded, setStreamEnded] = useState(false);
+  // The `before` cursor of the page preceding the shown events, or null once
+  // the oldest retained event is shown.
+  const [earlierBefore, setEarlierBefore] = useState<number | null>(null);
+  const [earlierPending, setEarlierPending] = useState(false);
+  const [earlierError, setEarlierError] = useState<string | null>(null);
+  // `lagging` when the stream stopped before the session ended, so events may
+  // be missing until a catch-up read.
+  const [history, setHistory] = useState<'loading' | 'failed' | 'current' | 'lagging' | 'reading'>('loading');
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [viewerState, setViewerState] = useState<LogViewerState>('starting');
   const [wrapLines, setWrapLines] = useState(true);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
-  const lastSeqRef = useRef<number | null>(null);
+  // The newest shown sequence. Pages and live events advance it, and the
+  // stream and catch-up reads resume after it.
+  const cursorRef = useRef<number | null>(null);
+  const readsRef = useRef<AbortController | null>(null);
+  // Changes when a catch-up replaces the shown window, so an earlier page read
+  // for the old window cannot land and leave an unreachable hole.
+  const windowRef = useRef(0);
+  const streamedRef = useRef(false);
   const terminalEventSeenRef = useRef(false);
   const isVisible = usePageVisibility();
+  const finished = streamEnded || terminalEnvelope != null;
+
+  const shownRows = useMemo(
+    () => (terminalEnvelope
+      ? logContent.concat(
+        bridgeTerminalEnvelopeRow(bridgeSessionId, terminalEnvelope, (logContent.at(-1)?.sequence ?? 0) + 1),
+      )
+      : logContent),
+    [bridgeSessionId, logContent, terminalEnvelope],
+  );
   const chatBlocks = useMemo(
-    () => reduceTimelineRowsToChatBlocks(logContent, bridgeSessionId, []),
-    [bridgeSessionId, logContent],
+    () => reduceTimelineRowsToChatBlocks(shownRows, bridgeSessionId, []),
+    [bridgeSessionId, shownRows],
   );
 
-  const eventsQuery = useQuery({
-    queryKey: ['omnigent-bridge-session-events', bridgeSessionId],
-    queryFn: () => fetchBridgeSessionEvents(apiBase, bridgeSessionId),
-    enabled: Boolean(bridgeSessionId),
-    staleTime: Infinity,
-    retry: false,
-  });
   const [resourcesPoller] = useState(createResourceEvidencePoller);
   const resourcesQuery = useQuery({
     queryKey: ['omnigent-bridge-session-resources', bridgeSessionId],
@@ -6360,116 +6485,147 @@ function BridgeSessionLogsPanel({
     refetchInterval: (query) => resourcesPoller(query, isTerminal),
     retry: false,
   });
-  const historyRows = useMemo(() => {
-    const rows = mapEventsToTimelineRows(eventsQuery.data);
-    const envelope = eventsQuery.data && 'terminalEnvelope' in eventsQuery.data
-      ? eventsQuery.data.terminalEnvelope
-      : null;
-    if (envelope) {
-      const refs = [
-        envelope.diagnosticsRef,
-        envelope.captureManifestRef,
-        envelope.initialSnapshotRef,
-        envelope.finalSnapshotRef,
-        envelope.rawEventsRef,
-        envelope.normalizedEventsRef,
-        envelope.externalStateRef,
-      ].filter((ref): ref is string => Boolean(ref));
-      const details = [
-        envelope.failureClass ? `Failure class: ${envelope.failureClass}.` : '',
-        envelope.failureCode ? `Reason: ${envelope.failureCode}.` : '',
-        envelope.evidenceIncompleteReason ? `Evidence incomplete: ${envelope.evidenceIncompleteReason}` : '',
-        envelope.cleanupState ? `Cleanup: ${envelope.cleanupState}.` : '',
-        envelope.leaseReleaseState ? `Lease release: ${envelope.leaseReleaseState}.` : '',
-        /configuration|profile|authori[sz]ation/i.test(`${envelope.failureClass ?? ''} ${envelope.failureCode ?? ''}`)
-          ? 'Remediation: verify the provider profile, credentials, and execution authorization, then retry.'
-          : '',
-      ].filter(Boolean).join(' ');
-      rows.push({
-        id: `${bridgeSessionId}-terminal-envelope`,
-        text: [envelope.summary || `Session ${envelope.status}.`, details].filter(Boolean).join(' '),
-        stream: 'system',
-        kind: envelope.status === 'completed' ? 'response_completed' : 'response_failed',
-        sequence: Math.max(0, ...rows.map((row) => row.sequence ?? 0)) + 1,
-        timestamp: null,
-        sessionId: bridgeSessionId,
-        sessionEpoch: null,
-        containerId: null,
-        threadId: null,
-        turnId: null,
-        activeTurnId: null,
-        metadata: { terminalStatus: envelope.status, artifactRefs: refs, ...envelope },
-        rowType: 'boundary',
-      });
-    }
-    if (!eventsQuery.data?.truncated) return rows;
-    return [{
-      id: `${bridgeSessionId}-retention-gap`,
-      text: 'Earlier bridge events are outside the retained replay window. Use diagnostic artifacts for missing evidence.',
-      stream: 'system' as TimelineStream,
-      kind: 'retention_gap',
-      sequence: 0,
-      timestamp: null,
-      sessionId: bridgeSessionId,
-      sessionEpoch: null,
-      containerId: null,
-      threadId: null,
-      turnId: null,
-      activeTurnId: null,
-      metadata: { degradedEvidence: true },
-      rowType: 'system' as const,
-    }, ...rows];
-  }, [bridgeSessionId, eventsQuery.data]);
 
-  useEffect(() => {
-    setLogContent([]);
-    lastSeqRef.current = null;
-    terminalEventSeenRef.current = false;
-    setViewerState('starting');
+  // `replace` starts a new window at the newest page; `earlier` adds an older
+  // page; `merge` adds events after the cursor.
+  const applyPage = useCallback((page: BridgeEventsPage, mode: 'replace' | 'earlier' | 'merge') => {
+    const rows = page.retentionGap
+      ? mapEventsToTimelineRows(page).concat(bridgeRetentionGapRows(bridgeSessionId, page.retentionGap))
+      : mapEventsToTimelineRows(page);
+    if (mode === 'replace') windowRef.current += 1;
+    if (mode !== 'earlier') {
+      cursorRef.current = newestEventSequence(page.events, mode === 'replace' ? null : cursorRef.current);
+    }
+    setLogContent((prev) => mergeObservabilityTimelineRows(mode === 'replace' ? [] : prev, rows));
+    if (mode !== 'merge') setEarlierBefore(page.hasEarlier ? earlierEventsCursor(page.events) : null);
+    if (page.terminalEnvelope) setTerminalEnvelope(page.terminalEnvelope);
   }, [bridgeSessionId]);
 
+  // The newest page only: the end of a session is where its outcome is.
   useEffect(() => {
-    if (!eventsQuery.isSuccess) return;
-    const sequences = eventsQuery.data?.events
-      .map((event) => event.sequence)
-      .filter((sequence) => Number.isFinite(sequence));
-    setLogContent((prev) => mergeObservabilityTimelineRows(prev, historyRows));
-    if (sequences && sequences.length > 0) {
-      lastSeqRef.current = Math.max(lastSeqRef.current ?? 0, ...sequences);
-    }
-    // The index refetched after the terminal event must not report the stream live again.
-    setViewerState((state) => (state === 'ended' ? state : 'live'));
-  }, [eventsQuery.data, eventsQuery.isSuccess, historyRows]);
+    const reads = new AbortController();
+    readsRef.current = reads;
+    fetchBridgeSessionEventsPage(apiBase, bridgeSessionId, { tail: true }, reads.signal).then(
+      (page) => {
+        if (reads.signal.aborted) return;
+        if (page) applyPage(page, 'replace');
+        setHistory('current');
+        setViewerState('live');
+      },
+      (error: unknown) => {
+        if (reads.signal.aborted) return;
+        setHistoryError(readErrorMessage(error));
+        setHistory('failed');
+      },
+    );
+    return () => reads.abort();
+  }, [apiBase, applyPage, bridgeSessionId]);
 
+  const streamEnabled = history === 'current' && !finished && !isTerminal && isVisible;
+
+  // A stream that stops before the session ends (a hidden tab, or the workflow
+  // finishing first) may miss events; read them when the panel is visible.
   useEffect(() => {
-    if (isTerminal) setViewerState('ended');
-  }, [isTerminal]);
+    if (streamEnabled) {
+      streamedRef.current = true;
+    } else if (streamedRef.current && !finished) {
+      streamedRef.current = false;
+      setHistory('lagging');
+    }
+  }, [finished, streamEnabled]);
+
+  // Read only the events after the cursor, with the terminal envelope once the
+  // session has ended. More than a page behind, show the newest page instead;
+  // the skipped events stay reachable as earlier pages.
+  useEffect(() => {
+    const reads = readsRef.current;
+    if (history !== 'lagging' || !isVisible || !reads) return;
+    setHistory('reading');
+    const catchUp = async () => {
+      const page = await fetchBridgeSessionEventsPage(
+        apiBase, bridgeSessionId, { after: cursorRef.current ?? 0 }, reads.signal,
+      );
+      if (reads.signal.aborted || !page) return;
+      if (!page.hasMore) {
+        applyPage(page, 'merge');
+        return;
+      }
+      const newest = await fetchBridgeSessionEventsPage(apiBase, bridgeSessionId, { tail: true }, reads.signal);
+      if (newest && !reads.signal.aborted) applyPage(newest, 'replace');
+    };
+    catchUp().then(
+      () => {
+        if (!reads.signal.aborted) setHistory('current');
+      },
+      (error: unknown) => {
+        if (reads.signal.aborted) return;
+        setHistoryError(readErrorMessage(error));
+        setHistory('current');
+      },
+    );
+  }, [apiBase, applyPage, bridgeSessionId, history, isVisible]);
+
+  const loadEarlier = () => {
+    const reads = readsRef.current;
+    const before = earlierBefore;
+    if (before == null || !reads || earlierPending) return;
+    const shownWindow = windowRef.current;
+    setEarlierPending(true);
+    setEarlierError(null);
+    fetchBridgeSessionEventsPage(apiBase, bridgeSessionId, { tail: true, before }, reads.signal).then(
+      (page) => {
+        if (reads.signal.aborted) return;
+        setEarlierPending(false);
+        if (shownWindow !== windowRef.current) return;
+        if (page) applyPage(page, 'earlier');
+        else setEarlierBefore(null);
+      },
+      (error: unknown) => {
+        if (reads.signal.aborted) return;
+        setEarlierPending(false);
+        setEarlierError(readErrorMessage(error));
+      },
+    );
+  };
 
   const handleBridgeEvent = (event: MessageEvent) => {
-    try {
-      const data = ObservabilityEventSchema.parse(JSON.parse(event.data));
-      lastSeqRef.current = data.sequence;
-      setLogContent((prev) => [...prev, ...eventToTimelineRows(data)]);
-      if (data.kind !== 'assistant_message_delta') {
-        setLiveAnnouncement('New session activity is available.');
-      }
-    } catch {
-      // Ignore malformed bridge events; the fetched event index remains visible.
+    const data = parseStreamData(ObservabilityEventSchema, event);
+    if (!data) return; // Ignore malformed bridge events; the event index remains visible.
+    const previous = cursorRef.current;
+    cursorRef.current = newestEventSequence([data], previous);
+    const rows = eventToTimelineRows(data);
+    // A replay that overlaps shown events merges by row identity and sequence.
+    setLogContent((prev) => (
+      previous != null && data.sequence <= previous ? mergeObservabilityTimelineRows(prev, rows) : prev.concat(rows)
+    ));
+    if (data.kind !== 'assistant_message_delta') {
+      setLiveAnnouncement('New session activity is available.');
     }
   };
 
   useResumableEventStream({
-    url: bridgeSessionId ? bridgeSessionRoute(apiBase, bridgeSessionId, 'stream') : null,
-    enabled: eventsQuery.isSuccess && !isTerminal && isVisible,
-    lastSequence: () => lastSeqRef.current,
+    url: bridgeSessionRoute(apiBase, bridgeSessionId, 'stream'),
+    enabled: streamEnabled,
+    lastSequence: () => cursorRef.current,
     isFinished: () => isTerminal || terminalEventSeenRef.current,
     listeners: {
       message: handleBridgeEvent,
       bridge_event: handleBridgeEvent,
-      terminal: () => {
+      // The server ends the response after a gap. Resume from the retained
+      // window so the reconnect never asks for the expired position again.
+      retention_gap: (event) => {
+        const gap = parseStreamData(BridgeRetentionGapSchema, event);
+        if (!gap) return;
+        cursorRef.current = Math.max(cursorRef.current ?? 0, gap.earliestAvailable - 1);
+        setLogContent((prev) => mergeObservabilityTimelineRows(prev, bridgeRetentionGapRows(bridgeSessionId, gap)));
+      },
+      // The stream sends the terminal envelope after the last event, so
+      // nothing is left to read.
+      terminal: (event) => {
         terminalEventSeenRef.current = true;
-        setViewerState('ended');
-        void eventsQuery.refetch();
+        const envelope = parseStreamData(BridgeTerminalEnvelopeSchema, event);
+        if (envelope) setTerminalEnvelope(envelope);
+        setStreamEnded(true);
       },
     },
     onOpen: () => setViewerState('live'),
@@ -6478,25 +6634,26 @@ function BridgeSessionLogsPanel({
     onExhausted: () => setViewerState('error'),
   });
 
+  const shownState: LogViewerState = finished || isTerminal ? 'ended' : viewerState;
   const statusLabel =
-    viewerState === 'live'
+    shownState === 'live'
       ? 'Connected'
-      : viewerState === 'reconnecting'
+      : shownState === 'reconnecting'
         ? 'Reconnecting...'
-        : viewerState === 'ended'
+        : shownState === 'ended'
           ? 'Stream ended'
-          : viewerState === 'error'
+          : shownState === 'error'
             ? 'Disconnected - showing bridge event index'
             : 'Loading...';
 
   const handleCopy = () => {
-    if (logContent.length === 0) return;
-    copyTextToClipboard(logContent.map((line) => getCopyableRowText(line)).join('\n'));
+    if (shownRows.length === 0) return;
+    copyTextToClipboard(shownRows.map((line) => getCopyableRowText(line)).join('\n'));
   };
 
   return (
     <div className="stack live-logs-panel">
-      {eventsQuery.isError ? <div className="notice error">{(eventsQuery.error as Error).message}</div> : null}
+      {historyError ? <div className="notice error">{historyError}</div> : null}
       <div className="button-group live-logs-toolbar">
         <label className="live-logs-wrap-toggle">
           <input type="checkbox" checked={wrapLines} onChange={(event) => setWrapLines(event.target.checked)} />
@@ -6571,9 +6728,7 @@ function BridgeSessionLogsPanel({
           </dl>
         </section>
       ) : null}
-      {eventsQuery.data && 'terminalEnvelope' in eventsQuery.data && eventsQuery.data.terminalEnvelope
-        ? <BridgeTerminalEvidence apiBase={apiBase} envelope={eventsQuery.data.terminalEnvelope} />
-        : null}
+      {terminalEnvelope ? <BridgeTerminalEvidence apiBase={apiBase} envelope={terminalEnvelope} /> : null}
       <details className="card bridge-resource-evidence" open={isTerminal}>
         <summary>Resource evidence — {resourcesQuery.data?.completeness || 'harvesting'}</summary>
         {resourcesQuery.isError ? <div className="notice error">{(resourcesQuery.error as Error).message}</div> : null}
@@ -6611,15 +6766,24 @@ function BridgeSessionLogsPanel({
           </div>
         ) : <p className="small">{isTerminal ? 'No harvested resource evidence is available.' : 'Harvesting resource evidence…'}</p>}
       </details>
+      {earlierBefore != null && shownRows.length > 0 ? (
+        <div className="notice warning live-logs-omitted-notice" role="status" aria-label="Earlier bridge events omitted">
+          <span>Showing the newest bridge events.</span>
+          <Button variant="secondary" size="sm" disabled={earlierPending} onClick={loadEarlier}>
+            {earlierPending ? 'Loading earlier events…' : 'Load earlier events'}
+          </Button>
+          {earlierError ? <span className="small">{earlierError}</span> : null}
+        </div>
+      ) : null}
       <div className={`live-logs-viewer-shell ${wrapLines ? 'is-wrapped' : 'is-unwrapped'}`}>
-        {logContent.length === 0 ? (
+        {shownRows.length === 0 ? (
           <div className="live-logs-empty">(waiting for bridge session events...)</div>
         ) : (
           <div data-testid="chat-session-viewer" className="chat-session-viewer">
             <ChatSessionView
               apiBase={apiBase}
               chatBlocks={chatBlocks}
-              rows={logContent}
+              rows={shownRows}
               wrapLines={wrapLines}
               resources={resourcesQuery.data?.groups.flatMap((group) => group.resources) || []}
               liveAnnouncement={liveAnnouncement}
@@ -6629,7 +6793,7 @@ function BridgeSessionLogsPanel({
               <div data-testid="live-logs-timeline-viewer" className="live-logs-viewer">
                 <Virtuoso
                   style={{ height: 400 }}
-                  data={logContent}
+                  data={shownRows}
                   computeItemKey={(_, row) => row.id}
                   itemContent={(_, row) => renderTimelineRow(row, wrapLines, true, apiBase)}
                 />

@@ -16,10 +16,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from api_service.db.models import Base, OmnigentBridgeSession
+from api_service.db.models import (
+    Base,
+    OmnigentBridgeSession,
+    OmnigentBridgeSessionEvent,
+)
 from moonmind.omnigent.bridge_store import (
     BRIDGE_EVENT_JOURNAL_KEY,
     CHAT_BINDING_ID_PREFIX,
@@ -1576,6 +1581,46 @@ async def test_append_events_allocates_monotonic_sequences_and_keeps_terminal_st
     final = await store.get_bridge_session(row.bridge_session_id)
     assert final is not None
     assert final.status == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_event_tail_page_reads_newest_events_and_walks_back(store):
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    await store.append_events(
+        row.bridge_session_id,
+        [
+            {"eventType": "response.delta", "textPreview": f"event {index}"}
+            for index in range(1, 8)
+        ],
+    )
+    # Retention removed the first two events.
+    async with store._session_factory() as session:
+        await session.execute(
+            delete(OmnigentBridgeSessionEvent).where(
+                OmnigentBridgeSessionEvent.sequence < 3
+            )
+        )
+        await session.commit()
+
+    newest = await store.list_event_tail_page(row.bridge_session_id, limit=3)
+    earlier = await store.list_event_tail_page(row.bridge_session_id, before=5, limit=3)
+    empty = await store.list_event_tail_page(row.bridge_session_id, before=3, limit=3)
+
+    assert [event.sequence for event in newest.rows] == [5, 6, 7]
+    assert (newest.has_more, newest.latest_sequence, newest.earliest_sequence) == (
+        False,
+        7,
+        3,
+    )
+    assert [event.sequence for event in earlier.rows] == [3, 4]
+    assert earlier.has_more is True
+    assert (empty.rows, empty.has_more) == ([], True)
 
 
 @pytest.mark.asyncio

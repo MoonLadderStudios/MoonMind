@@ -2672,6 +2672,10 @@ export interface paths {
         /**
          * List Omnigent Bridge Session Events
          * @description List Workflow Chat projection events for one bridge session (§15).
+         *
+         *     A forward page follows ``after``/``cursor``. A ``tail`` page holds the
+         *     newest events (below ``before`` when given), so a viewer can show recent
+         *     history at once and load earlier pages on demand.
          */
         get: operations["list_omnigent_bridge_session_events_api_omnigent_bridge_sessions__bridge_session_id__events_get"];
         put?: never;
@@ -4851,6 +4855,11 @@ export interface components {
             terminal: boolean;
             /** Latestsequence */
             latestSequence: number;
+            /**
+             * Hasearlier
+             * @default false
+             */
+            hasEarlier: boolean;
             retentionGap?: components["schemas"]["BridgeRetentionGap"] | null;
             terminalEnvelope?: components["schemas"]["BridgeTerminalEnvelope"] | null;
         };
@@ -19336,6 +19345,10 @@ export interface operations {
                 after?: number;
                 cursor?: number | null;
                 limit?: number;
+                /** @description Return the newest events instead of those after a cursor */
+                tail?: boolean;
+                /** @description With tail, only return events with a lower sequence */
+                before?: number | null;
             };
             header?: never;
             path: {

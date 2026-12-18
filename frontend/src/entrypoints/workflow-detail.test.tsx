@@ -8983,10 +8983,8 @@ describe('Workflow Detail Entrypoint', () => {
       element?.tagName === 'P' && (element.textContent ?? '').startsWith(`Bridge session ${bridgeSessionId} - `)
     ));
     let priorEventSource: typeof EventSource;
-    let sessionTerminal = false;
 
     beforeEach(() => {
-      sessionTerminal = false;
       window.history.pushState({}, 'Bridge resume', '/workflows/test-123/execution?source=temporal#session-diagnostics');
       MockEventSource.reset();
       priorEventSource = window.EventSource;
@@ -8998,10 +8996,7 @@ describe('Workflow Detail Entrypoint', () => {
         [(url) => url.includes(`/${bridgeSessionId}/events`), () => ({
           schemaVersion: 'moonmind.bridge-session-events-page.v1', bridgeSessionId,
           items: [event(1, 'Indexed bridge progress')],
-          after: 0, nextCursor: '1', hasMore: false, terminal: sessionTerminal, latestSequence: 1,
-          ...(sessionTerminal
-            ? { terminalEnvelope: { schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'completed' } }
-            : {}),
+          after: 0, nextCursor: '1', hasMore: false, terminal: false, latestSequence: 1,
         })],
         [(url) => url.includes(`/${bridgeSessionId}/resources`), () => ({
           schemaVersion: 'moonmind.omnigent.resource_projection.v1', bridgeSessionId,
@@ -9051,9 +9046,10 @@ describe('Workflow Detail Entrypoint', () => {
     it('ends without reconnecting after the terminal event', async () => {
       const stream = await openBridgeStream();
       useStreamReconnectTimers();
+      const eventReads = () => fetchSpy.mock.calls.filter(([url]) => String(url).includes(`/${bridgeSessionId}/events`)).length;
+      const readsBeforeTerminal = eventReads();
 
-      // The event index the panel refetches on the terminal event now carries the envelope.
-      sessionTerminal = true;
+      // The terminal event carries the envelope, so nothing is read again.
       act(() => stream.triggerEvent('terminal', {
         schemaVersion: 'moonmind.bridge-session-terminal.v1', status: 'completed',
       }));
@@ -9063,6 +9059,7 @@ describe('Workflow Detail Entrypoint', () => {
 
       expect(MockEventSource.instances).toHaveLength(1);
       expect((await screen.findAllByText('Session completed.')).length).toBeGreaterThan(0);
+      expect(eventReads()).toBe(readsBeforeTerminal);
       expect(statusLine().textContent).toContain('Stream ended');
       expect(statusLine().textContent).not.toMatch(/Reconnecting|Disconnected|Connected/);
     });

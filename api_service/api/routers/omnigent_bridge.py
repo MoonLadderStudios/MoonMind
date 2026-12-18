@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, NamedTuple, TypeVar
+from typing import Annotated, Any, Literal, NamedTuple, TypeVar
 from uuid import uuid4
 
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
@@ -1449,6 +1449,7 @@ class BridgeEventPageResponse(BaseModel):
     has_more: bool
     terminal: bool
     latest_sequence: int
+    has_earlier: bool = False
     retention_gap: BridgeRetentionGap | None = None
     terminal_envelope: BridgeTerminalEnvelope | None = None
 
@@ -1769,13 +1770,32 @@ async def list_omnigent_bridge_session_events(
     after: int = Query(default=0, ge=0),
     cursor: int | None = Query(default=None, ge=0),
     limit: int = Query(default=100, ge=1, le=_BRIDGE_PAGE_MAX),
+    # Annotated keeps plain defaults for callers outside FastAPI.
+    tail: Annotated[
+        bool,
+        Query(description="Return the newest events instead of those after a cursor"),
+    ] = False,
+    before: Annotated[
+        int | None,
+        Query(ge=1, description="With tail, only return events with a lower sequence"),
+    ] = None,
     _enabled: OmnigentBridgeConfig = Depends(_require_bridge_enabled),
     user: OperatorAdmission = Depends(get_instance_access),
     service: Any = Depends(_get_execution_service),
     store: OmnigentBridgeSessionStore = Depends(_get_bridge_store),
 ) -> BridgeEventPageResponse:
-    """List Workflow Chat projection events for one bridge session (§15)."""
+    """List Workflow Chat projection events for one bridge session (§15).
 
+    A forward page follows ``after``/``cursor``. A ``tail`` page holds the
+    newest events (below ``before`` when given), so a viewer can show recent
+    history at once and load earlier pages on demand.
+    """
+
+    if (before is not None and not tail) or (tail and (after or cursor is not None)):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "invalid_bridge_event_page"},
+        )
     await _authorize_bridge_session_projection(
         bridge_session_id=bridge_session_id,
         user=user,
@@ -1783,17 +1803,35 @@ async def list_omnigent_bridge_session_events(
         store=store,
     )
     effective_after = cursor if cursor is not None else after
-    page = await store.list_event_page(
-        bridge_session_id, after=effective_after, limit=limit
-    )
+    if tail:
+        page = await store.list_event_tail_page(
+            bridge_session_id, before=before, limit=limit
+        )
+        # Echo the position the page starts after, as a forward page does.
+        first = page.rows[0].sequence if page.rows else before
+        effective_after = (first or page.latest_sequence + 1) - 1
+    else:
+        page = await store.list_event_page(
+            bridge_session_id, after=effective_after, limit=limit
+        )
     session_row = await store.get_bridge_session(bridge_session_id)
+    earliest = page.earliest_sequence
+    has_earlier = (
+        bool(page.rows) and earliest is not None and earliest < page.rows[0].sequence
+    )
     gap = None
-    if (
-        page.earliest_sequence is not None
-        and effective_after + 1 < page.earliest_sequence
-    ):
+    if tail:
+        # With nothing retained before the page, it names what expired below
+        # where it starts, as a forward read from the start does. That holds
+        # for an empty earlier page too: retention can pass ``before`` after
+        # the viewer opened, and the history below it is then gone.
+        if not has_earlier and effective_after > 0:
+            gap = BridgeRetentionGap(
+                requested_after=0, earliest_available=effective_after + 1
+            )
+    elif earliest is not None and effective_after + 1 < earliest:
         gap = BridgeRetentionGap(
-            requested_after=effective_after, earliest_available=page.earliest_sequence
+            requested_after=effective_after, earliest_available=earliest
         )
     delivered = page.rows[-1].sequence if page.rows else effective_after
     envelope = _terminal_envelope(session_row)
@@ -1808,6 +1846,7 @@ async def list_omnigent_bridge_session_events(
         has_more=page.has_more,
         terminal=terminal,
         latest_sequence=page.latest_sequence,
+        has_earlier=has_earlier,
         retention_gap=gap,
         terminal_envelope=envelope if terminal else None,
     )

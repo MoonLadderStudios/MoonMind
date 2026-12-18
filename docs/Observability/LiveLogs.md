@@ -376,6 +376,8 @@ HTTP behavior:
 
 The canonical resume cursor is the run-global `sequence`. The server ends every live stream when its five-minute operator admission expires, even on an active run, so drops are routine. Both dashboard log panels stream through `frontend/src/lib/resumableEventStream.ts`, which reopens a dropped stream on an active run with `since=<last shown sequence>` under bounded backoff. An event, or a connection that stays open long enough, restores the attempt budget, so quiet steps keep streaming and an instantly failing stream still gives up. A terminal run or bridge `terminal` event ends the stream without reconnecting. **Resume is best-effort**: it works while the spool still holds the events; otherwise artifacts and structured history define what happened.
 
+The read-only bridge session panel reads only the newest page of its event journal (`tail=true`), loads earlier pages on request (`before=<oldest shown sequence>`), and streams after the newest shown sequence, so a long session shows promptly and holds a bounded window. A page with nothing retained before it names the expired range below it, even when retention passed the requested position after the panel opened. When the journal no longer holds the resume position, the stream sends `retention_gap` and closes; the panel shows the missing range once and resumes from the earliest retained event rather than retrying the expired one. After a hidden tab, or a run that finished before its stream did, it reads only the events after the newest shown one, with the terminal envelope; more than a page behind, it jumps to the newest page and leaves the rest to earlier pages.
+
 ---
 
 ## 12. Artifact-backed observability APIs
