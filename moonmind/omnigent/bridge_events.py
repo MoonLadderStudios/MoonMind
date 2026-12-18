@@ -137,6 +137,15 @@ _RECOGNIZED_EVENT_PREFIXES = (
     "session.item",
 )
 _RETAINED_TEXT_MAX_LENGTH = 500
+# The index keeps this much of an event's text, stripped of outer whitespace.
+TEXT_PREVIEW_MAX_CHARS = _RETAINED_TEXT_MAX_LENGTH
+# Approval events have no native frame, so the index keeps their identity and
+# Omnigent's verdict vocabulary.
+_ELICITATION_EVENT_TYPES = frozenset(
+    {"response.elicitation_request", "response.elicitation_resolved"}
+)
+_ELICITATION_ACTIONS = frozenset({"accept", "decline", "cancel"})
+_ELICITATION_REASONS = frozenset({"unanswered"})
 # Native session-stream frames that Workflow Chat replays to the native client:
 # turn lifecycle, streamed content, committed items and session state, each as
 # the raw journal keeps it. Other frames need a capability the facade grants
@@ -391,6 +400,8 @@ def build_omnigent_bridge_event(
     native_frame = _native_chat_frame(event_type, payload)
     if native_frame is not None:
         event["metadata"]["nativeFrame"] = native_frame
+    if event_type in _ELICITATION_EVENT_TYPES:
+        event["metadata"]["elicitation"] = _elicitation_evidence(payload)
     event["deduplicationKey"] = bounded_deduplication_key(deduplication_key)
     if diagnostic is not None:
         event["metadata"]["moonmind"]["contractDrift"] = diagnostic
@@ -455,6 +466,23 @@ def _native_chat_frame(
         if _json_length(frame) <= _NATIVE_CHAT_FRAME_MAX_CHARS:
             return frame
     return None
+
+
+def _elicitation_evidence(payload: dict[str, Any]) -> dict[str, str]:
+    """Return an approval's id and verdict, when Omnigent recorded one."""
+
+    evidence: dict[str, str] = {}
+    elicitation_id = payload.get("elicitation_id")
+    if isinstance(elicitation_id, str) and elicitation_id.strip():
+        evidence["elicitationId"] = elicitation_id.strip()[:255]
+    for key, vocabulary in (
+        ("action", _ELICITATION_ACTIONS),
+        ("reason", _ELICITATION_REASONS),
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value in vocabulary:
+            evidence[key] = value
+    return evidence
 
 
 def _json_length(value: Any) -> int:
@@ -656,7 +684,7 @@ def _text_preview(payload: dict[str, Any]) -> str | None:
         candidates.extend([data.get("text"), data.get("delta"), data.get("message")])
     for candidate in candidates:
         if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()[:500]
+            return candidate.strip()[:TEXT_PREVIEW_MAX_CHARS]
     return None
 
 
@@ -679,6 +707,7 @@ def _agent_run_id(request: AgentExecutionRequest) -> str:
 __all__ = [
     "BRIDGE_EVENT_SCHEMA_VERSION",
     "TERMINAL_RESPONSE_EVENT_TYPES",
+    "TEXT_PREVIEW_MAX_CHARS",
     "TURN_TERMINAL_EVENT_TYPES",
     "BridgeEventNormalization",
     "build_omnigent_bridge_event",

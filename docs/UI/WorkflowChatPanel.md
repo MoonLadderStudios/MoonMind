@@ -336,6 +336,8 @@ The existing MoonMind `ChatSessionView`, raw timeline, bridge event projection, 
 
 They belong under Execution → **Session diagnostics** or a clearly labeled read-only compatibility fallback. They must not present a second ordinary composer once native chat is available.
 
+The bridge event projection takes each row's kind from its event type, never its text, so tool output, reasoning and status never read as assistant text, and tool output stays with its call. It shows only the content a row's preview could show, from its recorded frame. Text shown from the stored 500-character preview, or cut to fit, is marked *preview only*. Approvals read as granted, denied (including a dismissed prompt), unanswered, or resolved when no verdict was recorded.
+
 When the native UI is unavailable, the Chat route shows the stable reason, a retry action, the authorized full-page native surface when available, and a read-only compatibility transcript when available. It must not silently switch to a behaviorally different custom chat implementation.
 
 A 5xx binding response is shown as a server error with its status and a diagnostics link, separately from an unreachable service. While the workflow runs, binding polls back off from 5 seconds, doubling per consecutive failure up to once a minute, and return to 5 seconds after a success. Polling never stops on failure, so a server fix recovers the panel without a reload.

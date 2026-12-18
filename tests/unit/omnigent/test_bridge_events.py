@@ -430,3 +430,65 @@ def test_direct_codex_and_omnigent_shared_fixtures_emit_same_event_classes() -> 
     assert direct_classes == omnigent_classes == {
         event_type for _behavior, event_type in shared_behaviors
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "recorded"),
+    [
+        (
+            {"type": "response.elicitation_request", "elicitation_id": "elicit-1"},
+            {"elicitationId": "elicit-1"},
+        ),
+        (
+            {
+                "type": "response.elicitation_resolved",
+                "elicitation_id": "elicit-1",
+                "action": "decline",
+            },
+            {"elicitationId": "elicit-1", "action": "decline"},
+        ),
+        (
+            {
+                "type": "response.elicitation_resolved",
+                "elicitation_id": "elicit-2",
+                "reason": "unanswered",
+            },
+            {"elicitationId": "elicit-2", "reason": "unanswered"},
+        ),
+        (
+            {"type": "response.elicitation_resolved", "elicitation_id": "elicit-3"},
+            {"elicitationId": "elicit-3"},
+        ),
+        (
+            # Only Omnigent's verdict vocabulary is kept.
+            {
+                "type": "response.elicitation_resolved",
+                "elicitation_id": "elicit-4",
+                "action": "approve everything",
+                "reason": "operator said so",
+            },
+            {"elicitationId": "elicit-4"},
+        ),
+    ],
+)
+def test_approval_events_record_their_identity_and_verdict(payload, recorded) -> None:
+    # No native frame is kept for approvals, so the index row needs the verdict.
+    event = build_omnigent_bridge_event(
+        payload=payload,
+        sequence=1,
+        request=_request(),
+        omnigent_session_id="sess-1",
+    ).event
+
+    assert event["metadata"]["elicitation"] == recorded
+
+
+def test_other_events_record_no_approval_evidence() -> None:
+    event = build_omnigent_bridge_event(
+        payload={"type": "response.output_text.delta", "delta": "hi"},
+        sequence=1,
+        request=_request(),
+        omnigent_session_id="sess-1",
+    ).event
+
+    assert "elicitation" not in event["metadata"]

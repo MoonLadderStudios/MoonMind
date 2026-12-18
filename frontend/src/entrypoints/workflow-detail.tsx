@@ -3145,9 +3145,14 @@ export type TimelineRow = {
     | 'user'
     | 'assistant'
     | 'tool'
+    | 'reasoning'
     | 'turn'
     | 'turn-failure'
     | 'fallback';
+  /** Which line of its event this row shows, for an event split into lines. */
+  lineIndex?: number;
+  /** The event's whole text, on its first row: the chat view shows it unsplit. */
+  eventText?: string;
 };
 
 function splitLogText(content: string): string[] {
@@ -3212,16 +3217,32 @@ const ASSISTANT_MESSAGE_EVENT_KINDS = new Set([
 const TOOL_CALL_EVENT_KINDS = new Set([
   'tool_call_started',
   'tool_call_output',
+  'tool_call_output_delta',
   'tool_call_completed',
   'tool_call_failed',
 ]);
-const TURN_BOUNDARY_EVENT_KINDS = new Set(['turn_started', 'turn_completed']);
-const TURN_FAILURE_EVENT_KINDS = new Set(['turn_failed', 'turn_interrupted']);
+const REASONING_EVENT_KINDS = new Set([
+  'reasoning_started',
+  'reasoning_delta',
+  'reasoning_summary_delta',
+  'reasoning',
+]);
+// Streamed fragments, which announce nothing on their own.
+const STREAMED_FRAGMENT_EVENT_KINDS = new Set([
+  'assistant_message_delta',
+  'tool_call_output_delta',
+  'reasoning_delta',
+  'reasoning_summary_delta',
+]);
+// A bridge response's outcome ends its turn, which closes the streamed answer.
+const TURN_BOUNDARY_EVENT_KINDS = new Set(['turn_started', 'turn_completed', 'response_completed']);
+const TURN_FAILURE_EVENT_KINDS = new Set(['turn_failed', 'turn_interrupted', 'response_failed']);
 const OPERATOR_ATTENTION_EVENT_KINDS = new Set([
   'approval_requested',
   'approval_resolved',
   'approval_granted',
   'approval_denied',
+  'approval_unanswered',
   'intervention_requested',
   'intervention_resolved',
 ]);
@@ -3239,6 +3260,9 @@ export function classifyTimelineRow(event: ObservabilityEvent): TimelineRow['row
   }
   if (TOOL_CALL_EVENT_KINDS.has(kind)) {
     return 'tool';
+  }
+  if (REASONING_EVENT_KINDS.has(kind)) {
+    return 'reasoning';
   }
   if (TURN_FAILURE_EVENT_KINDS.has(kind)) {
     return 'turn-failure';
@@ -3272,6 +3296,8 @@ function eventToTimelineRows(event: ObservabilityEvent): TimelineRow[] {
   return sourceLines.map((line, index) => ({
     id: `${event.sequence}-${index}-${event.kind ?? 'event'}`,
     text: line,
+    lineIndex: index,
+    ...(index === 0 ? { eventText: event.text } : {}),
     stream,
     kind: event.kind ?? null,
     sequence: event.sequence,
@@ -3344,7 +3370,10 @@ export function mergeObservabilityTimelineRows(
 function timelineRowsToObservabilityRows(rows: TimelineRow[]): RunObservabilityEventRow[] {
   return rows
     .filter((row) => (
-      row.rowType !== 'fallback'
+      // One chat row per event, with its whole text: a fragment's line breaks
+      // and spacing are part of the transcript.
+      !(row.lineIndex && row.lineIndex > 0)
+      && row.rowType !== 'fallback'
       && row.rowType !== 'output'
       && (
         row.rowType !== 'system'
@@ -3359,7 +3388,7 @@ function timelineRowsToObservabilityRows(rows: TimelineRow[]): RunObservabilityE
       sequence: row.sequence,
       timestamp: row.timestamp,
       stream: row.stream,
-      text: row.text,
+      text: row.eventText ?? row.text,
       kind: row.kind?.startsWith('lifecycle_')
         ? `lifecycle.${row.kind.slice('lifecycle_'.length)}`
         : row.kind,
@@ -3476,8 +3505,11 @@ function getTimelineRowTreatmentLabel(row: TimelineRow): string | null {
   if (row.rowType === 'tool') {
     if (row.kind === 'tool_call_failed') return 'Tool failed';
     if (row.kind === 'tool_call_completed') return 'Tool completed';
-    if (row.kind === 'tool_call_output') return 'Tool output';
+    if (row.kind === 'tool_call_output' || row.kind === 'tool_call_output_delta') return 'Tool output';
     return 'Tool call';
+  }
+  if (row.rowType === 'reasoning') {
+    return 'Reasoning';
   }
   if (row.rowType === 'approval') {
     return row.kind?.startsWith('intervention_') ? 'Operator intervention' : 'Operator approval';
@@ -3486,7 +3518,7 @@ function getTimelineRowTreatmentLabel(row: TimelineRow): string | null {
     return row.kind === 'turn_interrupted' ? 'Turn interrupted' : 'Turn failed';
   }
   if (row.rowType === 'turn') {
-    return row.kind === 'turn_completed' ? 'Turn completed' : 'Turn started';
+    return row.kind === 'turn_started' ? 'Turn started' : 'Turn completed';
   }
   return null;
 }
@@ -3964,6 +3996,7 @@ function chatBlockLabel(block: ProjectedChatBlock): string {
   if (block.kind === 'user') return 'User';
   if (block.kind === 'assistant') return 'Assistant';
   if (block.kind === 'tool') return 'Tool';
+  if (block.kind === 'reasoning') return 'Reasoning';
   if (block.kind === 'approval') return 'Approval';
   if (block.kind === 'boundary') return 'Session boundary';
   if (block.kind === 'error') return 'Error';
@@ -4054,6 +4087,20 @@ function chatBlockArtifactLinks(block: ProjectedChatBlock, apiBase: string): Tim
   return links;
 }
 
+/** Marks text shown from a stored preview, which may miss spacing or later text. */
+function LossyPreviewChip({ block }: { block: ProjectedChatBlock }) {
+  if (block.metadata?.lossyPreview !== true) return null;
+  return (
+    <span
+      className="chat-session-kind-chip chat-session-lossy-chip"
+      data-lossy-preview="true"
+      title="Shown from a stored preview: spacing and text past its length may be missing."
+    >
+      preview only
+    </span>
+  );
+}
+
 function renderChatBlock(block: ProjectedChatBlock, wrapLines: boolean, apiBase: string, resources: BridgeResource[] = []): ReactNode {
   const className = [
     'chat-session-block',
@@ -4067,7 +4114,7 @@ function renderChatBlock(block: ProjectedChatBlock, wrapLines: boolean, apiBase:
 
   if (block.kind === 'tool') {
     return (
-      <div key={block.id} className={className} data-chat-block-type="tool">
+      <div key={block.id} className={className} data-chat-block-type="tool" data-call-id={block.callId}>
         <div className="chat-session-block-heading">
           <span className="chat-session-role-label">{roleLabel}</span>
           <span className={`chat-session-status-chip chat-session-status-${chatBlockStatus(block)}`}>
@@ -4077,6 +4124,7 @@ function renderChatBlock(block: ProjectedChatBlock, wrapLines: boolean, apiBase:
           {displayKindLabel && displayKindLabel !== block.toolName ? (
             <span className="chat-session-kind-chip">{displayKindLabel}</span>
           ) : null}
+          <LossyPreviewChip block={block} />
         </div>
         <div
           className="chat-session-block-text"
@@ -4119,6 +4167,7 @@ function renderChatBlock(block: ProjectedChatBlock, wrapLines: boolean, apiBase:
         <span className="chat-session-role-label">{roleLabel}</span>
         {block.sourceEventIds.length === 0 ? <span className="chat-session-kind-chip">pending</span> : null}
         {displayKindLabel ? <span className="chat-session-kind-chip">{displayKindLabel}</span> : null}
+        <LossyPreviewChip block={block} />
       </div>
       <div
         className="chat-session-block-text"
@@ -6598,7 +6647,7 @@ function BridgeSessionLogsView({
     setLogContent((prev) => (
       previous != null && data.sequence <= previous ? mergeObservabilityTimelineRows(prev, rows) : prev.concat(rows)
     ));
-    if (data.kind !== 'assistant_message_delta') {
+    if (!STREAMED_FRAGMENT_EVENT_KINDS.has(data.kind ?? '')) {
       setLiveAnnouncement('New session activity is available.');
     }
   };

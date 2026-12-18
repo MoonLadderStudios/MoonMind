@@ -1,0 +1,873 @@
+{
+  "items": [
+    {
+      "id": "evt-1",
+      "sequence": 1,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Earlier answer",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 1
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta",
+        "lossyPreview": true
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-2",
+      "sequence": 2,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "earlier output",
+      "kind": "tool_call_output_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 2
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.function_call_output.delta",
+        "lossyPreview": true
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-3",
+      "sequence": 3,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Output item completed.",
+      "kind": "output_item_done",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 3
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-4",
+      "sequence": 4,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval resolved. This record predates verdict capture.",
+      "kind": "approval_resolved",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 4
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "status": "resolved"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-5",
+      "sequence": 5,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "response completed",
+      "kind": "response_completed",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "completed",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 5
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.completed"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-6",
+      "sequence": 6,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "session",
+      "text": "Run the tests.\n",
+      "kind": "user_message_submitted",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 6
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "session.input.consumed"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-7",
+      "sequence": 7,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "session",
+      "text": "session status",
+      "kind": "session_status",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 7
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "session.status"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-8",
+      "sequence": 8,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "session",
+      "text": "session codex_approval_mode",
+      "kind": "session_codex_approval_mode",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 8
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "session.codex_approval_mode"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-9",
+      "sequence": 9,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Reasoning started.",
+      "kind": "reasoning_started",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 9
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.reasoning.started"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-10",
+      "sequence": 10,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "SUMMARY",
+      "kind": "reasoning_summary_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 10
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.reasoning_summary_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-11",
+      "sequence": 11,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Hello",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 11
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-12",
+      "sequence": 12,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": " world",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 12
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-13",
+      "sequence": 13,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 13
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-14",
+      "sequence": 14,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "  ",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 14
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-15",
+      "sequence": 15,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "\nline two\n",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 15
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-16",
+      "sequence": 16,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Hello world  \nline two\n",
+      "kind": "assistant_message",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 16
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-17",
+      "sequence": 17,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Bash",
+      "kind": "tool_call_started",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 17
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done",
+        "callId": "call_1",
+        "toolName": "Bash"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-18",
+      "sequence": 18,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Read",
+      "kind": "tool_call_started",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 18
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done",
+        "callId": "call_2",
+        "toolName": "Read"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-19",
+      "sequence": 19,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "TOOL\n",
+      "kind": "tool_call_output_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 19
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.function_call_output.delta",
+        "callId": "call_1"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-20",
+      "sequence": 20,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "README",
+      "kind": "tool_call_output_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 20
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.function_call_output.delta",
+        "callId": "call_2"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-21",
+      "sequence": 21,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "TOOL\n",
+      "kind": "tool_call_output_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 21
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.function_call_output.delta",
+        "callId": "call_1"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-22",
+      "sequence": 22,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "key [REDACTED]\n",
+      "kind": "tool_call_output_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 22
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.function_call_output.delta",
+        "callId": "call_1"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-23",
+      "sequence": 23,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "README",
+      "kind": "tool_call_completed",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 23
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done",
+        "callId": "call_2"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-24",
+      "sequence": 24,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "TOOL\nTOOL\nkey [REDACTED]\n",
+      "kind": "tool_call_completed",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 24
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done",
+        "callId": "call_1"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-25",
+      "sequence": 25,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "SUMMARY",
+      "kind": "reasoning",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 25
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-26",
+      "sequence": 26,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "compaction item completed.",
+      "kind": "output_item_done",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 26
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_item.done",
+        "itemType": "compaction"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-27",
+      "sequence": 27,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval requested.",
+      "kind": "approval_requested",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "awaiting_approval",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 27
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_request",
+        "elicitationId": "elicit-1"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-28",
+      "sequence": 28,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval granted.",
+      "kind": "approval_granted",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 28
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "elicitationId": "elicit-1",
+        "status": "granted",
+        "verdict": "accept"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-29",
+      "sequence": 29,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval denied.",
+      "kind": "approval_denied",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 29
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "elicitationId": "elicit-2",
+        "status": "denied",
+        "verdict": "decline"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-30",
+      "sequence": 30,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval denied: the prompt was dismissed.",
+      "kind": "approval_denied",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 30
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "elicitationId": "elicit-3",
+        "status": "denied",
+        "verdict": "cancel"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-31",
+      "sequence": 31,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval unanswered: the prompt ended before anyone answered.",
+      "kind": "approval_unanswered",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 31
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "elicitationId": "elicit-4",
+        "status": "unanswered"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-32",
+      "sequence": 32,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Approval resolved without a recorded verdict.",
+      "kind": "approval_resolved",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 32
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.elicitation_resolved",
+        "elicitationId": "elicit-5",
+        "status": "resolved"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-33",
+      "sequence": 33,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "Line 00 of an answer longer than the index preview.\nLine 01 of an answer longer than the index preview.\nLine 02 of an answer longer than the index preview.\nLine 03 of an answer longer than the index preview.\nLine 04 of an answer longer than the index preview.\nLine 05 of an answer longer than the index preview.\nLine 06 of an answer longer than the index preview.\nLine 07 of an answer longer than the index preview.\nLine 08 of an answer longer than the index preview.\nLine 09 of an answer longer than the index preview.\nLine 10 of an answer longer than the index preview.\nLine 11 of an answer longer than the index preview.\n",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 33
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta"
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-34",
+      "sequence": 34,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "kind": "assistant_message_delta",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "running",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 34
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.output_text.delta",
+        "lossyPreview": true
+      },
+      "session_id": "brs-transcript"
+    },
+    {
+      "id": "evt-35",
+      "sequence": 35,
+      "timestamp": "2026-12-18T00:00:00+00:00",
+      "stream": "stdout",
+      "text": "response completed",
+      "kind": "response_completed",
+      "bridgeSessionId": "brs-transcript",
+      "sessionId": "brs-transcript",
+      "normalizedStatus": "completed",
+      "artifactRef": null,
+      "metadata": {
+        "moonmind": {
+          "workflowChatVisible": true,
+          "source": "omnigent_stream"
+        },
+        "reconciliation": {
+          "streamCursor": 35
+        },
+        "source": "omnigent_bridge",
+        "sourceKind": "response.completed"
+      },
+      "session_id": "brs-transcript"
+    }
+  ]
+}

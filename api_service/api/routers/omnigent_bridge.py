@@ -20,6 +20,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Annotated, Any, Literal, NamedTuple, TypeVar
@@ -117,7 +118,10 @@ from moonmind.omnigent.embedded_drain import (
     decode_embedded_retained_session,
 )
 
-from moonmind.omnigent.bridge_events import TURN_TERMINAL_EVENT_TYPES
+from moonmind.omnigent.bridge_events import (
+    TEXT_PREVIEW_MAX_CHARS,
+    TURN_TERMINAL_EVENT_TYPES,
+)
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -1522,43 +1526,241 @@ async def _effective_capabilities(
     )
 
 
-def _bridge_event_kind(event_type: str | None) -> str:
-    raw = str(event_type or "").strip()
-    if raw in {"session.created", "session.started"}:
-        return "session_started"
-    if raw.startswith("session.input") or raw in {"message.sent", "input.message"}:
+# Event types whose kind does not depend on what they carry. Other types get a
+# kind from their family in ``_fallback_event_kind``, never assistant text.
+_BRIDGE_EVENT_KINDS: dict[str, str] = {
+    "session.created": "session_started",
+    "session.started": "session_started",
+    "message.sent": "user_message_submitted",
+    "input.message": "user_message_submitted",
+    "response.output_text.delta": "assistant_message_delta",
+    "response.function_call_output.delta": "tool_call_output_delta",
+    "response.reasoning.started": "reasoning_started",
+    "response.reasoning_text.delta": "reasoning_delta",
+    "response.reasoning_summary_text.delta": "reasoning_summary_delta",
+    "response.elicitation_request": "approval_requested",
+    "elicitation_request": "approval_requested",
+    "response.completed": "response_completed",
+    "completed": "response_completed",
+    "stream.done": "response_completed",
+    "session.item.turn.completed": "response_completed",
+    "response.failed": "response_failed",
+    "failed": "response_failed",
+    # Names recorded by direct-compatibility and earlier bridge sessions.
+    "response.delta": "assistant_message_delta",
+    "response.output.delta": "assistant_message_delta",
+    "response.output": "assistant_message",
+    "response.output.completed": "assistant_message",
+    "response.message": "assistant_message",
+    "message.received": "assistant_message",
+    "session.item.approval.requested": "approval_requested",
+    "session.item.approval.resolved": "approval_resolved",
+}
+# Streamed fragments, which only make sense with their exact spacing.
+_FRAGMENT_EVENT_KINDS = frozenset(
+    {
+        "assistant_message_delta",
+        "tool_call_output_delta",
+        "reasoning_delta",
+        "reasoning_summary_delta",
+    }
+)
+# Bounds what one event adds to an events page.
+_DISPLAY_TEXT_MAX_CHARS = 16 * 1024
+_APPROVAL_VERDICTS = {
+    "accept": ("approval_granted", "granted", "Approval granted."),
+    "decline": ("approval_denied", "denied", "Approval denied."),
+    "cancel": (
+        "approval_denied",
+        "denied",
+        "Approval denied: the prompt was dismissed.",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _EventProjection:
+    """What the log panel shows for one journal row."""
+
+    kind: str
+    text: str
+    # Correlation and display facts added to the payload metadata.
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+def _fallback_event_kind(event_type: str) -> str:
+    if event_type.startswith("session.input"):
         return "user_message_submitted"
-    if raw in {"response.delta", "response.output.delta"} or raw.endswith(".delta"):
-        return "assistant_message_delta"
-    if raw.startswith("response.output") or raw in {
-        "response.message",
-        "message.received",
-    }:
-        return "assistant_message"
-    if raw in {
-        "response.completed",
-        "completed",
-        "stream.done",
-        "session.item.turn.completed",
-    }:
-        return "response_completed"
-    if raw in {"response.failed", "failed"}:
-        return "response_failed"
-    if raw in {"response.elicitation_request", "elicitation_request"}:
-        return "approval_requested"
-    if "approval" in raw or "elicitation" in raw:
-        return "approval_requested"
-    if "interrupt" in raw or "stop" in raw:
+    if "interrupt" in event_type or "stop" in event_type:
         return "turn_interrupted"
-    if raw.startswith("session.item") or raw.startswith("tool."):
-        if "failed" in raw:
+    if event_type.startswith("session.item") or event_type.startswith("tool."):
+        if "failed" in event_type:
             return "tool_call_failed"
-        if "output" in raw or "result" in raw or "completed" in raw:
+        if any(word in event_type for word in ("output", "result", "completed")):
             return "tool_call_output"
         return "tool_call_started"
-    if raw.startswith("resource."):
+    if event_type.startswith("resource."):
         return "summary_published"
-    return raw.replace(".", "_") or "system_annotation"
+    return event_type.replace(".", "_") or "system_annotation"
+
+
+def _shown_text(
+    exact: Any, preview: str | None, *, fragment: bool
+) -> tuple[str, dict[str, Any]]:
+    """Return the text to show and, when it is not what was sent, a lossy mark.
+
+    The recorded native frame holds the exact text. Without one only the index
+    preview is left, which lost a fragment's outer spacing and anything past
+    its length.
+    """
+
+    if isinstance(exact, str):
+        text = exact[:_DISPLAY_TEXT_MAX_CHARS]
+        lossy = len(exact) > _DISPLAY_TEXT_MAX_CHARS
+    else:
+        text = preview or ""
+        lossy = fragment or len(text) >= TEXT_PREVIEW_MAX_CHARS
+    return text, {"lossyPreview": True} if lossy else {}
+
+
+def _identifier(value: Any) -> str | None:
+    return value.strip()[:255] if isinstance(value, str) and value.strip() else None
+
+
+def _item_projection(item: dict[str, Any]) -> _EventProjection:
+    """Project a committed conversation item by its type."""
+
+    item_type = item.get("type")
+    call = {"callId": call_id} if (call_id := _identifier(item.get("call_id"))) else {}
+    if item_type == "message" and item.get("role") in {"user", "assistant"}:
+        content = item.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                block["text"]
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            )
+        text, lossy = _shown_text(content, None, fragment=False)
+        kind = (
+            "user_message_submitted" if item["role"] == "user" else "assistant_message"
+        )
+        return _EventProjection(kind, text, lossy)
+    if item_type == "function_call":
+        name = _identifier(item.get("name"))
+        return _EventProjection(
+            "tool_call_started",
+            name or "Tool call started.",
+            {**call, **({"toolName": name} if name else {})},
+        )
+    if item_type == "function_call_output":
+        text, lossy = _shown_text(item.get("output"), None, fragment=False)
+        return _EventProjection("tool_call_completed", text, {**call, **lossy})
+    if item_type == "reasoning":
+        summary = item.get("summary")
+        text, lossy = _shown_text(
+            (
+                "\n\n".join(
+                    block["text"]
+                    for block in summary
+                    if isinstance(block, dict) and isinstance(block.get("text"), str)
+                )
+                if isinstance(summary, list)
+                else None
+            ),
+            None,
+            fragment=False,
+        )
+        return _EventProjection("reasoning", text, lossy)
+    label = item_type if isinstance(item_type, str) and item_type else "output"
+    return _EventProjection(
+        "output_item_done", f"{label} item completed.", {"itemType": label}
+    )
+
+
+def _approval_resolution(evidence: Any) -> _EventProjection:
+    if not isinstance(evidence, dict):
+        return _EventProjection(
+            "approval_resolved",
+            "Approval resolved. This record predates verdict capture.",
+            {"status": "resolved"},
+        )
+    details = (
+        {"elicitationId": elicitation_id}
+        if (elicitation_id := _identifier(evidence.get("elicitationId")))
+        else {}
+    )
+    action = evidence.get("action")
+    if isinstance(action, str) and action in _APPROVAL_VERDICTS:
+        kind, status_label, text = _APPROVAL_VERDICTS[action]
+        return _EventProjection(
+            kind, text, {**details, "status": status_label, "verdict": action}
+        )
+    if evidence.get("reason") == "unanswered":
+        return _EventProjection(
+            "approval_unanswered",
+            "Approval unanswered: the prompt ended before anyone answered.",
+            {**details, "status": "unanswered"},
+        )
+    return _EventProjection(
+        "approval_resolved",
+        "Approval resolved without a recorded verdict.",
+        {**details, "status": "resolved"},
+    )
+
+
+def _project_bridge_event(row: Any) -> _EventProjection:
+    """Project one journal row for the log panel, by its event type first.
+
+    Content comes from the row's recorded native frame, which carries the same
+    redacted text the preview was cut from, plus its call or item identity.
+    """
+
+    event_type = str(row.event_type or "").strip()
+    metadata = row.metadata_ or {}
+    frame = metadata.get("nativeFrame")
+    frame = frame if isinstance(frame, dict) else {}
+    if event_type == "response.output_item.done":
+        item = frame.get("item")
+        if isinstance(item, dict):
+            return _item_projection(item)
+        # Recorded without its item, so what completed is unknown.
+        return _EventProjection("output_item_done", "Output item completed.")
+    if event_type == "session.input.consumed":
+        consumed = frame.get("data")
+        if isinstance(consumed, dict) and isinstance(consumed.get("data"), dict):
+            return _item_projection(
+                {"role": "user", **consumed["data"], "type": consumed.get("type")}
+            )
+        return _EventProjection(
+            "session_input_consumed",
+            "Input recorded; this record does not keep its content.",
+        )
+    if event_type == "response.elicitation_resolved":
+        return _approval_resolution(metadata.get("elicitation"))
+    kind = _BRIDGE_EVENT_KINDS.get(event_type) or _fallback_event_kind(event_type)
+    if kind in _FRAGMENT_EVENT_KINDS:
+        text, lossy = _shown_text(frame.get("delta"), row.text_preview, fragment=True)
+        call_id = _identifier(frame.get("call_id"))
+        return _EventProjection(
+            kind, text, {**lossy, **({"callId": call_id} if call_id else {})}
+        )
+    if kind == "approval_requested":
+        evidence = metadata.get("elicitation")
+        elicitation_id = _identifier(
+            evidence.get("elicitationId") if isinstance(evidence, dict) else None
+        )
+        return _EventProjection(
+            kind,
+            row.text_preview or "Approval requested.",
+            {"elicitationId": elicitation_id} if elicitation_id else {},
+        )
+    if kind == "approval_resolved":
+        return _EventProjection(
+            kind, row.text_preview or "Approval resolved.", {"status": "resolved"}
+        )
+    if kind == "reasoning_started":
+        return _EventProjection(kind, "Reasoning started.")
+    return _EventProjection(kind, _bridge_event_text(row))
 
 
 def _bridge_event_stream(direction: str, event_type: str | None) -> str:
@@ -1592,18 +1794,21 @@ def _observability_metadata(row: Any) -> dict[str, Any]:
 
 
 def _bridge_event_payload(row: Any) -> dict[str, Any]:
+    projection = _project_bridge_event(row)
     metadata = _observability_metadata(row)
+    metadata.pop("elicitation", None)
     if row.artifact_ref:
         metadata.setdefault("artifactRef", row.artifact_ref)
     metadata.setdefault("source", "omnigent_bridge")
     metadata.setdefault("sourceKind", row.event_type)
+    metadata.update(projection.details)
     return {
         "id": row.event_id,
         "sequence": row.sequence,
         "timestamp": row.timestamp.isoformat(),
         "stream": _bridge_event_stream(row.direction, row.event_type),
-        "text": _bridge_event_text(row),
-        "kind": _bridge_event_kind(row.event_type),
+        "text": projection.text,
+        "kind": projection.kind,
         "bridgeSessionId": row.bridge_session_id,
         "sessionId": row.bridge_session_id,
         "session_id": row.bridge_session_id,
