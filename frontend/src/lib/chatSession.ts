@@ -26,6 +26,7 @@ export type ChatSessionEventType =
   | 'assistant_message'
   | 'tool_call'
   | 'tool_result'
+  | 'reasoning'
   | 'approval'
   | 'session_boundary'
   | 'runtime_status'
@@ -41,6 +42,7 @@ export type ChatBlockKind =
   | 'user'
   | 'assistant'
   | 'tool'
+  | 'reasoning'
   | 'approval'
   | 'system'
   | 'status'
@@ -90,7 +92,10 @@ export type ChatSessionState = {
   seenEventIds: Set<string>;
   blockIdByOptimisticKey: Map<string, string>;
   openAssistantBlockIdByScope: Map<string, string>;
+  openReasoningBlockIdByScope: Map<string, string>;
   toolBlockIdByScope: Map<string, string>;
+  /** Tool blocks whose latest output arrived as a streamed fragment. */
+  streamedToolBlockIds: Set<string>;
 };
 
 export type OptimisticUserMessage = {
@@ -109,13 +114,27 @@ const ASSISTANT_DELTA_KINDS = new Set(['assistant_message_delta']);
 const ASSISTANT_FINAL_KINDS = new Set(['assistant_message_completed', 'assistant_message']);
 const TOOL_CALL_KINDS = new Set(['tool_call_started', 'session_item_started']);
 const TOOL_RESULT_KINDS = new Set([
-  'tool_call_progress', 'tool_call_output', 'tool_call_completed', 'tool_call_failed',
-  'session_item_progress', 'session_item_output', 'session_item_completed',
+  'tool_call_progress', 'tool_call_output', 'tool_call_output_delta', 'tool_call_completed',
+  'tool_call_failed', 'session_item_progress', 'session_item_output', 'session_item_completed',
+]);
+// Tool results that leave the call open for more output.
+const STREAMING_TOOL_RESULT_KINDS = new Set(['tool_call_output', 'tool_call_output_delta']);
+// A streamed fragment of a call's output, appended exactly as it was sent.
+const TOOL_OUTPUT_FRAGMENT_KIND = 'tool_call_output_delta';
+const REASONING_KINDS = new Set([
+  'reasoning_started', 'reasoning_delta', 'reasoning_summary_delta', 'reasoning',
+]);
+// Text whose spacing is part of the content, so whitespace-only text is kept.
+const EXACT_TEXT_KINDS = new Set([
+  'assistant_message_delta', 'assistant_message', 'assistant_message_completed',
+  'tool_call_output_delta', 'tool_call_completed', 'reasoning_delta',
+  'reasoning_summary_delta', 'reasoning',
 ]);
 const APPROVAL_KINDS = new Set([
   'approval_requested',
   'approval_granted',
   'approval_denied',
+  'approval_unanswered',
   'approval_resolved',
   'intervention_requested',
   'intervention_resolved',
@@ -165,7 +184,9 @@ export function createChatSessionState(): ChatSessionState {
     seenEventIds: new Set(),
     blockIdByOptimisticKey: new Map(),
     openAssistantBlockIdByScope: new Map(),
+    openReasoningBlockIdByScope: new Map(),
     toolBlockIdByScope: new Map(),
+    streamedToolBlockIds: new Set(),
   };
 }
 
@@ -216,8 +237,11 @@ export function mapObservabilityEventToChatSessionEvent(
   const itemId = firstString(metadata.itemId, metadata.item_id, metadata.itemID);
   const callId = firstString(metadata.callId, metadata.call_id, metadata.callID, itemId);
   const sourceKind = kind || 'unknown';
+  const rowText = EXACT_TEXT_KINDS.has(sourceKind) && typeof row.text === 'string' && row.text
+    ? row.text
+    : stringOrUndefined(row.text);
   const text = lifecycleEventText(kind, metadata)
-    || stringOrUndefined(row.text)
+    || rowText
     || firstString(metadata.text, metadata.message, metadata.summary)
     || '';
   const event: ChatSessionEvent = {
@@ -336,7 +360,7 @@ function applyChatSessionEvent(next: ChatSessionState, event: ChatSessionEvent):
       upsertUserBlock(next, event);
       break;
     case 'response_started':
-      closeAssistant(next, event);
+      closeResponse(next, event);
       appendBlock(next, event, 'status', event.text || 'Response started.');
       break;
     case 'assistant_delta':
@@ -347,25 +371,39 @@ function applyChatSessionEvent(next: ChatSessionState, event: ChatSessionEvent):
       closeAssistant(next, event);
       break;
     case 'tool_call':
-      upsertToolBlock(next, event, event.text || event.toolName || 'Tool call started.');
+      // A start that only names the tool adds nothing: the name is its chip.
+      upsertToolBlock(
+        next,
+        event,
+        event.text === event.toolName ? '' : event.text || event.toolName || 'Tool call started.',
+      );
       break;
     case 'tool_result':
-      upsertToolBlock(next, event, event.text || event.status || 'Tool result received.');
-      if (event.sourceKind !== 'tool_call_output') {
+      upsertToolBlock(
+        next,
+        event,
+        event.sourceKind === TOOL_OUTPUT_FRAGMENT_KIND
+          ? event.text
+          : event.text || event.status || 'Tool result received.',
+      );
+      if (!STREAMING_TOOL_RESULT_KINDS.has(event.sourceKind ?? '')) {
         closeTool(next, event);
       }
+      break;
+    case 'reasoning':
+      upsertReasoningBlock(next, event);
       break;
     case 'approval':
       appendBlock(next, event, 'approval', event.text || event.status || 'Approval event.');
       break;
     case 'session_boundary':
-      closeAssistant(next, event);
+      closeResponse(next, event);
       next.toolBlockIdByScope.clear();
       appendBlock(next, event, 'boundary', event.text || event.status || 'Session boundary.');
       break;
     case 'runtime_status':
     case 'completion':
-      closeAssistant(next, event);
+      closeResponse(next, event);
       next.toolBlockIdByScope.clear();
       appendBlock(next, event, 'status', event.text || event.status || 'Runtime status.');
       break;
@@ -374,7 +412,7 @@ function applyChatSessionEvent(next: ChatSessionState, event: ChatSessionEvent):
         upsertToolBlock(next, event, event.text || event.status || 'Tool failed.');
         closeTool(next, event);
       }
-      closeAssistant(next, event);
+      closeResponse(next, event);
       next.toolBlockIdByScope.clear();
       appendBlock(next, event, 'error', event.text || event.status || 'Run failed.');
       break;
@@ -418,13 +456,20 @@ function upsertAssistantBlock(
   const existingId = state.openAssistantBlockIdByScope.get(scope);
   if (existingId) {
     updateBlock(state, existingId, (block) => {
-      const text = options.append ? block.text + event.text : dedupFinalAssistantText(block.text, event.text);
+      // Exact final content replaces text shown from a lossy preview.
+      const replaced = !options.append && Boolean(event.text) && isLossy(block.metadata) && !isLossy(event.metadata);
+      const text = options.append
+        ? block.text + event.text
+        : replaced ? event.text : dedupFinalAssistantText(block.text, event.text);
       return {
         ...mergeContext(block, event),
         text,
         status: event.type === 'assistant_message' ? 'completed' : 'streaming',
         sourceEventIds: [...block.sourceEventIds, event.id],
-        metadata: { ...block.metadata, ...event.metadata },
+        metadata: withLossy(
+          { ...block.metadata, ...event.metadata },
+          replaced ? isLossy(event.metadata) : isLossy(block.metadata) || isLossy(event.metadata),
+        ),
       };
     });
     return;
@@ -440,16 +485,33 @@ function upsertAssistantBlock(
 function upsertToolBlock(state: ChatSessionState, event: ChatSessionEvent, text: string): void {
   const scope = toolScope(event);
   const existingId = state.toolBlockIdByScope.get(scope);
+  const fragment = event.sourceKind === TOOL_OUTPUT_FRAGMENT_KIND;
   if (existingId) {
-    updateBlock(state, existingId, (block) => ({
-      ...mergeContext(block, event),
-      text: appendLine(block.text, text),
-      status: event.status,
-      sourceEventIds: [...block.sourceEventIds, event.id],
-      metadata: { ...block.metadata, ...event.metadata },
-      callId: event.callId || block.callId,
-      toolName: event.toolName || block.toolName,
-    }));
+    const streamed = state.streamedToolBlockIds.has(existingId);
+    if (fragment) state.streamedToolBlockIds.add(existingId);
+    else state.streamedToolBlockIds.delete(existingId);
+    updateBlock(state, existingId, (block) => {
+      // Output streamed as fragments joins exactly, and the call's final
+      // output then replaces what was streamed rather than repeating it.
+      const replaced = !fragment && streamed && Boolean(text) && isLossy(block.metadata) && !isLossy(event.metadata);
+      let nextText: string;
+      if (fragment) nextText = !block.text || streamed ? block.text + text : `${block.text}\n${text}`;
+      else if (replaced) nextText = text;
+      else if (streamed) nextText = dedupFinalAssistantText(block.text, text);
+      else nextText = appendLine(block.text, text);
+      return {
+        ...mergeContext(block, event),
+        text: nextText,
+        status: event.status,
+        sourceEventIds: [...block.sourceEventIds, event.id],
+        metadata: withLossy(
+          { ...block.metadata, ...event.metadata },
+          replaced ? isLossy(event.metadata) : isLossy(block.metadata) || isLossy(event.metadata),
+        ),
+        callId: event.callId || block.callId,
+        toolName: event.toolName || block.toolName,
+      };
+    });
     return;
   }
   const block = blockFromEvent(event, 'tool', text);
@@ -457,6 +519,40 @@ function upsertToolBlock(state: ChatSessionState, event: ChatSessionEvent, text:
   block.toolName = event.toolName;
   state.blocks.push(block);
   state.toolBlockIdByScope.set(scope, block.id);
+  if (fragment) state.streamedToolBlockIds.add(block.id);
+}
+
+/** Reasoning text and summaries stream into their own block, apart from the answer. */
+function upsertReasoningBlock(state: ChatSessionState, event: ChatSessionEvent): void {
+  const scope = responseScope(event);
+  if (event.sourceKind === 'reasoning_started') {
+    state.openReasoningBlockIdByScope.delete(scope);
+    return;
+  }
+  const final = event.sourceKind === 'reasoning';
+  const existingId = state.openReasoningBlockIdByScope.get(scope);
+  if (existingId) {
+    updateBlock(state, existingId, (block) => {
+      const replaced = final && Boolean(event.text);
+      return {
+        ...mergeContext(block, event),
+        text: replaced ? event.text : block.text + event.text,
+        status: event.status,
+        sourceEventIds: [...block.sourceEventIds, event.id],
+        metadata: withLossy(
+          { ...block.metadata, ...event.metadata },
+          replaced ? isLossy(event.metadata) : isLossy(block.metadata) || isLossy(event.metadata),
+        ),
+      };
+    });
+    if (final) state.openReasoningBlockIdByScope.delete(scope);
+    return;
+  }
+  // Nothing to show, e.g. reasoning the provider keeps encrypted.
+  if (!event.text) return;
+  const block = blockFromEvent(event, 'reasoning', event.text);
+  state.blocks.push(block);
+  if (!final) state.openReasoningBlockIdByScope.set(scope, block.id);
 }
 
 function appendBlock(
@@ -524,6 +620,12 @@ function closeAssistant(state: ChatSessionState, event: ChatSessionEvent): void 
   state.openAssistantBlockIdByScope.delete(responseScope(event));
 }
 
+/** Ends everything the event's response was streaming: its answer and reasoning. */
+function closeResponse(state: ChatSessionState, event: ChatSessionEvent): void {
+  closeAssistant(state, event);
+  state.openReasoningBlockIdByScope.delete(responseScope(event));
+}
+
 function closeTool(state: ChatSessionState, event: ChatSessionEvent): void {
   state.toolBlockIdByScope.delete(toolScope(event));
 }
@@ -543,6 +645,7 @@ function eventTypeForKind(
   if (ASSISTANT_FINAL_KINDS.has(kind)) return 'assistant_message';
   if (TOOL_CALL_KINDS.has(kind)) return 'tool_call';
   if (TOOL_RESULT_KINDS.has(kind)) return FAILURE_KINDS.has(kind) ? 'failure' : 'tool_result';
+  if (REASONING_KINDS.has(kind)) return 'reasoning';
   if (APPROVAL_KINDS.has(kind)) return 'approval';
   if (BOUNDARY_KINDS.has(kind)) return 'session_boundary';
   if (STATUS_KINDS.has(kind)) return 'runtime_status';
@@ -668,8 +771,20 @@ function cloneState(state: ChatSessionState): ChatSessionState {
     seenEventIds: new Set(state.seenEventIds),
     blockIdByOptimisticKey: new Map(state.blockIdByOptimisticKey),
     openAssistantBlockIdByScope: new Map(state.openAssistantBlockIdByScope),
+    openReasoningBlockIdByScope: new Map(state.openReasoningBlockIdByScope),
     toolBlockIdByScope: new Map(state.toolBlockIdByScope),
+    streamedToolBlockIds: new Set(state.streamedToolBlockIds),
   };
+}
+
+/** Whether shown text came from a lossy preview rather than the exact content. */
+function isLossy(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.lossyPreview === true;
+}
+
+function withLossy(metadata: Record<string, unknown>, lossy: boolean): Record<string, unknown> {
+  const { lossyPreview: _previous, ...rest } = metadata;
+  return lossy ? { ...rest, lossyPreview: true } : rest;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

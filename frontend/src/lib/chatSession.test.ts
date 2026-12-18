@@ -433,3 +433,105 @@ describe('chat session bookkeeping cost (MoonLadderStudios/MoonMind#4870)', () =
     expect(after.blocks).toHaveLength(2);
   });
 });
+
+describe('bridge transcript content (MoonLadderStudios/MoonMind#5753)', () => {
+  const bridgeRow = (
+    sequence: number,
+    kind: string,
+    text: string,
+    metadata: Record<string, unknown> = {},
+  ): RunObservabilityEventRow => ({ ...row(sequence, kind, text, metadata), stream: 'stdout' });
+
+  it('keeps the exact text of streamed fragments, spacing and empty fragments included', () => {
+    const { blocks } = projectChatSessionBlocks([
+      bridgeRow(1, 'assistant_message_delta', 'Hello'),
+      bridgeRow(2, 'assistant_message_delta', ' world'),
+      bridgeRow(3, 'assistant_message_delta', ''),
+      bridgeRow(4, 'assistant_message_delta', '  '),
+      bridgeRow(5, 'assistant_message_delta', '\nline two\n'),
+    ]);
+
+    expect(blocks.map(({ kind, text }) => ({ kind, text }))).toEqual([
+      { kind: 'assistant', text: 'Hello world  \nline two\n' },
+    ]);
+  });
+
+  it('keeps each call output in its own tool block, repeated output included', () => {
+    const { blocks } = projectChatSessionBlocks([
+      bridgeRow(1, 'assistant_message_delta', 'Checking.'),
+      bridgeRow(2, 'tool_call_started', 'Bash', { callId: 'call_1', toolName: 'Bash' }),
+      bridgeRow(3, 'tool_call_started', 'Read', { callId: 'call_2', toolName: 'Read' }),
+      bridgeRow(4, 'tool_call_output_delta', 'TOOL\n', { callId: 'call_1', status: 'in_progress' }),
+      bridgeRow(5, 'tool_call_output_delta', 'README', { callId: 'call_2' }),
+      bridgeRow(6, 'tool_call_output_delta', 'TOOL\n', { callId: 'call_1', status: 'in_progress' }),
+      bridgeRow(7, 'tool_call_completed', 'README', { callId: 'call_2' }),
+      bridgeRow(8, 'tool_call_completed', 'TOOL\nTOOL\n', { callId: 'call_1' }),
+    ]);
+
+    expect(blocks.map(({ kind, text, callId, toolName }) => ({ kind, text, callId, toolName }))).toEqual([
+      { kind: 'assistant', text: 'Checking.', callId: undefined, toolName: undefined },
+      { kind: 'tool', text: 'TOOL\nTOOL\n', callId: 'call_1', toolName: 'Bash' },
+      { kind: 'tool', text: 'README', callId: 'call_2', toolName: 'Read' },
+    ]);
+  });
+
+  it('shows reasoning apart from the answer', () => {
+    const { blocks } = projectChatSessionBlocks([
+      bridgeRow(1, 'reasoning_started', 'Reasoning started.'),
+      bridgeRow(2, 'reasoning_summary_delta', 'SUM'),
+      bridgeRow(3, 'reasoning_summary_delta', 'MARY'),
+      bridgeRow(4, 'assistant_message_delta', 'Answer'),
+      bridgeRow(5, 'reasoning', 'SUMMARY'),
+    ]);
+
+    expect(blocks.map(({ kind, text }) => ({ kind, text }))).toEqual([
+      { kind: 'reasoning', text: 'SUMMARY' },
+      { kind: 'assistant', text: 'Answer' },
+    ]);
+  });
+
+  it('closes the answer when its response completes', () => {
+    const { blocks } = projectChatSessionBlocks([
+      bridgeRow(1, 'assistant_message_delta', 'First answer'),
+      bridgeRow(2, 'response_completed', 'Response completed.'),
+      bridgeRow(3, 'assistant_message_delta', 'Second answer'),
+    ]);
+
+    expect(blocks.filter((block) => block.kind === 'assistant').map((block) => block.text))
+      .toEqual(['First answer', 'Second answer']);
+  });
+
+  it('tells granted, denied, unanswered and verdict-less approvals apart', () => {
+    const { blocks } = projectChatSessionBlocks([
+      bridgeRow(1, 'approval_requested', 'Approval requested.', { elicitationId: 'e1' }),
+      bridgeRow(2, 'approval_granted', 'Approval granted.', { elicitationId: 'e1', status: 'granted' }),
+      bridgeRow(3, 'approval_denied', 'Approval denied.', { elicitationId: 'e2', status: 'denied' }),
+      bridgeRow(4, 'approval_unanswered', 'Approval unanswered.', { elicitationId: 'e3', status: 'unanswered' }),
+      bridgeRow(5, 'approval_resolved', 'Approval resolved.', { elicitationId: 'e4', status: 'resolved' }),
+    ]);
+
+    expect(blocks.map(({ kind, status }) => ({ kind, status }))).toEqual([
+      { kind: 'approval', status: 'approval_requested' },
+      { kind: 'approval', status: 'granted' },
+      { kind: 'approval', status: 'denied' },
+      { kind: 'approval', status: 'unanswered' },
+      { kind: 'approval', status: 'resolved' },
+    ]);
+  });
+
+  it('marks text shown from a lossy preview until exact final content replaces it', () => {
+    const lossy = projectChatSessionBlocks([
+      bridgeRow(1, 'assistant_message_delta', 'Hello', { lossyPreview: true }),
+      bridgeRow(2, 'assistant_message_delta', ' world'),
+    ]);
+    expect(lossy.blocks[0]).toMatchObject({ text: 'Hello world', metadata: { lossyPreview: true } });
+
+    const replaced = projectChatSessionBlocks([
+      bridgeRow(1, 'assistant_message_delta', 'Hello', { lossyPreview: true }),
+      bridgeRow(2, 'assistant_message', '  Hello  world  '),
+    ]);
+    expect(replaced.blocks).toHaveLength(1);
+    expect(replaced.blocks[0]?.text).toBe('  Hello  world  ');
+    expect(replaced.blocks[0]?.metadata?.lossyPreview).toBeUndefined();
+  });
+});
