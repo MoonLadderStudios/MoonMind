@@ -33,6 +33,9 @@ test_pages_reach_every_item_once_in_list_order = (
 test_listing_matches_reading_each_artifact_alone = (
     cases.test_listing_matches_reading_each_artifact_alone
 )
+test_a_cursor_the_caller_cannot_read_answers_like_a_missing_run = (
+    cases.test_a_cursor_the_caller_cannot_read_answers_like_a_missing_run
+)
 test_each_read_is_decided_once_per_request_and_caller = (
     cases.test_each_read_is_decided_once_per_request_and_caller
 )

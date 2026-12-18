@@ -2223,7 +2223,7 @@ class TemporalArtifactRepository:
         return list(result.scalars().all())
 
     @_artifact_authority_boundary
-    async def is_linked_to_execution(
+    async def get_linked_artifact(
         self,
         *,
         artifact_id: str,
@@ -2231,17 +2231,23 @@ class TemporalArtifactRepository:
         workflow_id: str,
         run_id: str,
         link_type: str | None = None,
-    ) -> bool:
+    ) -> db_models.TemporalArtifact | None:
+        """The artifact, if it is linked to the execution, in one query."""
+        artifact = db_models.TemporalArtifact
         link = db_models.TemporalArtifactLink
-        stmt = select(link.id).where(
-            link.artifact_id == artifact_id,
-            link.namespace == namespace,
-            link.workflow_id == workflow_id,
-            link.run_id == run_id,
+        stmt = (
+            select(artifact)
+            .join(link, link.artifact_id == artifact.artifact_id)
+            .where(
+                artifact.artifact_id == artifact_id,
+                link.namespace == namespace,
+                link.workflow_id == workflow_id,
+                link.run_id == run_id,
+            )
         )
         if link_type:
             stmt = stmt.where(link.link_type == link_type)
-        return (await self._session.execute(stmt.limit(1))).scalar() is not None
+        return (await self._session.execute(stmt.limit(1))).scalars().first()
 
     @_artifact_authority_boundary
     async def list_for_workflow(
@@ -7557,6 +7563,19 @@ class TemporalArtifactService:
             "run_id": run_id,
             "link_type": link_type,
         }
+        stale = TemporalArtifactValidationError(
+            "Artifact list cursor is no longer in this list; start again"
+        )
+        # A cursor must name an artifact of this list that the caller may read.
+        # Any other answers as one no longer in the list, so a cursor cannot
+        # tell someone else's run from a missing one.
+        anchor = None
+        if cursor is not None:
+            anchor = await self._repository.get_linked_artifact(
+                artifact_id=cursor, **execution
+            )
+            if anchor is None:
+                raise stale
         # Read one past the page, to learn whether another follows, and enough
         # rows at a time that unreadable ones cost few round trips.
         batch_size = None if limit is None else max(limit + 1, 100)
@@ -7566,18 +7585,14 @@ class TemporalArtifactService:
             batch = await self._repository.list_for_execution(
                 **execution, after=after, limit=batch_size
             )
-            if (
-                not batch
-                and after is not None
-                and after == cursor
-                and not await self._repository.is_linked_to_execution(
-                    artifact_id=cursor, **execution
-                )
-            ):
-                raise TemporalArtifactValidationError(
-                    "Artifact list cursor is no longer in this list; start again"
-                )
-            reads.add(batch)
+            if anchor is not None:
+                # Decided with the first batch, so they share its reads.
+                reads.add([anchor, *batch])
+                if not await readable(anchor):
+                    raise stale
+                anchor = None
+            else:
+                reads.add(batch)
             for artifact in batch:
                 if limit is not None and len(visible) > limit:
                     break

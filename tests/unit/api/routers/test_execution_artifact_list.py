@@ -493,6 +493,32 @@ async def test_listing_matches_reading_each_artifact_alone(
         assert alice["art_00000"]["raw_access_allowed"] is True
 
 
+async def test_a_cursor_the_caller_cannot_read_answers_like_a_missing_run(
+    evidence_database, tmp_path, monkeypatch
+):
+    async with _instance(evidence_database, tmp_path, monkeypatch) as instance:
+        await _mixed_owner_run(instance.maker)
+        bob = person(BOB)
+        missing = LIST.replace(RUN, "mm:nobody-evidence")
+        # Alice's artifacts, one with older ones after it, and one that never was.
+        for cursor in ("art_00010", "art_00000", "art_nobody"):
+            for limit in (5, None):
+                params = {"cursor": cursor} | ({"limit": limit} if limit else {})
+                hers, _cost = await instance.get(LIST, access=bob, **params)
+                nobodys, _cost = await instance.get(missing, access=bob, **params)
+                assert hers.status_code == nobodys.status_code == 422, cursor
+                assert hers.json() == nobodys.json(), cursor
+
+        # A cursor from his own page still continues it.
+        first, _cost = await instance.get(LIST, access=bob, limit=1)
+        assert _ids(first) == ["art_bob_shared"]
+        rest, _cost = await instance.get(
+            LIST, access=bob, limit=1, cursor=first.json()["next_cursor"]
+        )
+        assert _ids(rest) == ["art_bob_made"]
+        assert rest.json()["next_cursor"] is None
+
+
 async def test_each_read_is_decided_once_per_request_and_caller(
     evidence_database, tmp_path, monkeypatch
 ):
