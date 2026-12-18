@@ -106,6 +106,8 @@ class OmnigentSessionSelection:
     collaboration_mode: str | None = None
     allow_empty_workspace: bool = False
     process_home: str | None = None
+    # ``"none"`` asks for a session that can run no tool at all.
+    tool_access: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +276,68 @@ async def resolve_omnigent_target(
 
 # Workflow launch-default entry whose tools every workflow Claude launch denies.
 CLAUDE_DISALLOWED_TOOLS_DEFAULTS_KEY = "claude-native:disallowedTools"
+
+
+# Tools a ``toolAccess: none`` Claude session denies. Its ``dontAsk`` mode
+# already refuses every tool that would ask; this list also covers the tools
+# that run without asking (reads, search, sub-agents, Skills, task lists) and
+# the ``omnigent`` MCP server, whose tools create sessions and schedules.
+CLAUDE_NO_TOOL_ACCESS_DENIES = (
+    "Agent",
+    "Task",
+    "Bash",
+    "BashOutput",
+    "KillShell",
+    "Read",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookRead",
+    "NotebookEdit",
+    "Glob",
+    "Grep",
+    "LS",
+    "LSP",
+    "WebFetch",
+    "WebSearch",
+    "Skill",
+    "SlashCommand",
+    "ToolSearch",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TaskOutput",
+    "TaskStop",
+    "Workflow",
+    "Monitor",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "RemoteTrigger",
+    "PushNotification",
+    "SendMessage",
+    "ListAgents",
+    "EnterWorktree",
+    "ExitWorktree",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "AskUserQuestion",
+    "mcp__omnigent",
+)
+
+
+class OmnigentToolAccessError(OmnigentAdapterError):
+    """A session without tool access cannot be enforced on this launch.
+
+    Raised before Omnigent creates a session, so nothing runs unrestricted.
+    """
+
+    code = "omnigent_tool_access_unsupported"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, failure_class=_INVALID_SESSION_PAYLOAD_FAILURE_CLASS)
 
 
 class OmnigentLaunchPermissionError(OmnigentAdapterError):
@@ -460,6 +524,23 @@ _UNATTENDED_LAUNCH = {
 }
 
 
+def _no_tool_claude_args(args: list[str]) -> list[str]:
+    """Launch Claude so that it can run no tool, or refuse the launch."""
+
+    for kind, mode in _claude_permission_options(args):
+        if kind != "mode" or mode != "dontAsk":
+            shown = kind if kind != "mode" else f"--permission-mode {_shown(mode)}"
+            raise OmnigentToolAccessError(
+                "A session without tool access launches Claude with "
+                f"--permission-mode dontAsk, but terminalLaunchArgs choose {shown}."
+            )
+    restricted = list(args)
+    if not authors_claude_permission(restricted):
+        restricted.extend(["--permission-mode", "dontAsk"])
+    merge_disallowed_tools(restricted, list(CLAUDE_NO_TOOL_ACCESS_DENIES))
+    return restricted
+
+
 def build_omnigent_session_create_payload(
     *,
     request: AgentExecutionRequest,
@@ -481,6 +562,16 @@ def build_omnigent_session_create_payload(
     # keep their authored arguments as written.
     defaults = launch_defaults or {}
     harness = selection.agent.harness_override or ""
+    if session.tool_access == "none":
+        # Only the Claude harness can deny every tool at launch. Other
+        # harnesses refuse instead of starting a session that could use tools.
+        if harness != "claude-native":
+            raise OmnigentToolAccessError(
+                "This step must run without tool access, which only the "
+                f"claude-native harness enforces at launch; {harness or 'this harness'} "
+                "cannot. Use a Claude Code Provider Profile."
+            )
+        terminal_launch_args = _no_tool_claude_args(terminal_launch_args)
     if harness in _UNATTENDED_LAUNCH and harness in defaults:
         terminal_launch_args = _UNATTENDED_LAUNCH[harness](
             terminal_launch_args, defaults[harness]
@@ -585,6 +676,12 @@ def _parse_session(raw: object) -> OmnigentSessionSelection:
             "parameters.omnigent.session.terminalLaunchArgs must be a string array",
             failure_class=_INVALID_SESSION_PAYLOAD_FAILURE_CLASS,
         )
+    tool_access = payload.get("toolAccess")
+    if tool_access is not None and tool_access != "none":
+        raise OmnigentAdapterError(
+            "parameters.omnigent.session.toolAccess must be 'none' when set",
+            failure_class=_INVALID_SESSION_PAYLOAD_FAILURE_CLASS,
+        )
     return OmnigentSessionSelection(
         host_type=host_type,
         host_id=_clean(payload.get("hostId")),
@@ -597,6 +694,7 @@ def _parse_session(raw: object) -> OmnigentSessionSelection:
         terminal_launch_args=list(launch_args),
         collaboration_mode=_clean(payload.get("collaborationMode")),
         allow_empty_workspace=bool(payload.get("allowEmptyWorkspace", False)),
+        tool_access=tool_access,
     )
 
 

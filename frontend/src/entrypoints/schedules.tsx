@@ -1,6 +1,7 @@
 import { CirclePlay, ListFilter, Pause, Plus } from 'lucide-react';
 import { AssessmentEngagementReview } from '../components/workflows/AssessmentEngagementReview';
 import { ScheduleAgentSelectionFields } from '../components/workflows/ScheduleAgentSelectionFields';
+import { ScheduleConversionField } from '../components/workflows/ScheduleConversionField';
 import { savedScheduleAgent, scheduleAgentPatch, type ScheduleAgentDraft } from '../lib/scheduleAgentSelection';
 import { copyAssessmentReview, reviewAssessmentProposal, reviewScheduleAssessmentProposal, type AssessmentEngagementReview as EngagementReview } from '../lib/assessmentEngagement';
 import { Button } from '../components/Button';
@@ -1411,6 +1412,15 @@ function ScheduleDetailPage({
                   rows={3}
                 />
               </label>
+              <ScheduleConversionField
+                executionsEndpoint={`${payload.apiBase || '/api'}/executions`}
+                timezone={currentForm.timezone}
+                profileId={currentForm.agent?.profileId || null}
+                onConverted={(cron, timezone) => {
+                  setEditForm((previous) => previous ? { ...previous, cron, timezone } : null);
+                  setSubmitErrors((previous) => ({ ...previous, cron: undefined, timezone: undefined }));
+                }}
+              />
               <label>
                 <span>Cron</span>
                 <input

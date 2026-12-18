@@ -535,3 +535,108 @@ async def test_omnigent_unused_polling_hooks_fail_loudly() -> None:
         await adapter.do_fetch_result("run-1")
     with pytest.raises(RuntimeError, match="activity cancellation"):
         await adapter.do_cancel("run-1")
+
+
+def _tool_access_payload(harness: str, **session: object) -> dict:
+    from moonmind.omnigent.bridge_store import WORKFLOW_LAUNCH_DEFAULTS
+
+    req = _request(
+        parameters={
+            "omnigent": {
+                "agent": {"agentId": "ag_1", "harnessOverride": harness},
+                "session": {"allowEmptyWorkspace": True, **session},
+            }
+        }
+    )
+    return build_omnigent_session_create_payload(
+        request=req,
+        selection=build_omnigent_selection(req),
+        target=OmnigentResolvedTarget(agent_id="ag_1", source="agent_id"),
+        launch_defaults=WORKFLOW_LAUNCH_DEFAULTS,
+    )
+
+
+def test_no_tool_access_launches_claude_unable_to_run_any_tool() -> None:
+    from moonmind.workflows.adapters.omnigent_agent_adapter import (
+        CLAUDE_NO_TOOL_ACCESS_DENIES,
+    )
+
+    args = _tool_access_payload("claude-native", toolAccess="none")[
+        "terminal_launch_args"
+    ]
+
+    # dontAsk refuses every tool that would ask; the deny list covers the
+    # ones that never ask and the Omnigent MCP server.
+    assert args[:2] == ["--permission-mode", "dontAsk"]
+    assert "bypassPermissions" not in args
+    assert args[2] == "--disallowedTools"
+    denied = args[3].split(",")
+    assert args[4:] == []
+    essential = {"Agent", "Task", "Bash", "Read", "Write", "Edit", "Glob", "Grep"}
+    essential |= {"WebFetch", "WebSearch", "Skill", "ScheduleWakeup", "mcp__omnigent"}
+    assert essential <= set(denied)
+    assert set(CLAUDE_NO_TOOL_ACCESS_DENIES) <= set(denied)
+
+
+def test_no_tool_access_keeps_an_authored_dont_ask_and_merges_denials() -> None:
+    args = _tool_access_payload(
+        "claude-native",
+        toolAccess="none",
+        terminalLaunchArgs=["--permission-mode=dontAsk", "--disallowedTools", "X"],
+    )["terminal_launch_args"]
+
+    assert args[0] == "--permission-mode=dontAsk"
+    assert args[1] == "--disallowedTools"
+    assert args[2].startswith("X,") and "mcp__omnigent" in args[2]
+    assert len(args) == 3
+
+
+@pytest.mark.parametrize(
+    "authored",
+    [
+        ["--permission-mode", "bypassPermissions"],
+        ["--dangerously-skip-permissions"],
+        ["--permission-mode", "plan"],
+    ],
+)
+def test_no_tool_access_refuses_a_permission_choice_that_runs_tools(authored) -> None:
+    from moonmind.workflows.adapters.omnigent_agent_adapter import (
+        OmnigentToolAccessError,
+    )
+
+    with pytest.raises(OmnigentToolAccessError) as refused:
+        _tool_access_payload(
+            "claude-native", toolAccess="none", terminalLaunchArgs=authored
+        )
+
+    assert refused.value.code == "omnigent_tool_access_unsupported"
+    assert "dontAsk" in str(refused.value)
+
+
+@pytest.mark.parametrize("harness", ["codex-native", "opencode-native", ""])
+def test_no_tool_access_refuses_routes_that_cannot_enforce_it(harness) -> None:
+    from moonmind.workflows.adapters.omnigent_agent_adapter import (
+        OmnigentToolAccessError,
+    )
+
+    with pytest.raises(OmnigentToolAccessError) as refused:
+        _tool_access_payload(harness, toolAccess="none")
+
+    assert refused.value.failure_class == "user_error"
+    assert "claude-native" in str(refused.value)
+
+
+def test_tool_access_accepts_only_none() -> None:
+    with pytest.raises(OmnigentAdapterError, match="toolAccess must be 'none'"):
+        _tool_access_payload("claude-native", toolAccess="read")
+
+
+def test_sessions_without_tool_access_keep_unattended_defaults() -> None:
+    args = _tool_access_payload("claude-native")["terminal_launch_args"]
+
+    assert args == [
+        "--permission-mode",
+        "bypassPermissions",
+        "--disallowedTools",
+        "ScheduleWakeup",
+    ]

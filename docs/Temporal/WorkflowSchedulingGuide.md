@@ -335,6 +335,16 @@ When the user selects "Set up recurring schedule", the panel expands to show:
 
 Advanced policy options (overlap, catchup, jitter) are deferred to the schedule detail page after creation to keep the submit form simple.
 
+#### Natural-language conversion
+
+This panel and the schedule editor both offer **Describe the schedule** with **Convert to cron** (Enter also converts). Conversion runs only on that action, never while typing or on Save, and it only fills the draft cron and timezone; the readable cadence shows the result and saving stays a separate decision. Text that already is a valid cron expression is accepted without inference.
+
+`POST /api/executions/schedule-conversions` with `{requestId, text, timezone, profileId}` starts one ordinary workflow, or reattaches to it when the same Convert is resent after a lost reply. `GET /api/executions/{workflowId}/schedule-conversion` returns `pending`, the validated answer (`ok` with `cron` and `timezone`, `needs_clarification` with a question, `unsupported` with a reason), or `failed`/`unavailable` with a message, plus the effective profile, model, elapsed time and usage when recorded. A readable run that is not a conversion gets 404 `schedule_conversion_not_found`, unlike a run the caller cannot read. While it waits, the form shows the run's state and waiting reason (such as a capacity wait) and links the run; it ignores a result that arrives after the text, timezone or profile changed, and cancels the run through the ordinary cancel route once the returned deadline passes, even when a result read stalls. It calls the run canceled only when that route confirms it; otherwise it says the run may still be running. A failed conversion leaves the draft untouched.
+
+The run uses the form's Provider Profile, else the configured default, else the default Claude Code profile, and that profile's Haiku or Luna tier at low effort, validated before launch; it never falls back to a larger model or another profile. It has one agent step with a scratch workspace, publish mode `none`, no Skills, repository or review, a flat 300-second budget, and one attempt (`singleAgentAttempt`). The session launches with `toolAccess: none`, which only the Claude harness can enforce, so Codex and OpenCode profiles report the helper unavailable. Omnigent steps have no per-launch output-token cap; low effort, the budget and the bounded answer limit the cost instead.
+
+The answer must be one JSON object of at most 2 KiB, saved through the ordinary report output. It is checked with the cron and timezone validators schedule creation uses: five numeric fields, Sunday as 0 or 7, day-of-month and day-of-week matched with OR, an IANA timezone, and at least one future run. A fixed UTC offset that replaces the selected timezone, or an approximation of something cron cannot express exactly, is never accepted.
+
 #### Deferred One-Time Panel Fields
 
 When the user selects "Schedule for later", the panel shows:

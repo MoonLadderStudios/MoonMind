@@ -1691,13 +1691,21 @@ async def test_run_execution_stage_honors_pause_between_managed_session_steps(
     ids=["new-history", "previous-history"],
 )
 @pytest.mark.parametrize("advisory", [False, True])
+@pytest.mark.parametrize("single_attempt", [False, True])
 async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_boundary(
     monkeypatch: pytest.MonkeyPatch,
     explicit_retry_patch_enabled: bool,
     expected_child_count: int,
     advisory: bool,
+    single_attempt: bool,
 ) -> None:
-    """Exercise child mapping, retry admission, and fresh Step Execution launch."""
+    """Exercise child mapping, retry admission, and fresh Step Execution launch.
+
+    A Step annotated ``singleAgentAttempt`` keeps its one attempt: the same
+    retryable failure ends the Step instead of launching a successor.
+    """
+    if single_attempt:
+        expected_child_count = 1
 
     workflow = MoonMindRunWorkflow()
     workflow._owner_id = "owner-1"
@@ -1721,7 +1729,10 @@ async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_
                     "inputs": {
                         "instructions": "Continue the marked Omnigent turn.",
                         "runtime": {"mode": "omnigent"},
-                        "annotations": {"optionalReview": advisory},
+                        "annotations": {
+                            "optionalReview": advisory,
+                            **({"singleAgentAttempt": True} if single_attempt else {}),
+                        },
                     },
                 }
             ]
@@ -1766,6 +1777,7 @@ async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_
         RUN_CONDITIONAL_REGISTRY_READ_PATCH,
         RUN_AGENT_RUNTIME_RETRY_CLASSIFICATION_PATCH,
         run_workflow_module.RUN_ADVISORY_ARTIFACT_REVIEW_PATCH,
+        run_workflow_module.RUN_SINGLE_AGENT_ATTEMPT_PATCH,
     }
     if explicit_retry_patch_enabled:
         enabled_patches.add(RUN_EXPLICIT_STEP_RETRY_RECOMMENDATION_PATCH)
@@ -1833,7 +1845,7 @@ async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_
         fake_record_step_execution_manifest,
     )
 
-    if explicit_retry_patch_enabled:
+    if explicit_retry_patch_enabled and not single_attempt:
         await workflow._run_execution_stage(
             parameters={"publishMode": "none"},
             plan_ref="plan-ref",
@@ -1842,11 +1854,15 @@ async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_
         with pytest.raises(
             ValueError,
             match="OMNIGENT_CURRENT_TURN_NOT_STARTED",
-        ):
+        ) as failed:
             await workflow._run_execution_stage(
                 parameters={"publishMode": "none"},
                 plan_ref="plan-ref",
             )
+        retry_was_admitted = explicit_retry_patch_enabled
+        assert ("allows one agent attempt" in str(failed.value)) is (
+            single_attempt and retry_was_admitted
+        )
 
     assert len(child_requests) == expected_child_count
     assert [
@@ -1857,7 +1873,7 @@ async def test_run_execution_stage_retries_typed_omnigent_turn_failure_at_child_
     assert child_workflow_ids[0] == (
         "wf-omnigent-retry-boundary:agent:omnigent-turn"
     )
-    if explicit_retry_patch_enabled:
+    if explicit_retry_patch_enabled and not single_attempt:
         assert child_workflow_ids[1].endswith(":attempt2:retry1")
         assert child_requests[0].idempotency_key != child_requests[1].idempotency_key
         assert child_requests[1].step_execution is not None

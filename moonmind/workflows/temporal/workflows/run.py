@@ -948,6 +948,7 @@ RUN_ALREADY_IMPLEMENTED_JIRA_COMPLETION_PATCH = (
 )
 RUN_MOONSPEC_VERIFY_PUBLICATION_GATE_PATCH = "run-moonspec-verify-publication-gate-v1"
 RUN_ADVISORY_ARTIFACT_REVIEW_PATCH = "run-advisory-artifact-review-v1"
+RUN_SINGLE_AGENT_ATTEMPT_PATCH = "run-single-agent-attempt-v1"
 RUN_ADVISORY_REVIEW_COMPLETION_PATCH = "run-advisory-review-completion-v1"
 RUN_INCOMPLETE_DRAFT_OBJECTIVE_OUTCOME_PATCH = "run-incomplete-draft-objective-outcome-v1"
 RUN_MOONSPEC_GATE_PREVIOUS_OUTPUTS_HANDOFF_PATCH = (
@@ -8391,6 +8392,20 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             and workflow.patched(RUN_ADVISORY_ARTIFACT_REVIEW_PATCH)
         )
 
+    def _is_single_agent_attempt_step(
+        self,
+        *,
+        node_inputs: Mapping[str, Any],
+    ) -> bool:
+        # The author allows one agent attempt; another would repeat inference
+        # nobody asked for. Histories without the annotation never reach the
+        # patch marker, so their recorded retry decisions are unchanged.
+        annotations = self._node_annotations_mapping({"inputs": node_inputs})
+        return bool(
+            annotations.get("singleAgentAttempt") is True
+            and workflow.patched(RUN_SINGLE_AGENT_ATTEMPT_PATCH)
+        )
+
     def _is_moonspec_verify_step(
         self,
         *,
@@ -15384,6 +15399,21 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             # Recovery before observations exist keeps its
                             # ordinary runtime retry owner and step budget.
                             retryable = False
+                        if retryable and self._is_single_agent_attempt_step(
+                            node_inputs=node_inputs
+                        ):
+                            retryable = False
+                            single_note = (
+                                "this Step allows one agent attempt, so it was "
+                                "not retried"
+                            )
+                            step_failure_summary = (
+                                f"{step_failure_summary}; {single_note}"
+                            )
+                            if provider_failure_summary:
+                                provider_failure_summary = (
+                                    f"{provider_failure_summary}; {single_note}"
+                                )
                         if (
                             retryable
                             and logical_step_budget is not None
@@ -27834,7 +27864,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     "deleteOmnigentSessionAfterHarvest",
                 }
             ),
-            "session": frozenset({"title", "labels"}),
+            # toolAccess only removes capability: "none" launches a session
+            # that can run no tool, or refuses where that cannot be enforced.
+            "session": frozenset({"title", "labels", "toolAccess"}),
             "prompt": frozenset({"text", "instructionRef"}),
             "productIntent": None,
             "contextRefs": None,
@@ -27904,6 +27936,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     f"{path}.{key} contains unsupported authored fields: "
                     + ", ".join(nested_unknown)
                 )
+
+        session = normalized.get("session")
+        if isinstance(session, Mapping) and session.get("toolAccess", "none") != "none":
+            raise ValueError(f"{path}.session.toolAccess must be 'none' when set")
 
         agent = normalized.get("agent")
         if isinstance(agent, Mapping):

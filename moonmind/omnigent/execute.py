@@ -107,6 +107,7 @@ from moonmind.workflows.adapters.omnigent_agent_adapter import (
     OmnigentAdapterError,
     OmnigentAgentSelection,
     OmnigentLaunchPermissionError,
+    OmnigentToolAccessError,
     build_omnigent_selection,
     resolve_omnigent_target,
 )
@@ -137,6 +138,8 @@ _NON_TERMINAL_STATUSES = {
     "idle",
 }
 _TERMINAL_STATUSES = {"completed", "failed", "canceled", "timed_out"}
+# Launches refused before a session exists; the same request is refused again.
+_REFUSED_LAUNCH_ERRORS = (OmnigentLaunchPermissionError, OmnigentToolAccessError)
 _logger = logging.getLogger(__name__)
 
 _ACTIVITY_HEARTBEAT_INTERVAL_SECONDS = 30.0
@@ -5367,7 +5370,7 @@ async def run_omnigent_execution(
             failure_reason = OmnigentFailureReason.INVALID_SESSION_PAYLOAD
             provider_error_code = (
                 exc.code
-                if isinstance(exc, OmnigentLaunchPermissionError)
+                if isinstance(exc, _REFUSED_LAUNCH_ERRORS)
                 else "omnigent_invalid_session_payload"
             )
         else:
@@ -5407,9 +5410,7 @@ async def run_omnigent_execution(
             providerErrorCode=provider_error_code,
             # The same arguments are refused again, so a retry cannot help.
             retryRecommendation=(
-                "do_not_retry"
-                if isinstance(exc, OmnigentLaunchPermissionError)
-                else None
+                "do_not_retry" if isinstance(exc, _REFUSED_LAUNCH_ERRORS) else None
             ),
             metadata={
                 "normalizedStatus": "failed",
