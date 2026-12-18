@@ -499,21 +499,18 @@ async def test_cached_ingress_active_sse_expires(chat, trusted_chat_clock, monke
     from moonmind.security.operator_admission import STREAM_REVALIDATION_SECONDS
     from tests.unit.api.routers.test_omnigent_workflow_chat import _delta
 
-    original_get = chat.store.get_bridge_session
     original_page = chat.store.list_event_page
     chat.store._events = [_delta(1, "a")]
-
-    async def get_session(*args, **kwargs):
-        trusted_chat_clock.now = 100.0 + STREAM_REVALIDATION_SECONDS
-        return await original_get(*args, **kwargs)
 
     async def page(*args, **kwargs):
         if kwargs["after"] >= 1:
             chat.store._events = [_delta(1, "a"), _delta(2, "b")]
             chat.row.status = "completed"
-        return await original_page(*args, **kwargs)
+        read = await original_page(*args, **kwargs)
+        # Admission expires while the first page is delivered.
+        trusted_chat_clock.now = 100.0 + STREAM_REVALIDATION_SECONDS
+        return read
 
-    chat.store.get_bridge_session = get_session
     chat.store.list_event_page = page
     monkeypatch.setattr(bridge, "_BRIDGE_STREAM_POLL_SECONDS", 0)
     async with httpx.AsyncClient(

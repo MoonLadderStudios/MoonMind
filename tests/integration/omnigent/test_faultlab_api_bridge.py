@@ -146,6 +146,7 @@ class _FaultlabBridgeStore:
             has_more=len(rows) > limit,
             latest_sequence=max((row.sequence for row in self._rows), default=0),
             earliest_sequence=min((row.sequence for row in self._rows), default=None),
+            session_status="completed",
         )
 
     async def get_bridge_session(self, bridge_session_id: str):

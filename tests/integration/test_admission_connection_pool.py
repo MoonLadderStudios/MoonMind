@@ -2,17 +2,21 @@
 
 Drives the real operator admission, live-log and bridge stream routes and the
 real execution service against a pooled PostgreSQL engine that is smaller than
-the number of requests held open (MoonLadderStudios/MoonMind#5495).
+the number of requests held open (MoonLadderStudios/MoonMind#5495). Quiet
+bridge viewers poll the real journal store there too
+(MoonLadderStudios/MoonMind#5754).
 """
 
 import asyncio
+import time
+from collections import Counter
 from collections.abc import Iterable
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -21,6 +25,7 @@ from api_service.auth_providers import get_instance_access, instance_operator_pr
 from api_service.db.base import get_async_session
 from api_service.db.models import (
     MoonMindWorkflowState,
+    OmnigentBridgeSession,
     TemporalExecutionCanonicalRecord,
     TemporalExecutionOwnerType,
     TemporalWorkflowType,
@@ -28,6 +33,7 @@ from api_service.db.models import (
 from api_service.services import single_user_conversion as conversion
 from api_service.temporal_client import get_temporal_client_adapter
 from moonmind.omnigent.bridge_config import HOST_PROTOCOL_MODE_PROXY
+from moonmind.omnigent.bridge_store import OmnigentBridgeSessionStore
 from tests.helpers.account_source import create_source_schema
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.integration_ci]
@@ -242,6 +248,7 @@ async def pooled(control_plane_postgres_url, monkeypatch, tmp_path):
         yield SimpleNamespace(
             app=app,
             engine=engine,
+            sessions=sessions,
             probes=probes,
             waiting=waiting,
             release=release,
@@ -296,3 +303,138 @@ async def test_an_idle_stream_holds_no_pooled_connection(pooled):
         assert pooled.engine.pool.checkedout() == 0, pooled.engine.pool.status()
     finally:
         await _close([stream])
+
+
+class _ConnectionUse:
+    """Which task holds a pooled connection, and the statements each task ran."""
+
+    def __init__(self, engine) -> None:
+        self.holders: dict[int, asyncio.Task | None] = {}
+        self.checkouts: Counter = Counter()
+        self.statements: Counter = Counter()
+        sync_engine = engine.sync_engine
+        event.listen(sync_engine, "checkout", self._checkout)
+        event.listen(sync_engine, "checkin", self._checkin)
+        event.listen(sync_engine, "before_cursor_execute", self._statement)
+
+    def _checkout(self, dbapi_connection, record, proxy) -> None:
+        self.holders[id(record)] = asyncio.current_task()
+        self.checkouts[asyncio.current_task()] += 1
+
+    def _checkin(self, dbapi_connection, record) -> None:
+        self.holders.pop(id(record), None)
+
+    def _statement(self, conn, cursor, statement, parameters, context, many):
+        self.statements[asyncio.current_task()] += 1
+
+    def holds(self, task) -> bool:
+        return task in self.holders.values()
+
+
+class _BridgeViewer(_Exchange):
+    """A bridge stream client recording each chunk it is sent.
+
+    With each chunk it records whether the task sending it held a pooled
+    connection, the statements that task had run, and when it arrived.
+    """
+
+    def __init__(self, app, path, use: _ConnectionUse) -> None:
+        self.use = use
+        self.chunks: list[tuple[str, bool, int, float]] = []
+        self.senders: set[asyncio.Task | None] = set()
+        super().__init__(app, path)
+
+    async def _send(self, message) -> None:
+        await super()._send(message)
+        if message["type"] == "http.response.body" and message.get("body"):
+            task = asyncio.current_task()
+            self.senders.add(task)
+            self.chunks.append(
+                (
+                    message["body"].decode(),
+                    self.use.holds(task),
+                    self.use.statements[task],
+                    time.monotonic(),
+                )
+            )
+
+    def count(self, marker: str) -> int:
+        return sum(marker in chunk for chunk, *_ in self.chunks)
+
+
+async def test_quiet_bridge_viewers_hold_no_connection_between_polls(
+    pooled, monkeypatch
+):
+    bridge_session_id = "brs-pool-journal"
+    async with pooled.sessions() as session:
+        session.add(
+            OmnigentBridgeSession(
+                bridge_session_id=bridge_session_id,
+                provider="omnigent",
+                compatibility_profile="omnigent.server.v1",
+                moonmind_workflow_id=PROJECTION_WORKFLOW_ID,
+                moonmind_agent_run_id="run-pool-journal",
+                idempotency_key="idem-pool-journal",
+                omnigent_endpoint_ref="endpoint",
+                omnigent_session_id="sess-pool-journal",
+                host_type="managed",
+                status="running",
+                terminal_refs={},
+                metadata_={},
+            )
+        )
+        await session.commit()
+    store = OmnigentBridgeSessionStore(pooled.sessions)
+    pooled.app.dependency_overrides[omnigent_bridge._get_bridge_store] = lambda: store
+    monkeypatch.setattr(omnigent_bridge, "_BRIDGE_STREAM_POLL_SECONDS", 0.02)
+    use = _ConnectionUse(pooled.engine)
+    path = f"{MOUNT}/bridge-sessions/{bridge_session_id}/stream"
+    viewers = [_BridgeViewer(pooled.app, path, use) for _ in range(POOL_SIZE + 1)]
+    try:
+        await _wait_started(pooled.engine, viewers)
+        async with asyncio.timeout(PROMPT_SECONDS):
+            while min(viewer.count(": keepalive") for viewer in viewers) < 5:
+                await asyncio.sleep(0.01)
+
+        ordinary = _Exchange(pooled.app, "/ordinary")
+        async with asyncio.timeout(PROMPT_SECONDS):
+            await ordinary.task
+        assert ordinary.status == 200
+
+        events = [
+            {"eventType": "response.output_text.delta", "textPreview": f"part {n}"}
+            for n in range(1, 251)
+        ]
+        quiet_until = time.monotonic()
+        await store.append_events(bridge_session_id, events)
+        committed = time.monotonic()
+        async with asyncio.timeout(PROMPT_SECONDS):
+            while min(viewer.count("event: bridge_event") for viewer in viewers) < 250:
+                await asyncio.sleep(0.01)
+        await store.mark_terminal("idem-pool-journal", status="completed")
+        async with asyncio.timeout(PROMPT_SECONDS):
+            await asyncio.gather(*(viewer.task for viewer in viewers))
+    finally:
+        await _close(viewers)
+
+    for viewer in viewers:
+        # No connection stays checked out while a viewer is sent anything.
+        # The task sending its chunks is the one that checked out its reads.
+        assert not any(held for _, held, _, _ in viewer.chunks)
+        assert all(use.checkouts[sender] > 5 for sender in viewer.senders)
+        quiet = [
+            statements
+            for chunk, _, statements, arrived in viewer.chunks
+            if chunk == ": keepalive\n\n" and arrived < quiet_until
+        ]
+        # Each quiet poll between keepalives is one statement.
+        assert len(quiet) >= 5
+        assert {later - earlier for earlier, later in zip(quiet, quiet[1:])} == {1}
+        first_event = next(
+            arrived for chunk, _, _, arrived in viewer.chunks if "bridge_event" in chunk
+        )
+        assert first_event - committed < 2.0
+        assert viewer.count("event: bridge_event") == 250
+        assert viewer.count("event: terminal") == 1
+        assert "event: terminal" in viewer.chunks[-1][0]
+    assert pooled.engine.pool.checkedout() == 0, pooled.engine.pool.status()

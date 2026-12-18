@@ -590,21 +590,36 @@ class BridgeEventPage(NamedTuple):
     has_more: bool
     latest_sequence: int
     earliest_sequence: int | None
+    # The session's status, read with the bounds; None for an unknown session.
+    # A stream polls this instead of loading the whole session row.
+    session_status: str | None
 
 
-async def _event_sequence_bounds(
+async def _journal_position(
     session: AsyncSession, bridge_session_id: str
-) -> tuple[int | None, int]:
-    """Return the earliest retained and latest event sequences of one session."""
+) -> tuple[int | None, int, str | None]:
+    """Return the earliest and latest event sequences and the session status.
 
-    bounds = await session.execute(
-        select(
-            func.min(OmnigentBridgeSessionEvent.sequence),
-            func.max(OmnigentBridgeSessionEvent.sequence),
-        ).where(OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id)
+    One statement, so the status and the bounds describe the same moment.
+    """
+
+    event = OmnigentBridgeSessionEvent
+    status = (
+        select(OmnigentBridgeSession.status)
+        .where(OmnigentBridgeSession.bridge_session_id == bridge_session_id)
+        .scalar_subquery()
     )
-    earliest, latest = bounds.one()
-    return (int(earliest) if earliest is not None else None), int(latest or 0)
+    position = await session.execute(
+        select(func.min(event.sequence), func.max(event.sequence), status).where(
+            event.bridge_session_id == bridge_session_id
+        )
+    )
+    earliest, latest, session_status = position.one()
+    return (
+        (int(earliest) if earliest is not None else None),
+        int(latest or 0),
+        session_status,
+    )
 
 
 class BridgeEventKind(NamedTuple):
@@ -4299,26 +4314,33 @@ class OmnigentBridgeSessionStore:
 
         The extra row establishes ``has_more`` without loading the remaining
         history. Min/max are scalar index queries used for retention-gap and
-        terminal-drain decisions.
+        terminal-drain decisions; the session status comes with them, so a
+        quiet poll is one statement and the page read runs only when the
+        journal has moved past the cursor.
         """
 
         async with self._session_factory() as session:
-            earliest, latest = await _event_sequence_bounds(session, bridge_session_id)
-            result = await session.execute(
-                select(OmnigentBridgeSessionEvent)
-                .where(
-                    OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id,
-                    OmnigentBridgeSessionEvent.sequence > after,
-                )
-                .order_by(OmnigentBridgeSessionEvent.sequence)
-                .limit(limit + 1)
+            earliest, latest, session_status = await _journal_position(
+                session, bridge_session_id
             )
-            rows = list(result.scalars().all())
+            rows: list[OmnigentBridgeSessionEvent] = []
+            if latest > after:
+                result = await session.execute(
+                    select(OmnigentBridgeSessionEvent)
+                    .where(
+                        OmnigentBridgeSessionEvent.bridge_session_id
+                        == bridge_session_id,
+                        OmnigentBridgeSessionEvent.sequence > after,
+                    )
+                    .order_by(OmnigentBridgeSessionEvent.sequence)
+                    .limit(limit + 1)
+                )
+                rows = list(result.scalars().all())
             has_more = len(rows) > limit
             rows = rows[:limit]
             for row in rows:
                 session.expunge(row)
-            return BridgeEventPage(rows, has_more, latest, earliest)
+            return BridgeEventPage(rows, has_more, latest, earliest, session_status)
 
     async def list_event_tail_page(
         self, bridge_session_id: str, *, before: int | None = None, limit: int = 100
@@ -4331,7 +4353,9 @@ class OmnigentBridgeSessionStore:
         """
 
         async with self._session_factory() as session:
-            earliest, latest = await _event_sequence_bounds(session, bridge_session_id)
+            earliest, latest, session_status = await _journal_position(
+                session, bridge_session_id
+            )
             query = select(OmnigentBridgeSessionEvent).where(
                 OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id
             )
@@ -4347,7 +4371,9 @@ class OmnigentBridgeSessionStore:
                 delivered = rows[-1].sequence
             else:
                 delivered = before - 1 if before is not None else latest
-            return BridgeEventPage(rows, delivered < latest, latest, earliest)
+            return BridgeEventPage(
+                rows, delivered < latest, latest, earliest, session_status
+            )
 
     async def append_events(
         self,

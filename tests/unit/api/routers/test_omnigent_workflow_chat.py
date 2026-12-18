@@ -22,6 +22,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import QueryParams
 from starlette.requests import ClientDisconnect, Request
 from starlette.websockets import WebSocketDisconnect
 
@@ -36,6 +37,8 @@ from api_service.api.routers.omnigent_bridge import (
     _read_bounded_facade_body,
     _read_facade_json_body,
     _require_bridge_enabled,
+    _stream_workflow_chat_events,
+    _stream_workflow_chat_events_websocket,
     _validate_native_resource_path,
     get_capability_registry,
     workflow_chat_router,
@@ -229,15 +232,21 @@ class _FakeStore:
         self.claimed: set[str] = set()
         self.event_query_keys: list[str] = []
         self.kind_query_keys: list[str] = []
+        self.session_reads = 0
 
-    def _next_row(self):
+    def _current_row(self):
         if self._rows_by_call is not None:
-            index = min(self._get_calls, len(self._rows_by_call) - 1)
-            self._get_calls += 1
-            return self._rows_by_call[index]
+            return self._rows_by_call[min(self._get_calls, len(self._rows_by_call) - 1)]
         return self._row
 
+    def _next_row(self):
+        row = self._current_row()
+        if self._rows_by_call is not None:
+            self._get_calls += 1
+        return row
+
     async def get_bridge_session(self, bridge_session_id: str):
+        self.session_reads += 1
         return self._next_row()
 
     async def get_session_by_chat_binding_id(self, chat_binding_id: str):
@@ -259,6 +268,7 @@ class _FakeStore:
             earliest_sequence=min(
                 (event.sequence for event in self._events), default=None
             ),
+            session_status=getattr(self._current_row(), "status", None),
         )
 
     async def list_recent_event_kinds(self, bridge_session_id: str, *, limit: int):
@@ -1616,41 +1626,18 @@ def test_websocket_reports_retention_gap_before_replay() -> None:
 
 
 def test_websocket_confirms_terminal_drain_before_closing() -> None:
-    final_event = _event(1)
-
     class _TerminalRaceStore(_FakeStore):
-        def __init__(self) -> None:
-            super().__init__(row=_row(status="completed"))
-            self.page_calls = 0
-
         async def list_event_page(
             self, bridge_session_id: str, *, after: int, limit: int
         ):
-            self.page_calls += 1
-            self.event_query_keys.append(bridge_session_id)
-            if self.page_calls == 1:
-                return SimpleNamespace(
-                    rows=[],
-                    has_more=False,
-                    latest_sequence=0,
-                    earliest_sequence=None,
-                )
-            if self.page_calls in {2, 3}:
-                rows = [final_event] if after < final_event.sequence else []
-                return SimpleNamespace(
-                    rows=rows,
-                    has_more=False,
-                    latest_sequence=1,
-                    earliest_sequence=1,
-                )
-            return SimpleNamespace(
-                rows=[],
-                has_more=False,
-                latest_sequence=1,
-                earliest_sequence=1,
+            # An event commits after the page read, before terminal confirmation.
+            if limit == 1 and not self._events:
+                self._events = [_event(1)]
+            return await super().list_event_page(
+                bridge_session_id, after=after, limit=limit
             )
 
-    store = _TerminalRaceStore()
+    store = _TerminalRaceStore(row=_row(status="completed"))
     client, _proxy, _store = _build(store=store)
 
     with client.websocket_connect(
@@ -1659,11 +1646,68 @@ def test_websocket_confirms_terminal_drain_before_closing() -> None:
     ) as websocket:
         delivered = websocket.receive_json()
         terminal = websocket.receive_json()
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
 
     assert delivered["type"] == "bridge_event"
     assert delivered["sequence"] == 1
     assert terminal["type"] == "terminal"
-    assert store.page_calls == 4
+    assert closed.value.code == 1000
+    # Page, confirmation that finds the event, page, final confirmation.
+    assert len(store.event_query_keys) == 4
+    assert store.session_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_websocket_stops_reading_once_the_client_disconnects(
+    monkeypatch,
+) -> None:
+    async def authorized(**_kwargs: Any) -> Any:
+        return _row()
+
+    async def transcript_grant(_row: Any, _user: Any) -> Any:
+        return SimpleNamespace(capabilities={"viewTranscript": True})
+
+    module = "api_service.api.routers.omnigent_bridge"
+    monkeypatch.setattr(f"{module}._resolve_and_authorize_chat_binding", authorized)
+    monkeypatch.setattr(f"{module}._effective_capabilities", transcript_grant)
+    store = _FakeStore(row=_row(status="active"), events=[_event(1)])
+    sent: list[dict[str, Any]] = []
+    closes: list[int] = []
+
+    class _Socket:
+        headers = {"origin": "http://testserver", "host": "testserver"}
+        query_params = QueryParams("")
+        state = SimpleNamespace()
+
+        async def accept(self) -> None:
+            pass
+
+        async def send_json(self, message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        async def receive_text(self) -> str:
+            raise WebSocketDisconnect(code=1001)
+
+        async def close(self, code: int = 1000, reason: str | None = None) -> None:
+            closes.append(code)
+
+    await _stream_workflow_chat_events_websocket(
+        websocket=_Socket(),
+        chat_binding_id=_CHAT_BINDING_ID,
+        match=SimpleNamespace(
+            operation=SimpleNamespace(name="stream_events"),
+            params={"session_id": _CHAT_BINDING_ID},
+        ),
+        user=_mock_user(),
+        service=_FakeService(_USER_ID),
+        store=store,
+    )
+
+    assert [message["type"] for message in sent] == ["bridge_event"]
+    assert closes == []
+    assert store.event_query_keys == [_BRIDGE_SESSION_ID]
+    assert store.session_reads == 0
 
 
 def test_websocket_closes_when_transcript_capability_is_revoked(monkeypatch) -> None:
@@ -1869,6 +1913,71 @@ def test_stream_idle_expiry_is_not_a_completion(_quick_stream) -> None:
     response = _stream(client)
 
     assert response.text == _session_status("running", sequence=1) + ": keepalive\n\n"
+    # A running session is known from the journal read; its row is not loaded.
+    assert store.session_reads == 0
+
+
+def test_stream_confirms_terminal_drain_before_done() -> None:
+    class _RaceStore(_FakeStore):
+        async def list_event_page(
+            self, bridge_session_id: str, *, after: int, limit: int
+        ):
+            # An event commits after the page read, before terminal confirmation.
+            if limit == 1 and not self._events:
+                self._events = [_delta(1, "late")]
+            return await super().list_event_page(
+                bridge_session_id, after=after, limit=limit
+            )
+
+    store = _RaceStore(row=_row(status="completed"))
+    client, _proxy, _store = _build(store=store)
+
+    response = _stream(client)
+
+    assert response.text == (
+        _frame("response.output_text.delta", {"delta": "late"}, sequence=1)
+        + _session_status("idle")
+        + "data: [DONE]\n\n"
+    )
+    # Page, confirmation that finds the event, page, final confirmation.
+    assert len(store.event_query_keys) == 4
+    assert store.session_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_stops_reading_once_the_client_disconnects(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge._BRIDGE_STREAM_POLL_SECONDS", 0
+    )
+    store = _FakeStore(row=_row(status="active"), events=[_delta(1, "a")])
+    checks = []
+
+    class _Request:
+        async def is_disconnected(self) -> bool:
+            checks.append(True)
+            return len(checks) > 1
+
+    frames = [
+        frame
+        async for frame in _stream_workflow_chat_events(
+            request=_Request(),
+            chat_binding_id=_CHAT_BINDING_ID,
+            bridge_session_id=_BRIDGE_SESSION_ID,
+            provider_session_id=_PROVIDER_SESSION_ID,
+            response_provider_session_id=_PROVIDER_SESSION_ID,
+            initial_cursor=0,
+            user=object(),
+            service=None,
+            store=store,
+        )
+    ]
+
+    assert frames == [
+        _frame("response.output_text.delta", {"delta": "a"}, sequence=1),
+        ": keepalive\n\n",
+    ]
+    assert store.event_query_keys == [_BRIDGE_SESSION_ID]
+    assert store.session_reads == 0
 
 
 def test_cleaned_terminal_sse_replay_redacts_retained_provider_identity() -> None:

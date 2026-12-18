@@ -116,7 +116,11 @@ class _FakeStore:
 
     async def list_event_page(self, bridge_session_id: str, *, after: int, limit: int):
         return SimpleNamespace(
-            rows=[], has_more=False, latest_sequence=0, earliest_sequence=0
+            rows=[],
+            has_more=False,
+            latest_sequence=0,
+            earliest_sequence=0,
+            session_status=self._row.status,
         )
 
     async def append_events(self, *a, **kw):
