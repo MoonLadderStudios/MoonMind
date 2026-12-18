@@ -493,6 +493,9 @@ EXACT_ARTIFACT_EXACT = {
     "moonmind/omnigent/exact_artifact_conformance.py",
     "tools/omnigent_exact_artifact_probe.py",
     "tools/run_omnigent_exact_artifact_conformance.py",
+    # Its check of Workflow Chat's stream through the pinned native parser.
+    "tools/test_native_chat_stream.mjs",
+    "tests/helpers/workflow_chat_stream.py",
     # Credential-free recovery executes these owners inside the candidate image.
     "tools/ci/run_credential_free_host_recovery.py",
     "tests/unit/tools/test_run_credential_free_host_recovery.py",

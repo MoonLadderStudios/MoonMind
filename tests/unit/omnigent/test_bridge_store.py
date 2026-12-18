@@ -1713,6 +1713,45 @@ async def assert_latest_stream_cursor(store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_recent_event_kinds_are_the_newest_rows_oldest_first(store):
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    session_id = row.bridge_session_id
+    assert await store.list_recent_event_kinds(session_id, limit=2) == []
+    await store.append_events(
+        session_id,
+        [
+            {
+                "eventType": event_type,
+                "deduplicationKey": f"kind-{index}",
+                "normalizedStatus": status,
+            }
+            for index, (event_type, status) in enumerate(
+                [
+                    ("session.status", "running"),
+                    ("response.output_text.delta", "running"),
+                    ("session.status", "idle"),
+                ]
+            )
+        ],
+    )
+
+    kinds = await store.list_recent_event_kinds(session_id, limit=2)
+
+    assert [(kind.event_type, kind.normalized_status) for kind in kinds] == [
+        ("response.output_text.delta", "running"),
+        ("session.status", "idle"),
+    ]
+    assert kinds[0].sequence < kinds[1].sequence
+    assert await store.list_recent_event_kinds("another-session", limit=2) == []
+
+
+@pytest.mark.asyncio
 async def test_terminal_refs_take_over_a_long_unsealed_tail(store, monkeypatch):
     """An outage can leave far more in the tail than one read should hold."""
 

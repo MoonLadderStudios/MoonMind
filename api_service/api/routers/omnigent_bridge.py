@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 from uuid import uuid4
 
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
@@ -117,6 +117,7 @@ from moonmind.omnigent.embedded_drain import (
     decode_embedded_retained_session,
 )
 
+from moonmind.omnigent.bridge_events import TURN_TERMINAL_EVENT_TYPES
 from moonmind.omnigent.bridge_proxy import (
     BridgePrincipalBinding,
     BridgeSessionCreateRequest,
@@ -1577,8 +1578,20 @@ def _bridge_event_text(row: Any) -> str:
     return event_type.replace(".", " ") or "Bridge session event."
 
 
-def _bridge_event_payload(row: Any) -> dict[str, Any]:
+def _observability_metadata(row: Any) -> dict[str, Any]:
+    """Return an event's metadata for the log panel and operator streams.
+
+    The native frame recorded for Workflow Chat is the transcript itself; these
+    APIs show previews.
+    """
+
     metadata = dict(row.metadata_ or {})
+    metadata.pop("nativeFrame", None)
+    return metadata
+
+
+def _bridge_event_payload(row: Any) -> dict[str, Any]:
+    metadata = _observability_metadata(row)
     if row.artifact_ref:
         metadata.setdefault("artifactRef", row.artifact_ref)
     metadata.setdefault("source", "omnigent_bridge")
@@ -2527,7 +2540,7 @@ async def stream_upstream_omnigent_events(
                             "status": value.normalized_status,
                             "text": value.text_preview,
                             "artifactRef": value.artifact_ref,
-                            "metadata": dict(value.metadata_ or {}),
+                            "metadata": _observability_metadata(value),
                         }
                     OmnigentStreamEvent.model_validate(event)
                     yield f"id: {sequence}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n"
@@ -2987,34 +3000,57 @@ _FACADE_TOPOLOGY_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _virtualize_identity(
+    payload: Any, *, provider_session_id: str, chat_binding_id: str
+) -> Any:
+    """Replace the provider session id and drop upstream topology at any depth.
+
+    Exact-match occurrences of the provider session id become the virtual
+    ``chatBindingId``, and upstream topology fields (endpoint, host, runner, and
+    MoonMind binding metadata) are dropped from every mapping.
+    """
+
+    if isinstance(payload, str):
+        if provider_session_id and payload == provider_session_id:
+            return chat_binding_id
+        return payload
+    if isinstance(payload, dict):
+        return {
+            key: _virtualize_identity(
+                item,
+                provider_session_id=provider_session_id,
+                chat_binding_id=chat_binding_id,
+            )
+            for key, item in payload.items()
+            if key not in _FACADE_TOPOLOGY_KEYS
+        }
+    if isinstance(payload, list):
+        return [
+            _virtualize_identity(
+                item,
+                provider_session_id=provider_session_id,
+                chat_binding_id=chat_binding_id,
+            )
+            for item in payload
+        ]
+    return payload
+
+
 def _virtualize_facade_payload(
     payload: Any, *, provider_session_id: str, chat_binding_id: str
 ) -> Any:
     """Rewrite a response so no server-side identity reaches the browser.
 
-    Exact-match occurrences of the provider session id are replaced by the
-    virtual ``chatBindingId`` at any nesting depth, and upstream topology fields
-    (endpoint, host, runner, and MoonMind binding metadata) are dropped from
-    every mapping regardless of response shape. Provider session id and upstream
-    endpoint never leave the server (``exposeProviderSessionId: false``).
+    Besides ``_virtualize_identity``, a response object's own ``id`` is the
+    binding. Provider session id and upstream endpoint never leave the server
+    (``exposeProviderSessionId: false``).
     """
 
-    def _rewrite(value: Any) -> Any:
-        if isinstance(value, str):
-            if provider_session_id and value == provider_session_id:
-                return chat_binding_id
-            return value
-        if isinstance(value, dict):
-            return {
-                key: _rewrite(item)
-                for key, item in value.items()
-                if key not in _FACADE_TOPOLOGY_KEYS
-            }
-        if isinstance(value, list):
-            return [_rewrite(item) for item in value]
-        return value
-
-    rewritten = _rewrite(payload)
+    rewritten = _virtualize_identity(
+        payload,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
     if isinstance(rewritten, dict):
         if "id" in rewritten or "session_id" in rewritten or "sessionId" in rewritten:
             rewritten["id"] = chat_binding_id
@@ -4463,6 +4499,154 @@ def _event_is_chat_visible(row: Any) -> bool:
     return True
 
 
+# A cursorless chat stream replays at most this many rows: the open turn.
+_CHAT_STREAM_CATCH_UP_ROWS = 2_000
+# Turn outcomes; ``waiting`` leaves only background work.
+_TURN_END_SESSION_STATUSES = frozenset({"idle", "waiting", "failed"})
+# Streamed content that a committed item later replaces.
+_CHAT_CONTENT_DELTA_TYPES = frozenset(
+    {
+        "response.function_call_output.delta",
+        "response.output_text.delta",
+        "response.reasoning.started",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_text.delta",
+    }
+)
+
+
+def _chat_turn_edge(event_type: str, normalized_status: str | None) -> str | None:
+    """Return ``"start"`` or ``"end"`` when a journal row opens or ends a turn."""
+
+    status = str(normalized_status or "")
+    if event_type in TURN_TERMINAL_EVENT_TYPES or (
+        event_type == "session.status" and status in _TURN_END_SESSION_STATUSES
+    ):
+        return "end"
+    if event_type in {"response.created", "turn.started"} or (
+        event_type == "session.status" and status == "running"
+    ):
+        return "start"
+    return None
+
+
+class _ChatStreamStart(NamedTuple):
+    after: int
+    # Content at or before this row belongs to items the snapshot holds.
+    committed_through: int
+    turn_start_missing: bool
+
+
+async def _chat_stream_start(
+    store: OmnigentBridgeSessionStore, bridge_session_id: str
+) -> _ChatStreamStart:
+    """Choose where a stream without a cursor starts: the open turn only.
+
+    Like Omnigent's own stream, the native client reads committed items from
+    the session, so history is not replayed. Rows after the newest turn end
+    rebuild the turn in progress, except content already committed as items.
+    A turn that began before the window starts at the newest row instead.
+    """
+
+    kinds = await store.list_recent_event_kinds(
+        bridge_session_id, limit=_CHAT_STREAM_CATCH_UP_ROWS
+    )
+    if not kinds:
+        return _ChatStreamStart(0, 0, False)
+    ends = [
+        index
+        for index, kind in enumerate(kinds)
+        if _chat_turn_edge(kind.event_type, kind.normalized_status) == "end"
+    ]
+    if ends:
+        after, open_turn = kinds[ends[-1]].sequence, kinds[ends[-1] + 1 :]
+    elif len(kinds) < _CHAT_STREAM_CATCH_UP_ROWS:
+        after, open_turn = kinds[0].sequence - 1, kinds
+    else:
+        return _ChatStreamStart(kinds[-1].sequence, kinds[-1].sequence, True)
+    committed = [
+        kind.sequence
+        for kind in open_turn
+        if kind.event_type == "response.output_item.done"
+    ]
+    return _ChatStreamStart(after, max(committed, default=after), False)
+
+
+def _native_sse(
+    event_type: str, payload: dict[str, Any], *, event_id: int | None
+) -> str:
+    frame = json.dumps({"type": event_type, **payload}, separators=(",", ":"))
+    prefix = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{prefix}event: {event_type}\ndata: {frame}\n\n"
+
+
+def _native_session_status(
+    status: str, *, chat_binding_id: str, error: dict[str, str] | None = None
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"conversation_id": chat_binding_id, "status": status}
+    if error is not None:
+        payload["error"] = error
+    return payload
+
+
+def _native_chat_frame(
+    row: Any, *, provider_session_id: str, chat_binding_id: str
+) -> tuple[str, dict[str, Any]] | None:
+    """Return the native frame to send for a visible journal row, if any.
+
+    The frame recorded with the row is replayed with its identity virtualized.
+    A status edge or turn outcome recorded without one becomes a session status,
+    so the client still settles the turn and rereads its items.
+    """
+
+    event_type = str(row.event_type or "")
+    recorded = (getattr(row, "metadata_", None) or {}).get("nativeFrame")
+    if isinstance(recorded, dict):
+        frame = _virtualize_identity(
+            recorded,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+        )
+        conversation = frame.get("conversation_id")
+        if conversation is not None and conversation != chat_binding_id:
+            # Sub-agents and other sessions are shown through their own routes.
+            return None
+        return event_type, frame
+    edge = _chat_turn_edge(event_type, row.normalized_status)
+    status = str(row.normalized_status or "")
+    if event_type == "session.status" and status in {
+        "running",
+        "idle",
+        "waiting",
+        "failed",
+    }:
+        return "session.status", _native_session_status(
+            status, chat_binding_id=chat_binding_id
+        )
+    if edge == "end":
+        return "session.status", _native_session_status(
+            "failed" if status == "failed" else "idle",
+            chat_binding_id=chat_binding_id,
+        )
+    return None
+
+
+def _native_terminal_status(
+    envelope: BridgeTerminalEnvelope, *, chat_binding_id: str
+) -> dict[str, Any]:
+    if envelope.status in {"failed", "timed_out"}:
+        return _native_session_status(
+            "failed",
+            chat_binding_id=chat_binding_id,
+            error={
+                "code": envelope.failure_code
+                or f"workflow_chat_session_{envelope.status}",
+                "message": f"The agent session ended: {envelope.status.replace('_', ' ')}.",
+            },
+        )
+    return _native_session_status("idle", chat_binding_id=chat_binding_id)
+
+
 async def _stream_workflow_chat_events(
     *,
     request: Request,
@@ -4470,26 +4654,37 @@ async def _stream_workflow_chat_events(
     bridge_session_id: str,
     provider_session_id: str,
     response_provider_session_id: str,
-    initial_cursor: int,
+    initial_cursor: int | None,
     user: OperatorAdmission,
     service: Any,
     store: OmnigentBridgeSessionStore,
 ):
-    """Yield durable bridge-journal events with cursor + reauthorization semantics.
+    """Yield the durable journal as Omnigent's native session stream.
 
     Authorization already ran before this generator is returned. The generator
     additionally re-verifies binding authority on a bounded cadence so a stream
-    cannot silently outlive revoked authority, translates ``Last-Event-ID`` /
-    cursor resume, surfaces retention gaps, and only reports terminal on durable
-    terminal evidence (stream close is never treated as terminal success).
-
-    Journal reads use the resolved ``bridge_session_id`` (not the browser's
-    ``chat_binding_id``); reauthorization uses the ``chat_binding_id``. Rows the
-    durable projection marks non-visible are skipped, and every emitted event is
+    cannot silently outlive revoked authority. Frames carry Omnigent's own
+    event names and payloads, which the native client parses; journal rows the
+    durable projection marks non-visible are skipped, and every frame is
     virtualized so no server-side identity reaches the browser.
+
+    ``Last-Event-ID`` or a cursor resumes after a delivered row. Without one,
+    only the turn in progress is replayed (see ``_chat_stream_start``). A bare
+    ``data: [DONE]`` closes the stream only after durable terminal evidence;
+    idle expiry, a retention gap and lost authority end it without one, so the
+    client reconnects and rereads the session, and a revoked reconnect is
+    refused. Journal reads use the resolved ``bridge_session_id``;
+    reauthorization uses the ``chat_binding_id``.
     """
 
-    last_sequence = initial_cursor
+    if initial_cursor is None:
+        start = await _chat_stream_start(store, bridge_session_id)
+    else:
+        start = _ChatStreamStart(initial_cursor, initial_cursor, False)
+    last_sequence = start.after
+    # Without the open turn's earlier content, a partial message would show.
+    # Its committed items still arrive, and the next turn streams normally.
+    turn_open = content_gap = start.turn_start_missing
     idle_polls = 0
     polls_since_reauth = 0
     while True:
@@ -4526,14 +4721,7 @@ async def _stream_workflow_chat_events(
                         code=CODE_OPERATION_DENIED,
                     )
         except (WorkflowChatFacadeError, OmnigentBridgeError, HTTPException):
-            payload = {
-                "code": CODE_BINDING_UNKNOWN,
-                "message": "Workflow Chat binding authority is no longer valid.",
-            }
-            yield (
-                "event: error\n"
-                f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
-            )
+            yield f": {CODE_BINDING_UNKNOWN}\n\n"
             return
         page = await store.list_event_page(
             bridge_session_id, after=last_sequence, limit=_BRIDGE_STREAM_PAGE_SIZE
@@ -4542,13 +4730,9 @@ async def _stream_workflow_chat_events(
             page.earliest_sequence is not None
             and last_sequence + 1 < page.earliest_sequence
         ):
-            gap = BridgeRetentionGap(
-                requested_after=last_sequence,
-                earliest_available=page.earliest_sequence,
-            )
             yield (
-                "event: retention_gap\n"
-                f"data: {gap.model_dump_json(by_alias=True)}\n\n"
+                f": retention_gap requested_after={last_sequence} "
+                f"earliest_available={page.earliest_sequence}\n\n"
             )
             return
         for row in page.rows:
@@ -4556,22 +4740,24 @@ async def _stream_workflow_chat_events(
             idle_polls = 0
             if not _event_is_chat_visible(row):
                 continue
-            payload = _bridge_event_payload(row)
-            # The browser only ever sees the opaque chatBindingId; map the
-            # server-owned bridge-session identifiers to it before virtualizing
-            # away any provider session id.
-            for identity_key in ("bridgeSessionId", "sessionId", "session_id"):
-                if identity_key in payload:
-                    payload[identity_key] = chat_binding_id
-            event_payload = json.dumps(
-                _virtualize_facade_payload(
-                    payload,
-                    provider_session_id=response_provider_session_id,
-                    chat_binding_id=chat_binding_id,
-                ),
-                separators=(",", ":"),
+            event_type = str(row.event_type or "")
+            edge = _chat_turn_edge(event_type, row.normalized_status)
+            if event_type == "response.created" or (edge == "start" and not turn_open):
+                content_gap = False
+            turn_open = edge == "start" or (turn_open and edge != "end")
+            native = _native_chat_frame(
+                row,
+                provider_session_id=response_provider_session_id,
+                chat_binding_id=chat_binding_id,
             )
-            yield f"id: {row.sequence}\nevent: bridge_event\ndata: {event_payload}\n\n"
+            if event_type in _CHAT_CONTENT_DELTA_TYPES:
+                if row.sequence <= start.committed_through or content_gap:
+                    continue
+                if native is None:
+                    content_gap = True
+                    continue
+            if native is not None:
+                yield _native_sse(*native, event_id=row.sequence)
         session_row = await store.get_bridge_session(bridge_session_id)
         envelope = _terminal_envelope(session_row)
         if (
@@ -4584,10 +4770,12 @@ async def _stream_workflow_chat_events(
             )
             if confirmation.rows or confirmation.latest_sequence > last_sequence:
                 continue
-            yield (
-                "event: terminal\n"
-                f"data: {envelope.model_dump_json(by_alias=True)}\n\n"
+            yield _native_sse(
+                "session.status",
+                _native_terminal_status(envelope, chat_binding_id=chat_binding_id),
+                event_id=None,
             )
+            yield "data: [DONE]\n\n"
             return
         if page.has_more:
             continue
@@ -4600,7 +4788,9 @@ async def _stream_workflow_chat_events(
 
 def _initial_stream_cursor(
     *, cursor: int | None, since: int | None, last_event_id: str | None
-) -> int:
+) -> int | None:
+    """Return the row a reconnect resumes after, or ``None`` when none is named."""
+
     header_cursor: int | None = None
     if last_event_id:
         try:
@@ -4614,7 +4804,7 @@ def _initial_stream_cursor(
             ) from exc
     return max(
         (value for value in (cursor, header_cursor, since) if value is not None),
-        default=0,
+        default=None,
     )
 
 
@@ -5587,7 +5777,7 @@ async def _dispatch_workflow_chat_facade(
             chat_binding_id=chat_binding_id,
         )
 
-    # 7. Live/replay stream from the durable journal (cursor + reauth semantics).
+    # 7. Native session stream from the durable journal (cursor + reauth).
     if operation.name == "stream_events":
         initial_cursor = _initial_stream_cursor(
             cursor=_strict_query_cursor(request.query_params.get("cursor"), "cursor"),
@@ -5607,6 +5797,8 @@ async def _dispatch_workflow_chat_facade(
                 store=store,
             ),
             media_type="text/event-stream",
+            # As Omnigent's own stream: no proxy may hold frames back.
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     # 8. Session metadata / catalog.

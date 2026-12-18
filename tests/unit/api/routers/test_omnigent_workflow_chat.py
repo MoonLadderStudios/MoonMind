@@ -28,6 +28,7 @@ from starlette.websockets import WebSocketDisconnect
 from api_service.api.routers.omnigent_bridge import (
     CODE_SESSION_NOT_READY,
     WORKFLOW_CHAT_BINDINGS_MOUNT_PATH,
+    _bridge_event_payload,
     _claim_facade_message,
     _get_bridge_proxy,
     _get_bridge_store,
@@ -48,6 +49,7 @@ from moonmind.omnigent.bridge_config import (
     parse_bridge_config,
 )
 from moonmind.omnigent.bridge_proxy import OmnigentBridgeSessionProxy
+from moonmind.omnigent.bridge_store import BridgeEventKind
 from moonmind.omnigent.control_plane.records import ControlPlaneOutcome
 from moonmind.omnigent.control_plane.turn_admission import (
     CanonicalTurnAdmissionRejected,
@@ -186,15 +188,21 @@ def _row(**overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(**values)
 
 
-def _event(sequence: int, *, metadata: dict[str, Any] | None = None) -> SimpleNamespace:
+def _event(
+    sequence: int,
+    *,
+    metadata: dict[str, Any] | None = None,
+    event_type: str = "response.delta",
+    normalized_status: str | None = "running",
+) -> SimpleNamespace:
     return SimpleNamespace(
         event_id=f"evt-{sequence}",
         bridge_session_id=_BRIDGE_SESSION_ID,
         sequence=sequence,
         timestamp=SimpleNamespace(isoformat=lambda: "2026-08-07T00:00:00+00:00"),
         direction="host_to_moonmind",
-        event_type="response.delta",
-        normalized_status="running",
+        event_type=event_type,
+        normalized_status=normalized_status,
         text_preview="hello",
         artifact_ref=None,
         metadata_=metadata if metadata is not None else {},
@@ -220,6 +228,7 @@ class _FakeStore:
         self.lifecycle: list[dict[str, Any]] = []
         self.claimed: set[str] = set()
         self.event_query_keys: list[str] = []
+        self.kind_query_keys: list[str] = []
 
     def _next_row(self):
         if self._rows_by_call is not None:
@@ -251,6 +260,13 @@ class _FakeStore:
                 (event.sequence for event in self._events), default=None
             ),
         )
+
+    async def list_recent_event_kinds(self, bridge_session_id: str, *, limit: int):
+        self.kind_query_keys.append(bridge_session_id)
+        return [
+            BridgeEventKind(event.sequence, event.event_type, event.normalized_status)
+            for event in self._events[-limit:]
+        ]
 
     async def append_events(self, bridge_session_id: str, events: list[dict[str, Any]]):
         self.appended.extend(events)
@@ -1743,16 +1759,119 @@ def test_websocket_closes_when_authority_is_revoked_midstream(monkeypatch) -> No
     assert store.event_query_keys == []
 
 
+def _native(
+    sequence: int,
+    event_type: str,
+    frame: dict[str, Any],
+    *,
+    normalized_status: str | None = "running",
+    visible: bool = True,
+) -> SimpleNamespace:
+    """A journal row carrying the native frame recorded at normalization."""
+
+    metadata: dict[str, Any] = {"nativeFrame": frame}
+    if not visible:
+        metadata["moonmind"] = {"workflowChatVisible": False}
+    return _event(
+        sequence,
+        metadata=metadata,
+        event_type=event_type,
+        normalized_status=normalized_status,
+    )
+
+
+def _status(sequence: int, status: str) -> SimpleNamespace:
+    return _native(
+        sequence,
+        "session.status",
+        {"conversation_id": _PROVIDER_SESSION_ID, "status": status},
+        normalized_status=status,
+    )
+
+
+def _delta(sequence: int, text: str) -> SimpleNamespace:
+    return _native(sequence, "response.output_text.delta", {"delta": text})
+
+
+def _item_done(sequence: int, text: str) -> SimpleNamespace:
+    item = {
+        "id": f"msg-{sequence}",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text}],
+    }
+    return _native(sequence, "response.output_item.done", {"item": item})
+
+
+def _frame(event_type: str, payload: dict[str, Any], *, sequence: int | None) -> str:
+    data = json.dumps({"type": event_type, **payload}, separators=(",", ":"))
+    prefix = "" if sequence is None else f"id: {sequence}\n"
+    return f"{prefix}event: {event_type}\ndata: {data}\n\n"
+
+
+def _session_status(status: str, *, sequence: int | None = None, **extra: Any) -> str:
+    payload = {"conversation_id": _CHAT_BINDING_ID, "status": status, **extra}
+    return _frame("session.status", payload, sequence=sequence)
+
+
+def _stream(client: TestClient, query: str = "", **kwargs: Any):
+    return client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream{query}"), **kwargs)
+
+
+@pytest.fixture
+def _quick_stream(monkeypatch):
+    """Poll without sleeping and give up after one idle poll."""
+
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge._BRIDGE_STREAM_POLL_SECONDS", 0
+    )
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge._BRIDGE_STREAM_MAX_IDLE_POLLS", 1
+    )
+
+
 def test_stream_replays_from_cursor_and_terminates() -> None:
-    store = _FakeStore(row=_row(status="completed"), events=[_event(1), _event(2)])
+    store = _FakeStore(
+        row=_row(status="completed"),
+        events=[_status(1, "running"), _delta(2, "hello")],
+    )
     client, _proxy, _store = _build(store=store)
 
-    response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
+    response = _stream(client)
 
     assert response.status_code == 200
-    assert "id: 1" in response.text
-    assert "id: 2" in response.text
-    assert "event: terminal" in response.text
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert response.text == (
+        _session_status("running", sequence=1)
+        + _frame("response.output_text.delta", {"delta": "hello"}, sequence=2)
+        + _session_status("idle")
+        + "data: [DONE]\n\n"
+    )
+
+
+def test_stream_failed_session_ends_with_its_failure() -> None:
+    row = _row(status="failed", terminal_refs={"failureCode": "host_lost"})
+    client, _proxy, _store = _build(store=_FakeStore(row=row, events=[]))
+
+    response = _stream(client)
+
+    assert response.text == (
+        _session_status(
+            "failed",
+            error={"code": "host_lost", "message": "The agent session ended: failed."},
+        )
+        + "data: [DONE]\n\n"
+    )
+
+
+def test_stream_idle_expiry_is_not_a_completion(_quick_stream) -> None:
+    store = _FakeStore(row=_row(status="active"), events=[_status(1, "running")])
+    client, _proxy, _store = _build(store=store)
+
+    response = _stream(client)
+
+    assert response.text == _session_status("running", sequence=1) + ": keepalive\n\n"
 
 
 def test_cleaned_terminal_sse_replay_redacts_retained_provider_identity() -> None:
@@ -1762,45 +1881,158 @@ def test_cleaned_terminal_sse_replay_redacts_retained_provider_identity() -> Non
         final_snapshot_ref="artifact:art_captured",
     )
     row.metadata_["capabilityAuthority"]["providerSessionId"] = _PROVIDER_SESSION_ID
-    event = _event(
+    event = _native(
         1,
-        metadata={
-            "providerSession": _PROVIDER_SESSION_ID,
-            "nested": {"session_id": _PROVIDER_SESSION_ID},
+        "response.created",
+        {
+            "response": {
+                "id": "resp-1",
+                "conversation_id": _PROVIDER_SESSION_ID,
+                "nested": {"session_id": _PROVIDER_SESSION_ID},
+            }
         },
     )
     client, _proxy, _store = _build(store=_FakeStore(row=row, events=[event]))
 
-    response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
+    response = _stream(client)
 
     assert response.status_code == 200
-    assert "event: terminal" in response.text
+    assert response.text.endswith("data: [DONE]\n\n")
     assert _PROVIDER_SESSION_ID not in response.text
-    assert f'"providerSession":"{_CHAT_BINDING_ID}"' in response.text
+    assert f'"conversation_id":"{_CHAT_BINDING_ID}"' in response.text
+    assert f'"session_id":"{_CHAT_BINDING_ID}"' in response.text
+    # A response keeps its own id; only the session identity is virtual.
+    assert '"id":"resp-1"' in response.text
+
+
+def test_stream_skips_hidden_rows_and_other_sessions_frames(_quick_stream) -> None:
+    hidden = _native(1, "response.output_text.delta", {"delta": "lease"}, visible=False)
+    child = _native(
+        2,
+        "session.status",
+        {"conversation_id": "child-session", "status": "running"},
+    )
+    store = _FakeStore(
+        row=_row(status="active"), events=[hidden, child, _delta(3, "hi")]
+    )
+    client, _proxy, _store = _build(store=store)
+
+    response = _stream(client)
+
+    assert response.text == (
+        _frame("response.output_text.delta", {"delta": "hi"}, sequence=3)
+        + ": keepalive\n\n"
+    )
+
+
+def test_stream_without_cursor_replays_only_the_open_turn(_quick_stream) -> None:
+    events = [
+        _status(1, "running"),
+        _delta(2, "old"),
+        _item_done(3, "old"),
+        _status(4, "idle"),
+        _status(5, "running"),
+        _delta(6, "new"),
+    ]
+    client, _proxy, store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client)
+
+    assert response.text == (
+        _session_status("running", sequence=5)
+        + _frame("response.output_text.delta", {"delta": "new"}, sequence=6)
+        + ": keepalive\n\n"
+    )
+    assert store.kind_query_keys == [_BRIDGE_SESSION_ID]
+
+
+def test_stream_without_cursor_leaves_committed_text_to_its_item(_quick_stream) -> None:
+    events = [
+        _status(1, "running"),
+        _delta(2, "done"),
+        _item_done(3, "done"),
+        _delta(4, "more"),
+    ]
+    client, _proxy, _store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client)
+
+    assert '"delta":"done"' not in response.text
+    assert "id: 3\n" in response.text
+    assert '"delta":"more"' in response.text
+
+
+def test_stream_without_cursor_joins_a_long_turn_at_its_next_row(
+    _quick_stream, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "api_service.api.routers.omnigent_bridge._CHAT_STREAM_CATCH_UP_ROWS", 2
+    )
+    events = [_status(1, "running"), _delta(2, "a"), _delta(3, "b")]
+    client, _proxy, _store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client)
+
+    assert response.text == ": keepalive\n\n"
+
+
+def test_stream_settles_turns_recorded_without_frames(_quick_stream) -> None:
+    events = [
+        _event(1, event_type="session.status", normalized_status="running"),
+        _event(2, event_type="response.output_text.delta"),
+        _delta(3, "after a gap"),
+        _event(4, event_type="response.completed", normalized_status="completed"),
+        _status(5, "running"),
+        _delta(6, "next turn"),
+    ]
+    client, _proxy, _store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client, "?cursor=0")
+
+    # Text missing its start is not shown; the turn still settles, and the
+    # next turn streams.
+    assert response.text == (
+        _session_status("running", sequence=1)
+        + _session_status("idle", sequence=4)
+        + _session_status("running", sequence=5)
+        + _frame("response.output_text.delta", {"delta": "next turn"}, sequence=6)
+        + ": keepalive\n\n"
+    )
 
 
 def test_stream_last_event_id_resumes_after_delivered() -> None:
-    store = _FakeStore(row=_row(status="completed"), events=[_event(1), _event(2)])
+    store = _FakeStore(
+        row=_row(status="completed"), events=[_delta(1, "a"), _delta(2, "b")]
+    )
     client, _proxy, _store = _build(store=store)
 
-    response = client.get(
-        _path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"),
-        headers={"Last-Event-ID": "1"},
-    )
+    response = _stream(client, headers={"Last-Event-ID": "1"})
 
     assert response.status_code == 200
-    assert "id: 2" in response.text
+    assert "id: 2\n" in response.text
     assert "id: 1\n" not in response.text
+    assert store.kind_query_keys == []
 
 
 def test_stream_reports_retention_gap() -> None:
-    store = _FakeStore(row=_row(status="active"), events=[_event(5), _event(6)])
+    store = _FakeStore(
+        row=_row(status="completed"), events=[_delta(5, "a"), _delta(6, "b")]
+    )
     client, _proxy, _store = _build(store=store)
 
-    response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
+    response = _stream(client, "?cursor=1")
 
+    # Not a completion: the client reconnects and rereads the session.
     assert response.status_code == 200
-    assert "event: retention_gap" in response.text
+    assert response.text == ": retention_gap requested_after=1 earliest_available=5\n\n"
 
 
 def test_stream_stops_when_authority_revoked_midstream(monkeypatch) -> None:
@@ -1813,18 +2045,28 @@ def test_stream_stops_when_authority_revoked_midstream(monkeypatch) -> None:
     )
     metadata = {**_row().metadata_, "callerAuthorities": {}}
     store = _FakeStore(
-        rows_by_call=[_row(), _row(metadata_=metadata)], events=[_event(1)]
+        rows_by_call=[_row(), _row(metadata_=metadata)], events=[_delta(1, "a")]
     )
     # Revoke the durable sharing grant after the connection is admitted.
     client, _proxy, _store = _build(store=store)
 
-    response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
+    response = _stream(client)
 
+    # Ending without [DONE] makes the client reconnect, which is refused.
     assert response.status_code == 200
-    assert "event: error" in response.text
-    assert "omnigent_chat_binding_unknown" in response.text
-    assert "id: 1" not in response.text
+    assert response.text == ": omnigent_chat_binding_unknown\n\n"
     assert store.event_query_keys == []
+
+
+def test_observability_payloads_leave_out_the_native_frame() -> None:
+    event = _native(1, "response.output_text.delta", {"delta": "a"})
+    event.metadata_["moonmind"] = {"workflowChatVisible": True}
+
+    payload = _bridge_event_payload(event)
+
+    assert "nativeFrame" not in payload["metadata"]
+    assert payload["metadata"]["moonmind"] == {"workflowChatVisible": True}
+    assert event.metadata_["nativeFrame"] == {"delta": "a"}
 
 
 # --- Primitive-level coverage ------------------------------------------------
@@ -3173,9 +3415,18 @@ def test_facade_resolves_via_chat_binding_column() -> None:
 
 
 def test_stream_excludes_non_visible_lifecycle_rows() -> None:
-    visible = _event(1)
+    visible = _delta(1, "hello")
     hidden = _event(
-        2, metadata={"moonmind": {"workflowChatVisible": False, "source": "lifecycle"}}
+        2,
+        event_type="session.status",
+        normalized_status="running",
+        metadata={
+            "moonmind": {"workflowChatVisible": False, "source": "lifecycle"},
+            "nativeFrame": {
+                "conversation_id": _PROVIDER_SESSION_ID,
+                "status": "running",
+            },
+        },
     )
     store = _FakeStore(row=_row(status="completed"), events=[visible, hidden])
     client, _proxy, _store = _build(store=store)
@@ -3205,7 +3456,7 @@ def test_stream_shows_informational_frames_without_the_side_chat() -> None:
     )
     events = [
         build_omnigent_bridge_event(
-            payload=frame,
+            payload={**frame, "conversation_id": _PROVIDER_SESSION_ID},
             sequence=sequence,
             request=request,
             omnigent_session_id=_PROVIDER_SESSION_ID,
@@ -3220,8 +3471,10 @@ def test_stream_shows_informational_frames_without_the_side_chat() -> None:
     response = client.get(_path(f"v1/sessions/{_CHAT_BINDING_ID}/stream"))
 
     assert response.status_code == 200
-    assert "session.title" in response.text
-    assert "session.journal.appended" in response.text
+    assert "event: session.title\n" in response.text
+    assert '"background_task_count":0' in response.text
+    # The client reads the task journal from its own route.
+    assert "session.journal.appended" not in response.text
     assert "btw_sidechat" not in response.text
     assert not [text for text in PRIVATE_TEXT if text in response.text]
 

@@ -651,6 +651,9 @@ def test_docs_only_change_never_selects_omnigent_gate() -> None:
         "moonmind/omnigent/exact_artifact_conformance.py",
         "tools/omnigent_exact_artifact_probe.py",
         "tools/run_omnigent_exact_artifact_conformance.py",
+        # Its check of Workflow Chat's stream through the pinned native parser.
+        "tools/test_native_chat_stream.mjs",
+        "tests/helpers/workflow_chat_stream.py",
     ],
 )
 def test_deployable_artifact_change_selects_exact_artifact(changed_path: str) -> None:

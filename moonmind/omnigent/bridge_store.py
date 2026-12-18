@@ -592,6 +592,14 @@ class BridgeEventPage(NamedTuple):
     earliest_sequence: int | None
 
 
+class BridgeEventKind(NamedTuple):
+    """An indexed event's position, type and normalized status."""
+
+    sequence: int
+    event_type: str
+    normalized_status: str | None
+
+
 def coalesce_bridge_status(value: str) -> str:
     """Coalesce a normalized/lifecycle status into a bridge session status.
 
@@ -4207,6 +4215,24 @@ class OmnigentBridgeSessionStore:
             for row in rows:
                 session.expunge(row)
             return rows
+
+    async def list_recent_event_kinds(
+        self, bridge_session_id: str, *, limit: int
+    ) -> list[BridgeEventKind]:
+        """Return the type and status of the newest ``limit`` events, oldest first."""
+
+        event = OmnigentBridgeSessionEvent
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(event.sequence, event.event_type, event.normalized_status)
+                .where(event.bridge_session_id == bridge_session_id)
+                .order_by(event.sequence.desc())
+                .limit(limit)
+            )
+            return [
+                BridgeEventKind(int(sequence), str(event_type or ""), status)
+                for sequence, event_type, status in reversed(result.all())
+            ]
 
     async def latest_stream_cursor(self, bridge_session_id: str) -> int:
         """Return the highest provider stream position in the event index."""
