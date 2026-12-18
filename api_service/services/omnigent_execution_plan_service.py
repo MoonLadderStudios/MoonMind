@@ -1613,8 +1613,17 @@ async def _admit_repository_plan_inputs(
     return result
 
 
+# Rides out a brief Omnigent restart; a longer outage is refused as retryable.
+_PROCESS_HOME_CHECK_OUTAGE_GRACE_SECONDS = 5.0
+_PROCESS_HOME_CHECK_TIMEOUT_SECONDS = 10.0
+
+
 async def _require_process_home_server(configurations):
-    """An unsupported server cannot silently discard the admitted process HOME."""
+    """Admit a process HOME only when Omnigent confirms it will keep it.
+
+    Each refusal names its cause. Only a confirmed one suggests another
+    Provider Profile; an unverified one picks no route and can be retried.
+    """
     from moonmind.provider_profiles.claude_configuration import (
         process_home_configuration,
     )
@@ -1625,7 +1634,9 @@ async def _require_process_home_server(configurations):
     ):
         return
     from moonmind.omnigent.harness_platform.materializers import (
-        ProviderConfigurationHandoffUnavailable,
+        ProcessHomeDenied,
+        ProcessHomeUnsupported,
+        ProcessHomeUnverified,
     )
     from moonmind.omnigent.settings import (
         resolved_api_token,
@@ -1638,15 +1649,33 @@ async def _require_process_home_server(configurations):
         base_url=resolved_server_url(),
         api_token=resolved_api_token(),
         machine_principal=machine_principal,
+        timeout_seconds=_PROCESS_HOME_CHECK_TIMEOUT_SECONDS,
+        connect_outage_grace_seconds=_PROCESS_HOME_CHECK_OUTAGE_GRACE_SECONDS,
     )
-    if not await client.supports_session_process_home():
-        if machine_principal:
-            raise ProviderConfigurationHandoffUnavailable(
-                "Omnigent preserves a process HOME only for an administrator, and "
-                "MoonMind calls it as the machine principal "
-                f"{machine_principal!r}. Use a Provider Profile without a process HOME."
-            )
-        raise ProviderConfigurationHandoffUnavailable("The configured Omnigent server cannot preserve process HOME")
+    check = await client.check_session_process_home()
+    if check.outcome == "supported":
+        return
+    if check.outcome == "unverified":
+        raise ProcessHomeUnverified(
+            "MoonMind could not confirm that Omnigent will keep this Provider "
+            f"Profile's process HOME ({check.detail}). Nothing was admitted and "
+            "the Provider Profile is unchanged; retry when the Omnigent server answers."
+        )
+    if check.outcome == "unsupported":
+        raise ProcessHomeUnsupported(
+            "The configured Omnigent server does not offer a session process HOME. "
+            "Use a server that does, or a Provider Profile without a process HOME."
+        )
+    caller = (
+        f"MoonMind calls it as the machine principal {machine_principal!r}"
+        if machine_principal
+        else "the credential MoonMind calls it with is not an administrator's"
+    )
+    raise ProcessHomeDenied(
+        "Omnigent keeps a process HOME only for an administrator or on a "
+        f"single-user server, and {caller}. Use a Provider Profile without a "
+        "process HOME."
+    )
 
 
 async def compile_and_persist_execution_plan(
@@ -3203,10 +3232,14 @@ async def readmit_frozen_execution_plan(
     Returns ``disposition`` ``admitted`` with the new plan binding and Skill
     snapshot, or ``recorded`` with the reason when the frozen authority cannot
     be admitted now; the recorded plan then launches under its own launch-time
-    checks.
+    checks. A refused process HOME check raises instead.
     """
 
     from api_service.services.omnigent_policies import PolicyConflict, PolicyNotFound
+    from moonmind.omnigent.harness_platform.materializers import (
+        ProviderConfigurationHandoffUnavailable,
+        ProcessHomeUnverified,
+    )
     from moonmind.omnigent.harness_platform.stores import SessionExecutionPlanStore
     from moonmind.workflows.temporal.artifacts import (
         TemporalArtifactError,
@@ -3346,6 +3379,7 @@ async def readmit_frozen_execution_plan(
         HarnessPlatformError,
         PolicyConflict,
         PolicyNotFound,
+        ProcessHomeUnverified,
         TemporalArtifactError,
         ValueError,
     ) as exc:
@@ -3356,6 +3390,12 @@ async def readmit_frozen_execution_plan(
                 principal=principal,
                 artifact_refs=persisted_plan.artifact_refs,
             )
+        if isinstance(
+            exc, (ProviderConfigurationHandoffUnavailable, ProcessHomeUnverified)
+        ):
+            # The recorded plan would reach Omnigent with the process HOME this
+            # check could not prove, or drop the one the Profile now selects.
+            raise
         return recorded(f"{type(exc).__name__}: {exc}")
     await db_session.commit()
     return {"disposition": "admitted", **persisted_plan.execution_parameters}

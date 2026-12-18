@@ -444,6 +444,24 @@ async def execute_selected_pool_source(
             ManagedRuntimeLauncher._apply_resolved_tier_policy(
                 request=expected_selection, profile=current_provider, strategy=None,
             )
+        if scenario == "process_home_unverified":
+            from moonmind.omnigent.harness_platform.materializers import (
+                ProcessHomeUnverified,
+            )
+
+            journey.server.process_home_supported = None
+            with pytest.raises(ProcessHomeUnverified):
+                await prepare_selected_pool_plan(
+                    session, runtime_id=runtime, payload=payload, client=transport
+                )
+            # No route at all: no native disposition, plan or session.
+            assert await session.scalar(
+                select(func.count(OmnigentExecutionPlanRecord.plan_ref))
+            ) == previous_plan_count
+            unchanged = await session.get(TemporalExecutionCanonicalRecord, parent_id)
+            assert unchanged.parameters == original_parameters and unchanged.memo == original_memo
+            assert journey.server.create_payloads == []
+            return None
         result = await prepare_selected_pool_plan(
             session, runtime_id=runtime, payload=payload, client=transport
         )
@@ -660,7 +678,7 @@ async def execute_selected_pool_source(
         provider.enabled = True
         await session.commit()
 
-        if scenario in {"recorded_source_failure", "recorded_process_home_failure"}:
+        if scenario in {"recorded_source_failure", "recorded_process_home_failure", "recorded_process_home_unverified"}:
             from api_service.services import native_pool_execution_plan as pool_service
             from moonmind.omnigent.repository_sources import (
                 RepositorySourceHandoffUnavailable,
@@ -682,13 +700,17 @@ async def execute_selected_pool_source(
             await session.commit()
             failure = RepositorySourceHandoffUnavailable("recorded source grant no longer supports shared execution")
             monkeypatch.setattr(pool_service, "_recorded_step_plan", AsyncMock(return_value=recorded))
-            if scenario == "recorded_process_home_failure":
+            if scenario in {"recorded_process_home_failure", "recorded_process_home_unverified"}:
                 from moonmind.omnigent.harness_platform.materializers import (
-                    ProviderConfigurationHandoffUnavailable,
+                    ProcessHomeUnsupported,
+                    ProcessHomeUnverified,
                 )
-                journey.server.process_home_supported = False
-                with pytest.raises(ProviderConfigurationHandoffUnavailable):
+                unverified = scenario == "recorded_process_home_unverified"
+                journey.server.process_home_supported = None if unverified else False
+                created = list(journey.server.create_payloads)
+                with pytest.raises(ProcessHomeUnverified if unverified else ProcessHomeUnsupported):
                     await prepare_selected_pool_plan(session, runtime_id=runtime, payload=payload, client=transport)
+                assert journey.server.create_payloads == created
             else:
                 compile_plan = AsyncMock(side_effect=failure)
                 monkeypatch.setattr(pool_service, "compile_and_persist_execution_plan", compile_plan)

@@ -673,6 +673,48 @@ async def test_step_successor_keeps_the_recorded_plan_while_new_work_is_stopped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal", ["ProcessHomeUnverified", "ProcessHomeUnsupported", "ProcessHomeDenied"]
+)
+@pytest.mark.parametrize("admission", ["step_successor", "occurrence"])
+async def test_refused_process_home_check_keeps_no_recorded_plan(
+    monkeypatch, compiler, refusal, admission
+) -> None:
+    """The recorded plan needs the HOME the check refused, so it is not launched."""
+
+    from moonmind.omnigent.harness_platform import materializers
+
+    _install(monkeypatch, host=_REPO + "7" * 64, server=_SERVER + "6" * 64)
+    artifacts = _RetiringArtifacts()
+    parameters, _recorded_plan = await _schedule_parameters(artifacts)
+    recorded_artifacts = dict(artifacts.payloads)
+    error = getattr(materializers, refusal)(f"{refusal} cause and guidance")
+
+    async def refuse(**_kwargs):
+        raise error
+
+    monkeypatch.setattr(plan_service, "compile_frozen_execution_plan", refuse)
+    session = _OccurrenceSession(_provider(), artifacts=artifacts)
+    with pytest.raises(type(error)) as refused:
+        if admission == "step_successor":
+            await _successor_admission(monkeypatch, artifacts, parameters, session)
+        else:
+            await RecurringWorkflowsService(
+                session, artifact_service=artifacts
+            ).admit_occurrence_execution_plan(
+                workflow_id="mm:schedule-1:occurrence-2",
+                initial_parameters=parameters,
+            )
+
+    # The cause and its guidance reach the caller unchanged.
+    assert refused.value is error
+    assert session.commits == 0
+    assert session.rollbacks == 1
+    assert artifacts.payloads == recorded_artifacts
+    assert not artifacts.retired
+
+
+@pytest.mark.asyncio
 async def test_occurrence_without_a_snapshot_keeps_its_plan_when_its_task_is_unreadable(
     monkeypatch, compiler
 ) -> None:

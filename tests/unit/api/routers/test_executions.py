@@ -5426,6 +5426,91 @@ def test_create_execution_keeps_resolved_agent_profile_out_of_authored_omnigent(
     assert "agent" not in initial_parameters["omnigent"]
 
 
+@pytest.mark.parametrize(
+    "refusal,status_code",
+    [
+        ("ProcessHomeUnverified", 503),
+        ("ProcessHomeUnsupported", 422),
+        ("ProcessHomeDenied", 422),
+    ],
+)
+def test_create_execution_answers_each_process_home_refusal_with_its_cause(
+    refusal,
+    status_code,
+    client: tuple[TestClient, AsyncMock, SimpleNamespace],
+) -> None:
+    """Only an unverified HOME check is retryable; nothing starts for any refusal."""
+
+    from moonmind.omnigent.harness_platform import materializers
+
+    test_client, service, _user = client
+    db_session = SimpleNamespace(
+        get=AsyncMock(
+            side_effect=[
+                SimpleNamespace(profile_id="claude-oauth", provider_id="anthropic"),
+                None,
+            ]
+        ),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    test_client.app.dependency_overrides[get_async_session] = lambda: db_session
+    snapshot = {
+        "schemaVersion": "moonmind.omnigent-agent-profile-snapshot.v1",
+        "profileId": "omnigent-bootstrap-default",
+        "version": 1,
+        "digest": "sha256:" + "a" * 64,
+        "providerProfileRef": "claude-oauth",
+        "executionProfileRef": "omnigent-claude@1",
+        "launchPolicyRef": "claude-on-demand@1",
+        "agentId": "upstream-claude-agent",
+        "document": {"model": {"settings": {}}, "rag": {}, "capture": {"stream": True}},
+    }
+    error = getattr(materializers, refusal)(f"{refusal}: cause and guidance")
+    with (
+        patch(
+            "api_service.api.routers.executions.resolve_agent_profile_snapshot",
+            new=AsyncMock(return_value=snapshot),
+        ),
+        patch(
+            "api_service.services.omnigent_execution_plan_service.persist_json_artifact",
+            new=AsyncMock(return_value=("art_task_1", "sha256:" + "c" * 64)),
+        ),
+        patch(
+            "api_service.services.omnigent_execution_plan_service.compile_and_persist_execution_plan",
+            new=AsyncMock(side_effect=error),
+        ),
+        patch(
+            "api_service.api.routers.executions.get_temporal_artifact_service",
+            return_value=SimpleNamespace(),
+        ),
+    ):
+        response = test_client.post(
+            "/api/executions",
+            json={
+                "type": "workflow",
+                "payload": {
+                    "targetRuntime": "omnigent",
+                    "agentProfile": {
+                        "profileId": "omnigent-bootstrap-default",
+                        "providerProfileRef": "claude-oauth",
+                    },
+                    "workflow": {
+                        "instructions": "Run the selected agent profile.",
+                        "runtime": {"mode": "omnigent"},
+                    },
+                },
+            },
+        )
+
+    assert response.status_code == status_code, response.text
+    assert response.json()["detail"] == {
+        "code": error.code,
+        "message": f"{refusal}: cause and guidance",
+    }
+    service.create_execution.assert_not_awaited()
+
+
 def test_api_execution_compiles_opencode_plan_before_temporal_schedule(
     client: tuple[TestClient, AsyncMock, SimpleNamespace],
 ) -> None:

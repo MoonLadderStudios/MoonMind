@@ -63,7 +63,7 @@ _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "list_agents": ((), {}),
     "list_harnesses": ((), {}),
     "get_server_info": ((), {}),
-    "supports_session_process_home": ((), {}),
+    "check_session_process_home": ((), {}),
     "get_version": ((), {}),
     "get_host": (("h",), {}),
     "get_host_model_options": (("h", "codex-native"), {}),
@@ -404,7 +404,8 @@ async def test_machine_identity_is_never_an_administrator(pinned, single_user) -
         },
     )
     client = gate.client(machine=True)
-    assert await client.supports_session_process_home() is single_user
+    check = await client.check_session_process_home()
+    assert check.outcome == ("supported" if single_user else "denied")
     assert gate.requests == [("GET", "/v1/info", 200)]
 
 
@@ -518,23 +519,20 @@ async def test_process_home_refusal_names_the_machine_principal(monkeypatch) -> 
     from unittest.mock import AsyncMock
 
     from api_service.services import omnigent_execution_plan_service as plans
-    from moonmind.omnigent.harness_platform.materializers import (
-        ProviderConfigurationHandoffUnavailable,
-    )
+    from moonmind.omnigent.harness_platform.materializers import ProcessHomeDenied
     from moonmind.provider_profiles import claude_configuration
+    from moonmind.workflows.adapters.omnigent_client import SessionProcessHomeCheck
 
     monkeypatch.setattr(
         claude_configuration, "process_home_configuration", lambda _config: {"x": 1}
     )
-    monkeypatch.setattr(
-        OmnigentHttpClient,
-        "_request",
-        AsyncMock(return_value={"session_process_home": True, "single_user": False}),
-    )
+    check = AsyncMock(return_value=SessionProcessHomeCheck("denied"))
+    monkeypatch.setattr(OmnigentHttpClient, "check_session_process_home", check)
     monkeypatch.setenv("OMNIGENT_SERVER_URL", "http://omnigent.test")
     monkeypatch.setenv("OMNIGENT_MACHINE_SUB", _PRINCIPAL)
     monkeypatch.delenv("OMNIGENT_API_TOKEN", raising=False)
-    with pytest.raises(ProviderConfigurationHandoffUnavailable, match=_PRINCIPAL):
+    with pytest.raises(ProcessHomeDenied, match=_PRINCIPAL):
         await plans._require_process_home_server(
             {"primary-model": SimpleNamespace(claudeConfiguration={"a": 1})}
         )
+    check.assert_awaited_once()
