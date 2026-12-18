@@ -269,8 +269,8 @@ def session_row(
 class JournalStore:
     """The reads a binding-scoped stream makes, over an in-memory journal.
 
-    ``timeline`` holds later journal states: each poll's session read moves
-    to the next one, so a stream sees rows arrive and the session end.
+    ``timeline`` holds later journal states: each journal read moves to the
+    next one, so a stream sees rows arrive and the session end.
     """
 
     def __init__(
@@ -310,22 +310,23 @@ class JournalStore:
         )
 
     async def get_bridge_session(self, bridge_session_id: str) -> Any:
-        row = session_row(status_value=self.status)
-        if self.timeline:
-            payloads, self.status = self.timeline.pop(0)
-            self._append(payloads)
-        return row
+        return session_row(status_value=self.status)
 
     async def list_event_page(
         self, bridge_session_id: str, *, after: int, limit: int
     ) -> BridgeEventPage:
         rows = [row for row in self.rows if row.sequence > after]
-        return BridgeEventPage(
+        page = BridgeEventPage(
             rows[:limit],
             len(rows) > limit,
             max((row.sequence for row in self.rows), default=0),
             min((row.sequence for row in self.rows), default=None),
+            self.status,
         )
+        if self.timeline:
+            payloads, self.status = self.timeline.pop(0)
+            self._append(payloads)
+        return page
 
     async def list_recent_event_kinds(
         self, bridge_session_id: str, *, limit: int

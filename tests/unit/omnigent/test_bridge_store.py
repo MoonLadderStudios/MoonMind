@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete
+from sqlalchemy import delete, event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -1621,6 +1621,74 @@ async def test_event_tail_page_reads_newest_events_and_walks_back(store):
     assert [event.sequence for event in earlier.rows] == [3, 4]
     assert earlier.has_more is True
     assert (empty.rows, empty.has_more) == ([], True)
+
+
+@pytest.mark.asyncio
+async def test_event_page_reports_the_session_status_without_a_second_read(store):
+    """A stream learns whether the session ended from its journal read alone.
+
+    Nothing after the cursor costs one statement in one session; new events
+    add only the page itself. The session row is never loaded whole.
+    """
+
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    await store.append_events(
+        row.bridge_session_id,
+        [{"eventType": "response.delta", "textPreview": "event 1"}],
+    )
+    engine = store._session_factory.kw["bind"]
+    statements: list[str] = []
+    scopes = 0
+    real_factory = store._session_factory
+
+    def counted_factory():
+        nonlocal scopes
+        scopes += 1
+        return real_factory()
+
+    def on_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.split()))
+
+    status = (await store.get_bridge_session(row.bridge_session_id)).status
+    store._session_factory = counted_factory
+    event.listen(engine.sync_engine, "before_cursor_execute", on_sql)
+    try:
+        quiet = await store.list_event_page(row.bridge_session_id, after=1, limit=10)
+        quiet_reads = (len(statements), scopes)
+        page = await store.list_event_page(row.bridge_session_id, after=0, limit=10)
+        page_reads = (len(statements), scopes)
+        journal_sql = list(statements)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", on_sql)
+        store._session_factory = real_factory
+    await store.mark_terminal(row.idempotency_key, status="completed")
+    ended = await store.list_event_page(row.bridge_session_id, after=1, limit=1)
+    unknown = await store.list_event_page("unknown-session", after=0, limit=10)
+    tail = await store.list_event_tail_page(row.bridge_session_id, limit=10)
+
+    assert (quiet.rows, quiet.has_more, quiet.latest_sequence) == ([], False, 1)
+    assert (quiet.earliest_sequence, quiet.session_status) == (1, status)
+    assert quiet_reads == (1, 1)
+    assert [item.sequence for item in page.rows] == [1]
+    assert page.session_status == status
+    assert page_reads == (3, 2)
+    # Only the status column of the session row is read.
+    assert not [
+        sql for sql in journal_sql if "omnigent_bridge_sessions.workspace" in sql
+    ]
+    assert (ended.rows, ended.session_status) == ([], "completed")
+    assert (unknown.rows, unknown.latest_sequence, unknown.session_status) == (
+        [],
+        0,
+        None,
+    )
+    assert tail.session_status == "completed"
 
 
 @pytest.mark.asyncio

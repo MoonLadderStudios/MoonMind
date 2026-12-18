@@ -369,6 +369,8 @@ class _FakeStore:
         self.claims: set[str] = set()
         self.canonical_claims: list[dict[str, Any]] = []
         self.canonical_settlements: list[dict[str, Any]] = []
+        self.page_reads: list[int] = []
+        self.session_reads = 0
 
     async def active_host_protocol_modes(self, *, exclude_idempotency_key=None):
         self.excluded_idempotency_key = exclude_idempotency_key
@@ -381,12 +383,14 @@ class _FakeStore:
         return self._rows
 
     async def list_event_page(self, bridge_session_id: str, *, after: int, limit: int):
+        self.page_reads.append(after)
         rows = [row for row in self._rows if row.sequence > after]
         return SimpleNamespace(
             rows=rows[:limit],
             has_more=len(rows) > limit,
             latest_sequence=max((row.sequence for row in self._rows), default=0),
             earliest_sequence=min((row.sequence for row in self._rows), default=None),
+            session_status=self._session().status,
         )
 
     async def list_event_tail_page(
@@ -401,9 +405,11 @@ class _FakeStore:
             has_more=delivered < latest,
             latest_sequence=latest,
             earliest_sequence=min((row.sequence for row in self._rows), default=None),
+            session_status=self._session().status,
         )
 
     async def get_bridge_session(self, bridge_session_id: str):
+        self.session_reads += 1
         return self._session()
 
     async def get_session_by_provider_session_id(self, session_id: str):
@@ -1746,6 +1752,113 @@ def test_sse_projects_unavailable_replay_gap_and_stops_before_later_events() -> 
     assert '"requestedAfter":0' in response.text
     assert '"earliestAvailable":3' in response.text
     assert "event: bridge_event" not in response.text
+
+
+@pytest.fixture
+def _quick_sse(monkeypatch):
+    module = importlib.import_module("api_service.api.routers.omnigent_bridge")
+    monkeypatch.setattr(module, "_BRIDGE_STREAM_POLL_SECONDS", 0)
+    monkeypatch.setattr(module, "_BRIDGE_STREAM_MAX_IDLE_POLLS", 3)
+
+
+def _sse_events(body: str) -> list[str]:
+    return [
+        line.removeprefix("event: ")
+        for line in body.splitlines()
+        if line.startswith("event: ") or line == ": keepalive"
+    ]
+
+
+def test_sse_reads_terminal_details_once_after_the_final_event(_quick_sse) -> None:
+    """A running session costs one journal read per poll, never its whole row."""
+
+    class _EndingStore(_FakeStore):
+        async def list_event_page(self, bridge_session_id, *, after, limit):
+            # The session ends with a final event after two quiet polls.
+            if len(self.page_reads) == 2:
+                self._rows = [*self._rows, *_sequenced_rows([2], terminal_at=2)]
+            return await super().list_event_page(
+                bridge_session_id, after=after, limit=limit
+            )
+
+    store = _EndingStore(rows=_sequenced_rows([1]))
+    client, _, _ = _build(store=store)
+
+    response = client.get(f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/stream")
+
+    assert _sse_events(response.text) == [
+        "bridge_event",
+        ": keepalive",
+        ": keepalive",
+        "bridge_event",
+        "terminal",
+    ]
+    assert '"status":"completed"' in response.text.split("event: terminal")[1]
+    # Three polls, then one confirmation that nothing followed the final event.
+    assert store.page_reads == [0, 1, 1, 2]
+    assert store.session_reads == 1
+
+
+def test_sse_delivers_an_event_committed_before_terminal_confirmation(
+    _quick_sse,
+) -> None:
+    class _RaceStore(_FakeStore):
+        async def list_event_page(self, bridge_session_id, *, after, limit):
+            # The first confirmation finds an event committed after the page.
+            if limit == 1 and len(self._rows) == 1:
+                self._rows = [*self._rows, *_sequenced_rows([2])]
+            return await super().list_event_page(
+                bridge_session_id, after=after, limit=limit
+            )
+
+    store = _RaceStore(rows=_sequenced_rows([1], terminal_at=1))
+    client, _, _ = _build(store=store)
+
+    response = client.get(f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/stream")
+
+    assert _sse_events(response.text) == ["bridge_event", "bridge_event", "terminal"]
+    assert response.text.index("id: 2\n") < response.text.index("event: terminal")
+    assert store.page_reads == [0, 1, 1, 2]
+    assert store.session_reads == 1
+
+
+def test_sse_idle_stream_closes_without_a_terminal_outcome(_quick_sse) -> None:
+    store = _FakeStore(rows=_sequenced_rows([1]))
+    client, _, _ = _build(store=store)
+
+    response = client.get(
+        f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/stream?cursor=1"
+    )
+
+    assert response.status_code == 200
+    # The client reconnects from its cursor; the session was never loaded.
+    assert response.text == ": keepalive\n\n" * 3
+    assert store.page_reads == [1, 1, 1]
+    assert store.session_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_sse_stops_reading_once_the_client_disconnects(monkeypatch) -> None:
+    module = importlib.import_module("api_service.api.routers.omnigent_bridge")
+    monkeypatch.setattr(module, "_BRIDGE_STREAM_POLL_SECONDS", 0)
+    store = _FakeStore(rows=_sequenced_rows([1, 2]))
+    checks = []
+
+    class _Request:
+        async def is_disconnected(self) -> bool:
+            checks.append(True)
+            return len(checks) > 1
+
+    yielded = [
+        (kind, sequence)
+        async for kind, sequence, _value in module._iter_bridge_event_journal(
+            request=_Request(), store=store, bridge_session_id="brs-1", after=0
+        )
+    ]
+
+    assert yielded == [("bridge_event", 1), ("bridge_event", 2), ("keepalive", 2)]
+    assert store.page_reads == [0]
+    assert store.session_reads == 0
 
 
 def test_terminal_page_falls_back_to_durable_session_evidence_without_events() -> None:

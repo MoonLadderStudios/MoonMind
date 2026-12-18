@@ -2100,7 +2100,12 @@ async def _iter_bridge_event_journal(
     bridge_session_id: str,
     after: int,
 ):
-    """Read one committed journal, including retention and terminal confirmation."""
+    """Read one committed journal, including retention and terminal confirmation.
+
+    Each poll is one journal read, which carries the session status; the
+    session row, with its terminal details, is loaded once after the final
+    event.
+    """
     last_sequence = after
     idle_polls = 0
     while True:
@@ -2128,9 +2133,8 @@ async def _iter_bridge_event_journal(
             last_sequence = row.sequence
             idle_polls = 0
             yield "bridge_event", last_sequence, row
-        session_row = await store.get_bridge_session(bridge_session_id)
         if (
-            _terminal_envelope(session_row) is not None
+            page.session_status in _BRIDGE_TERMINAL_STATUSES
             and last_sequence >= page.latest_sequence
             and not page.has_more
         ):
@@ -2141,8 +2145,10 @@ async def _iter_bridge_event_journal(
             )
             if confirmation.rows or confirmation.latest_sequence > last_sequence:
                 continue
-            yield "terminal", last_sequence, session_row
-            return
+            session_row = await store.get_bridge_session(bridge_session_id)
+            if _terminal_envelope(session_row) is not None:
+                yield "terminal", last_sequence, session_row
+                return
         if page.has_more:
             continue
         idle_polls += 1
@@ -5054,10 +5060,8 @@ async def _stream_workflow_chat_events(
                     continue
             if native is not None:
                 yield _native_sse(*native, event_id=row.sequence)
-        session_row = await store.get_bridge_session(bridge_session_id)
-        envelope = _terminal_envelope(session_row)
         if (
-            envelope is not None
+            page.session_status in _BRIDGE_TERMINAL_STATUSES
             and last_sequence >= page.latest_sequence
             and not page.has_more
         ):
@@ -5066,13 +5070,17 @@ async def _stream_workflow_chat_events(
             )
             if confirmation.rows or confirmation.latest_sequence > last_sequence:
                 continue
-            yield _native_sse(
-                "session.status",
-                _native_terminal_status(envelope, chat_binding_id=chat_binding_id),
-                event_id=None,
+            envelope = _terminal_envelope(
+                await store.get_bridge_session(bridge_session_id)
             )
-            yield "data: [DONE]\n\n"
-            return
+            if envelope is not None:
+                yield _native_sse(
+                    "session.status",
+                    _native_terminal_status(envelope, chat_binding_id=chat_binding_id),
+                    event_id=None,
+                )
+                yield "data: [DONE]\n\n"
+                return
         if page.has_more:
             continue
         idle_polls += 1
@@ -7481,10 +7489,8 @@ async def _stream_workflow_chat_events_websocket(
                         ),
                     }
                 )
-            session_row = await store.get_bridge_session(bridge_session_id)
-            envelope = _terminal_envelope(session_row)
             if (
-                envelope is not None
+                page.session_status in _BRIDGE_TERMINAL_STATUSES
                 and cursor >= page.latest_sequence
                 and not page.has_more
             ):
@@ -7493,11 +7499,15 @@ async def _stream_workflow_chat_events_websocket(
                 )
                 if confirmation.rows or confirmation.latest_sequence > cursor:
                     continue
-                await websocket.send_json(
-                    {"type": "terminal", "data": envelope.model_dump(by_alias=True)}
+                envelope = _terminal_envelope(
+                    await store.get_bridge_session(bridge_session_id)
                 )
-                await websocket.close(code=1000)
-                return
+                if envelope is not None:
+                    await websocket.send_json(
+                        {"type": "terminal", "data": envelope.model_dump(by_alias=True)}
+                    )
+                    await websocket.close(code=1000)
+                    return
             if page.has_more:
                 continue
             try:
