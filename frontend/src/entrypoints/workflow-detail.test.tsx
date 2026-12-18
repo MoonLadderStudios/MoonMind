@@ -3658,6 +3658,122 @@ describe('Workflow Detail Entrypoint', () => {
     });
   });
 
+  it('MoonLadderStudios/MoonMind#5744 loads evidence a page at a time and keeps older artifacts reachable', async () => {
+    window.history.pushState({}, 'Evidence Test', '/workflows/test-123/artifacts?source=temporal');
+    const mockExecution = {
+      taskId: 'test-123',
+      workflowId: 'test-123',
+      namespace: 'default',
+      temporalRunId: '02-run',
+      runId: '02-run',
+      source: 'temporal',
+      workflowType: 'MoonMind.UserWorkflow',
+      title: 'Running workflow',
+      summary: 'Execution summary',
+      status: 'running',
+      state: 'executing',
+      rawState: 'executing',
+      temporalStatus: 'running',
+      createdAt: '2026-04-09T00:00:00Z',
+      updatedAt: '2026-04-09T00:00:04Z',
+      actions: {},
+    };
+    // Shaped as the API sends them, read policy included.
+    const artifact = (artifactId: string, filename: string, extra: Record<string, unknown> = {}) => ({
+      artifact_id: artifactId,
+      content_type: 'text/plain',
+      size_bytes: 64,
+      status: 'complete',
+      metadata: { filename },
+      links: [{ link_type: 'output.primary', label: null }],
+      pinned: false,
+      raw_access_allowed: true,
+      default_read_ref: { artifact_id: artifactId },
+      ...extra,
+    });
+    const report = artifact('art-report', 'report.md', {
+      content_type: 'text/markdown',
+      metadata: { title: 'Final report' },
+      links: [{ link_type: 'report.primary', label: 'Final report' }],
+    });
+    const twice = artifact('art-twice', 'twice.txt', {
+      links: [{ link_type: 'output.primary' }, { link_type: 'input.context' }],
+    });
+    const newest = [
+      report,
+      artifact('art-restricted', 'secret.log', {
+        raw_access_allowed: false,
+        preview_artifact_ref: { artifact_id: 'art-restricted-preview' },
+        default_read_ref: { artifact_id: 'art-restricted-preview' },
+      }),
+      artifact('art-quarantined', 'quarantined.txt', {
+        raw_access_allowed: false,
+        metadata: { filename: 'quarantined.txt', quarantine: true },
+      }),
+      artifact('art-expired', 'expired.txt', { raw_access_allowed: false, expires_at: '2026-04-01T00:00:00Z' }),
+      artifact('art-pinned', 'pinned.txt', { pinned: true, retention_class: 'pinned' }),
+      twice,
+    ];
+    // Newer evidence arrived between the requests, so the older page repeats one.
+    const older = [twice, artifact('art-oldest', 'oldest.txt')];
+    const listUrls: string[] = [];
+    fetchSpy.mockImplementation(routeFetch([
+      ['/artifacts?link_type=report.primary&latest_only=true', { artifacts: [report], next_cursor: null }],
+      ['/artifacts?', (url: string) => {
+        listUrls.push(url);
+        return new URL(url, 'http://moonmind.test').searchParams.get('cursor') === 'art-twice'
+          ? { artifacts: older, next_cursor: null }
+          : { artifacts: newest, next_cursor: 'art-twice' };
+      }],
+      ['/steps', { steps: [] }],
+    ], mockExecution));
+
+    renderWithClient(<WorkflowDetailPage payload={stepsPayload} />);
+
+    const region = await waitFor(() => {
+      const found = document.querySelector('.td-artifacts-region');
+      expect(found?.querySelector('tbody')).toBeTruthy();
+      return found as HTMLElement;
+    });
+    const inRegion = within(region);
+    const evidenceBadge = () =>
+      screen.getByRole('link', { name: /Evidence/ }).querySelector('.segmented-control-badge')?.textContent;
+    expect(listUrls[0]).toContain('/artifacts?limit=200');
+    expect(listUrls[0]).not.toContain('cursor=');
+    expect(inRegion.getByText(/Artifact Browser \| 6 artifacts/)).toBeTruthy();
+    expect(inRegion.getByText('Showing the newest 6 artifacts of this run.')).toBeTruthy();
+    expect(evidenceBadge()).toBe('6+');
+    expect(inRegion.queryByText('oldest.txt')).toBeNull();
+
+    // Restricted evidence opens its safe preview; raw-denied rows offer no Open.
+    const restrictedRow = inRegion.getByText('secret.log').closest('tr') as HTMLElement;
+    expect(within(restrictedRow).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(
+      '/api/artifacts/art-restricted-preview/download?inline=true',
+    );
+    for (const name of ['quarantined.txt', 'expired.txt']) {
+      const row = inRegion.getByText(name).closest('tr') as HTMLElement;
+      expect(within(row).queryByRole('link', { name: 'Open' })).toBeNull();
+    }
+    const pinnedRow = inRegion.getByText('pinned.txt').closest('tr') as HTMLElement;
+    expect(within(pinnedRow).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe(
+      '/api/artifacts/art-pinned/download?inline=true',
+    );
+    // The latest report comes from its own query, not the loaded page.
+    expect(screen.getByRole('heading', { name: 'Report' })).toBeTruthy();
+    expect(screen.getAllByText('Final report').length).toBeGreaterThan(0);
+
+    fireEvent.click(inRegion.getByRole('button', { name: 'Load older artifacts' }));
+    await waitFor(() => {
+      expect(inRegion.getByText('oldest.txt')).toBeTruthy();
+    });
+    expect(listUrls.some((url) => url.includes('limit=200') && url.includes('cursor=art-twice'))).toBe(true);
+    // An artifact on two pages, or linked twice, is listed once.
+    expect(inRegion.getAllByText('twice.txt')).toHaveLength(1);
+    expect(inRegion.getByText(/Artifact Browser \| 7 artifacts/)).toBeTruthy();
+    expect(evidenceBadge()).toBe('7');
+    expect(inRegion.queryByRole('button', { name: 'Load older artifacts' })).toBeNull();
+  });
+
   it('MoonLadderStudios/MoonMind#4870 bounds the evidence browser, groups stream chunks and hides deleted artifacts', async () => {
     window.history.pushState({}, 'Evidence Test', '/workflows/test-123/artifacts?source=temporal');
     const mockExecution = {

@@ -216,7 +216,7 @@ describe('workflow detail keeps known data when a refresh fails', () => {
     let failArtifacts = false;
     routeFetch({
       [DETAIL_URL]: () => jsonResponse(baseExecution),
-      '/api/executions/default/test-123/02-run/artifacts': () => (failArtifacts
+      '/api/executions/default/test-123/02-run/artifacts?limit=200': () => (failArtifacts
         ? jsonResponse({ detail: 'Artifact store unavailable' }, 503, 'Service Unavailable')
         : jsonResponse({
           artifacts: [{

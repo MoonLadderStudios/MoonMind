@@ -353,21 +353,26 @@ def test_list_execution_artifacts_returns_collection() -> None:
     for test_client, service in _client_with_service():
         artifact = _build_artifact()
         link = _build_link(artifact.artifact_id)
-        service.list_for_execution.return_value = [artifact]
-        service.get_metadata.return_value = (
-            artifact,
-            [link],
-            True,
-            _build_read_policy(artifact),
+        service.list_execution_metadata.return_value = (
+            [(artifact, [link], True, _build_read_policy(artifact))],
+            artifact.artifact_id,
         )
 
-        response = test_client.get("/api/executions/moonmind/wf-1/run-1/artifacts")
+        response = test_client.get(
+            "/api/executions/moonmind/wf-1/run-1/artifacts",
+            params={"limit": 1, "cursor": "art_newer"},
+        )
 
         assert response.status_code == 200
         payload = response.json()
         assert len(payload["artifacts"]) == 1
         assert payload["artifacts"][0]["artifact_id"] == artifact.artifact_id
         assert payload["artifacts"][0]["links"][0]["label"] == "Final output"
+        assert payload["artifacts"][0]["pinned"] is True
+        assert payload["next_cursor"] == artifact.artifact_id
+        listed = service.list_execution_metadata.await_args.kwargs
+        assert (listed["limit"], listed["cursor"]) == (1, "art_newer")
+        service.get_metadata.assert_not_called()
 
 
 def test_download_previews_inert_artifacts_inline_only_when_requested(tmp_path) -> None:

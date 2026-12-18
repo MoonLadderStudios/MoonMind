@@ -571,36 +571,40 @@ async def list_execution_artifacts(
     run_id: str,
     link_type: str | None = Query(None),
     latest_only: bool = Query(False),
+    limit: int | None = Query(None, ge=1, le=500),
+    cursor: str | None = Query(None, min_length=1, max_length=64),
     service: TemporalArtifactService = Depends(_get_temporal_artifact_service),
     *,
     access: ArtifactAccessContext = Depends(get_artifact_access),
 ) -> ArtifactListResponse:
+    """Artifacts linked to one execution that the caller may read, newest link first.
+
+    With ``limit``, one page and a ``next_cursor`` to send back as ``cursor``
+    for the next; without it, all of them.
+    """
     try:
-        artifacts = await service.list_for_execution(
+        rows, next_cursor = await service.list_execution_metadata(
             namespace=namespace,
             workflow_id=workflow_id,
             run_id=run_id,
             link_type=link_type,
             latest_only=latest_only,
+            limit=limit,
+            cursor=cursor,
             access=access,
         )
-        serialized = []
-        for artifact in artifacts:
-            item, links, pinned, read_policy = await service.get_metadata(
-                artifact_id=artifact.artifact_id, access=access
-            )
-            serialized.append(
-                _serialize_metadata(
-                    artifact=item,
-                    links=links,
-                    pinned=pinned,
-                    read_policy=read_policy,
-                )
-            )
     except Exception as exc:  # pragma: no cover - mapped below
         _raise_temporal_artifact_http(exc)
         raise
-    return ArtifactListResponse(artifacts=serialized)
+    return ArtifactListResponse(
+        artifacts=[
+            _serialize_metadata(
+                artifact=artifact, links=links, pinned=pinned, read_policy=read_policy
+            )
+            for artifact, links, pinned, read_policy in rows
+        ],
+        next_cursor=next_cursor,
+    )
 
 
 @router.delete("/api/artifacts/{artifact_id}", response_model=ArtifactMetadataModel)

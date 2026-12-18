@@ -170,6 +170,9 @@ class ArtifactListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     artifacts: list[ArtifactMetadataModel] = Field(default_factory=list)
+    # Set when a limited page has more artifacts after it; send it back as
+    # ``cursor`` to read them.
+    next_cursor: Optional[str] = None
 
 
 class ArtifactCollectionRowModel(BaseModel):
