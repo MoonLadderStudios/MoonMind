@@ -592,6 +592,21 @@ class BridgeEventPage(NamedTuple):
     earliest_sequence: int | None
 
 
+async def _event_sequence_bounds(
+    session: AsyncSession, bridge_session_id: str
+) -> tuple[int | None, int]:
+    """Return the earliest retained and latest event sequences of one session."""
+
+    bounds = await session.execute(
+        select(
+            func.min(OmnigentBridgeSessionEvent.sequence),
+            func.max(OmnigentBridgeSessionEvent.sequence),
+        ).where(OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id)
+    )
+    earliest, latest = bounds.one()
+    return (int(earliest) if earliest is not None else None), int(latest or 0)
+
+
 class BridgeEventKind(NamedTuple):
     """An indexed event's position, type, status and chat routing."""
 
@@ -4288,15 +4303,7 @@ class OmnigentBridgeSessionStore:
         """
 
         async with self._session_factory() as session:
-            bounds = await session.execute(
-                select(
-                    func.min(OmnigentBridgeSessionEvent.sequence),
-                    func.max(OmnigentBridgeSessionEvent.sequence),
-                ).where(
-                    OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id
-                )
-            )
-            earliest, latest = bounds.one()
+            earliest, latest = await _event_sequence_bounds(session, bridge_session_id)
             result = await session.execute(
                 select(OmnigentBridgeSessionEvent)
                 .where(
@@ -4311,12 +4318,36 @@ class OmnigentBridgeSessionStore:
             rows = rows[:limit]
             for row in rows:
                 session.expunge(row)
-            return BridgeEventPage(
-                rows,
-                has_more,
-                int(latest or 0),
-                int(earliest) if earliest is not None else None,
+            return BridgeEventPage(rows, has_more, latest, earliest)
+
+    async def list_event_tail_page(
+        self, bridge_session_id: str, *, before: int | None = None, limit: int = 100
+    ) -> BridgeEventPage:
+        """Read the newest ``limit`` events, oldest first, optionally below ``before``.
+
+        A viewer shows recent history without reading the whole journal, then
+        walks back one page at a time. ``has_more`` keeps its forward meaning:
+        newer events than this page exist.
+        """
+
+        async with self._session_factory() as session:
+            earliest, latest = await _event_sequence_bounds(session, bridge_session_id)
+            query = select(OmnigentBridgeSessionEvent).where(
+                OmnigentBridgeSessionEvent.bridge_session_id == bridge_session_id
             )
+            if before is not None:
+                query = query.where(OmnigentBridgeSessionEvent.sequence < before)
+            result = await session.execute(
+                query.order_by(OmnigentBridgeSessionEvent.sequence.desc()).limit(limit)
+            )
+            rows = list(reversed(result.scalars().all()))
+            for row in rows:
+                session.expunge(row)
+            if rows:
+                delivered = rows[-1].sequence
+            else:
+                delivered = before - 1 if before is not None else latest
+            return BridgeEventPage(rows, delivered < latest, latest, earliest)
 
     async def append_events(
         self,

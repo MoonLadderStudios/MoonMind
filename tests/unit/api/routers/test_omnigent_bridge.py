@@ -389,6 +389,20 @@ class _FakeStore:
             earliest_sequence=min((row.sequence for row in self._rows), default=None),
         )
 
+    async def list_event_tail_page(
+        self, bridge_session_id: str, *, before: int | None, limit: int
+    ):
+        rows = [row for row in self._rows if before is None or row.sequence < before]
+        rows = rows[-limit:]
+        latest = max((row.sequence for row in self._rows), default=0)
+        delivered = rows[-1].sequence if rows else (before or latest + 1) - 1
+        return SimpleNamespace(
+            rows=rows,
+            has_more=delivered < latest,
+            latest_sequence=latest,
+            earliest_sequence=min((row.sequence for row in self._rows), default=None),
+        )
+
     async def get_bridge_session(self, bridge_session_id: str):
         return self._session()
 
@@ -1513,11 +1527,98 @@ def test_event_page_is_bounded_and_cursor_based() -> None:
     assert body["latestSequence"] == 4
 
 
-def test_list_bridge_session_events_denies_unadmitted_caller() -> None:
+@pytest.mark.parametrize("query", ["", "?tail=true", "?tail=true&before=2"])
+def test_list_bridge_session_events_denies_unadmitted_caller(query: str) -> None:
     client, _, _ = _build(caller=SimpleNamespace(id=_USER_ID, is_superuser=False))
-    resp = client.get(f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events")
+    resp = client.get(
+        f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events{query}"
+    )
     assert resp.status_code == 404
     assert resp.json()["detail"] == {"code": "omnigent_bridge_session_unknown"}
+
+
+def _sequenced_rows(sequences, *, terminal_at: int | None = None) -> list[Any]:
+    return [
+        SimpleNamespace(
+            event_id=f"evt-{sequence}",
+            bridge_session_id="brs-1",
+            sequence=sequence,
+            timestamp=SimpleNamespace(isoformat=lambda: "2026-07-09T00:00:00+00:00"),
+            direction="host_to_moonmind",
+            event_type="response.delta",
+            normalized_status="completed" if sequence == terminal_at else "running",
+            text_preview=str(sequence),
+            artifact_ref=None,
+            metadata_={},
+        )
+        for sequence in sequences
+    ]
+
+
+def test_event_tail_page_shows_newest_events_and_walks_back_on_demand() -> None:
+    client, _, _ = _build(
+        store=_FakeStore(rows=_sequenced_rows(range(1, 11), terminal_at=10))
+    )
+    route = f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events"
+
+    newest = client.get(f"{route}?tail=true&limit=3").json()
+    earlier = client.get(f"{route}?tail=true&before=8&limit=3").json()
+    oldest = client.get(f"{route}?tail=true&before=2&limit=3").json()
+
+    assert [item["sequence"] for item in newest["items"]] == [8, 9, 10]
+    assert newest["after"] == 7
+    assert newest["hasEarlier"] is True
+    assert newest["hasMore"] is False
+    assert newest["latestSequence"] == 10
+    assert newest["terminal"] is True
+    assert newest["terminalEnvelope"]["status"] == "completed"
+    assert [item["sequence"] for item in earlier["items"]] == [5, 6, 7]
+    assert earlier["hasEarlier"] is True
+    assert earlier["hasMore"] is True
+    assert earlier["terminal"] is False
+    assert earlier["terminalEnvelope"] is None
+    assert [item["sequence"] for item in oldest["items"]] == [1]
+    assert oldest["hasEarlier"] is False
+    assert oldest["retentionGap"] is None
+
+
+def test_event_tail_page_names_history_expired_before_the_oldest_event() -> None:
+    client, _, _ = _build(store=_FakeStore(rows=_sequenced_rows(range(3, 6))))
+    route = f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events"
+
+    newest = client.get(f"{route}?tail=true&limit=2").json()
+    oldest = client.get(f"{route}?tail=true&before=4&limit=2").json()
+    below_retained = client.get(f"{route}?tail=true&before=3&limit=2").json()
+
+    assert [item["sequence"] for item in newest["items"]] == [4, 5]
+    assert newest["hasEarlier"] is True
+    assert newest["retentionGap"] is None
+    assert [item["sequence"] for item in oldest["items"]] == [3]
+    assert oldest["hasEarlier"] is False
+    assert oldest["retentionGap"] == {"requestedAfter": 0, "earliestAvailable": 3}
+    assert below_retained["items"] == []
+    assert below_retained["hasEarlier"] is False
+    assert below_retained["retentionGap"] is None
+
+
+def test_forward_event_page_reports_earlier_events() -> None:
+    client, _, _ = _build(store=_FakeStore(rows=_sequenced_rows(range(1, 5))))
+    route = f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events"
+
+    assert client.get(f"{route}?after=2").json()["hasEarlier"] is True
+    assert client.get(route).json()["hasEarlier"] is False
+
+
+@pytest.mark.parametrize(
+    "query", ["?before=3", "?tail=true&cursor=2", "?tail=true&after=2"]
+)
+def test_event_page_rejects_contradictory_positions(query: str) -> None:
+    client, _, _ = _build(store=_FakeStore(rows=_sequenced_rows(range(1, 5))))
+    resp = client.get(
+        f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events{query}"
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == {"code": "invalid_bridge_event_page"}
 
 
 def test_unknown_and_unadmitted_sessions_have_identical_projection_failure() -> None:
