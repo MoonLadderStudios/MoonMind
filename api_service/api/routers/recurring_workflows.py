@@ -7,7 +7,7 @@ import binascii
 import copy
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
@@ -232,25 +232,15 @@ def _serialize_definition(
         schedule_type=definition.schedule_type.value,
         cron=definition.cron,
         timezone=definition.timezone,
-        next_run_at=(
-            runtime_summary.next_run_at
-            if runtime_summary is not None
-            else definition.next_run_at
+        next_run_at=_effective_value(definition, runtime_summary, "next_run_at"),
+        last_scheduled_for=_effective_value(
+            definition, runtime_summary, "last_scheduled_for"
         ),
-        last_scheduled_for=(
-            runtime_summary.last_scheduled_for
-            if runtime_summary is not None
-            else definition.last_scheduled_for
+        last_dispatch_status=_effective_value(
+            definition, runtime_summary, "last_dispatch_status"
         ),
-        last_dispatch_status=(
-            runtime_summary.last_dispatch_status
-            if runtime_summary is not None
-            else definition.last_dispatch_status
-        ),
-        last_dispatch_error=(
-            runtime_summary.last_dispatch_error
-            if runtime_summary is not None
-            else definition.last_dispatch_error
+        last_dispatch_error=_effective_value(
+            definition, runtime_summary, "last_dispatch_error"
         ),
         temporal_schedule_id=definition.temporal_schedule_id,
         owner_user_id=definition.owner_user_id,
@@ -438,17 +428,35 @@ def _definition_target_label(definition: RecurringWorkflowDefinition) -> str:
     short = raw.rsplit(".", maxsplit=1)[-1]
     return " ".join(part for part in short.replace("_", " ").split() if part).title()
 
+def _effective_value(
+    definition: RecurringWorkflowDefinition,
+    runtime_summary: RecurringScheduleRuntimeSummary | None,
+    field_name: str,
+) -> Any:
+    """Read a schedule field the way its row shows it.
+
+    A Temporal summary, when there is one, is the schedule's state, including
+    an explicitly absent time: a paused or missing schedule has no next run,
+    whatever was stored. Only a schedule without a summary shows its stored
+    fields. Rows, filters, sort keys and metrics all read through here.
+    """
+
+    source = runtime_summary if runtime_summary is not None else definition
+    return getattr(source, field_name)
+
+def _utc(value: datetime | None) -> datetime | None:
+    # SQLite returns stored times without their zone; they were saved as UTC.
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
 def _definition_state(
     definition: RecurringWorkflowDefinition,
     runtime_summary: RecurringScheduleRuntimeSummary | None,
 ) -> str:
     if not definition.enabled:
         return "paused"
-    status_value = (
-        runtime_summary.last_dispatch_status
-        if runtime_summary is not None
-        else definition.last_dispatch_status
-    )
+    status_value = _effective_value(definition, runtime_summary, "last_dispatch_status")
     raw = str(status_value or "").lower()
     return "attention" if "error" in raw or "failed" in raw else "active"
 
@@ -460,14 +468,6 @@ def _definition_state_label(
     if state == "attention":
         return "Needs attention"
     return "Active" if state == "active" else "Paused"
-
-def _runtime_value(
-    definition: RecurringWorkflowDefinition,
-    runtime_summary: RecurringScheduleRuntimeSummary | None,
-    field_name: str,
-) -> Any:
-    runtime_candidate = getattr(runtime_summary, field_name, None) if runtime_summary else None
-    return runtime_candidate if runtime_candidate is not None else getattr(definition, field_name)
 
 def _contains(value: object, needle: str) -> bool:
     if not needle:
@@ -503,11 +503,16 @@ def _matches_recurring_filters(
         )
         and _contains(_definition_repository(definition), repository)
         and _contains(f"{definition.cron} {definition.timezone}", cadence)
-        and _contains(_runtime_value(definition, runtime_summary, "next_run_at"), next_run)
-        and _contains(_runtime_value(definition, runtime_summary, "last_scheduled_for"), last_scheduled)
         and _contains(
-            f"{_runtime_value(definition, runtime_summary, 'last_dispatch_status') or ''} "
-            f"{_runtime_value(definition, runtime_summary, 'last_dispatch_error') or ''}",
+            _effective_value(definition, runtime_summary, "next_run_at"), next_run
+        )
+        and _contains(
+            _effective_value(definition, runtime_summary, "last_scheduled_for"),
+            last_scheduled,
+        )
+        and _contains(
+            f"{_effective_value(definition, runtime_summary, 'last_dispatch_status') or ''} "
+            f"{_effective_value(definition, runtime_summary, 'last_dispatch_error') or ''}",
             dispatch,
         )
         and _contains(definition.updated_at, updated)
@@ -534,21 +539,23 @@ def _recurring_metrics(
     runtime_summaries: dict[UUID, RecurringScheduleRuntimeSummary],
 ) -> tuple[int, int, int]:
     now = datetime.now(UTC)
-    next_24h_end = now.timestamp() + 24 * 60 * 60
+    next_24h_end = now + timedelta(hours=24)
     active = 0
     next_24h = 0
     attention = 0
     for definition in definitions:
-        state = _definition_state(definition, runtime_summaries.get(definition.id))
+        runtime_summary = runtime_summaries.get(definition.id)
         if definition.enabled:
             active += 1
-        if state == "attention":
+        if _definition_state(definition, runtime_summary) == "attention":
             attention += 1
-        next_run = _runtime_value(definition, runtime_summaries.get(definition.id), "next_run_at")
-        if definition.enabled and isinstance(next_run, datetime):
-            next_run_ts = next_run.timestamp()
-            if now.timestamp() <= next_run_ts <= next_24h_end:
-                next_24h += 1
+        next_run = _utc(_effective_value(definition, runtime_summary, "next_run_at"))
+        if (
+            definition.enabled
+            and next_run is not None
+            and now <= next_run <= next_24h_end
+        ):
+            next_24h += 1
     return active, next_24h, attention
 
 def _recurring_sort_value(
@@ -571,12 +578,20 @@ def _recurring_sort_value(
     if sort == "timezone":
         return definition.timezone
     if sort == "nextRunAt":
-        return _runtime_value(definition, runtime_summary, "next_run_at") or _MIN_AWARE_DATETIME
+        return (
+            _utc(_effective_value(definition, runtime_summary, "next_run_at"))
+            or _MIN_AWARE_DATETIME
+        )
     if sort == "lastScheduledFor":
-        return _runtime_value(definition, runtime_summary, "last_scheduled_for") or _MIN_AWARE_DATETIME
+        return (
+            _utc(_effective_value(definition, runtime_summary, "last_scheduled_for"))
+            or _MIN_AWARE_DATETIME
+        )
     if sort == "dispatch":
-        return str(_runtime_value(definition, runtime_summary, "last_dispatch_status") or "").lower()
-    return definition.updated_at or _MIN_AWARE_DATETIME
+        return str(
+            _effective_value(definition, runtime_summary, "last_dispatch_status") or ""
+        ).lower()
+    return _utc(definition.updated_at) or _MIN_AWARE_DATETIME
 
 def _map_error(exc: Exception) -> HTTPException:
     if isinstance(exc, HTTPException):
@@ -669,79 +684,44 @@ async def list_recurring_workflows(
 
     offset = _offset_from_cursor(cursor)
     page_size = max(1, min(int(limit), 500))
-    requires_derived_list = any(
-        value.strip()
-        for value in (
-            schedule,
-            state,
-            provider_profile,
-            target,
-            repository,
-            cadence,
-            next_run,
-            last_scheduled,
-            dispatch,
-            updated,
+    # Every sort and filter orders, pages and counts the same matching rows,
+    # from one read of their Temporal state, so changing only the sort or
+    # adding a filter that matches every row changes neither order nor metrics.
+    definitions = await _list_all_definitions(service)
+    runtime_summaries = await service.runtime_summaries_for_definitions(definitions)
+    matching = [
+        item
+        for item in definitions
+        if _matches_recurring_filters(
+            item,
+            runtime_summaries.get(item.id),
+            schedule=schedule,
+            state=state,
+            provider_profile=provider_profile,
+            target=target,
+            repository=repository,
+            cadence=cadence,
+            next_run=next_run,
+            last_scheduled=last_scheduled,
+            dispatch=dispatch,
+            updated=updated,
         )
-    ) or sort != "updatedAt"
-
-    if requires_derived_list:
-        definitions = await _list_all_definitions(service)
-        runtime_summaries = await service.runtime_summaries_for_definitions(definitions)
-        filtered_definitions = [
-            item
-            for item in definitions
-            if _matches_recurring_filters(
-                item,
-                runtime_summaries.get(item.id),
-                schedule=schedule,
-                state=state,
-                provider_profile=provider_profile,
-                target=target,
-                repository=repository,
-                cadence=cadence,
-                next_run=next_run,
-                last_scheduled=last_scheduled,
-                dispatch=dispatch,
-                updated=updated,
-            )
-        ]
-        filtered_definitions.sort(
-            key=lambda item: (
-                _recurring_sort_value(item, runtime_summaries.get(item.id), sort),
-                str(item.id),
-            ),
-            reverse=sort_dir == "desc",
-        )
-        page_items = filtered_definitions[offset : offset + page_size]
-        count = len(filtered_definitions)
-        active_count, next_24h_count, attention_count = _recurring_metrics(
-            filtered_definitions,
-            runtime_summaries,
-        )
-    else:
-        page_items = await service.list_definitions(
-            limit=page_size,
-            offset=offset,
-        )
-        runtime_summaries = await service.runtime_summaries_for_definitions(page_items)
-        count = await service.count_definitions()
-        metric_definitions = await _list_all_definitions(service)
-        active_count, next_24h_count, attention_count = _recurring_metrics(
-            metric_definitions,
-            {},
-        )
+    ]
+    matching.sort(
+        key=lambda item: (
+            _recurring_sort_value(item, runtime_summaries.get(item.id), sort),
+            str(item.id),
+        ),
+        reverse=sort_dir == "desc",
+    )
+    page_items = matching[offset : offset + page_size]
+    count = len(matching)
+    active_count, next_24h_count, attention_count = _recurring_metrics(
+        matching, runtime_summaries
+    )
 
     next_offset = offset + page_size
     next_page_token = _cursor_from_offset(next_offset) if next_offset < count else None
-    active_count_value = active_count
-    next_24h_count_value = next_24h_count
-    attention_count_value = attention_count
-    if active_count_value is None or next_24h_count_value is None or attention_count_value is None:
-        active_count_value, next_24h_count_value, attention_count_value = _recurring_metrics(
-            page_items,
-            runtime_summaries,
-        )
     return RecurringWorkflowDefinitionListResponse(
         items=[
             _serialize_definition(
@@ -753,9 +733,9 @@ async def list_recurring_workflows(
         ],
         count=count,
         next_page_token=next_page_token,
-        active_count=active_count_value,
-        next_24h_count=next_24h_count_value,
-        attention_count=attention_count_value,
+        active_count=active_count,
+        next_24h_count=next_24h_count,
+        attention_count=attention_count,
     )
 
 

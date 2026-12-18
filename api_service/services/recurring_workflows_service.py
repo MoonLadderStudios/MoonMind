@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Iterable, Mapping
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -98,7 +98,10 @@ from moonmind.workflows.temporal.schedule_errors import (
     ScheduleNotFoundError,
     ScheduleOperationError,
 )
-from moonmind.workflows.temporal.schedule_mapping import make_scheduled_workflow_id_base
+from moonmind.workflows.temporal.schedule_mapping import (
+    make_schedule_id,
+    make_scheduled_workflow_id_base,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -558,6 +561,67 @@ def _dispatch_error_from_temporal_action(action: object | None) -> str | None:
             return str(value)
     return None
 
+def _stored_runtime_summary(
+    definition: RecurringWorkflowDefinition,
+) -> RecurringScheduleRuntimeSummary:
+    """What the list shows for a schedule whose Temporal state is unreadable."""
+
+    return RecurringScheduleRuntimeSummary(
+        next_run_at=definition.next_run_at,
+        last_scheduled_for=definition.last_scheduled_for,
+        last_dispatch_status=definition.last_dispatch_status,
+        last_dispatch_error=definition.last_dispatch_error,
+    )
+
+def _runtime_summary_from_schedule(
+    definition: RecurringWorkflowDefinition,
+    schedule_view: object,
+) -> RecurringScheduleRuntimeSummary:
+    """Project a described or listed Temporal schedule onto its definition.
+
+    Both carry the paused state, next action times and recent actions this
+    reads; a listing only holds fewer of each.
+    """
+
+    schedule = _object_value(schedule_view, "schedule")
+    state = _object_value(schedule, "state")
+    paused = bool(_object_value(state, "paused")) if state is not None else False
+    info = _object_value(schedule_view, "info")
+    next_run_at = (
+        None
+        if paused
+        else _first_temporal_datetime(
+            info,
+            "next_action_times",
+            "nextActionTimes",
+            "future_action_times",
+            "futureActionTimes",
+        )
+    )
+    last_action = _last_temporal_action(info)
+    last_scheduled_for = _coerce_optional_utc_datetime(
+        _object_value(
+            last_action,
+            "scheduled_at",
+            "scheduledAt",
+            "schedule_time",
+            "scheduleTime",
+        )
+    )
+    dispatch_status = _dispatch_status_from_temporal_action(last_action)
+    dispatch_error = _dispatch_error_from_temporal_action(last_action)
+
+    return RecurringScheduleRuntimeSummary(
+        next_run_at=next_run_at,
+        last_scheduled_for=(
+            last_scheduled_for
+            if last_scheduled_for is not None
+            else definition.last_scheduled_for
+        ),
+        last_dispatch_status=dispatch_status or definition.last_dispatch_status,
+        last_dispatch_error=dispatch_error or definition.last_dispatch_error,
+    )
+
 class RecurringWorkflowsService:
     """CRUD and dispatch helpers for recurring definitions."""
 
@@ -870,19 +934,6 @@ class RecurringWorkflowsService:
         ).offset(max(0, int(offset))).limit(max(1, min(int(limit), 500)))
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
-
-    async def count_definitions(
-        self,
-        *,
-        include_disabled: bool = True,
-    ) -> int:
-        stmt = select(func.count()).select_from(RecurringWorkflowDefinition)
-        if self._owner_id is not None:
-            stmt = stmt.where(RecurringWorkflowDefinition.owner_id == self._owner_id)
-        if not include_disabled:
-            stmt = stmt.where(RecurringWorkflowDefinition.enabled.is_(True))
-        result = await self._session.execute(stmt)
-        return int(result.scalar_one() or 0)
 
     async def get_definition(self, definition_id: UUID) -> RecurringWorkflowDefinition:
         """Load a schedule; another owner's is not found, like a missing one."""
@@ -3733,12 +3784,7 @@ class RecurringWorkflowsService:
     ) -> RecurringScheduleRuntimeSummary:
         """Return the current Temporal schedule timing/status projection."""
 
-        fallback = RecurringScheduleRuntimeSummary(
-            next_run_at=definition.next_run_at,
-            last_scheduled_for=definition.last_scheduled_for,
-            last_dispatch_status=definition.last_dispatch_status,
-            last_dispatch_error=definition.last_dispatch_error,
-        )
+        fallback = _stored_runtime_summary(definition)
         if not definition.temporal_schedule_id:
             if not definition.enabled:
                 return fallback
@@ -3776,49 +3822,51 @@ class RecurringWorkflowsService:
             )
             return fallback
 
-        schedule = _object_value(description, "schedule")
-        state = _object_value(schedule, "state")
-        paused = bool(_object_value(state, "paused")) if state is not None else False
-        info = _object_value(description, "info")
-        next_run_at = None if paused else _first_temporal_datetime(
-            info,
-            "next_action_times",
-            "nextActionTimes",
-            "future_action_times",
-            "futureActionTimes",
-        )
-        last_action = _last_temporal_action(info)
-        last_scheduled_for = _coerce_optional_utc_datetime(
-            _object_value(
-                last_action,
-                "scheduled_at",
-                "scheduledAt",
-                "schedule_time",
-                "scheduleTime",
-            )
-        )
-        dispatch_status = _dispatch_status_from_temporal_action(last_action)
-        dispatch_error = _dispatch_error_from_temporal_action(last_action)
-
-        return RecurringScheduleRuntimeSummary(
-            next_run_at=next_run_at,
-            last_scheduled_for=last_scheduled_for
-            if last_scheduled_for is not None
-            else definition.last_scheduled_for,
-            last_dispatch_status=dispatch_status or definition.last_dispatch_status,
-            last_dispatch_error=dispatch_error or definition.last_dispatch_error,
-        )
+        return _runtime_summary_from_schedule(definition, description)
 
     async def runtime_summaries_for_definitions(
         self,
         definitions: Iterable[RecurringWorkflowDefinition],
     ) -> dict[UUID, RecurringScheduleRuntimeSummary]:
+        """Return each definition's schedule state from one Temporal listing.
+
+        One listing replaces a describe per schedule, so the list reads the
+        same Temporal state for every page, sort and filter without one call
+        per schedule. The listing is eventually consistent: a schedule it
+        lacks (just created, or gone) is described on its own, which keeps
+        the not-found result. When Temporal cannot list, every schedule shows
+        its stored fields, as one that cannot be described does.
+        """
+
         definition_list = list(definitions)
+        listing: Mapping[str, object] | None = {}
+        if any(definition.temporal_schedule_id for definition in definition_list):
+            try:
+                listing = await self._adapter.list_schedules_by_id()
+            except ScheduleAdapterError as exc:
+                logger.warning(
+                    "Failed to list recurring schedules for runtime summaries: %s",
+                    exc,
+                )
+                listing = None
+
+        async def summary(
+            definition: RecurringWorkflowDefinition,
+        ) -> RecurringScheduleRuntimeSummary:
+            if definition.temporal_schedule_id:
+                if listing is None:
+                    return _stored_runtime_summary(definition)
+                listed = listing.get(make_schedule_id(definition.id))
+                # Servers without advanced visibility list schedules bare.
+                if (
+                    _object_value(listed, "schedule") is not None
+                    and _object_value(listed, "info") is not None
+                ):
+                    return _runtime_summary_from_schedule(definition, listed)
+            return await self.runtime_summary_for_definition(definition)
+
         results = await asyncio.gather(
-            *(
-                self.runtime_summary_for_definition(definition)
-                for definition in definition_list
-            )
+            *(summary(definition) for definition in definition_list)
         )
         return dict(zip((definition.id for definition in definition_list), results))
 

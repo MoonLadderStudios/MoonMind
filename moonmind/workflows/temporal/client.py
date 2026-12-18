@@ -1716,6 +1716,24 @@ class TemporalClientAdapter:
         _handle, description = await self._get_schedule_handle(definition_id)
         return description
 
+    async def list_schedules_by_id(self) -> dict[str, Any]:
+        """List the namespace's Temporal Schedules, keyed by schedule ID.
+
+        Each entry is a ``ScheduleListDescription`` carrying paused state,
+        next action times and recent actions. The listing comes from
+        visibility, so a just-created or just-deleted schedule may lag.
+
+        Raises:
+            ScheduleOperationError: when Temporal cannot be listed.
+        """
+        from moonmind.workflows.temporal.schedule_errors import ScheduleOperationError
+
+        client = await self.get_client()
+        try:
+            return {entry.id: entry async for entry in await client.list_schedules()}
+        except Exception as exc:
+            raise ScheduleOperationError(f"Failed to list schedules: {exc}") from exc
+
     async def update_schedule(
         self,
         *,

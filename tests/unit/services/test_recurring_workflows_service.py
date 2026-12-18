@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -3034,33 +3034,166 @@ async def test_reconcile_repairs_literal_schedule_time_action_id(
             assert call_kwargs["workflow_type"] == "MoonMind.UserWorkflow"
             assert call_kwargs["workflow_input"] == workflow_input
 
-async def test_runtime_summaries_for_definitions_describes_concurrently(
-    tmp_path: Path, mock_temporal_adapter
+def _summary_definition(*, scheduled: bool = True, **fields) -> SimpleNamespace:
+    definition_id = uuid4()
+    values = {
+        "id": definition_id,
+        "enabled": True,
+        "temporal_schedule_id": f"mm-schedule:{definition_id}" if scheduled else None,
+        "next_run_at": datetime(2026, 1, 1, tzinfo=UTC),
+        "last_scheduled_for": None,
+        "last_dispatch_status": None,
+        "last_dispatch_error": None,
+    }
+    values.update(fields)
+    return SimpleNamespace(**values)
+
+
+def _temporal_schedule(*, next_run=None, paused=False, scheduled_for=None):
+    return SimpleNamespace(
+        schedule=SimpleNamespace(state=SimpleNamespace(paused=paused)),
+        info=SimpleNamespace(
+            next_action_times=[next_run] if next_run else [],
+            recent_actions=(
+                [
+                    SimpleNamespace(
+                        scheduled_at=scheduled_for,
+                        started_at=scheduled_for,
+                        action=SimpleNamespace(workflow_id="mm:run"),
+                    )
+                ]
+                if scheduled_for
+                else []
+            ),
+        ),
+    )
+
+
+async def test_runtime_summaries_read_one_listing_and_describe_only_unlisted(
+    mock_temporal_adapter,
 ) -> None:
-    async with recurring_db(tmp_path) as session_maker:
-        async with session_maker() as session:
-            service = RecurringWorkflowsService(
-                session, temporal_client_adapter=mock_temporal_adapter
-            )
-            first = SimpleNamespace(id=uuid4())
-            second = SimpleNamespace(id=uuid4())
-            first_summary = RecurringScheduleRuntimeSummary(last_dispatch_status="one")
-            second_summary = RecurringScheduleRuntimeSummary(last_dispatch_status="two")
-            service.runtime_summary_for_definition = AsyncMock(
-                side_effect=[first_summary, second_summary]
-            )
+    """MoonLadderStudios/MoonMind#5745: no describe per listed schedule."""
 
-            summaries = await service.runtime_summaries_for_definitions(
-                [first, second]
-            )
+    next_run = datetime(2026, 6, 24, 13, tzinfo=UTC)
+    scheduled_for = datetime(2026, 6, 23, 13, tzinfo=UTC)
+    running = _summary_definition()
+    paused = _summary_definition()
+    missing = _summary_definition(last_dispatch_status=None)
+    unscheduled = _summary_definition(scheduled=False)
+    schedules = {
+        running.temporal_schedule_id: _temporal_schedule(
+            next_run=next_run, scheduled_for=scheduled_for
+        ),
+        paused.temporal_schedule_id: _temporal_schedule(next_run=next_run, paused=True),
+        # Another owner's schedule is listed too and never shown.
+        f"mm-schedule:{uuid4()}": _temporal_schedule(next_run=next_run),
+    }
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock(return_value=schedules)
+    mock_temporal_adapter.describe_schedule = AsyncMock(
+        side_effect=ScheduleNotFoundError("Schedule not found")
+    )
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
 
-            assert summaries == {
-                first.id: first_summary,
-                second.id: second_summary,
-            }
-            service.runtime_summary_for_definition.assert_has_awaits(
-                [call(first), call(second)]
-            )
+    summaries = await service.runtime_summaries_for_definitions(
+        [running, paused, missing, unscheduled]
+    )
+
+    assert summaries[running.id] == RecurringScheduleRuntimeSummary(
+        next_run_at=next_run,
+        last_scheduled_for=scheduled_for,
+        last_dispatch_status=RecurringWorkflowRunOutcome.ENQUEUED.value,
+    )
+    assert summaries[paused.id].next_run_at is None
+    assert summaries[missing.id] == RecurringScheduleRuntimeSummary(
+        next_run_at=None,
+        last_dispatch_status=RecurringWorkflowRunOutcome.DISPATCH_ERROR.value,
+        last_dispatch_error="Schedule not found",
+    )
+    assert summaries[unscheduled.id].next_run_at is None
+    assert "no Temporal schedule" in summaries[unscheduled.id].last_dispatch_error
+    mock_temporal_adapter.list_schedules_by_id.assert_awaited_once_with()
+    mock_temporal_adapter.describe_schedule.assert_awaited_once_with(
+        definition_id=missing.id
+    )
+
+    # A listed schedule reads as the same schedule described.
+    for definition in (running, paused):
+        mock_temporal_adapter.describe_schedule = AsyncMock(
+            return_value=schedules[definition.temporal_schedule_id]
+        )
+        assert summaries[definition.id] == await service.runtime_summary_for_definition(
+            definition
+        )
+
+
+async def test_runtime_summaries_show_stored_fields_when_temporal_cannot_list(
+    mock_temporal_adapter,
+) -> None:
+    stored = _summary_definition(
+        last_scheduled_for=datetime(2025, 12, 31, tzinfo=UTC),
+        last_dispatch_status="enqueued",
+    )
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock(
+        side_effect=ScheduleOperationError("Temporal unavailable")
+    )
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
+
+    summaries = await service.runtime_summaries_for_definitions([stored])
+
+    assert summaries == {
+        stored.id: RecurringScheduleRuntimeSummary(
+            next_run_at=stored.next_run_at,
+            last_scheduled_for=stored.last_scheduled_for,
+            last_dispatch_status="enqueued",
+        )
+    }
+    mock_temporal_adapter.describe_schedule.assert_not_awaited()
+
+
+async def test_runtime_summaries_describe_a_schedule_listed_without_details(
+    mock_temporal_adapter,
+) -> None:
+    # Servers without advanced visibility list a schedule with no details.
+    definition = _summary_definition()
+    next_run = datetime(2026, 6, 24, 13, tzinfo=UTC)
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock(
+        return_value={
+            definition.temporal_schedule_id: SimpleNamespace(schedule=None, info=None)
+        }
+    )
+    mock_temporal_adapter.describe_schedule = AsyncMock(
+        return_value=_temporal_schedule(next_run=next_run)
+    )
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
+
+    summaries = await service.runtime_summaries_for_definitions([definition])
+
+    assert summaries[definition.id].next_run_at == next_run
+    mock_temporal_adapter.describe_schedule.assert_awaited_once_with(
+        definition_id=definition.id
+    )
+
+
+async def test_runtime_summaries_skip_the_listing_without_temporal_schedules(
+    mock_temporal_adapter,
+) -> None:
+    mock_temporal_adapter.list_schedules_by_id = AsyncMock()
+    service = RecurringWorkflowsService(
+        None, temporal_client_adapter=mock_temporal_adapter
+    )
+
+    summaries = await service.runtime_summaries_for_definitions(
+        [_summary_definition(scheduled=False, enabled=False)]
+    )
+
+    assert len(summaries) == 1
+    mock_temporal_adapter.list_schedules_by_id.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

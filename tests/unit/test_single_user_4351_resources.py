@@ -124,9 +124,6 @@ async def test_recurring_create_without_owner_and_instance_visibility(tmp_path: 
             assert created.id in ids
             assert legacy.id in ids
 
-            count = await service.count_definitions()
-            assert count >= 2
-
             # Control paths read the instance record directly (admission owns
             # access; no owner/is_superuser gate).
             fetched = await service.get_definition(legacy.id)
@@ -1165,7 +1162,6 @@ async def test_r2b_scope_cleanup_neither_hides_nor_orphans_legacy(tmp_path: Path
             assert {row.id for row in await service.list_definitions()} >= {
                 legacy.id
             }
-            assert await service.count_definitions() >= 1
             # The legacy owner value persists as provenance, not a hidden FK.
             fetched = await service.get_definition(legacy.id)
             assert str(fetched.owner_user_id) == str(legacy_owner)
