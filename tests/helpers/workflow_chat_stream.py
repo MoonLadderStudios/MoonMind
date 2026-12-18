@@ -110,6 +110,21 @@ def journal_rows(payloads: Sequence[dict[str, Any]], *, first: int = 1) -> list[
     return _build_event_rows(BRIDGE_SESSION_ID, events)
 
 
+def event_kind(row: Any) -> BridgeEventKind:
+    """The index read the store answers in SQL, taken from an in-memory row."""
+
+    metadata = getattr(row, "metadata_", None) or {}
+    frame = metadata.get("nativeFrame") or {}
+    moonmind = metadata.get("moonmind") or {}
+    return BridgeEventKind(
+        row.sequence,
+        row.event_type,
+        row.normalized_status,
+        frame.get("conversation_id"),
+        moonmind.get("workflowChatVisible") is not False,
+    )
+
+
 def status(value: str, **extra: Any) -> dict[str, Any]:
     return {
         "type": "session.status",
@@ -315,15 +330,18 @@ class JournalStore:
     async def list_recent_event_kinds(
         self, bridge_session_id: str, *, limit: int
     ) -> list[BridgeEventKind]:
-        return [
-            BridgeEventKind(row.sequence, row.event_type, row.normalized_status)
-            for row in self.rows[-limit:]
-        ]
+        return [event_kind(row) for row in self.rows[-limit:]]
 
 
 class _Service:
     async def describe_execution(self, workflow_id: str) -> Any:
         return SimpleNamespace(owner_id=OWNER_ID)
+
+
+def _no_proxy() -> SimpleNamespace:
+    # Not ``SimpleNamespace`` itself: FastAPI would read its ``**kwargs`` as a
+    # required query parameter and refuse every request.
+    return SimpleNamespace()
 
 
 def chat_client(store: JournalStore) -> TestClient:
@@ -337,7 +355,7 @@ def chat_client(store: JournalStore) -> TestClient:
     )
     overrides[bridge._get_execution_service] = _Service
     overrides[bridge._get_bridge_store] = lambda: store
-    overrides[bridge._get_bridge_proxy] = lambda: SimpleNamespace()
+    overrides[bridge._get_bridge_proxy] = _no_proxy
     overrides[bridge.get_capability_registry] = lambda: SimpleNamespace(
         has_live_session_authority=lambda **_: False, revoke_scope=lambda **_: []
     )

@@ -4499,6 +4499,37 @@ def _event_is_chat_visible(row: Any) -> bool:
     return True
 
 
+def _is_chat_conversation(
+    conversation_id: Any, *, provider_session_id: str, chat_binding_id: str
+) -> bool:
+    """Return whether a recorded frame's conversation is the bound session.
+
+    A frame that names no conversation belongs to it. Sub-agents and other
+    sessions are shown through their own routes, so their frames neither reach
+    the bound chat nor open or end its turn.
+    """
+
+    return conversation_id is None or chat_binding_id == _virtualize_identity(
+        conversation_id,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
+
+
+def _is_chat_row(row: Any, *, provider_session_id: str, chat_binding_id: str) -> bool:
+    """Return whether a journal row belongs to the bound chat's stream."""
+
+    recorded = (getattr(row, "metadata_", None) or {}).get("nativeFrame")
+    conversation = (
+        recorded.get("conversation_id") if isinstance(recorded, dict) else None
+    )
+    return _event_is_chat_visible(row) and _is_chat_conversation(
+        conversation,
+        provider_session_id=provider_session_id,
+        chat_binding_id=chat_binding_id,
+    )
+
+
 # A cursorless chat stream replays at most this many rows: the open turn.
 _CHAT_STREAM_CATCH_UP_ROWS = 2_000
 # Turn outcomes; ``waiting`` leaves only background work.
@@ -4538,7 +4569,11 @@ class _ChatStreamStart(NamedTuple):
 
 
 async def _chat_stream_start(
-    store: OmnigentBridgeSessionStore, bridge_session_id: str
+    store: OmnigentBridgeSessionStore,
+    bridge_session_id: str,
+    *,
+    provider_session_id: str,
+    chat_binding_id: str,
 ) -> _ChatStreamStart:
     """Choose where a stream without a cursor starts: the open turn only.
 
@@ -4546,6 +4581,7 @@ async def _chat_stream_start(
     the session, so history is not replayed. Rows after the newest turn end
     rebuild the turn in progress, except content already committed as items.
     A turn that began before the window starts at the newest row instead.
+    Only rows the stream would send can end the turn or commit its content.
     """
 
     kinds = await store.list_recent_event_kinds(
@@ -4553,15 +4589,25 @@ async def _chat_stream_start(
     )
     if not kinds:
         return _ChatStreamStart(0, 0, False)
+    chat_kinds = [
+        kind
+        for kind in kinds
+        if kind.chat_visible
+        and _is_chat_conversation(
+            kind.conversation_id,
+            provider_session_id=provider_session_id,
+            chat_binding_id=chat_binding_id,
+        )
+    ]
     ends = [
         index
-        for index, kind in enumerate(kinds)
+        for index, kind in enumerate(chat_kinds)
         if _chat_turn_edge(kind.event_type, kind.normalized_status) == "end"
     ]
     if ends:
-        after, open_turn = kinds[ends[-1]].sequence, kinds[ends[-1] + 1 :]
+        after, open_turn = chat_kinds[ends[-1]].sequence, chat_kinds[ends[-1] + 1 :]
     elif len(kinds) < _CHAT_STREAM_CATCH_UP_ROWS:
-        after, open_turn = kinds[0].sequence - 1, kinds
+        after, open_turn = kinds[0].sequence - 1, chat_kinds
     else:
         return _ChatStreamStart(kinds[-1].sequence, kinds[-1].sequence, True)
     committed = [
@@ -4596,22 +4642,18 @@ def _native_chat_frame(
 
     The frame recorded with the row is replayed with its identity virtualized.
     A status edge or turn outcome recorded without one becomes a session status,
-    so the client still settles the turn and rereads its items.
+    so the client still settles the turn and rereads its items. The caller has
+    already left out rows of other sessions (``_is_chat_row``).
     """
 
     event_type = str(row.event_type or "")
     recorded = (getattr(row, "metadata_", None) or {}).get("nativeFrame")
     if isinstance(recorded, dict):
-        frame = _virtualize_identity(
+        return event_type, _virtualize_identity(
             recorded,
             provider_session_id=provider_session_id,
             chat_binding_id=chat_binding_id,
         )
-        conversation = frame.get("conversation_id")
-        if conversation is not None and conversation != chat_binding_id:
-            # Sub-agents and other sessions are shown through their own routes.
-            return None
-        return event_type, frame
     edge = _chat_turn_edge(event_type, row.normalized_status)
     status = str(row.normalized_status or "")
     if event_type == "session.status" and status in {
@@ -4665,8 +4707,9 @@ async def _stream_workflow_chat_events(
     additionally re-verifies binding authority on a bounded cadence so a stream
     cannot silently outlive revoked authority. Frames carry Omnigent's own
     event names and payloads, which the native client parses; journal rows the
-    durable projection marks non-visible are skipped, and every frame is
-    virtualized so no server-side identity reaches the browser.
+    durable projection marks non-visible and frames of other sessions are
+    skipped, and every frame is virtualized so no server-side identity reaches
+    the browser.
 
     ``Last-Event-ID`` or a cursor resumes after a delivered row. Without one,
     only the turn in progress is replayed (see ``_chat_stream_start``). A bare
@@ -4678,7 +4721,12 @@ async def _stream_workflow_chat_events(
     """
 
     if initial_cursor is None:
-        start = await _chat_stream_start(store, bridge_session_id)
+        start = await _chat_stream_start(
+            store,
+            bridge_session_id,
+            provider_session_id=response_provider_session_id,
+            chat_binding_id=chat_binding_id,
+        )
     else:
         start = _ChatStreamStart(initial_cursor, initial_cursor, False)
     last_sequence = start.after
@@ -4738,7 +4786,11 @@ async def _stream_workflow_chat_events(
         for row in page.rows:
             last_sequence = row.sequence
             idle_polls = 0
-            if not _event_is_chat_visible(row):
+            if not _is_chat_row(
+                row,
+                provider_session_id=response_provider_session_id,
+                chat_binding_id=chat_binding_id,
+            ):
                 continue
             event_type = str(row.event_type or "")
             edge = _chat_turn_edge(event_type, row.normalized_status)

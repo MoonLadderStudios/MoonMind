@@ -1714,6 +1714,12 @@ async def assert_latest_stream_cursor(store) -> None:
 
 @pytest.mark.asyncio
 async def test_recent_event_kinds_are_the_newest_rows_oldest_first(store):
+    await assert_recent_event_kinds(store)
+
+
+async def assert_recent_event_kinds(store) -> None:
+    """Shared with the PostgreSQL suite, where the JSON query differs."""
+
     row = await store.get_or_create(
         request=_request(),
         endpoint_ref="default",
@@ -1730,24 +1736,48 @@ async def test_recent_event_kinds_are_the_newest_rows_oldest_first(store):
                 "eventType": event_type,
                 "deduplicationKey": f"kind-{index}",
                 "normalizedStatus": status,
+                "metadata": metadata,
             }
-            for index, (event_type, status) in enumerate(
+            for index, (event_type, status, metadata) in enumerate(
                 [
-                    ("session.status", "running"),
-                    ("response.output_text.delta", "running"),
-                    ("session.status", "idle"),
+                    ("session.status", "running", {}),
+                    (
+                        "response.output_text.delta",
+                        "running",
+                        {"moonmind": {"workflowChatVisible": True}},
+                    ),
+                    (
+                        "session.status",
+                        "idle",
+                        {"nativeFrame": {"conversation_id": "child-session"}},
+                    ),
+                    (
+                        "host.lease",
+                        None,
+                        {"moonmind": {"workflowChatVisible": False}},
+                    ),
                 ]
             )
         ],
     )
 
-    kinds = await store.list_recent_event_kinds(session_id, limit=2)
+    kinds = await store.list_recent_event_kinds(session_id, limit=3)
 
-    assert [(kind.event_type, kind.normalized_status) for kind in kinds] == [
-        ("response.output_text.delta", "running"),
-        ("session.status", "idle"),
+    # The stream matches its replay start to the rows it would send.
+    assert [
+        (
+            kind.event_type,
+            kind.normalized_status,
+            kind.conversation_id,
+            kind.chat_visible,
+        )
+        for kind in kinds
+    ] == [
+        ("response.output_text.delta", "running", None, True),
+        ("session.status", "idle", "child-session", True),
+        ("host.lease", None, None, False),
     ]
-    assert kinds[0].sequence < kinds[1].sequence
+    assert kinds[0].sequence < kinds[1].sequence < kinds[2].sequence
     assert await store.list_recent_event_kinds("another-session", limit=2) == []
 
 

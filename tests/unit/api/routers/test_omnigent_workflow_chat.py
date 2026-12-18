@@ -49,7 +49,6 @@ from moonmind.omnigent.bridge_config import (
     parse_bridge_config,
 )
 from moonmind.omnigent.bridge_proxy import OmnigentBridgeSessionProxy
-from moonmind.omnigent.bridge_store import BridgeEventKind
 from moonmind.omnigent.control_plane.records import ControlPlaneOutcome
 from moonmind.omnigent.control_plane.turn_admission import (
     CanonicalTurnAdmissionRejected,
@@ -82,6 +81,7 @@ from tests.helpers.omnigent_transcript import (
     TranscriptProvider,
     capture_finished_session,
 )
+from tests.helpers.workflow_chat_stream import event_kind
 
 _USER_ID = uuid4()
 _UNSET = object()
@@ -263,10 +263,7 @@ class _FakeStore:
 
     async def list_recent_event_kinds(self, bridge_session_id: str, *, limit: int):
         self.kind_query_keys.append(bridge_session_id)
-        return [
-            BridgeEventKind(event.sequence, event.event_type, event.normalized_status)
-            for event in self._events[-limit:]
-        ]
+        return [event_kind(event) for event in self._events[-limit:]]
 
     async def append_events(self, bridge_session_id: str, events: list[dict[str, Any]]):
         self.appended.extend(events)
@@ -1923,6 +1920,59 @@ def test_stream_skips_hidden_rows_and_other_sessions_frames(_quick_stream) -> No
         _frame("response.output_text.delta", {"delta": "hi"}, sequence=3)
         + ": keepalive\n\n"
     )
+
+
+def _child_status(sequence: int, status: str) -> SimpleNamespace:
+    return _native(
+        sequence,
+        "session.status",
+        {"conversation_id": "child-session", "status": status},
+        normalized_status=status,
+    )
+
+
+def test_stream_without_cursor_ignores_other_sessions_turn_ends(_quick_stream) -> None:
+    hidden_end = _native(
+        4, "response.completed", {}, normalized_status="completed", visible=False
+    )
+    events = [
+        _status(1, "running"),
+        _delta(2, "Hello "),
+        _child_status(3, "idle"),
+        hidden_end,
+        _delta(5, "world"),
+    ]
+    client, _proxy, _store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client)
+
+    # A sub-agent's idle status or a hidden row does not end the bound turn.
+    assert response.text == (
+        _session_status("running", sequence=1)
+        + _frame("response.output_text.delta", {"delta": "Hello "}, sequence=2)
+        + _frame("response.output_text.delta", {"delta": "world"}, sequence=5)
+        + ": keepalive\n\n"
+    )
+
+
+def test_stream_turn_tracking_ignores_other_sessions_statuses(_quick_stream) -> None:
+    events = [
+        _event(1, event_type="session.status", normalized_status="running"),
+        _event(2, event_type="response.output_text.delta"),
+        _child_status(3, "idle"),
+        _child_status(4, "running"),
+        _delta(5, "tail of a message missing its start"),
+    ]
+    client, _proxy, _store = _build(
+        store=_FakeStore(row=_row(status="active"), events=events)
+    )
+
+    response = _stream(client, "?cursor=0")
+
+    # A sub-agent's new turn does not close the bound turn's content gap.
+    assert response.text == _session_status("running", sequence=1) + ": keepalive\n\n"
 
 
 def test_stream_without_cursor_replays_only_the_open_turn(_quick_stream) -> None:
