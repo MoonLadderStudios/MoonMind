@@ -100,19 +100,23 @@ async def test_key_process_home_uses_existing_server_admission_gate(monkeypatch,
         _require_process_home_server,
     )
     from moonmind.omnigent.harness_platform.materializers import (
-        ProviderConfigurationHandoffUnavailable,
+        ProcessHomeUnsupported,
     )
-    from moonmind.workflows.adapters.omnigent_client import OmnigentHttpClient
+    from moonmind.workflows.adapters.omnigent_client import (
+        OmnigentHttpClient,
+        SessionProcessHomeCheck,
+    )
 
     config = key_configuration()
     endpoint, reason = claude_provider_config_endpoint(_api_key_profile(home_path_overrides=config["homePathOverrides"], file_templates=config["fileTemplates"]))
     assert endpoint is not None, reason
-    gate = AsyncMock(return_value=supported)
-    monkeypatch.setattr(OmnigentHttpClient, "supports_session_process_home", gate)
+    outcome = "supported" if supported else "unsupported"
+    gate = AsyncMock(return_value=SessionProcessHomeCheck(outcome))
+    monkeypatch.setattr(OmnigentHttpClient, "check_session_process_home", gate)
     if supported:
         await _require_process_home_server({"primary-model": endpoint})
     else:
-        with pytest.raises(ProviderConfigurationHandoffUnavailable):
+        with pytest.raises(ProcessHomeUnsupported):
             await _require_process_home_server({"primary-model": endpoint})
     gate.assert_awaited_once()
 

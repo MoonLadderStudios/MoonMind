@@ -445,10 +445,14 @@ creation carries it through Omnigent's OS-environment owner for helpers and nati
 processes. Runner/bridge HOME and the writable enrolled Claude credential mount
 stay unchanged. API-key profiles retain a distinct admitted `CLAUDE_CONFIG_DIR`
 and their selected key through the provider-config owner. The server's `/v1/info`
-capability and caller authority gate new admission; parser/restore
-probes and session snapshot roundtrips reject runtimes that cannot preserve this
-field before any task turn is dispatched. New native work retains its route when
-the server lacks support; already-shared work never switches lifecycle owners.
+capability and caller authority gate admission and re-admission, and a refusal
+names its cause: the server lacks the capability, the caller is neither an
+administrator nor on a single-user server, or no readable answer came. Only a
+confirmed refusal sends new native work back to its native route. An unreadable
+answer picks no route and is retryable (HTTP 503 on create), and no refusal starts
+a schedule occurrence on its recorded plan. Parser/restore probes and session
+snapshot roundtrips reject runtimes that cannot preserve this field before any task
+turn is dispatched; already-shared work never switches lifecycle owners.
 `tools/test_omnigent_process_home.py` exercises this projection against the
 pinned Omnigent helpers without a browser or provider call.
 Credential, hook, cache and history paths cannot be replaced. Native

@@ -173,6 +173,9 @@ class NativeTurnServer(FakeOmnigentServer):
         )
 
     async def server_info(self, request):
+        if self.process_home_supported is None:
+            # Still starting: whether it keeps a process HOME cannot be read.
+            return web.json_response({"detail": "starting"}, status=503)
         return web.json_response({"session_process_home": self.process_home_supported, "single_user": True})
 
     async def version(self, request):

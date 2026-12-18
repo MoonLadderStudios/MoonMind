@@ -12786,7 +12786,15 @@ async def _create_execution_from_workflow_request(
             )
         except Exception as exc:
             from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+            from moonmind.omnigent.harness_platform.materializers import (
+                ProcessHomeUnverified,
+            )
 
+            if isinstance(exc, ProcessHomeUnverified):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from None
             if not isinstance(exc, (HarnessPlatformError, ValueError, TemporalArtifactAuthorizationError)):
                 raise
             raise HTTPException(

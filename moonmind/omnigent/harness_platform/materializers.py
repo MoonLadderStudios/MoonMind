@@ -42,6 +42,28 @@ class ProviderConfigurationHandoffUnavailable(ValueError):
     """New work must keep its native owner when delivery is unsupported."""
 
 
+class ProcessHomeUnsupported(ProviderConfigurationHandoffUnavailable):
+    """The Omnigent server does not offer a session process HOME."""
+
+    code = "omnigent_process_home_unsupported"
+
+
+class ProcessHomeDenied(ProviderConfigurationHandoffUnavailable):
+    """The server offers a session process HOME, but not to MoonMind's caller."""
+
+    code = "omnigent_process_home_denied"
+
+
+class ProcessHomeUnverified(RuntimeError):
+    """Omnigent could not be asked whether it keeps a session process HOME.
+
+    Not a handoff refusal: the server may support the configuration, so this
+    picks no other route, and a later attempt can succeed.
+    """
+
+    code = "omnigent_process_home_unverified"
+
+
 class MaterializerTargetKind(StrEnum):
     generated_file = "generated-file"
     oauth_home = "oauth-home"

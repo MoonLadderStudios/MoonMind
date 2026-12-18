@@ -11,7 +11,8 @@ import time
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -51,6 +52,8 @@ _SSE_PROCESS_CHUNK_BYTES = 64 * 1024
 # No resource read is unbounded: callers can only choose another limit.
 _MAX_RESOURCE_BYTES = 10 * 1024 * 1024
 _MAX_RESOURCE_ERROR_BYTES = 64 * 1024
+# Server metadata such as ``/v1/info`` is a few kilobytes.
+_MAX_METADATA_BYTES = 64 * 1024
 # A refused or timed-out connect never delivered the request, so a client
 # opted into an outage grace re-sends it on this interval until the grace ends.
 _CONNECT_OUTAGE_RETRY_INTERVAL_SECONDS = 2.0
@@ -341,6 +344,19 @@ class OmnigentClientError(RuntimeError):
         }
 
 
+@dataclass(frozen=True, slots=True)
+class SessionProcessHomeCheck:
+    """Whether sessions this caller creates can keep a process HOME.
+
+    ``unsupported``: the server does not offer it. ``denied``: it does, but
+    only to an administrator or on a single-user server. ``unverified``: no
+    readable answer, explained by the redacted ``detail``.
+    """
+
+    outcome: Literal["supported", "unsupported", "denied", "unverified"]
+    detail: str = ""
+
+
 class OmnigentPatchUnsupportedError(OmnigentClientError):
     """The server compares files but cannot return a complete patch."""
 
@@ -557,21 +573,51 @@ class OmnigentHttpClient:
         """Read the features the server advertises, as ``GET /v1/info`` lists them."""
         return await self._request("GET", "/v1/info")
 
-    async def supports_session_process_home(self) -> bool:
-        """Require server support and this caller's operator admission authority."""
+    async def check_session_process_home(self) -> SessionProcessHomeCheck:
+        """Ask ``GET /v1/info`` and, if needed, ``GET /v1/me`` for a process HOME.
+
+        A failed request or a malformed answer is ``unverified``, never a
+        refusal: only the server's readable answer can confirm one.
+        """
         try:
-            info = await self.get_server_info()
-            if not isinstance(info, Mapping) or info.get("session_process_home") is not True:
-                return False
-            if info.get("single_user") is True:
-                return True
+            info = await self._read_json_object("/v1/info")
+            offered = info.get("session_process_home", False)
+            single_user = info.get("single_user", False)
+            if not isinstance(offered, bool) or not isinstance(single_user, bool):
+                raise OmnigentClientError(
+                    "GET /v1/info answered with a non-boolean capability"
+                )
+            if not offered:
+                return SessionProcessHomeCheck("unsupported")
+            if single_user:
+                return SessionProcessHomeCheck("supported")
             if self._machine_principal:
                 # Omnigent issues no machine token to an administrator.
-                return False
-            identity = await self._request("GET", "/v1/me")
-            return isinstance(identity, Mapping) and identity.get("is_admin") is True
-        except (OmnigentClientError, httpx.HTTPError):
-            return False
+                return SessionProcessHomeCheck("denied")
+            is_admin = (await self._read_json_object("/v1/me")).get("is_admin")
+            if not isinstance(is_admin, bool):
+                raise OmnigentClientError(
+                    "GET /v1/me answered without a boolean is_admin"
+                )
+        except OmnigentClientError as exc:
+            return SessionProcessHomeCheck("unverified", self._redact(str(exc))[:300])
+        return SessionProcessHomeCheck("supported" if is_admin else "denied")
+
+    async def _read_json_object(self, path: str) -> dict[str, Any]:
+        """Read a small metadata object, telling a malformed body from an empty one."""
+        try:
+            response = await self._request_resource(
+                path, body_limit=lambda _response: _MAX_METADATA_BYTES
+            )
+        except OmnigentClientError as exc:
+            raise OmnigentClientError(f"GET {path} failed: {exc}") from exc
+        try:
+            body = json.loads(response.content)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise OmnigentClientError(f"GET {path} did not answer with a JSON object")
+        return body
 
     async def get_version(self) -> str:
         """Return the authenticated endpoint's installed package version."""
@@ -1618,6 +1664,7 @@ __all__ = [
     "STREAM_ADMISSION_TIMEOUT_ENV",
     "OmnigentClientError",
     "OmnigentHttpClient",
+    "SessionProcessHomeCheck",
     "aclose_shared_pool_client",
     "default_omnigent_pool_limits",
     "init_shared_pool_client",

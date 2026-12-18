@@ -796,3 +796,16 @@ async def test_new_process_home_keeps_native_route_on_unsupported_server(native_
 @pytest.mark.parametrize("native_journey", [{**_CLAUDE, "processHome": True}], indirect=True)
 async def test_recorded_process_home_does_not_switch_to_native_after_server_downgrade(native_journey, monkeypatch):
     await pool.execute_selected_pool_source(native_journey, monkeypatch, scenario="recorded_process_home_failure")
+
+
+@pytest.mark.parametrize("native_journey", [{**_CLAUDE, "processHome": True}], indirect=True)
+@pytest.mark.parametrize("fixed", [False, True], ids=["pool", "fixed"])
+async def test_new_process_home_picks_no_route_when_the_server_cannot_answer(native_journey, monkeypatch, fixed):
+    await pool.execute_selected_pool_source(
+        native_journey, monkeypatch, fixed_serialized=fixed, scenario="process_home_unverified",
+    )
+
+
+@pytest.mark.parametrize("native_journey", [{**_CLAUDE, "processHome": True}], indirect=True)
+async def test_recorded_process_home_picks_no_route_when_the_server_cannot_answer(native_journey, monkeypatch):
+    await pool.execute_selected_pool_source(native_journey, monkeypatch, scenario="recorded_process_home_unverified")

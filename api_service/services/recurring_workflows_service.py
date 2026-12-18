@@ -1768,6 +1768,9 @@ class RecurringWorkflowsService:
         from api_service.services.omnigent_execution_plan_service import (
             readmit_frozen_execution_plan,
         )
+        from moonmind.omnigent.harness_platform.materializers import (
+            ProviderConfigurationHandoffUnavailable,
+        )
         from moonmind.workflows.temporal.artifacts import (
             ExecutionRef,
             TemporalArtifactAuthorizationError,
@@ -1859,7 +1862,11 @@ class RecurringWorkflowsService:
         except TemporalArtifactAuthorizationError as exc:
             # The shared model admission owner supplies a bounded policy reason.
             raise RecurringWorkflowValidationError(str(exc)) from None
-        except RecurringWorkflowValidationError:
+        except (
+            RecurringWorkflowValidationError,
+            ProviderConfigurationHandoffUnavailable,
+        ):
+            # A process HOME refusal keeps its own cause and guidance.
             raise
         except ValueError as exc:
             raise RecurringWorkflowValidationError(
