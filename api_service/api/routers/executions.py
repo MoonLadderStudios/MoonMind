@@ -15351,7 +15351,15 @@ async def read_schedule_conversion(
         reading="schedule conversion",
     )
     if not is_conversion_parameters(getattr(record, "parameters", None)):
-        raise _execution_not_found(workflow_id)
+        # The caller may read this run, so saying it is no conversion reveals
+        # nothing; a run they may not read was refused as missing above.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "schedule_conversion_not_found",
+                "message": "This run is not a schedule conversion.",
+            },
+        )
     execution = _serialize_execution(record, user=user)
     diagnostics = _schedule_conversion_diagnostics(execution)
     if execution.status in {"failed", "canceled"}:

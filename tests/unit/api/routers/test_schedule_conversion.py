@@ -444,7 +444,9 @@ async def test_other_runs_are_not_conversion_results(api):
 
     response = await _result(api, record)
 
+    # Its reader learns it is not a conversion, unlike a run nobody has.
     assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "schedule_conversion_not_found"
 
 
 def test_conversion_answers_are_not_asked_for_a_prose_report():
