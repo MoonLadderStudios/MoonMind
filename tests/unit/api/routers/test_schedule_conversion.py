@@ -256,6 +256,45 @@ async def test_an_admitted_plan_that_differs_is_canceled_and_unavailable(api):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("selected", "admitted", "mismatch"),
+    [
+        ("anthropic/claude-haiku-5-5", "anthropic/claude-haiku-5-5", None),
+        ("anthropic/claude-haiku-5-5", "claude-haiku-5-5", None),
+        ("claude-haiku-5-5", "anthropic/claude-haiku-5-5", None),
+        (
+            "anthropic/claude-haiku-5-5",
+            "anthropic/claude-opus-5-5",
+            "it was admitted with claude-opus-5-5",
+        ),
+    ],
+)
+async def test_admitted_model_is_compared_with_the_selection_alike(
+    monkeypatch, selected, admitted, mismatch
+):
+    plan = SimpleNamespace(
+        harnessId="claude-native",
+        modelConfig=SimpleNamespace(qualifiedId=admitted),
+    )
+    monkeypatch.setattr(
+        "api_service.services.assessment_model_delivery._source_plan",
+        AsyncMock(return_value=SimpleNamespace(payload=plan)),
+    )
+    monkeypatch.setattr(
+        executions, "get_temporal_artifact_service", lambda *_a, **_k: AsyncMock()
+    )
+
+    result = await executions._admitted_conversion_mismatch(
+        admitted=SimpleNamespace(workflow_id="mm:conversion"),
+        selection=SimpleNamespace(model=selected),
+        session=SimpleNamespace(get=AsyncMock(return_value=object())),
+        access=access_for_test("operator"),
+    )
+
+    assert result == mismatch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "overrides",
     [
         {"text": "x" * 1001},

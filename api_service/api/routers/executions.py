@@ -15211,10 +15211,11 @@ async def _admitted_conversion_mismatch(
         ).payload
     except Exception:  # noqa: BLE001 - any unreadable plan fails closed.
         return "the admitted launch plan could not be read"
+    # Either side may carry a provider qualifier; compare the bare model IDs.
     planned_model = str(plan.modelConfig.qualifiedId or "").rsplit("/", 1)[-1]
     if plan.harnessId != "claude-native":
         return f"it was admitted to the {plan.harnessId} harness"
-    if planned_model != selection.model:
+    if planned_model != str(selection.model).rsplit("/", 1)[-1]:
         return f"it was admitted with {planned_model or 'no model'}"
     return None
 
