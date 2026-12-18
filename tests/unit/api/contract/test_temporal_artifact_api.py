@@ -112,7 +112,10 @@ def test_temporal_artifact_get_and_list_contracts() -> None:
         False,
         _build_read_policy(artifact),
     )
-    service.list_for_execution.return_value = [artifact]
+    service.list_execution_metadata.return_value = (
+        [(artifact, [link], False, _build_read_policy(artifact))],
+        None,
+    )
     service.presign_download.return_value = (
         artifact,
         datetime.now(UTC),
@@ -141,12 +144,9 @@ def test_temporal_artifact_latest_report_contract() -> None:
         "render_hint": "markdown",
     }
     link = _build_link(link_type="report.primary", label="Final report")
-    service.list_for_execution.return_value = [artifact]
-    service.get_metadata.return_value = (
-        artifact,
-        [link],
-        False,
-        _build_read_policy(artifact),
+    service.list_execution_metadata.return_value = (
+        [(artifact, [link], False, _build_read_policy(artifact))],
+        None,
     )
 
     with TestClient(app) as client:
@@ -165,11 +165,13 @@ def test_temporal_artifact_latest_report_contract() -> None:
         payload.artifacts[0].default_read_ref.artifact_id
         == payload.artifacts[0].artifact_id
     )
-    service.list_for_execution.assert_awaited_once_with(
+    service.list_execution_metadata.assert_awaited_once_with(
         namespace="moonmind",
         workflow_id="wf-1",
         run_id="run-1",
         access=ANY,
         link_type="report.primary",
         latest_only=True,
+        limit=None,
+        cursor=None,
     )

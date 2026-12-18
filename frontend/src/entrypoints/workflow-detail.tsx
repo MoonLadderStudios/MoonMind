@@ -14,7 +14,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Anser from 'anser';
 import { Virtuoso } from 'react-virtuoso';
 import { z } from 'zod';
@@ -1630,7 +1630,13 @@ const ArtifactListSchema = z.object({
         }),
     )
     .default([]),
-});
+  // Present when a limited page has older artifacts after it.
+  nextCursor: z.string().nullable().optional(),
+  next_cursor: z.string().nullable().optional(),
+}).transform(({ artifacts, nextCursor, next_cursor }) => ({
+  artifacts,
+  nextCursor: nextCursor ?? next_cursor ?? null,
+}));
 
 const StepLedgerToolSchema = z
   .object({
@@ -8292,6 +8298,18 @@ function artifactBrowserCategory(artifact: z.infer<typeof ArtifactSummarySchema>
 }
 
 const ARTIFACT_BROWSER_PAGE_SIZE = 50;
+/** Artifacts per request on the Evidence tab, which polls while a run is active. */
+const EVIDENCE_ARTIFACT_PAGE_SIZE = 200;
+
+/** Pages can overlap when newer artifacts arrive between requests. */
+function uniqueArtifacts(artifacts: ArtifactSummary[]): ArtifactSummary[] {
+  const seen = new Set<string>();
+  return artifacts.filter((artifact) => {
+    if (seen.has(artifact.artifactId)) return false;
+    seen.add(artifact.artifactId);
+    return true;
+  });
+}
 
 // Content types the download endpoint will render inline (`?inline=true`);
 // anything else is served as an attachment even when previewing.
@@ -8387,11 +8405,13 @@ function ArtifactBrowserPanel({
   apiBase,
   isLoading,
   error,
+  older,
 }: {
   artifacts: ArtifactSummary[];
   apiBase: string;
   isLoading: boolean;
   error: Error | null;
+  older?: { available: boolean; loading: boolean; error: Error | null; load: () => void };
 }) {
   const [showDeleted, setShowDeleted] = useState(false);
   const [chunksExpanded, setChunksExpanded] = useState(false);
@@ -8531,6 +8551,18 @@ function ArtifactBrowserPanel({
           ) : null}
         </div>
       )}
+      {older?.available || older?.error ? (
+        <div className="actions td-artifacts-older">
+          <span className="small">
+            {older.error
+              ? `Older artifacts could not be loaded: ${older.error.message}`
+              : `Showing the newest ${artifacts.length} artifacts of this run.`}
+          </span>
+          <Button variant="secondary" type="button" disabled={older.loading} onClick={older.load}>
+            {older.loading ? 'Loading older artifacts...' : 'Load older artifacts'}
+          </Button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -8655,7 +8687,7 @@ function WorkflowDetailSubrouteNav({
   search: URLSearchParams;
   onNavigate: (next: WorkflowDetailSubroute, href: string) => void;
   stepCount?: number | null;
-  artifactCount?: number | null;
+  artifactCount?: number | string | null;
   runCount?: number | null;
 }) {
   // Details (summary, configuration, and identifiers) is the reference tab, so
@@ -9104,13 +9136,19 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     [execution?.retryFromStep?.failedStepId, stepsQuery.data?.steps],
   );
 
-  const artifactsQuery = useQuery({
+  // The newest page is polled while the run is active; older pages load on
+  // request, and a poll refetches every loaded page from fresh cursors.
+  const artifactsQuery = useInfiniteQuery({
     queryKey: ['workflow-detail-artifacts', namespace, workflowId, artifactRunId],
-    queryFn: async () => {
-      const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts`;
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(EVIDENCE_ARTIFACT_PAGE_SIZE) });
+      if (pageParam) params.set('cursor', pageParam);
+      const path = `${payload.apiBase}/executions/${encodeURIComponent(namespace)}/${encodeURIComponent(workflowId)}/${encodeURIComponent(artifactRunId || '')}/artifacts?${params}`;
       const response = await fetchApiResponse(path, undefined, 'Artifacts');
       return ArtifactListSchema.parse(await response.json());
     },
+    getNextPageParam: (page) => page.nextCursor || undefined,
     enabled:
       artifactsTabActive &&
       Boolean(namespace && workflowId && artifactRunId),
@@ -9119,6 +9157,10 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
       : false,
     staleTime: evidenceStaleTime,
   });
+  const evidenceArtifacts = useMemo(
+    () => uniqueArtifacts((artifactsQuery.data?.pages ?? []).flatMap((page) => page.artifacts)),
+    [artifactsQuery.data],
+  );
 
   const latestReportQuery = useQuery({
     queryKey: ['workflow-detail-latest-report', namespace, workflowId, artifactRunId],
@@ -9858,9 +9900,11 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
     }
   };
   const primaryReport = latestReportQuery.data?.artifacts[0] ?? null;
-  const relatedReports = relatedReportArtifacts(artifactsQuery.data?.artifacts || []);
+  const relatedReports = relatedReportArtifacts(evidenceArtifacts);
   const stepTabCount = stepsQuery.data?.steps.length ?? null;
-  const artifactTabCount = artifactsQuery.data?.artifacts.length ?? null;
+  const artifactTabCount = artifactsQuery.data
+    ? `${evidenceArtifacts.length}${artifactsQuery.hasNextPage ? '+' : ''}`
+    : null;
   const runTabCount = execution ? (execution.relatedRuns?.length ?? 0) + 1 : null;
   const modelTierResolution = execution
     ? persistedModelTierResolution(execution, modelTierObservabilityQuery.data)
@@ -10781,7 +10825,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
                 runId={artifactRunId || ''}
                 apiBase={payload.apiBase}
                 execution={execution}
-                artifacts={artifactsQuery.data?.artifacts || []}
+                artifacts={evidenceArtifacts}
                 isLoading={artifactsQuery.isLoading}
                 error={artifactsQuery.isLoadingError ? (artifactsQuery.error as Error) : null}
                 stale={artifactsQuery.isRefetchError}
@@ -10790,7 +10834,7 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
               />
 
               <InputImagesSection
-                artifacts={artifactsQuery.data?.artifacts || []}
+                artifacts={evidenceArtifacts}
                 apiBase={payload.apiBase}
               />
 
@@ -10799,22 +10843,28 @@ function WorkflowDetailPageContent({ payload }: { payload: BootPayload }) {
                 workflowId={workflowId}
                 runId={artifactRunId || ''}
                 apiBase={payload.apiBase}
-                artifacts={artifactsQuery.data?.artifacts || []}
+                artifacts={evidenceArtifacts}
                 onSelect={actionsOn && actions ? (selection) => createRemediationMutation.mutate(selection) : undefined}
               />
 
               <RemediationEvidencePanel
-                artifacts={artifactsQuery.data?.artifacts || []}
+                artifacts={evidenceArtifacts}
                 apiBase={payload.apiBase}
               />
 
               {/* Keyed by run so paging and expansion start fresh per collection. */}
               <ArtifactBrowserPanel
                 key={`${namespace}/${workflowId}/${artifactRunId ?? ''}`}
-                artifacts={artifactsQuery.data?.artifacts || []}
+                artifacts={evidenceArtifacts}
                 apiBase={payload.apiBase}
                 isLoading={artifactsQuery.isLoading}
                 error={artifactsQuery.isLoadingError ? (artifactsQuery.error as Error) : null}
+                older={{
+                  available: Boolean(artifactsQuery.hasNextPage),
+                  loading: artifactsQuery.isFetchingNextPage,
+                  error: artifactsQuery.isFetchNextPageError ? (artifactsQuery.error as Error) : null,
+                  load: () => void artifactsQuery.fetchNextPage(),
+                }}
               />
             </>
           ) : null}

@@ -4291,7 +4291,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Execution Artifacts */
+        /**
+         * List Execution Artifacts
+         * @description Artifacts linked to one execution that the caller may read, newest link first.
+         *
+         *     With ``limit``, one page and a ``next_cursor`` to send back as ``cursor``
+         *     for the next; without it, all of them.
+         */
         get: operations["list_execution_artifacts_api_executions__namespace___workflow_id___run_id__artifacts_get"];
         put?: never;
         post?: never;
@@ -4525,6 +4531,8 @@ export interface components {
         ArtifactListResponse: {
             /** Artifacts */
             artifacts?: components["schemas"]["ArtifactMetadataModel"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /**
          * ArtifactMetadataModel
@@ -22798,6 +22806,8 @@ export interface operations {
             query?: {
                 link_type?: string | null;
                 latest_only?: boolean;
+                limit?: number | null;
+                cursor?: string | null;
             };
             header?: never;
             path: {

@@ -527,7 +527,7 @@ async def test_every_route_answers_another_owners_run_as_a_missing_one(instance)
         nobodys = await _call(instance, BOB, method, template, missing=True)
         assert hers == nobodys, (method, template)
         if template.endswith("/{run_id}/artifacts"):
-            assert hers == (200, '{"artifacts":[]}')
+            assert hers == (200, '{"artifacts":[],"next_cursor":null}')
         else:
             refusal = 403 if template.endswith("/attach") else 404
             assert hers[0] == refusal, (method, template, hers)

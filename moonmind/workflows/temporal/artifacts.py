@@ -418,6 +418,8 @@ def _artifact_authority_boundary(function):
         except (OperationalError, InterfaceError, DisconnectionError, SQLTimeoutError,
                 ConnectionError, TimeoutError) as exc:
             artifact = kwargs.get("artifact") or (args[0] if args else None)
+            if isinstance(artifact, list) and len(artifact) == 1:
+                artifact = artifact[0]  # A bulk reader asked about one artifact.
             artifact_id = kwargs.get("artifact_id") or (
                 artifact if isinstance(artifact, str) else getattr(artifact, "artifact_id", "")
             )
@@ -1932,6 +1934,17 @@ class TemporalArtifactRepository:
             raise _missing_artifact_error(artifact_id)
         return artifact
 
+    @_artifact_authority_boundary
+    async def get_artifacts(
+        self, artifact_ids: list[str]
+    ) -> list[db_models.TemporalArtifact]:
+        """Those of ``artifact_ids`` that exist, in one query."""
+        if not artifact_ids:
+            return []
+        artifact = db_models.TemporalArtifact
+        stmt = select(artifact).where(artifact.artifact_id.in_(artifact_ids))
+        return list((await self._session.execute(stmt)).scalars().all())
+
     async def fence_storage_key(
         self, *, storage_backend, storage_key: str, wait: bool = True
     ) -> bool:
@@ -2097,42 +2110,44 @@ class TemporalArtifactRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
+    def _owned_linked_execution(self, artifact_ids: list[str], principal: str) -> Any:
+        link = db_models.TemporalArtifactLink
+
+        def owned_by(record: Any) -> Any:
+            return exists().where(
+                record.namespace == link.namespace,
+                record.workflow_id == link.workflow_id,
+                record.run_id == link.run_id,
+                record.owner_id == principal,
+                record.owner_type == db_models.TemporalExecutionOwnerType.USER,
+            )
+
+        return select(link.artifact_id).where(
+            link.artifact_id.in_(artifact_ids),
+            or_(
+                owned_by(db_models.TemporalExecutionCanonicalRecord),
+                owned_by(db_models.TemporalExecutionRecord),
+            ),
+        )
+
     @_artifact_authority_boundary
     async def principal_owns_linked_execution(
         self, *, artifact_id: str, principal: str
     ) -> bool:
-        canonical_match = exists().where(
-            db_models.TemporalExecutionCanonicalRecord.namespace
-            == db_models.TemporalArtifactLink.namespace,
-            db_models.TemporalExecutionCanonicalRecord.workflow_id
-            == db_models.TemporalArtifactLink.workflow_id,
-            db_models.TemporalExecutionCanonicalRecord.run_id
-            == db_models.TemporalArtifactLink.run_id,
-            db_models.TemporalExecutionCanonicalRecord.owner_id == principal,
-            db_models.TemporalExecutionCanonicalRecord.owner_type
-            == db_models.TemporalExecutionOwnerType.USER,
-        )
-        projection_match = exists().where(
-            db_models.TemporalExecutionRecord.namespace
-            == db_models.TemporalArtifactLink.namespace,
-            db_models.TemporalExecutionRecord.workflow_id
-            == db_models.TemporalArtifactLink.workflow_id,
-            db_models.TemporalExecutionRecord.run_id
-            == db_models.TemporalArtifactLink.run_id,
-            db_models.TemporalExecutionRecord.owner_id == principal,
-            db_models.TemporalExecutionRecord.owner_type
-            == db_models.TemporalExecutionOwnerType.USER,
-        )
-        stmt = (
-            select(db_models.TemporalArtifactLink.id)
-            .where(
-                db_models.TemporalArtifactLink.artifact_id == artifact_id,
-                or_(canonical_match, projection_match),
-            )
-            .limit(1)
-        )
+        stmt = self._owned_linked_execution([artifact_id], principal).limit(1)
         result = await self._session.execute(stmt)
         return result.scalar() is not None
+
+    @_artifact_authority_boundary
+    async def with_owned_linked_execution(
+        self, artifact_ids: list[str], *, principal: str
+    ) -> set[str]:
+        """Those of ``artifact_ids`` linked to an execution ``principal`` owns."""
+        if not artifact_ids:
+            return set()
+        stmt = self._owned_linked_execution(artifact_ids, principal).distinct()
+        result = await self._session.execute(stmt)
+        return set(result.scalars().all())
 
     @_artifact_authority_boundary
     async def list_for_execution(
@@ -2142,30 +2157,91 @@ class TemporalArtifactRepository:
         workflow_id: str,
         run_id: str,
         link_type: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
     ) -> list[db_models.TemporalArtifact]:
+        """Artifacts linked to one execution, each once, newest link first.
+
+        An artifact linked twice sorts by its newest link. ``after`` names the
+        last artifact of a previous page; the comparison reads its position in
+        SQL, so stored timestamps never round-trip through a client.
+        """
+        artifact = db_models.TemporalArtifact
+        link = db_models.TemporalArtifactLink
+        conditions = [
+            link.namespace == namespace,
+            link.workflow_id == workflow_id,
+            link.run_id == run_id,
+        ]
+        if link_type:
+            conditions.append(link.link_type == link_type)
+        linked = (
+            select(link.artifact_id, func.max(link.created_at).label("linked_at"))
+            .where(*conditions)
+            .group_by(link.artifact_id)
+            .subquery()
+        )
         stmt: Select[tuple[db_models.TemporalArtifact]] = (
-            select(db_models.TemporalArtifact)
-            .join(
-                db_models.TemporalArtifactLink,
-                db_models.TemporalArtifactLink.artifact_id
-                == db_models.TemporalArtifact.artifact_id,
-            )
-            .where(
-                db_models.TemporalArtifactLink.namespace == namespace,
-                db_models.TemporalArtifactLink.workflow_id == workflow_id,
-                db_models.TemporalArtifactLink.run_id == run_id,
-            )
+            select(artifact)
+            .join(linked, linked.c.artifact_id == artifact.artifact_id)
             .order_by(
-                db_models.TemporalArtifactLink.created_at.desc(),
-                db_models.TemporalArtifact.created_at.desc(),
-                db_models.TemporalArtifact.artifact_id.desc(),
+                linked.c.linked_at.desc(),
+                artifact.created_at.desc(),
+                artifact.artifact_id.desc(),
             )
         )
-        if link_type:
-            stmt = stmt.where(db_models.TemporalArtifactLink.link_type == link_type)
-
+        if after is not None:
+            anchor = db_models.TemporalArtifact.__table__.alias("page_anchor")
+            anchor_linked = (
+                select(func.max(link.created_at))
+                .where(link.artifact_id == after, *conditions)
+                .scalar_subquery()
+            )
+            anchor_created = (
+                select(anchor.c.created_at)
+                .where(anchor.c.artifact_id == after)
+                .scalar_subquery()
+            )
+            stmt = stmt.where(
+                or_(
+                    linked.c.linked_at < anchor_linked,
+                    and_(
+                        linked.c.linked_at == anchor_linked,
+                        or_(
+                            artifact.created_at < anchor_created,
+                            and_(
+                                artifact.created_at == anchor_created,
+                                artifact.artifact_id < after,
+                            ),
+                        ),
+                    ),
+                )
+            )
+        if limit is not None:
+            stmt = stmt.limit(limit)
         result = await self._session.execute(stmt)
-        return list(result.scalars().unique().all())
+        return list(result.scalars().all())
+
+    @_artifact_authority_boundary
+    async def is_linked_to_execution(
+        self,
+        *,
+        artifact_id: str,
+        namespace: str,
+        workflow_id: str,
+        run_id: str,
+        link_type: str | None = None,
+    ) -> bool:
+        link = db_models.TemporalArtifactLink
+        stmt = select(link.id).where(
+            link.artifact_id == artifact_id,
+            link.namespace == namespace,
+            link.workflow_id == workflow_id,
+            link.run_id == run_id,
+        )
+        if link_type:
+            stmt = stmt.where(link.link_type == link_type)
+        return (await self._session.execute(stmt.limit(1))).scalar() is not None
 
     @_artifact_authority_boundary
     async def list_for_workflow(
@@ -2353,6 +2429,51 @@ class TemporalArtifactRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalars().first()
+
+    @_artifact_authority_boundary
+    async def pinned_artifact_ids(self, artifact_ids: list[str]) -> set[str]:
+        """Those of ``artifact_ids`` with a pin row, in one query."""
+        if not artifact_ids:
+            return set()
+        pin = db_models.TemporalArtifactPin
+        stmt = select(pin.artifact_id).where(pin.artifact_id.in_(artifact_ids))
+        result = await self._session.execute(stmt.distinct())
+        return set(result.scalars().all())
+
+    @_artifact_authority_boundary
+    async def held_past_expiry(
+        self, artifact_ids: list[str], *, now: datetime
+    ) -> set[str]:
+        """Those of ``artifact_ids`` that something still needs after expiry.
+
+        That is a pin, a saved definition or dependency, a live or uncompacted
+        journal, or a live use claim.
+        """
+        if not artifact_ids:
+            return set()
+        artifact = db_models.TemporalArtifact
+        claim = db_models.TemporalArtifactUseClaim
+
+        def referenced(column: Any, *conditions: Any) -> Any:
+            return (
+                exists()
+                .where(column == artifact.artifact_id, *conditions)
+                .correlate(artifact)
+            )
+
+        stmt = select(artifact.artifact_id).where(
+            artifact.artifact_id.in_(artifact_ids),
+            or_(
+                referenced(db_models.TemporalArtifactPin.artifact_id),
+                referenced(claim.artifact_id, claim.expires_at > now),
+                self._active_journal_reference_exists(artifact.artifact_id).correlate(
+                    artifact
+                ),
+                self._saved_definition_reference_exists(artifact.artifact_id),
+            ),
+        )
+        result = await self._session.execute(stmt)
+        return set(result.scalars().all())
 
     def _active_journal_reference_exists(self, artifact_id: Any) -> Any:
         from moonmind.omnigent.bridge_store import (
@@ -3407,6 +3528,155 @@ class TemporalArtifactRepository:
         return list(result.scalars().all())
 
 
+def _expired_without_pin_class(
+    artifact: db_models.TemporalArtifact, now: datetime
+) -> bool:
+    """Past expiry and not pinned by class: only a reference can still hold it."""
+    expiry = artifact.expires_at
+    if expiry is not None and expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=UTC)
+    return (
+        expiry is not None
+        and expiry <= now
+        and artifact.retention_class
+        is not db_models.TemporalArtifactRetentionClass.PINNED
+    )
+
+
+class _PageReads:
+    """What deciding reads of a page of artifacts needs, read for the whole page.
+
+    Each fact is read for every artifact of the page the first time any one of
+    them needs it, so a page costs a fixed number of statements however many
+    artifacts it holds. Anything outside the page is read per artifact as
+    before. One object serves one request of one caller and ends with it, so a
+    run's ownership is looked up once per request and never reused by another.
+    """
+
+    def __init__(self, repository: TemporalArtifactRepository) -> None:
+        self._repository = repository
+        self._artifacts: dict[str, db_models.TemporalArtifact] = {}
+        self._previews: dict[str, db_models.TemporalArtifact] = {}
+        self._links: dict[str, list[db_models.TemporalArtifactLink]] = {}
+        self._pinned: dict[str, bool] = {}
+        self._held: dict[str, bool] = {}
+        self._linked_owner: dict[str, dict[str, bool]] = {}
+        self._owned_runs: dict[str, bool] = {}
+        self._run_owners: dict[str, str | None] = {}
+        self._previews_current = False
+
+    def add(self, artifacts: Iterable[db_models.TemporalArtifact]) -> None:
+        for artifact in artifacts:
+            self._artifacts[artifact.artifact_id] = artifact
+            self._previews_current = False
+
+    def narrow(self, artifacts: Iterable[db_models.TemporalArtifact]) -> None:
+        """Keep only the artifacts the page returns."""
+        self._artifacts = {artifact.artifact_id: artifact for artifact in artifacts}
+
+    @staticmethod
+    async def _cover(cache, artifact_id, ids, load):
+        """A fact from ``cache``, reading it for every uncovered id on a miss."""
+        if artifact_id not in cache:
+            covered = ids()
+            if artifact_id not in covered:
+                return None
+            cache.update(await load([i for i in covered if i not in cache]))
+        return cache[artifact_id]
+
+    async def links(self, artifact_id: str) -> list[db_models.TemporalArtifactLink]:
+        async def load(ids):
+            found = {artifact_id: [] for artifact_id in ids}
+            for link in await self._repository.list_links_for_artifacts(ids):
+                found[link.artifact_id].append(link)
+            return found
+
+        links = await self._cover(
+            self._links, artifact_id, lambda: self._artifacts, load
+        )
+        if links is None:
+            return await self._repository.list_links(artifact_id)
+        return links
+
+    async def pinned(self, artifact_id: str) -> bool:
+        async def load(ids):
+            pinned = await self._repository.pinned_artifact_ids(ids)
+            return {artifact_id: artifact_id in pinned for artifact_id in ids}
+
+        found = await self._cover(
+            self._pinned, artifact_id, lambda: self._artifacts, load
+        )
+        if found is None:
+            return await self._repository.get_pin(artifact_id) is not None
+        return found
+
+    async def load_previews(self) -> None:
+        """Bring the page's previews into the session in one query.
+
+        ``get_artifact`` then finds them, and their sources, without SQL.
+        """
+        if self._previews_current:
+            return
+        self._previews_current = True
+        wanted = {
+            str(preview_id)
+            for artifact in self._artifacts.values()
+            if (preview_id := (artifact.metadata_json or {}).get("preview_artifact_id"))
+        } - set(self._previews)
+        if wanted:
+            for preview in await self._repository.get_artifacts(sorted(wanted)):
+                self._previews[preview.artifact_id] = preview
+
+    async def held(self, artifact_id: str, *, now: datetime) -> bool | None:
+        """Whether an expired page artifact or preview is still held, if read here."""
+
+        def expired():
+            return {
+                artifact_id
+                for artifact_id, artifact in (self._artifacts | self._previews).items()
+                if _expired_without_pin_class(artifact, now)
+            }
+
+        async def load(ids):
+            held = await self._repository.held_past_expiry(ids, now=now)
+            return {artifact_id: artifact_id in held for artifact_id in ids}
+
+        return await self._cover(self._held, artifact_id, expired, load)
+
+    async def owns_linked_execution(self, artifact_id: str, principal: str) -> bool:
+        async def load(ids):
+            owned = await self._repository.with_owned_linked_execution(
+                ids, principal=principal
+            )
+            return {artifact_id: artifact_id in owned for artifact_id in ids}
+
+        found = await self._cover(
+            self._linked_owner.setdefault(principal, {}),
+            artifact_id,
+            lambda: self._artifacts,
+            load,
+        )
+        if found is None:
+            return await self._repository.principal_owns_linked_execution(
+                artifact_id=artifact_id, principal=principal
+            )
+        return found
+
+    async def owns_run(self, admission: Any, run: str) -> bool:
+        from moonmind.security.run_access import owns_run
+
+        if run not in self._owned_runs:
+            self._owned_runs[run] = await owns_run(admission, run)
+        return self._owned_runs[run]
+
+    async def run_owner_id(self, run: str) -> str | None:
+        from moonmind.security.run_access import run_owner_id
+
+        if run not in self._run_owners:
+            self._run_owners[run] = await run_owner_id(run)
+        return self._run_owners[run]
+
+
 class ArtifactTransactionOwnership(str, Enum):
     """The application chooses who makes artifact mutations durable."""
 
@@ -3627,7 +3897,10 @@ class TemporalArtifactService:
             return False
 
     async def _admitted_caller_reads(
-        self, artifact: db_models.TemporalArtifact, admission: Any
+        self,
+        artifact: db_models.TemporalArtifact,
+        admission: Any,
+        reads: _PageReads | None = None,
     ) -> bool:
         """Whether an admitted person may read an artifact.
 
@@ -3636,21 +3909,20 @@ class TemporalArtifactService:
         skill, reaches a launch as a verified input of its own catalog.
         """
         from moonmind.security.run_access import (
-            owns_run,
             reaches_every_run,
             record_administrator_read,
-            run_owner_id,
         )
 
         creator = self._owner_principal(artifact)
         if reaches_every_run(admission) or creator == admission.owner_id:
             return True
-        links = await self._repository.list_links(artifact.artifact_id)
+        reads = reads or _PageReads(self._repository)
+        links = await reads.links(artifact.artifact_id)
         runs = {link.workflow_id for link in links if link.workflow_id}
         if producer := self._workflow_id_for_principal(creator):
             runs.add(producer)
         for run in sorted(runs):
-            if await owns_run(admission, run):
+            if await reads.owns_run(admission, run):
                 return True
         if not admission.is_admin:
             return False
@@ -3660,7 +3932,7 @@ class TemporalArtifactService:
         await record_administrator_read(
             admission,
             run or artifact.artifact_id,
-            owner_id=await run_owner_id(run) if run else owner,
+            owner_id=await reads.run_owner_id(run) if run else owner,
             what=f"artifact {artifact.artifact_id}",
         )
         return True
@@ -3714,6 +3986,7 @@ class TemporalArtifactService:
         artifact: db_models.TemporalArtifact,
         *,
         access: ArtifactAccessContext,
+        reads: _PageReads | None = None,
     ) -> None:
         access = ArtifactAccessContext.require(access)
         principal = access.principal
@@ -3723,13 +3996,13 @@ class TemporalArtifactService:
             # authority, never raw rights or historical creator ownership.
             # Raw quarantine intentionally leaves authorized safe diagnostics
             # readable, matching compute_preview; revocation and expiry do not.
-            await self._assert_artifact_read_access(source, access=access)
-            await self._validate_retained_availability(source)
+            await self._assert_artifact_read_access(source, access=access, reads=reads)
+            await self._validate_retained_availability(source, reads=reads)
             return
         if artifact.artifact_id in access.admitted_inputs:
             return
         if access.admission is not None:
-            if await self._admitted_caller_reads(artifact, access.admission):
+            if await self._admitted_caller_reads(artifact, access.admission, reads):
                 return
             # Another person's artifact answers as a missing one.
             raise _missing_artifact_error(artifact.artifact_id)
@@ -3739,7 +4012,8 @@ class TemporalArtifactService:
             workflow_id = self._workflow_id_for_principal(candidate)
             if workflow_id is None:
                 continue
-            links = await self._repository.list_links(artifact.artifact_id)
+            reads = reads or _PageReads(self._repository)
+            links = await reads.links(artifact.artifact_id)
             if any(
                 str(getattr(link, "workflow_id", "") or "").strip() == workflow_id
                 for link in links
@@ -3754,10 +4028,8 @@ class TemporalArtifactService:
         for candidate in candidates:
             if self._is_service_principal(candidate):
                 continue
-            if await self._repository.principal_owns_linked_execution(
-                artifact_id=artifact.artifact_id,
-                principal=candidate,
-            ):
+            reads = reads or _PageReads(self._repository)
+            if await reads.owns_linked_execution(artifact.artifact_id, candidate):
                 return
         raise TemporalArtifactAuthorizationError(
             f"principal '{principal}' cannot read artifact {artifact.artifact_id}"
@@ -3948,8 +4220,10 @@ class TemporalArtifactService:
         artifact: db_models.TemporalArtifact,
         *,
         access: ArtifactAccessContext,
+        reads: _PageReads | None = None,
     ) -> bool:
         access = ArtifactAccessContext.require(access)
+        reads = reads or _PageReads(self._repository)
         if self._is_quarantined(artifact):
             return False
         if artifact.artifact_id in access._recorded_publication_inputs:
@@ -3963,14 +4237,14 @@ class TemporalArtifactService:
         if workflow_id is not None and any(
             link.workflow_id == workflow_id
             and link.link_type == _DELEGATED_RAW_LINK_TYPE
-            for link in await self._repository.list_links(artifact.artifact_id)
+            for link in await reads.links(artifact.artifact_id)
         ):
             return True
         if (
             access.is_operator
             and artifact.status is db_models.TemporalArtifactStatus.COMPLETE
         ):
-            links = await self._repository.list_links(artifact.artifact_id)
+            links = await reads.links(artifact.artifact_id)
             producer_runs = {
                 (link.namespace, link.workflow_id, link.run_id)
                 for link in links
@@ -3989,10 +4263,7 @@ class TemporalArtifactService:
         for candidate in candidates:
             if self._is_service_principal(candidate):
                 continue
-            if await self._repository.principal_owns_linked_execution(
-                artifact_id=artifact.artifact_id,
-                principal=candidate,
-            ):
+            if await reads.owns_linked_execution(artifact.artifact_id, candidate):
                 return True
         return False
 
@@ -4558,11 +4829,15 @@ class TemporalArtifactService:
         )
 
     async def _current_preview(
-        self, artifact: db_models.TemporalArtifact
+        self,
+        artifact: db_models.TemporalArtifact,
+        reads: _PageReads | None = None,
     ) -> db_models.TemporalArtifact | None:
         preview_id = (artifact.metadata_json or {}).get("preview_artifact_id")
         if not preview_id:
             return None
+        if reads is not None:
+            await reads.load_previews()
         try:
             preview = await self._repository.get_artifact(str(preview_id))
             source = await self._preview_source(preview)
@@ -4570,8 +4845,8 @@ class TemporalArtifactService:
                 raise TemporalArtifactStateError(
                     "Artifact preview relationship is invalid"
                 )
-            await self._validate_retained_availability(artifact)
-            await self._validate_retained_availability(preview)
+            await self._validate_retained_availability(artifact, reads)
+            await self._validate_retained_availability(preview, reads)
             return preview
         except (TemporalArtifactNotFoundError, TemporalArtifactStateError):
             return None
@@ -5895,6 +6170,7 @@ class TemporalArtifactService:
     async def _validate_retained_availability(
         self,
         artifact: db_models.TemporalArtifact,
+        reads: _PageReads | None = None,
     ) -> None:
         """Use lifecycle authority before bytes or a new consumer claim."""
         if (
@@ -5904,25 +6180,14 @@ class TemporalArtifactService:
         ):
             raise TemporalArtifactStateError("Dependency artifact is not available")
         now = datetime.now(UTC)
-        expiry = artifact.expires_at
-        if expiry is not None and expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=UTC)
-        if (
-            expiry is not None
-            and expiry <= now
-            and artifact.retention_class
-            is not db_models.TemporalArtifactRetentionClass.PINNED
-            and not await self._repository.get_pin(artifact.artifact_id)
-            and not await self._repository.has_saved_definition_reference(
-                artifact.artifact_id
+        if not _expired_without_pin_class(artifact, now):
+            return
+        held = await reads.held(artifact.artifact_id, now=now) if reads else None
+        if held is None:
+            held = artifact.artifact_id in await self._repository.held_past_expiry(
+                [artifact.artifact_id], now=now
             )
-            and not await self._repository.has_active_journal_reference(
-                artifact.artifact_id
-            )
-            and not await self._repository.list_live_use_claims(
-                artifact.artifact_id, now=now
-            )
-        ):
+        if not held:
             raise TemporalArtifactStateError("Dependency artifact is expired")
 
     async def _verify_dependency_bytes(
@@ -6413,10 +6678,24 @@ class TemporalArtifactService:
     ) -> ArtifactReadPolicy:
         access = ArtifactAccessContext.require(access)
         await self._assert_artifact_read_access(artifact, access=access)
-        preview = await self._current_preview(artifact)
+        return await self._authorized_read_policy(artifact, access=access)
+
+    async def _authorized_read_policy(
+        self,
+        artifact: db_models.TemporalArtifact,
+        *,
+        access: ArtifactAccessContext,
+        reads: _PageReads | None = None,
+    ) -> ArtifactReadPolicy:
+        """Read policy of an artifact this request has already let ``access`` read.
+
+        The read decision is not made again, so an administrator's read is
+        recorded once per artifact and request.
+        """
+        preview = await self._current_preview(artifact, reads)
         retained = True
         try:
-            await self._validate_retained_availability(artifact)
+            await self._validate_retained_availability(artifact, reads)
         except TemporalArtifactStateError:
             retained = False
         if (
@@ -6433,6 +6712,7 @@ class TemporalArtifactService:
         raw_access_allowed = retained and await self._artifact_raw_access_allowed(
             artifact,
             access=access,
+            reads=reads,
         )
         default_read_ref = (
             preview_ref
@@ -6627,10 +6907,7 @@ class TemporalArtifactService:
         await self._assert_artifact_read_access(artifact, access=access)
         links = await self._repository.list_links(artifact.artifact_id)
         pinned = await self._repository.get_pin(artifact.artifact_id)
-        read_policy = await self.get_read_policy(
-            artifact=artifact,
-            access=access,
-        )
+        read_policy = await self._authorized_read_policy(artifact, access=access)
         return artifact, links, pinned is not None, read_policy
 
     async def list_authorized_collection(
@@ -7166,10 +7443,104 @@ class TemporalArtifactService:
         link_type: str | None = None,
         latest_only: bool = False,
     ) -> list[db_models.TemporalArtifact]:
+        artifacts, _reads, _more = await self._readable_for_execution(
+            namespace=namespace,
+            workflow_id=workflow_id,
+            run_id=run_id,
+            access=access,
+            link_type=link_type,
+            latest_only=latest_only,
+        )
+        return artifacts
+
+    async def list_execution_metadata(
+        self,
+        *,
+        namespace: str,
+        workflow_id: str,
+        run_id: str,
+        access: ArtifactAccessContext,
+        link_type: str | None = None,
+        latest_only: bool = False,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> tuple[
+        list[
+            tuple[
+                db_models.TemporalArtifact,
+                list[db_models.TemporalArtifactLink],
+                bool,
+                ArtifactReadPolicy,
+            ]
+        ],
+        str | None,
+    ]:
+        """A page of one execution's artifacts with their metadata and read policy.
+
+        Each artifact's read is decided once, and its links, pin, preview and
+        retention are read for the whole page, so a page costs a fixed number
+        of statements however many artifacts it holds. Without ``limit`` the
+        page is every readable artifact. The returned cursor names the page's
+        last artifact when another readable one follows; pass it back as
+        ``cursor`` to continue.
+        """
+        artifacts, reads, more = await self._readable_for_execution(
+            namespace=namespace,
+            workflow_id=workflow_id,
+            run_id=run_id,
+            access=access,
+            link_type=link_type,
+            latest_only=latest_only,
+            limit=limit,
+            cursor=cursor,
+        )
+        reads.narrow(artifacts)
+        rows = []
+        for artifact in artifacts:
+            rows.append(
+                (
+                    artifact,
+                    await reads.links(artifact.artifact_id),
+                    await reads.pinned(artifact.artifact_id),
+                    await self._authorized_read_policy(
+                        artifact, access=access, reads=reads
+                    ),
+                )
+            )
+        return rows, artifacts[-1].artifact_id if more else None
+
+    async def _readable_for_execution(
+        self,
+        *,
+        namespace: str,
+        workflow_id: str,
+        run_id: str,
+        access: ArtifactAccessContext,
+        link_type: str | None,
+        latest_only: bool,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> tuple[list[db_models.TemporalArtifact], _PageReads, bool]:
+        """Artifacts of one execution ``access`` may read, newest link first.
+
+        Also returns the page's reads and whether another readable artifact
+        follows. Unreadable ones are passed over without a trace, so a page
+        never shows that someone else's artifacts exist.
+        """
         access = ArtifactAccessContext.require(access)
-        principal = access.principal
-        if not principal:
+        if not access.principal:
             raise TemporalArtifactAuthorizationError("principal required")
+        reads = _PageReads(self._repository)
+
+        async def readable(artifact):
+            try:
+                await self._assert_artifact_read_access(
+                    artifact, access=access, reads=reads
+                )
+            except (TemporalArtifactAuthorizationError, TemporalArtifactNotFoundError):
+                return False
+            return True
+
         if latest_only and link_type:
             latest = await self._repository.latest_for_execution_link(
                 namespace=namespace,
@@ -7177,29 +7548,47 @@ class TemporalArtifactService:
                 run_id=run_id,
                 link_type=link_type,
             )
-            artifacts = [latest] if latest else []
-        else:
-            artifacts = await self._repository.list_for_execution(
-                namespace=namespace,
-                workflow_id=workflow_id,
-                run_id=run_id,
-                link_type=link_type,
-            )
-
+            reads.add([latest] if latest else [])
+            visible = [latest] if latest and await readable(latest) else []
+            return visible, reads, False
+        execution = {
+            "namespace": namespace,
+            "workflow_id": workflow_id,
+            "run_id": run_id,
+            "link_type": link_type,
+        }
+        # Read one past the page, to learn whether another follows, and enough
+        # rows at a time that unreadable ones cost few round trips.
+        batch_size = None if limit is None else max(limit + 1, 100)
         visible: list[db_models.TemporalArtifact] = []
-        for artifact in artifacts:
-            try:
-                await self._assert_artifact_read_access(
-                    artifact,
-                    access=access,
+        after = cursor
+        while True:
+            batch = await self._repository.list_for_execution(
+                **execution, after=after, limit=batch_size
+            )
+            if (
+                not batch
+                and after is not None
+                and after == cursor
+                and not await self._repository.is_linked_to_execution(
+                    artifact_id=cursor, **execution
                 )
-            except (
-                TemporalArtifactAuthorizationError,
-                TemporalArtifactNotFoundError,
             ):
-                continue
-            visible.append(artifact)
-        return visible
+                raise TemporalArtifactValidationError(
+                    "Artifact list cursor is no longer in this list; start again"
+                )
+            reads.add(batch)
+            for artifact in batch:
+                if limit is not None and len(visible) > limit:
+                    break
+                if await readable(artifact):
+                    visible.append(artifact)
+            if batch_size is None or len(batch) < batch_size or len(visible) > limit:
+                break
+            after = batch[-1].artifact_id
+        if limit is None or len(visible) <= limit:
+            return visible, reads, False
+        return visible[:limit], reads, True
 
     async def pin(
         self,
