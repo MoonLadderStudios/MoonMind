@@ -1819,14 +1819,20 @@ async def list_omnigent_bridge_session_events(
     has_earlier = (
         bool(page.rows) and earliest is not None and earliest < page.rows[0].sequence
     )
-    gap_after: int | None = effective_after
-    if tail:
-        # A tail page that reaches the oldest retained event reports what
-        # expired before it, the same way a forward read from the start does.
-        gap_after = 0 if page.rows and not has_earlier else None
     gap = None
-    if gap_after is not None and earliest is not None and gap_after + 1 < earliest:
-        gap = BridgeRetentionGap(requested_after=gap_after, earliest_available=earliest)
+    if tail:
+        # With nothing retained before the page, it names what expired below
+        # where it starts, as a forward read from the start does. That holds
+        # for an empty earlier page too: retention can pass ``before`` after
+        # the viewer opened, and the history below it is then gone.
+        if not has_earlier and effective_after > 0:
+            gap = BridgeRetentionGap(
+                requested_after=0, earliest_available=effective_after + 1
+            )
+    elif earliest is not None and effective_after + 1 < earliest:
+        gap = BridgeRetentionGap(
+            requested_after=effective_after, earliest_available=earliest
+        )
     delivered = page.rows[-1].sequence if page.rows else effective_after
     envelope = _terminal_envelope(session_row)
     terminal = (

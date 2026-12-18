@@ -108,20 +108,24 @@ class FakeJournal {
     const delivered = items.length ? end : tail ? end : after;
     const hasMore = delivered < this.latest;
     const terminal = this.terminal && !hasMore;
-    const gapAfter = tail ? (items.length && first === this.earliest ? 0 : null) : after;
+    const hasEarlier = items.length > 0 && first > this.earliest;
+    // A tail page with nothing retained before it, even an empty one, names
+    // what expired below where it starts.
+    const start = tail ? (items.length ? first : last! + 1) : after + 1;
+    let retentionGap = null;
+    if (tail && !hasEarlier && start > 1) retentionGap = { requestedAfter: 0, earliestAvailable: start };
+    if (!tail && after + 1 < this.earliest) retentionGap = { requestedAfter: after, earliestAvailable: this.earliest };
     return {
       schemaVersion: 'moonmind.bridge-session-events-page.v1',
       bridgeSessionId: this.bridgeSessionId,
       items,
-      after: tail ? first - 1 : after,
+      after: start - 1,
       nextCursor: items.length ? String(end) : null,
       hasMore,
-      hasEarlier: items.length > 0 && first > this.earliest,
+      hasEarlier,
       terminal,
       latestSequence: this.latest,
-      retentionGap: gapAfter != null && gapAfter + 1 < this.earliest
-        ? { requestedAfter: gapAfter, earliestAvailable: this.earliest }
-        : null,
+      retentionGap,
       terminalEnvelope: terminal ? TERMINAL_ENVELOPE : null,
     };
   }
@@ -366,6 +370,23 @@ describe('bridge stream retention gap and recovery', () => {
       'Events 1–40 are outside the retained replay window. Use diagnostic artifacts for missing evidence.',
     ]);
     expect(timelineRows()[0]?.kind).toBe('retention_gap');
+    expect(screen.queryByRole('button', { name: 'Load earlier events' })).toBeNull();
+  });
+
+  it('names the history below the shown events when it expired before Load earlier events', async () => {
+    const journal = new FakeJournal('brs-passed', 320);
+    serveJournals(journal);
+    renderPanel('brs-passed');
+    await waitFor(() => expect(shownSequences()).toEqual(range(121, 320)));
+
+    journal.earliest = 251;
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier events' }));
+    await waitFor(() => expect(gapRows()).toHaveLength(1));
+    expect(gapRows()[0]?.text).toBe(
+      'Events 1–120 are outside the retained replay window. Use diagnostic artifacts for missing evidence.',
+    );
+    expect(timelineRows()[0]?.kind).toBe('retention_gap');
+    expect(shownSequences()).toEqual(range(121, 320));
     expect(screen.queryByRole('button', { name: 'Load earlier events' })).toBeNull();
   });
 

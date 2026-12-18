@@ -1598,7 +1598,30 @@ def test_event_tail_page_names_history_expired_before_the_oldest_event() -> None
     assert oldest["retentionGap"] == {"requestedAfter": 0, "earliestAvailable": 3}
     assert below_retained["items"] == []
     assert below_retained["hasEarlier"] is False
-    assert below_retained["retentionGap"] is None
+    # The viewer may not have seen the gap yet, so the page names it again.
+    assert below_retained["retentionGap"] == {
+        "requestedAfter": 0,
+        "earliestAvailable": 3,
+    }
+
+
+@pytest.mark.parametrize("retained", [range(251, 401), range(0)])
+def test_earlier_page_names_history_that_expired_after_the_viewer_opened(
+    retained: range,
+) -> None:
+    # The viewer opened at 201-400; retention then removed everything below
+    # 251, or every event, before it asked for the page below 201.
+    client, _, _ = _build(store=_FakeStore(rows=_sequenced_rows(retained)))
+    route = f"{OMNIGENT_BRIDGE_MOUNT_PATH}/bridge-sessions/brs-1/events"
+
+    earlier = client.get(f"{route}?tail=true&before=201&limit=200").json()
+    first = client.get(f"{route}?tail=true&before=1&limit=200").json()
+
+    assert earlier["items"] == []
+    assert earlier["hasEarlier"] is False
+    assert earlier["retentionGap"] == {"requestedAfter": 0, "earliestAvailable": 201}
+    assert first["items"] == []
+    assert first["retentionGap"] is None
 
 
 def test_forward_event_page_reports_earlier_events() -> None:
