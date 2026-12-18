@@ -332,6 +332,10 @@ class _FakeProxy:
     async def list_agents(self):
         return [{"id": "agent-1", "name": "codex"}]
 
+    async def session_journal_supported(self) -> bool:
+        # The bundled Omnigent keeps no task journal.
+        return False
+
     async def get_resource(self, operation: str, session_id: str, value=None):
         self.resources.append((operation, session_id, value))
         if operation in {"workspace_file", "workspace_diff", "session_file"}:

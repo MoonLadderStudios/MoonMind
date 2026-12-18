@@ -62,6 +62,7 @@ _HOST = {
 _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "list_agents": ((), {}),
     "list_harnesses": ((), {}),
+    "get_server_info": ((), {}),
     "supports_session_process_home": ((), {}),
     "get_version": ((), {}),
     "get_host": (("h",), {}),
@@ -76,6 +77,7 @@ _CLIENT_CALLS: dict[str, tuple[tuple, dict]] = {
     "get_session": (("s",), {}),
     "list_session_child_sessions": (("s",), {}),
     "list_session_items": (("s",), {"after": "i"}),
+    "list_session_journal": (("s",), {"limit": 1, "after": "e"}),
     "post_event": (("s", {"type": "message"}), {}),
     "stream_events": (("s",), {}),
     "resolve_elicitation": (("s", "e", {}), {}),

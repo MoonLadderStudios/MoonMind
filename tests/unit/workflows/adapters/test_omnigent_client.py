@@ -1335,3 +1335,44 @@ async def test_session_read_sends_only_the_options_its_caller_chose() -> None:
             "refresh_state": "true",
         },
     ]
+
+
+@pytest.mark.asyncio
+async def test_journal_and_server_info_reads_send_only_what_the_caller_gives() -> None:
+    """Newer Omnigent servers page a session's task journal by entry cursor."""
+
+    requests: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode().partition("?")[0]
+        requests.append((path, dict(request.url.params)))
+        if path == "/v1/info":
+            return httpx.Response(200, json={"session_journal": True})
+        return httpx.Response(
+            200, json={"object": "list", "data": [], "has_more": False}
+        )
+
+    client = OmnigentHttpClient(
+        base_url="https://omnigent.test", transport=httpx.MockTransport(handler)
+    )
+
+    assert await client.get_server_info() == {"session_journal": True}
+    await client.list_session_journal("conv/1", limit=100)
+    await client.list_session_journal(
+        "conv/1", limit=2, order="asc", after="a" * 32, kind="status", step="patch"
+    )
+
+    assert requests == [
+        ("/v1/info", {}),
+        ("/v1/sessions/conv%2F1/journal", {"limit": "100"}),
+        (
+            "/v1/sessions/conv%2F1/journal",
+            {
+                "limit": "2",
+                "order": "asc",
+                "after": "a" * 32,
+                "kind": "status",
+                "step": "patch",
+            },
+        ),
+    ]

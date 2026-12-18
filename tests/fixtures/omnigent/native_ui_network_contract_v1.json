@@ -71,7 +71,7 @@
         "sha256": "c8aa170069e011271011c0c24b6da8617b14f8f0e98d641951bdc220bbaf8400"
       }
     ],
-    "routeCount": 38,
+    "routeCount": 39,
     "dimensions": [
       "pathPattern",
       "methods",
@@ -83,8 +83,8 @@
       "apiBaseDiscovery"
     ]
   },
-  "contractSha256": "7f2b44ea3af577eaafe8787b65507bff710390b6f3606bf43953a12734d02181",
-  "moonmindFacadeDigest": "9a58bf5cc1d740d51e5b407ea0b051cbbe6ec777cfe96cb91e9f3422404a2e81",
+  "contractSha256": "b61020747250b893d70bbd2c414914e31360078989ab39071af54b9e6fe81bb4",
+  "moonmindFacadeDigest": "f0430726b90558711c6c2212dfe1a1e5a39569ffb19eb4f1778148d6234d4528",
   "routes": [
     "liveness",
     "native_server_info",
@@ -96,6 +96,7 @@
     "get_session_agent",
     "get_session_environment",
     "list_child_sessions",
+    "session_journal",
     "get_session",
     "stream_events",
     "stream_events_websocket",

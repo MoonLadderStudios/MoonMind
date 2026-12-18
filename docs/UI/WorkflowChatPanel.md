@@ -302,6 +302,16 @@ MoonMind bridge = request and policy authority
 MoonMind artifacts = immutable workflow evidence
 ```
 
+### 10.1 Agent plan and progress
+
+Newer Omnigent servers keep a task journal for each session: the agent's plan, a status for each plan step, and notes. Only when the server's `/v1/info` advertises `session_journal` does the projected `/v1/info` advertise it, so a native client that understands it can show the Tasks tab. The bundled Omnigent and older native clients show nothing, and chat is unchanged.
+
+The facade serves `GET /v1/sessions/{chatBindingId}/journal` read-only for the bound session under `viewTranscript`, recomputed on every read. It forwards only Omnigent's paging query (`limit`, capped at 100, `order`, `after`, `before`, `kind` and `step`). Pages keep each entry's position, step, author and reviewed content. They drop links to saved Omnigent workflows and automation occurrences, withhold Omnigent's dispatch entries because they name other sessions, and show the provider session id as the binding id. Journal appends, input requests and `/v1/workflows` stay closed.
+
+The journal's live events are transient, and MoonMind's stream keeps only their status. A stripped entry would hide the full one in the client's id-keyed cache, so the facade stream never delivers them as entries. The client reads the pages after its newest entry when the stream reopens and merges entries by id. A status is the agent's own report about its plan and never changes Workflow, Step Execution or turn state.
+
+MoonMind does not capture the journal. Once the provider session is gone the read answers `410 omnigent_chat_journal_expired`. A server without journals answers `501 omnigent_chat_journal_unsupported`, and a failed or malformed read answers `503 omnigent_chat_journal_unavailable`, never an empty page.
+
 ## 11. Compatibility and diagnostics
 
 The existing MoonMind `ChatSessionView`, raw timeline, bridge event projection, resource evidence panel, and administrative diagnostics remain useful for:

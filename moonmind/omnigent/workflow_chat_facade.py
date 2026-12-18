@@ -70,6 +70,12 @@ CODE_IDEMPOTENCY_CONFLICT = "omnigent_chat_idempotency_conflict"
 # The session's children are unknown, which is not the same as having none.
 CODE_CHILD_SESSIONS_UNAVAILABLE = "omnigent_chat_child_sessions_unavailable"
 CODE_CHILD_SESSIONS_UNSUPPORTED = "omnigent_chat_child_sessions_unsupported"
+# The task journal: the server keeps none, its session is gone, it could not be
+# read, or the native client's cursor no longer names an entry.
+CODE_JOURNAL_UNSUPPORTED = "omnigent_chat_journal_unsupported"
+CODE_JOURNAL_EXPIRED = "omnigent_chat_journal_expired"
+CODE_JOURNAL_UNAVAILABLE = "omnigent_chat_journal_unavailable"
+CODE_JOURNAL_STALE_CURSOR = "omnigent_chat_journal_stale_cursor"
 
 
 class WorkflowChatFacadeError(OmnigentBridgeError):
@@ -295,6 +301,14 @@ FACADE_OPERATIONS: tuple[FacadeOperation, ...] = (
         name="list_child_sessions",
         method="GET",
         capability=CAP_VIEW_SUBAGENTS,
+    ),
+    # Read-only task journal of servers that advertise ``session_journal``.
+    # Its runner-only appends and input requests are not allowlisted.
+    _op(
+        rf"v1/sessions/{_SESSION}/journal",
+        name="session_journal",
+        method="GET",
+        requires_provider_session=False,
     ),
     # Session snapshot / bootstrap / history.
     _op(rf"v1/sessions/{_SESSION}", name="get_session", method="GET"),
@@ -618,6 +632,10 @@ __all__ = [
     "CODE_ENFORCEMENT_UNAVAILABLE",
     "CODE_IDEMPOTENCY_CONFLICT",
     "CODE_IDENTITY_SUBSTITUTION",
+    "CODE_JOURNAL_EXPIRED",
+    "CODE_JOURNAL_STALE_CURSOR",
+    "CODE_JOURNAL_UNAVAILABLE",
+    "CODE_JOURNAL_UNSUPPORTED",
     "CODE_MALFORMED_PAYLOAD",
     "CODE_OPERATION_DENIED",
     "CODE_PAYLOAD_TOO_LARGE",

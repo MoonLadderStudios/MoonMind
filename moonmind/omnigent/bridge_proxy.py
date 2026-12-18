@@ -53,6 +53,7 @@ from moonmind.omnigent.session_deletion import (
     build_capture_receipt,
     delete_captured_session,
 )
+from moonmind.omnigent.session_journal import JOURNAL_READ_TIMEOUT_SECONDS
 from moonmind.schemas.agent_runtime_models import (
     AgentExecutionRequest,
     AgentRuntimeStepExecutionLaunch,
@@ -569,6 +570,58 @@ class OmnigentBridgeSessionProxy:
             ) from exc
         except OmnigentClientError as exc:
             raise _bridge_client_error(exc, optional=True) from exc
+
+    async def session_journal_supported(self) -> bool:
+        """Whether the server keeps task journals: ``session_journal`` in ``/v1/info``.
+
+        A server that answers without the flag, or with anything but ``true``,
+        does not. A failed or late read raises, because it says nothing either way.
+        """
+
+        self._require_proxy_mode()
+        try:
+            async with asyncio.timeout(JOURNAL_READ_TIMEOUT_SECONDS):
+                info = await self._client.get_server_info()
+        except TimeoutError as exc:
+            raise OmnigentBridgeError(
+                "Omnigent did not describe its features in time",
+                failure_class="integration_error",
+                status_code=504,
+                code="omnigent_bridge_upstream_timeout",
+            ) from exc
+        except OmnigentClientError as exc:
+            raise _bridge_client_error(exc) from exc
+        return isinstance(info, dict) and info.get("session_journal") is True
+
+    async def list_session_journal(self, session_id: str, query: dict[str, Any]) -> Any:
+        """Return one page of a session's task journal."""
+
+        self._require_proxy_mode()
+        try:
+            async with asyncio.timeout(JOURNAL_READ_TIMEOUT_SECONDS):
+                return await self._client.list_session_journal(session_id, **query)
+        except TimeoutError as exc:
+            raise OmnigentBridgeError(
+                "Omnigent did not read the session journal in time",
+                failure_class="integration_error",
+                status_code=504,
+                code="omnigent_bridge_upstream_timeout",
+            ) from exc
+        except OmnigentClientError as exc:
+            body = exc.response_body
+            error = body.get("error") if isinstance(body, dict) else None
+            if (
+                exc.status_code == 400
+                and isinstance(error, dict)
+                and error.get("code") == "stale_cursor"
+            ):
+                raise OmnigentBridgeError(
+                    "The journal cursor no longer names an entry",
+                    failure_class="user_error",
+                    status_code=400,
+                    code="omnigent_bridge_stale_cursor",
+                ) from exc
+            raise _bridge_client_error(exc) from exc
 
     async def get_session_owner(self, session_id: str) -> BridgeSessionBinding | None:
         """Return the MoonMind identity bound to a provider ``session_id``.

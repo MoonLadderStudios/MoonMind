@@ -553,10 +553,14 @@ class OmnigentHttpClient:
             failure_class="integration_error",
         )
 
+    async def get_server_info(self) -> dict[str, Any]:
+        """Read the features the server advertises, as ``GET /v1/info`` lists them."""
+        return await self._request("GET", "/v1/info")
+
     async def supports_session_process_home(self) -> bool:
         """Require server support and this caller's operator admission authority."""
         try:
-            info = await self._request("GET", "/v1/info")
+            info = await self.get_server_info()
             if not isinstance(info, Mapping) or info.get("session_process_home") is not True:
                 return False
             if info.get("single_user") is True:
@@ -710,6 +714,20 @@ class OmnigentHttpClient:
             "GET",
             f"/v1/sessions/{quote(session_id, safe='')}/child_sessions",
             params=params,
+        )
+
+    async def list_session_journal(
+        self, session_id: str, *, limit: int, **query: str
+    ) -> dict[str, Any]:
+        """Read one page of a session's task journal (servers with ``session_journal``).
+
+        ``query`` takes the route's ``order``, ``after``, ``before``, ``kind`` and
+        ``step``.
+        """
+        return await self._request(
+            "GET",
+            f"/v1/sessions/{quote(session_id, safe='')}/journal",
+            params={"limit": limit, **query},
         )
 
     async def list_session_items(
