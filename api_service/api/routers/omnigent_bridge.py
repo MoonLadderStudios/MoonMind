@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, NamedTuple, TypeVar
+from typing import Annotated, Any, Literal, NamedTuple, TypeVar
 from uuid import uuid4
 
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
@@ -1770,15 +1770,15 @@ async def list_omnigent_bridge_session_events(
     after: int = Query(default=0, ge=0),
     cursor: int | None = Query(default=None, ge=0),
     limit: int = Query(default=100, ge=1, le=_BRIDGE_PAGE_MAX),
-    tail: bool = Query(
-        default=False,
-        description="Return the newest events instead of those after a cursor",
-    ),
-    before: int | None = Query(
-        default=None,
-        ge=1,
-        description="With tail, only return events with a lower sequence",
-    ),
+    # Annotated keeps plain defaults for callers outside FastAPI.
+    tail: Annotated[
+        bool,
+        Query(description="Return the newest events instead of those after a cursor"),
+    ] = False,
+    before: Annotated[
+        int | None,
+        Query(ge=1, description="With tail, only return events with a lower sequence"),
+    ] = None,
     _enabled: OmnigentBridgeConfig = Depends(_require_bridge_enabled),
     user: OperatorAdmission = Depends(get_instance_access),
     service: Any = Depends(_get_execution_service),

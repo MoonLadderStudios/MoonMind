@@ -283,7 +283,9 @@ describe('bridge event history with 200,000 events', () => {
     expect(journal.takeRequests()).toEqual(['limit=200&after=200000']);
     expect(shownSequences()).toEqual(range(199_401, 200_050));
     expect(statusText('brs-long')).toContain('Stream ended');
-  });
+    // Rendering four 200-event pages took over 5 s on a busy CI runner
+    // (under 1 s alone); the first-row budget above still applies.
+  }, 20_000);
 
   it('shows the newest page instead of replaying a long backlog after the tab was hidden', async () => {
     const journal = new FakeJournal('brs-hidden', 200_000);
