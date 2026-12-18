@@ -8,10 +8,10 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, and_, or_, select
+from sqlalchemy import Row, Select, String, and_, case, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -224,6 +224,20 @@ class RecurringScheduleRuntimeSummary:
     last_scheduled_for: datetime | None = None
     last_dispatch_status: str | None = None
     last_dispatch_error: str | None = None
+
+# Schedules list sorts the database can order by itself; the others read the
+# saved target or Temporal state.
+DATABASE_LIST_SORTS = frozenset({"updatedAt", "name", "cron", "timezone"})
+
+# Describes of schedules a listing lacks that one request runs at once.
+_RUNTIME_SUMMARY_DESCRIBES = 8
+
+@dataclass(frozen=True, slots=True)
+class RecurringListQuery:
+    """Schedules list filters the database applies, as case-insensitive substrings."""
+
+    schedule: str = ""  # name, ID or description
+    cadence: str = ""  # cron or timezone
 
 @dataclass(frozen=True, slots=True)
 class ManagedScheduleRefresh:
@@ -572,6 +586,46 @@ def _stored_runtime_summary(
         last_dispatch_status=definition.last_dispatch_status,
         last_dispatch_error=definition.last_dispatch_error,
     )
+
+def _unscheduled_runtime_summary(
+    definition: RecurringWorkflowDefinition,
+) -> RecurringScheduleRuntimeSummary:
+    """What the list shows for a definition without a Temporal schedule."""
+
+    if not definition.enabled:
+        return _stored_runtime_summary(definition)
+    # Saved before Temporal schedules existed; nothing will run it until
+    # reconciliation creates its schedule.
+    return RecurringScheduleRuntimeSummary(
+        next_run_at=None,
+        last_scheduled_for=definition.last_scheduled_for,
+        last_dispatch_status=definition.last_dispatch_status,
+        last_dispatch_error=(
+            "This definition has no Temporal schedule yet; schedule "
+            "reconciliation at API startup creates it."
+        ),
+    )
+
+def _contains_text(expression: Any, needle: str) -> Any:
+    """Match a case-insensitive substring, as the list's Python filters do."""
+
+    escaped = needle.replace("/", "//").replace("%", "/%").replace("_", "/_")
+    return func.lower(expression).like(func.lower(f"%{escaped}%"), escape="/")
+
+def _uuid_text(column: Any, dialect: str) -> Any:
+    """A definition ID as the list shows it: hyphenated lowercase hex."""
+
+    if dialect != "sqlite":
+        return cast(column, String)
+    # SQLite keeps a UUID as its 32 hex digits.
+    parts = [
+        func.substr(column, start, length, type_=String)
+        for start, length in ((1, 8), (9, 4), (13, 4), (17, 4), (21, 12))
+    ]
+    text = parts[0]
+    for part in parts[1:]:
+        text = text + "-" + part
+    return text
 
 def _runtime_summary_from_schedule(
     definition: RecurringWorkflowDefinition,
@@ -934,6 +988,123 @@ class RecurringWorkflowsService:
         ).offset(max(0, int(offset))).limit(max(1, min(int(limit), 500)))
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    def _list_conditions(self, query: RecurringListQuery) -> list[Any]:
+        model = RecurringWorkflowDefinition
+        conditions: list[Any] = []
+        if self._owner_id is not None:
+            conditions.append(model.owner_id == self._owner_id)
+        if query.schedule:
+            dialect = self._session.get_bind().dialect.name
+            listed_text = (
+                model.name
+                + " "
+                + _uuid_text(model.id, dialect)
+                + " "
+                + func.coalesce(model.description, "")
+            )
+            conditions.append(_contains_text(listed_text, query.schedule))
+        if query.cadence:
+            conditions.append(
+                _contains_text(model.cron + " " + model.timezone, query.cadence)
+            )
+        return conditions
+
+    async def count_matching_definitions(
+        self, query: RecurringListQuery
+    ) -> tuple[int, int]:
+        """Count the definitions a list query matches, and the enabled ones."""
+
+        model = RecurringWorkflowDefinition
+        stmt = (
+            select(func.count(), func.count(case((model.enabled.is_(True), 1))))
+            .select_from(model)
+            .where(*self._list_conditions(query))
+        )
+        total, enabled = (await self._session.execute(stmt)).one()
+        return int(total), int(enabled)
+
+    async def list_definition_page(
+        self,
+        query: RecurringListQuery,
+        *,
+        sort: str,
+        descending: bool,
+        offset: int,
+        limit: int,
+    ) -> list[RecurringWorkflowDefinition]:
+        """Load one page of matching definitions in a ``DATABASE_LIST_SORTS`` order.
+
+        The ID breaks ties in the same direction. Text sorts compare code
+        points, as the list's own sorts do, whatever PostgreSQL's locale.
+        """
+
+        model = RecurringWorkflowDefinition
+        key: Any = model.updated_at
+        if sort == "name":
+            key = func.lower(model.name)
+        elif sort in ("cron", "timezone"):
+            key = getattr(model, sort)
+        if sort != "updatedAt" and self._session.get_bind().dialect.name == "postgresql":
+            key = key.collate("C")
+        order = (key.desc(), model.id.desc()) if descending else (key, model.id)
+        stmt = (
+            select(model)
+            .where(*self._list_conditions(query))
+            .order_by(*order)
+            .offset(max(0, int(offset)))
+            .limit(max(1, int(limit)))
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def list_definition_outlines(
+        self,
+        query: RecurringListQuery,
+        *,
+        enabled_only: bool = False,
+        with_target: bool = False,
+    ) -> list[Row[Any]]:
+        """Read matching definitions without their target, policy or description.
+
+        An outline carries what a schedule's state, its column sort keys and
+        the Updated filter read. Add the target for filters and sorts derived
+        from it.
+        """
+
+        model = RecurringWorkflowDefinition
+        columns: list[Any] = [
+            model.id,
+            model.enabled,
+            model.name,
+            model.cron,
+            model.timezone,
+            model.updated_at,
+            model.temporal_schedule_id,
+            model.next_run_at,
+            model.last_scheduled_for,
+            model.last_dispatch_status,
+            model.last_dispatch_error,
+        ]
+        if with_target:
+            columns.append(model.target)
+        stmt = select(*columns).where(*self._list_conditions(query))
+        if enabled_only:
+            stmt = stmt.where(model.enabled.is_(True))
+        return list((await self._session.execute(stmt)).all())
+
+    async def definitions_by_id(
+        self, definition_ids: Sequence[UUID]
+    ) -> list[RecurringWorkflowDefinition]:
+        """Load whole definitions in the given order, skipping another owner's."""
+
+        if not definition_ids:
+            return []
+        model = RecurringWorkflowDefinition
+        stmt = select(model).where(model.id.in_(list(definition_ids)))
+        if self._owner_id is not None:
+            stmt = stmt.where(model.owner_id == self._owner_id)
+        found = {item.id: item for item in (await self._session.execute(stmt)).scalars()}
+        return [found[item] for item in definition_ids if item in found]
 
     async def get_definition(self, definition_id: UUID) -> RecurringWorkflowDefinition:
         """Load a schedule; another owner's is not found, like a missing one."""
@@ -3784,21 +3955,8 @@ class RecurringWorkflowsService:
     ) -> RecurringScheduleRuntimeSummary:
         """Return the current Temporal schedule timing/status projection."""
 
-        fallback = _stored_runtime_summary(definition)
         if not definition.temporal_schedule_id:
-            if not definition.enabled:
-                return fallback
-            # Saved before Temporal schedules existed; nothing will run it until
-            # reconciliation creates its schedule.
-            return RecurringScheduleRuntimeSummary(
-                next_run_at=None,
-                last_scheduled_for=definition.last_scheduled_for,
-                last_dispatch_status=definition.last_dispatch_status,
-                last_dispatch_error=(
-                    "This definition has no Temporal schedule yet; schedule "
-                    "reconciliation at API startup creates it."
-                ),
-            )
+            return _unscheduled_runtime_summary(definition)
 
         try:
             description = await self._adapter.describe_schedule(
@@ -3820,7 +3978,7 @@ class RecurringWorkflowsService:
                 definition.id,
                 exc,
             )
-            return fallback
+            return _stored_runtime_summary(definition)
 
         return _runtime_summary_from_schedule(definition, description)
 
@@ -3834,8 +3992,10 @@ class RecurringWorkflowsService:
         same Temporal state for every page, sort and filter without one call
         per schedule. The listing is eventually consistent: a schedule it
         lacks (just created, or gone) is described on its own, which keeps
-        the not-found result. When Temporal cannot list, every schedule shows
-        its stored fields, as one that cannot be described does.
+        the not-found result; at most ``_RUNTIME_SUMMARY_DESCRIBES`` describes
+        are outstanding, and cancelling the call cancels them. When Temporal
+        cannot list, every schedule shows its stored fields, as one that
+        cannot be described does.
         """
 
         definition_list = list(definitions)
@@ -3850,27 +4010,43 @@ class RecurringWorkflowsService:
                 )
                 listing = None
 
-        async def summary(
-            definition: RecurringWorkflowDefinition,
-        ) -> RecurringScheduleRuntimeSummary:
-            if definition.temporal_schedule_id:
-                if listing is None:
-                    return _stored_runtime_summary(definition)
-                listed = listing.get(make_schedule_id(definition.id))
-                # Servers without advanced visibility list schedules bare.
-                if (
-                    _object_value(listed, "schedule") is not None
-                    and _object_value(listed, "info") is not None
-                ):
-                    return _runtime_summary_from_schedule(definition, listed)
-            return await self.runtime_summary_for_definition(definition)
+        summaries: dict[UUID, RecurringScheduleRuntimeSummary] = {}
+        unlisted: list[RecurringWorkflowDefinition] = []
+        for definition in definition_list:
+            if not definition.temporal_schedule_id:
+                summaries[definition.id] = _unscheduled_runtime_summary(definition)
+                continue
+            if listing is None:
+                summaries[definition.id] = _stored_runtime_summary(definition)
+                continue
+            listed = listing.get(make_schedule_id(definition.id))
+            # Servers without advanced visibility list schedules bare.
+            if (
+                _object_value(listed, "schedule") is not None
+                and _object_value(listed, "info") is not None
+            ):
+                summaries[definition.id] = _runtime_summary_from_schedule(
+                    definition, listed
+                )
+            else:
+                unlisted.append(definition)
 
-        results = await asyncio.gather(
-            *(summary(definition) for definition in definition_list)
-        )
-        return dict(zip((definition.id for definition in definition_list), results))
+        pending = iter(unlisted)
+
+        async def describe_pending() -> None:
+            for definition in pending:
+                summaries[definition.id] = await self.runtime_summary_for_definition(
+                    definition
+                )
+
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(_RUNTIME_SUMMARY_DESCRIBES, len(unlisted))):
+                group.create_task(describe_pending())
+        return {definition.id: summaries[definition.id] for definition in definition_list}
 
 __all__ = [
+    "DATABASE_LIST_SORTS",
+    "RecurringListQuery",
     "RecurringScheduleRuntimeSummary",
     "RecurringWorkflowAuthorizationError",
     "RecurringWorkflowConflictError",

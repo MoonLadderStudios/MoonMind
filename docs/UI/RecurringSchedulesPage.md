@@ -356,13 +356,18 @@ Endpoint purposes:
 Definition fields are listed in the data contract of `docs/UI/RecurringScheduleDetailsPage.md`.
 
 The router returns result-level `count`, `activeCount`, `next24hCount`,
-`attentionCount`, and action permissions. It filters and sorts every matching
-schedule, with the ID breaking ties in the requested direction, before cursor
-paging, so counts include off-page rows and do not change with the sort. Rows,
-filters, sort keys, and counts read one schedule state: one Temporal schedule
-listing per request (a describe only for a schedule it lacks), or stored fields
-when Temporal cannot be read. A next run Temporal reports as absent, as for a
-paused or missing schedule, stays absent instead of reviving the stored time.
+`attentionCount`, and action permissions. Every matching schedule is ordered,
+with the ID breaking ties in the requested direction, before cursor paging, so
+counts include off-page rows and do not change with the sort. The database
+applies the Schedule and Cadence filters and, for `updatedAt`, `name`, `cron`
+and `timezone` sorts, the code-point order, page and counts; other filters and
+sorts read narrow rows, and only page rows load whole. Rows, filters, sort
+keys, and counts read one schedule state: one Temporal listing per request, or
+stored fields when Temporal cannot be read. A schedule the listing lacks is
+described, at most eight at once, only for its row or the due and attention
+counts, which need every enabled match. A next run Temporal reports as absent,
+as for a paused or missing schedule, stays absent instead of reviving the
+stored time.
 The admitted operator can manage every instance schedule; the UI
 must use the returned action fields and disabled reasons rather than infer
 permissions from scope or owner fields. Delete additionally requires the

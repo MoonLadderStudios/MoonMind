@@ -22,6 +22,8 @@ from api_service.services.provider_profile_runtime import (
     ProviderProfileRuntimeMismatchError,
 )
 from api_service.services.recurring_workflows_service import (
+    DATABASE_LIST_SORTS,
+    RecurringListQuery,
     RecurringScheduleRuntimeSummary,
     RecurringWorkflowAuthorizationError,
     RecurringWorkflowConflictError,
@@ -41,6 +43,9 @@ from moonmind.workflows.temporal.client import TemporalClientAdapter
 router = APIRouter(prefix="/api/recurring-workflows", tags=["recurring-workflows"])
 logger = logging.getLogger(__name__)
 _MIN_AWARE_DATETIME = datetime.min.replace(tzinfo=UTC)
+# List sorts that read the saved target, and ones that read schedule state.
+_TARGET_SORTS = frozenset({"providerProfile", "target", "repository"})
+_RUNTIME_SORTS = frozenset({"state", "nextRunAt", "lastScheduledFor", "dispatch"})
 
 class RecurringWorkflowActionPermissionsModel(BaseModel):
     """Action availability for a recurring schedule visible to the caller."""
@@ -474,35 +479,47 @@ def _contains(value: object, needle: str) -> bool:
         return True
     return needle.lower() in str(value or "").lower()
 
-def _matches_recurring_filters(
+def _matches_saved_filters(
     definition: RecurringWorkflowDefinition,
-    runtime_summary: RecurringScheduleRuntimeSummary | None,
     *,
-    schedule: str,
-    state: str,
     provider_profile: str,
     target: str,
     repository: str,
-    cadence: str,
+    updated: str,
+) -> bool:
+    """Filters on saved fields the database does not evaluate.
+
+    A filter left empty reads nothing, so a narrow row without its target
+    passes the ones that need it.
+    """
+
+    checks = (
+        (provider_profile, lambda: _definition_provider_profile(definition)),
+        (
+            target,
+            lambda: f"{_definition_target_kind(definition)} "
+            f"{_definition_target_label(definition)}",
+        ),
+        (repository, lambda: _definition_repository(definition)),
+        (updated, lambda: definition.updated_at),
+    )
+    return all(_contains(value(), needle) for needle, value in checks if needle)
+
+def _matches_runtime_filters(
+    definition: RecurringWorkflowDefinition,
+    runtime_summary: RecurringScheduleRuntimeSummary | None,
+    *,
+    state: str,
     next_run: str,
     last_scheduled: str,
     dispatch: str,
-    updated: str,
 ) -> bool:
     return (
-        _contains(f"{definition.name} {definition.id} {definition.description or ''}", schedule)
-        and _contains(
+        _contains(
             f"{_definition_state(definition, runtime_summary)} "
             f"{_definition_state_label(definition, runtime_summary)}",
             state,
         )
-        and _contains(_definition_provider_profile(definition), provider_profile)
-        and _contains(
-            f"{_definition_target_kind(definition)} {_definition_target_label(definition)}",
-            target,
-        )
-        and _contains(_definition_repository(definition), repository)
-        and _contains(f"{definition.cron} {definition.timezone}", cadence)
         and _contains(
             _effective_value(definition, runtime_summary, "next_run_at"), next_run
         )
@@ -515,24 +532,7 @@ def _matches_recurring_filters(
             f"{_effective_value(definition, runtime_summary, 'last_dispatch_error') or ''}",
             dispatch,
         )
-        and _contains(definition.updated_at, updated)
     )
-
-async def _list_all_definitions(
-    service: RecurringWorkflowsService,
-) -> list[RecurringWorkflowDefinition]:
-    definitions: list[RecurringWorkflowDefinition] = []
-    offset = 0
-    page_size = 500
-    while True:
-        page = await service.list_definitions(
-            limit=page_size,
-            offset=offset,
-        )
-        definitions.extend(page)
-        if len(page) < page_size:
-            return definitions
-        offset += page_size
 
 def _recurring_metrics(
     definitions: list[RecurringWorkflowDefinition],
@@ -684,41 +684,81 @@ async def list_recurring_workflows(
 
     offset = _offset_from_cursor(cursor)
     page_size = max(1, min(int(limit), 500))
+    descending = sort_dir == "desc"
     # Every sort and filter orders, pages and counts the same matching rows,
     # from one read of their Temporal state, so changing only the sort or
     # adding a filter that matches every row changes neither order nor metrics.
-    definitions = await _list_all_definitions(service)
-    runtime_summaries = await service.runtime_summaries_for_definitions(definitions)
-    matching = [
-        item
-        for item in definitions
-        if _matches_recurring_filters(
-            item,
-            runtime_summaries.get(item.id),
-            schedule=schedule,
-            state=state,
-            provider_profile=provider_profile,
-            target=target,
-            repository=repository,
-            cadence=cadence,
-            next_run=next_run,
-            last_scheduled=last_scheduled,
-            dispatch=dispatch,
-            updated=updated,
+    # The database applies the Schedule and Cadence filters; only the page
+    # loads whole definitions.
+    query = RecurringListQuery(schedule=schedule, cadence=cadence)
+    saved_filters = {
+        "provider_profile": provider_profile,
+        "target": target,
+        "repository": repository,
+        "updated": updated,
+    }
+    runtime_filters = {
+        "state": state,
+        "next_run": next_run,
+        "last_scheduled": last_scheduled,
+        "dispatch": dispatch,
+    }
+    by_runtime = sort in _RUNTIME_SORTS or any(runtime_filters.values())
+    if sort in DATABASE_LIST_SORTS and not by_runtime and not any(saved_filters.values()):
+        count, active_count = await service.count_matching_definitions(query)
+        page_items = await service.list_definition_page(
+            query, sort=sort, descending=descending, offset=offset, limit=page_size
         )
-    ]
-    matching.sort(
-        key=lambda item: (
-            _recurring_sort_value(item, runtime_summaries.get(item.id), sort),
-            str(item.id),
-        ),
-        reverse=sort_dir == "desc",
-    )
-    page_items = matching[offset : offset + page_size]
-    count = len(matching)
-    active_count, next_24h_count, attention_count = _recurring_metrics(
-        matching, runtime_summaries
-    )
+        # Only enabled schedules can be due or need attention, so the other
+        # rows need their schedule state only on the page.
+        outlines = await service.list_definition_outlines(query, enabled_only=True)
+        outlined = {item.id for item in outlines}
+        runtime_summaries = await service.runtime_summaries_for_definitions(
+            [*outlines, *(item for item in page_items if item.id not in outlined)]
+        )
+        _, next_24h_count, attention_count = _recurring_metrics(
+            outlines, runtime_summaries
+        )
+    else:
+        outlines = [
+            item
+            for item in await service.list_definition_outlines(
+                query,
+                with_target=sort in _TARGET_SORTS
+                or any((provider_profile, target, repository)),
+            )
+            if _matches_saved_filters(item, **saved_filters)
+        ]
+        runtime_summaries = {}
+        if by_runtime:
+            runtime_summaries = await service.runtime_summaries_for_definitions(
+                outlines
+            )
+            outlines = [
+                item
+                for item in outlines
+                if _matches_runtime_filters(
+                    item, runtime_summaries.get(item.id), **runtime_filters
+                )
+            ]
+        outlines.sort(
+            key=lambda item: (
+                _recurring_sort_value(item, runtime_summaries.get(item.id), sort),
+                str(item.id),
+            ),
+            reverse=descending,
+        )
+        page_ids = [item.id for item in outlines[offset : offset + page_size]]
+        if not by_runtime:
+            shown = set(page_ids)
+            runtime_summaries = await service.runtime_summaries_for_definitions(
+                [item for item in outlines if item.enabled or item.id in shown]
+            )
+        count = len(outlines)
+        active_count, next_24h_count, attention_count = _recurring_metrics(
+            outlines, runtime_summaries
+        )
+        page_items = await service.definitions_by_id(page_ids)
 
     next_offset = offset + page_size
     next_page_token = _cursor_from_offset(next_offset) if next_offset < count else None
