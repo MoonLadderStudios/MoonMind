@@ -209,7 +209,8 @@ def terminal_attempt_outcome(
         deadline = started + timedelta(seconds=RUNTIME_UNAVAILABLE_COOLDOWN_SECONDS)
         return OUTCOME_RUNTIME_UNAVAILABLE, "fresh_retry", deadline.isoformat()
     if no_work:
-        return "no_work", "fresh_retry", ""
+        outcome = "implemented" if evidence.get("mergedPartialPreserved") is True else "no_work"
+        return outcome, "fresh_retry", ""
     return "failed", "", ""
 
 

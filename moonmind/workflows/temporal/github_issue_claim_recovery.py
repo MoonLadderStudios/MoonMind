@@ -721,6 +721,74 @@ async def _runtime_no_work(
     return checkpoints
 
 
+async def _merged_partial_preservation(receipt, handoff, service):
+    """Verify a historical PR is integrated, not a branch to resume."""
+    from moonmind.workflows.temporal.github_issue_lifecycle import (
+        SETTLED_RECOVERY_NEEDED,
+        interpret_issue,
+    )
+
+    if (
+        handoff.activity != "awaiting-review"
+        or handoff.outcome != "implemented"
+        or handoff.next_action != "continue_review"
+        or handoff.saved_branch
+        or handoff.saved_sha
+    ):
+        raise ValueError("existing_handoff_requires_recovery")
+    issue = await service.get_issue(repo=receipt.repository, issue_number=receipt.issue_number)
+    if not issue.get("ok"):
+        raise ValueError("merged_partial_issue_unavailable")
+    if interpret_issue(issue.get("issue") or {}).settled != SETTLED_RECOVERY_NEEDED:
+        raise ValueError("existing_handoff_requires_recovery")
+    workflow_id = receipt.owner.split("/", 1)[1]
+    try:
+        pr = await service.read_pull_request(
+            receipt.repository, handoff.pr_url, admitted_workflow_id=workflow_id
+        )
+        base = (pr.get("base") or {}).get("ref")
+        head = (pr.get("head") or {}).get("sha")
+        merge = pr.get("merge_commit_sha")
+        if (
+            pr.get("state") != "closed"
+            or pr.get("merged") is not True
+            or not base
+            or not re.fullmatch(r"[0-9a-f]{40,64}", str(head or ""))
+            or not re.fullmatch(r"[0-9a-f]{40,64}", str(merge or ""))
+            or (handoff.pr_head and handoff.pr_head != head)
+            or (
+                handoff.pr_base
+                and re.sub(r"^(?:refs/remotes/origin/|refs/heads/|origin/)", "", handoff.pr_base)
+                != base
+            )
+        ):
+            raise ValueError("merged_partial_not_preserved")
+        target = await service.read_repository_target(
+            receipt.repository, admitted_workflow_id=workflow_id
+        )
+        if (
+            target.get("ref") != f"refs/heads/{base}"
+            or not re.fullmatch(r"[0-9a-f]{40,64}", str(target.get("revision") or ""))
+            or not (
+                target["revision"] == merge
+                or await service.commit_is_ancestor(
+                    receipt.repository, merge, target["revision"],
+                    admitted_workflow_id=workflow_id,
+                )
+            )
+        ):
+            raise ValueError("merged_partial_not_preserved")
+    except httpx.HTTPError:
+        raise ValueError("merged_partial_pr_unavailable") from None
+    return {
+        "saveMethod": "pr_head_verified",
+        "prUrl": handoff.pr_url,
+        "prHeadSha": head,
+        "prBase": base,
+        "preservationVerified": True,
+    }
+
+
 async def reconcile_local_claims(
     *,
     state: dict[str, Any],
@@ -860,10 +928,17 @@ async def reconcile_local_claims(
                     if (
                         handoff is None
                         or handoff.operator_hold
-                        or handoff.pr_url
-                        or handoff.saved_branch
+                        or (not handoff.pr_url and handoff.saved_branch)
                     ):
                         raise ValueError("existing_handoff_requires_recovery")
+                    merged_partial = bool(handoff.pr_url)
+                    saved = (receipt.finalization_json or {}).get("plan") or {}
+                    resume_merged_release = bool(
+                        merged_partial
+                        and (saved.get("transition") or {}).get("fromSettled") == "recovery_needed"
+                        and saved.get("disposition") == "to_available"
+                        and (saved.get("attempt_handoff") or {}).get("outcome") == "implemented"
+                    )
                     listed = await claim_service.list_issue_comments(
                         repo=receipt.repository, issue_number=receipt.issue_number
                     )
@@ -889,7 +964,7 @@ async def reconcile_local_claims(
                         # the same way here as when the next attempt is admitted.
                         now_epoch=now.timestamp(),
                         reset_authorizer_id=receipt.actor_id,
-                        pending_outcome=(
+                        pending_outcome=None if merged_partial else (
                             receipt.attempt_id,
                             OUTCOME_RUNTIME_UNAVAILABLE if runtime_unavailable else "no_work",
                         ),
@@ -900,6 +975,23 @@ async def reconcile_local_claims(
                         "cooling_down",
                     }:
                         raise ValueError("retry_lineage_requires_recovery")
+                    if merged_partial and (
+                        not lineage.lineage
+                        or lineage.lineage[-1].get("attemptId") != receipt.attempt_id
+                    ):
+                        raise ValueError("merged_partial_successor_observed")
+                    if resume_merged_release:
+                        # The ordinary finalizer revalidates its exact destination
+                        # and resumes the immutable label/comment operation.
+                        result.update(await finalize_failed_attempt(
+                            repository=receipt.repository,
+                            issue_number=receipt.issue_number,
+                            from_settled="recovery_needed",
+                            service=claim_service,
+                            claim_store=store,
+                            claim_receipt=receipt,
+                        ))
+                        continue
                     remaining = min(handoff.retry_remaining, lineage.retry_remaining)
                     intent = (receipt.finalization_json or {}).get("intent")
                     if not isinstance(intent, dict):
@@ -931,6 +1023,29 @@ async def reconcile_local_claims(
                             freshRetryAllowed=False,
                             blockingReason=recovery_reason,
                         )
+                    preservation_evidence = {
+                        "saveMethod": "explicit_no_work",
+                        "trustworthyNoWork": True,
+                    }
+                    mutation_outcome = "verified_absent"
+                    if merged_partial:
+                        if blocked_intent or remaining <= 0 or lineage.reason_code != "allowed":
+                            raise ValueError("merged_partial_retry_not_allowed")
+                        preservation_evidence = await _merged_partial_preservation(
+                            receipt, handoff, claim_service
+                        )
+                        mutation_outcome = "confirmed"
+                        disposition_evidence = {
+                            "mergedPartialPreserved": True,
+                            "freshRetryAllowed": True,
+                            "retryRemaining": remaining,
+                        }
+                        recovery_reason = (
+                            f"Partial work from {handoff.pr_url} is integrated into the current "
+                            "default branch. The original writer and descendants stopped and "
+                            "their workspace preservation was verified. Reassess the remaining "
+                            "requirements from current source; this is not completion or a retry reset."
+                        )
                     next_action = (
                         "obtain_attention"
                         if blocked_intent or not (remaining or runtime_unavailable)
@@ -945,21 +1060,18 @@ async def reconcile_local_claims(
                                 or ("completed" if completed else "failed")
                             ),
                             primary_outcome=str(intent.get("executionEvent") or "").strip(),
-                            from_settled="in_progress",
+                            from_settled="recovery_needed" if merged_partial else "in_progress",
                             writer_evidence={
                                 "writersStopped": True,
                                 "stopMethod": "runtime_quiescence",
                                 "stopEvidence": f"Temporal owner and descendants closed; runtime cleanup verified: {receipt.owner}",
                             },
                             mutation_evidence={
-                                "pushOutcome": "verified_absent",
-                                "prOutcome": "verified_absent",
-                                "mergeOutcome": "verified_absent",
+                                "pushOutcome": mutation_outcome,
+                                "prOutcome": mutation_outcome,
+                                "mergeOutcome": mutation_outcome,
                             },
-                            preservation_evidence={
-                                "saveMethod": "explicit_no_work",
-                                "trustworthyNoWork": True,
-                            },
+                            preservation_evidence=preservation_evidence,
                             disposition_evidence=disposition_evidence,
                             remaining_requirements=retained_requirements,
                             reason=recovery_reason,
@@ -985,22 +1097,23 @@ async def reconcile_local_claims(
                     and re.fullmatch(r"[a-z][a-z0-9_]{0,80}", code)
                     else type(exc).__name__
                 )
-        results.append(
-            {
-                key: result[key]
-                for key in (
-                    "owner",
-                    "issueNumber",
-                    "repository",
-                    "released",
-                    # Ownership can end while the terminal bookkeeping is still
-                    # pending; the sweep must report both facts, not one.
-                    "ownershipEnded",
-                    "reasonCode",
-                )
-                if key in result
-            }
-        )
+        finally:
+            results.append(
+                {
+                    key: result[key]
+                    for key in (
+                        "owner",
+                        "issueNumber",
+                        "repository",
+                        "released",
+                        # Ownership can end while the terminal bookkeeping is still
+                        # pending; the sweep must report both facts, not one.
+                        "ownershipEnded",
+                        "reasonCode",
+                    )
+                    if key in result
+                }
+            )
     state.setdefault("localClaimCursor", {})[cursor_key] = (
         results[-1]["owner"]
         if results and (len(receipts) == MAX_CLAIMS or len(results) < len(receipts))

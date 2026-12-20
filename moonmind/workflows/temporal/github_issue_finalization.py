@@ -521,6 +521,13 @@ def choose_disposition(evidence: Mapping[str, Any] | None) -> dict[str, Any]:
             "summary": "Safe unfinished portable work becomes recovery-needed.",
             "schedulesReplacement": False,
         }
+    if data.get("mergedPartialPreserved") is True and data.get("freshRetryAllowed") is True:
+        return {
+            "disposition": DISPOSITION_AVAILABLE,
+            "reasonCode": "merged_partial_preserved",
+            "summary": "Stopped owner's partial work is on the current default branch; reassess the open issue with history retained.",
+            "schedulesReplacement": False,
+        }
     if _truthy(data.get("trustworthyNoWork", data.get("trustworthy_no_work"))) and _truthy(
         data.get("freshRetryAllowed", data.get("fresh_retry_allowed"))
     ):
@@ -937,6 +944,7 @@ def _transition_evidence_for_disposition(
         return {
             "writers_stopped": True,
             "terminal_proof": _truthy(data.get("terminalProof", data.get("terminal_proof", True))),
+            "merged_partial_preserved": data.get("mergedPartialPreserved") is True,
         }
     if target == DISPOSITION_CODE_REVIEW:
         return {
