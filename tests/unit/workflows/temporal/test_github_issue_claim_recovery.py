@@ -1440,3 +1440,107 @@ async def test_a_generic_dispatch_failure_before_any_runtime_is_released_for_ret
     continued = parse_attempt_comment(state["comments"][-1]["body"]).handoff
     assert continued.predecessor_attempt_id == handoff.attempt_id
     assert continued.retry_remaining == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [
+    None, "interrupted", "running", "unknown_runtime", "wrong_target", "not_merged",
+    "not_contained", "hold", "live_successor", "ended_successor", "prior_head_mismatch",
+])
+async def test_merged_partial_handoff_releases_to_normal_search_without_reset(
+    journey, monkeypatch, fault
+):
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/merged-partial-owner"
+    await _announce(service, owner)
+    prior = await store.get(owner)
+    review = replace(
+        parse_attempt_comment(prior.comment_body).handoff,
+        activity="awaiting-review",
+        outcome="implemented",
+        next_action="continue_review",
+        pr_url="https://github.com/example/repo/pull/7",
+        pr_head="d" * 40 if fault == "prior_head_mismatch" else "",
+    )
+    await publish_claim_comment(store, prior, service, render_attempt_comment(review))
+    state["labels"] = ["status: recovery-needed", "enhancement"]
+    if fault == "hold":
+        state["labels"].append("status: needs-attention")
+    if fault in {"live_successor", "ended_successor"}:
+        state["comments"].append({
+            "id": 999, "user": {"id": 123, "login": "fixture-owner"},
+            "body": render_attempt_comment(replace(
+                review, attempt_id="att-other-deployment-01",
+                activity="active" if fault == "live_successor" else "released",
+                writers_stopped=fault == "ended_successor",
+                lease_expires_at=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                lease_renewed_at=datetime.now(UTC).isoformat(),
+            )),
+        })
+    original = state["comments"][0]["body"]
+    head, merge, current = ("a" * 40, "b" * 40, "c" * 40)
+    pr = {
+        "number": 7, "state": "closed", "merged": fault != "not_merged",
+        "merge_commit_sha": merge, "head": {"sha": head},
+        "base": {"ref": "main", "repo": {"full_name": "example/repo"}},
+    }
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value=pr))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(return_value={
+        "ref": "refs/heads/other" if fault == "wrong_target" else "refs/heads/main",
+        "revision": current,
+    }))
+    monkeypatch.setattr(service, "commit_is_ancestor", AsyncMock(return_value=fault != "not_contained"))
+    if fault == "unknown_runtime":
+        monkeypatch.setattr(recovery, "_runtime_no_work", AsyncMock(side_effect=ValueError("runtime_cleanup_pending")))
+    handle = SimpleNamespace(
+        describe=AsyncMock(
+            return_value=_closed(
+                WorkflowExecutionStatus.RUNNING if fault == "running" else WorkflowExecutionStatus.FAILED,
+                "MoonMind.UserWorkflow", "partial-run",
+            )
+        ),
+        fetch_history_events=lambda **kwargs: history_events([]),
+    )
+    client = SimpleNamespace(get_workflow_handle=lambda *args, **kwargs: handle)
+
+    async def sweep():
+        return await recovery.reconcile_local_claims(
+            state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+        )
+
+    if fault == "interrupted":
+        # Lost/denied release after label removal must resume the original
+        # plan instead of treating the newly Available issue as a successor.
+        state["reject_release"] = True
+        first = await sweep()
+        assert first["released"] == 0
+        assert state["labels"] == ["enhancement"]
+        state["reject_release"] = False
+
+    result = await sweep()
+    if fault not in {None, "interrupted"}:
+        assert result["released"] == 0, result
+        assert "status: recovery-needed" in state["labels"]
+        assert state["comments"][0]["body"] == original
+        if fault in {"running", "unknown_runtime"}:
+            service.read_pull_request.assert_not_awaited()
+        return
+
+    assert result["released"] == 1, result
+    assert state["labels"] == ["enhancement"]
+    assert state["posts"] == 1
+    handoff = parse_attempt_comment(state["comments"][0]["body"]).handoff
+    assert handoff.activity == "released" and handoff.writers_stopped
+    assert handoff.next_action == "fresh_retry" and handoff.outcome == "implemented"
+    assert handoff.pr_url == review.pr_url
+    assert compute_effective_retry([handoff], max_attempts=3).remaining == 2
+    brief = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueSearch": ""},
+        {"execution_owner": "default/next-recurring-partial-run"},
+        github_service_factory=lambda: service,
+    )
+    assert brief.status == "COMPLETED" and brief.completion_disposition != "idle", brief.outputs
+    assert (await store.get("default/next-recurring-partial-run")).issue_number == 3970

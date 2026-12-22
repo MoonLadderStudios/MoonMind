@@ -427,6 +427,9 @@ _TRANSITION_REQUIREMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     (SETTLED_IN_PROGRESS, TO_CODE_REVIEW): ("gates_satisfied", "pr_url_verified"),
     (SETTLED_IN_PROGRESS, TO_RECOVERY_NEEDED): ("writers_stopped", "handoff_published"),
     (SETTLED_IN_PROGRESS, TO_AVAILABLE): ("writers_stopped", "terminal_proof"),
+    (SETTLED_RECOVERY_NEEDED, TO_AVAILABLE): (
+        "writers_stopped", "terminal_proof", "merged_partial_preserved",
+    ),
     (SETTLED_IN_PROGRESS, TO_NEEDS_ATTENTION): ("blocking_reason",),
     (SETTLED_IN_PROGRESS, TO_CLOSED): ("completion_verified",),
     (SETTLED_CODE_REVIEW, TO_CLOSED): ("completion_verified",),
