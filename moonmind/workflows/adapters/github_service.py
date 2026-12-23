@@ -943,6 +943,77 @@ class GitHubService:
             raise ValueError("Repository reader returned mismatched pull request identity")
         return data
 
+    async def read_pull_request_verification_disclosure(
+        self, repository: str, url: str, *, head_sha: str,
+        publisher_id: int | None,
+        admitted_workflow_id: str = "",
+    ) -> bool | None:
+        """Read the latest exact-head disclosure; None means unavailable.
+
+        The publisher hashes the disclosed section and binds it to its PR
+        head. A missing, malformed or mismatched receipt does not clear a
+        previously disclosed gap.
+        """
+        from moonmind.auth.github_app_wiring import github_api_base_for
+
+        match = re.fullmatch(r"https://([^/@\s]+)/([^/]+)/([^/]+)/pull/([1-9][0-9]*)/?", url)
+        if not match or f"{match[2]}/{match[3]}".casefold() != repository.casefold():
+            raise ValueError("Verification disclosure URL does not match repository")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
+            raise ValueError("Verification disclosure requires an exact head")
+        api_base, headers = await self._repository_reader(
+            repository, None, admitted_workflow_id
+        )
+        if github_api_base_for(f"https://{match[1]}").rstrip("/") != api_base.rstrip("/"):
+            raise ValueError("Verification disclosure host does not match repository reader")
+        prefix = f"<!-- moonmind:unverified:head={head_sha}:sha256="
+        latest = None
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
+            for page in range(1, 6):
+                response = await client.get(
+                    f"{api_base}/repos/{repository}/issues/{match[4]}/comments",
+                    headers=headers, params={"per_page": 100, "page": page},
+                )
+                response.raise_for_status()
+                comments = response.json()
+                if not isinstance(comments, list) or len(comments) > 100:
+                    raise ValueError("Malformed verification disclosure comment list")
+                for comment in comments:
+                    if not isinstance(comment, Mapping) or not isinstance(comment.get("body"), str):
+                        raise ValueError("Malformed verification disclosure comment")
+                    author = comment.get("user") or {}
+                    if (
+                        comment["body"].startswith(prefix)
+                        and isinstance(author, Mapping)
+                        and publisher_id is not None
+                        and author.get("id") == publisher_id
+                    ):
+                        latest = comment["body"]
+                if len(comments) < 100:
+                    break
+            else:
+                raise ValueError("Verification disclosure comments exceed the bounded read")
+        if latest is None:
+            return None
+        marker, _, content = latest.partition(" -->\n")
+        digest = marker.removeprefix(prefix)
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Malformed disclosure digest")
+        heading = (
+            f"## MoonMind verification disclosure for commit `{head_sha}`\n\n"
+            "The latest MoonMind disclosure for this commit supersedes earlier "
+            "disclosures for the same commit; earlier comments and the initial "
+            "PR description remain historical.\n\n"
+        )
+        if not content.startswith(heading):
+            raise ValueError("Malformed disclosure heading")
+        section = content.removeprefix(heading)
+        if section == "This verification report records no Unverified criteria.":
+            section = ""
+        if hashlib.sha256(section.encode("utf-8")).hexdigest() != digest:
+            raise ValueError("Disclosure content does not match its digest")
+        return bool(section)
+
     async def read_repository_target(
         self,
         repository: str,
