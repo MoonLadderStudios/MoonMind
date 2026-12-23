@@ -6071,6 +6071,8 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
         path = request.url.path
         if path == "/repos/acme/repo/pulls/7":
             return httpx.Response(200, json={**_merged_pr(), "body": "Fixes acme/repo#4"})
+        if path == "/repos/acme/repo/issues/7/comments":
+            return httpx.Response(200, json=[])
         if path.endswith("/commits/refs%2Fheads%2Fmain") or path.endswith(
             "/commits/refs/heads/main"
         ):
@@ -6136,7 +6138,7 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
         pair == (remediation, resolver)
         for pair in zip(client.described[::2], client.described[1::2])
     )
-    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "commits", "compare"]
+    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "issues", "commits", "compare"]
     assert {r.headers["Authorization"] for r in requests} == {"Bearer selected-token-b"}
 
 
