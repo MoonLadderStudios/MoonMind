@@ -943,6 +943,108 @@ class GitHubService:
             raise ValueError("Repository reader returned mismatched pull request identity")
         return data
 
+    async def read_pull_request_verification_disclosure(
+        self, repository: str, url: str, *, head_sha: str,
+        admitted_workflow_id: str = "",
+    ) -> bool | None:
+        """Read the latest exact-head disclosure; None means confirmed absence.
+
+        The publisher hashes the disclosed section and binds it to its PR
+        head. A missing, malformed or mismatched receipt does not clear a
+        previously disclosed gap.
+        """
+        from moonmind.auth.github_app_wiring import github_api_base_for
+
+        match = re.fullmatch(r"https://([^/@\s]+)/([^/]+)/([^/]+)/pull/([1-9][0-9]*)/?", url)
+        if not match or f"{match[2]}/{match[3]}".casefold() != repository.casefold():
+            raise ValueError("Verification disclosure URL does not match repository")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
+            raise ValueError("Verification disclosure requires an exact head")
+        api_base, headers = await self._repository_reader(
+            repository, None, admitted_workflow_id
+        )
+        if github_api_base_for(f"https://{match[1]}").rstrip("/") != api_base.rstrip("/"):
+            raise ValueError("Verification disclosure host does not match repository reader")
+        prefix = f"<!-- moonmind:unverified:head={head_sha}:sha256="
+        latest = None
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
+            async def read_comments(page: int) -> tuple[list[dict], httpx.Response]:
+                response = await client.get(
+                    f"{api_base}/repos/{repository}/issues/{match[4]}/comments",
+                    headers=headers, params={"per_page": 100, "page": page},
+                )
+                response.raise_for_status()
+                comments = response.json()
+                if (not isinstance(comments, list) or len(comments) > 100
+                    or any(not isinstance(comment, Mapping) or not isinstance(comment.get("body"), str)
+                           for comment in comments)):
+                    raise ValueError("Malformed verification disclosure comment list")
+                return comments, response
+
+            first, response = await read_comments(1)
+            last_url = response.links.get("last", {}).get("url")
+            page = 1
+            if last_url:
+                hints = httpx.URL(last_url).params.get_list("page")
+                if len(hints) != 1 or not re.fullmatch(r"[1-9][0-9]{0,8}", hints[0]):
+                    raise ValueError("Malformed verification disclosure pagination")
+                page = int(hints[0])
+            if response.links.get("next") and page == 1:
+                raise ValueError("Missing verification disclosure last page")
+            inspected_page = page
+            for _ in range(5):
+                inspected_page = page
+                comments = first if page == 1 else (await read_comments(page))[0]
+                latest = next((comment for comment in reversed(comments)
+                               if comment["body"].startswith(prefix)), None)
+                if latest is not None or page == 1:
+                    break
+                page -= 1
+            if latest is None:
+                if inspected_page != 1:
+                    raise ValueError("Verification disclosure unavailable within recent history")
+                return None
+
+            # Use the same admitted operation authority that publishes the
+            # disclosure, not the original PR author. A conflicting publisher
+            # cannot be used as clearance; a changed credential needs review.
+            publisher_headers, _ = await self._operation_headers(
+                None, repo=repository, admitted_workflow_id=admitted_workflow_id,
+                operation="review_request", action="identify verification disclosure publisher",
+                api_base=api_base,
+            )
+            if publisher_headers is None:
+                raise ValueError("Verification disclosure publisher unavailable")
+            response = await client.get(f"{api_base}/user", headers=publisher_headers)
+            if response.status_code == 403:
+                publisher = await self._installation_bot_account(client, publisher_headers, api_base=api_base)
+            else:
+                response.raise_for_status()
+                publisher = response.json()
+            author = latest.get("user")
+            if (not isinstance(publisher, Mapping) or not publisher.get("id")
+                or not isinstance(author, Mapping) or author.get("id") != publisher["id"]):
+                raise ValueError("Verification disclosure publisher does not match admitted authority")
+            latest = latest["body"]
+        marker, _, content = latest.partition(" -->\n")
+        digest = marker.removeprefix(prefix)
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Malformed disclosure digest")
+        heading = (
+            f"## MoonMind verification disclosure for commit `{head_sha}`\n\n"
+            "The latest MoonMind disclosure for this commit supersedes earlier "
+            "disclosures for the same commit; earlier comments and the initial "
+            "PR description remain historical.\n\n"
+        )
+        if not content.startswith(heading):
+            raise ValueError("Malformed disclosure heading")
+        section = content.removeprefix(heading)
+        if section == "This verification report records no Unverified criteria.":
+            section = ""
+        if hashlib.sha256(section.encode("utf-8")).hexdigest() != digest:
+            raise ValueError("Disclosure content does not match its digest")
+        return bool(section)
+
     async def read_repository_target(
         self,
         repository: str,
@@ -5210,11 +5312,11 @@ class GitHubService:
 
     @staticmethod
     async def _installation_bot_account(
-        client: httpx.AsyncClient, headers: Mapping[str, str]
+        client: httpx.AsyncClient, headers: Mapping[str, str], *, api_base: str = "https://api.github.com"
     ) -> Any:
         """The ``[bot]`` account an installation token acts as, or ``None``."""
         response = await client.post(
-            "https://api.github.com/graphql",
+            (f"{api_base.removesuffix('/api/v3')}/api/graphql" if api_base.endswith("/api/v3") else f"{api_base}/graphql"),
             headers=headers,
             json={"query": "query { viewer { login } }"},
         )
@@ -5229,7 +5331,7 @@ class GitHubService:
         if not isinstance(login, str) or not login.endswith("[bot]"):
             return None
         response = await client.get(
-            f"https://api.github.com/users/{login}", headers=headers
+            f"{api_base}/users/{login}", headers=headers
         )
         response.raise_for_status()
         account = response.json()
