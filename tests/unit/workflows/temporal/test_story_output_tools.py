@@ -5892,7 +5892,7 @@ class _AdmittedReader:
             raise RuntimeError("provider page truncated")
         return self.pull_request
 
-    async def read_pull_request_verification_disclosure(self, repository, url, *, head_sha, publisher_id, admitted_workflow_id=""):
+    async def read_pull_request_verification_disclosure(self, repository, url, *, head_sha, admitted_workflow_id=""):
         self.reads.append(("disclosure", admitted_workflow_id))
         assert head_sha == "a" * 40
         return self.disclosure
@@ -5939,6 +5939,7 @@ async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
     assert reason is None
     assert reader.reads == [
         ("pull_request", "mm:parent-run"),
+        ("disclosure", "mm:parent-run"),
         ("target", "mm:parent-run"),
         ("ancestor", "mm:parent-run"),
     ]
@@ -5966,6 +5967,16 @@ async def test_post_merge_handoff_retains_unverified_pr_disclosure(disclosure) -
     else:
         assert reason and "Unverified criteria" in reason
         assert reader.reads[-1] == ("disclosure", "mm:parent-run")
+
+
+@pytest.mark.asyncio
+async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> None:
+    reader = _AdmittedReader(_merged_pr(), disclosure=True)
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+    )
+    assert reason and "Unverified criteria" in reason
 
 
 @pytest.mark.asyncio

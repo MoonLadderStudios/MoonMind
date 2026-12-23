@@ -37,7 +37,7 @@ def _receipt(section, *, head=HEAD, author=42, tampered=False):
         ([_receipt("## Unverified criteria")], True),
         ([_receipt("## Unverified criteria"), _receipt("")], False),
         ([_receipt("## Unverified criteria"), _receipt("", head=OTHER)], True),
-        ([_receipt("## Unverified criteria"), _receipt("", author=99)], True),
+        ([_receipt("## Unverified criteria"), _receipt("", author=99)], ValueError),
         ([_receipt("", tampered=True)], ValueError),
     ],
 )
@@ -46,9 +46,10 @@ async def test_exact_head_disclosure(monkeypatch, comments, expected):
         service = GitHubService()
         reader = AsyncMock(return_value=("https://api.github.com", {"Authorization": "test"}))
         monkeypatch.setattr(service, "_repository_reader", reader)
+        monkeypatch.setattr(service, "_operation_headers", AsyncMock(return_value=({"Authorization": "publisher"}, None)))
         result = await service.read_pull_request_verification_disclosure(
             "acme/repo", "https://github.com/acme/repo/pull/4",
-            head_sha=HEAD, publisher_id=42, admitted_workflow_id="mm:parent",
+            head_sha=HEAD, admitted_workflow_id="mm:parent",
         )
         reader.assert_awaited_once_with("acme/repo", None, "mm:parent")
         return result
@@ -56,6 +57,9 @@ async def test_exact_head_disclosure(monkeypatch, comments, expected):
     original_client = httpx.AsyncClient
 
     def handle(request):
+        if request.url.path == "/user":
+            assert request.headers["Authorization"] == "publisher"
+            return httpx.Response(200, json={"id": 42})
         assert request.url.path == "/repos/acme/repo/issues/4/comments"
         assert request.url.params["page"] == "1"
         return httpx.Response(200, json=comments)
@@ -65,7 +69,32 @@ async def test_exact_head_disclosure(monkeypatch, comments, expected):
         lambda **kwargs: original_client(transport=httpx.MockTransport(handle), **kwargs),
     )
     if expected is ValueError:
-        with pytest.raises(ValueError, match="digest"):
+        with pytest.raises(ValueError, match="digest|publisher"):
             await read()
     else:
         assert await read() is expected
+
+@pytest.mark.asyncio
+async def test_disclosure_reads_last_page_not_first_500(monkeypatch):
+    service = GitHubService()
+    monkeypatch.setattr(service, "_repository_reader", AsyncMock(return_value=("https://api.github.com", {})))
+    monkeypatch.setattr(service, "_operation_headers", AsyncMock(return_value=({"Authorization": "publisher"}, None)))
+    original_client = httpx.AsyncClient
+    pages = []
+
+    def handle(request):
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 42})
+        page = int(request.url.params["page"])
+        pages.append(page)
+        if page == 1:
+            return httpx.Response(200, json=[{"body": "noise"}] * 100, headers={"Link": '<https://api.github.com/repos/acme/repo/issues/4/comments?page=11>; rel="last"'})
+        assert page == 11
+        return httpx.Response(200, json=[_receipt("")])
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=httpx.MockTransport(handle), **kwargs))
+    assert await service.read_pull_request_verification_disclosure(
+        "acme/repo", "https://github.com/acme/repo/pull/4", head_sha=HEAD,
+        admitted_workflow_id="mm:parent",
+    ) is False
+    assert pages == [1, 11]
