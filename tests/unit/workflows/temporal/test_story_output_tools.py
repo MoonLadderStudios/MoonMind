@@ -5880,9 +5880,10 @@ async def test_default_story_fetcher_resolves_credentials_for_requested_reposito
 class _AdmittedReader:
     """Repository reader double that records the admitted run per read."""
 
-    def __init__(self, pull_request: dict[str, Any], *, fail: bool = False) -> None:
+    def __init__(self, pull_request: dict[str, Any], *, fail: bool = False, disclosure: bool | None = None) -> None:
         self.pull_request = pull_request
         self.fail = fail
+        self.disclosure = disclosure
         self.reads: list[tuple[str, str]] = []
 
     async def read_pull_request(self, repository, url, *, admitted_workflow_id=""):
@@ -5890,6 +5891,11 @@ class _AdmittedReader:
         if self.fail:
             raise RuntimeError("provider page truncated")
         return self.pull_request
+
+    async def read_pull_request_verification_disclosure(self, repository, url, *, head_sha, admitted_workflow_id=""):
+        self.reads.append(("disclosure", admitted_workflow_id))
+        assert head_sha == "a" * 40
+        return self.disclosure
 
     async def read_repository_target(self, repository, ref="", *, admitted_workflow_id=""):
         self.reads.append(("target", admitted_workflow_id))
@@ -5933,9 +5939,44 @@ async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
     assert reason is None
     assert reader.reads == [
         ("pull_request", "mm:parent-run"),
+        ("disclosure", "mm:parent-run"),
         ("target", "mm:parent-run"),
         ("ancestor", "mm:parent-run"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disclosure", [True, None, False])
+async def test_post_merge_handoff_retains_unverified_pr_disclosure(disclosure) -> None:
+    pr = _merged_pr()
+    pr["body"] = (
+        "Refs acme/repo#4\n\n<!-- moonmind:unverified:start -->\n"
+        "## Unverified criteria\n\n- physical-device-proof: No runner.\n"
+        "<!-- moonmind:unverified:end -->"
+    )
+    reader = _AdmittedReader(pr, disclosure=disclosure)
+
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+    )
+
+    if disclosure is False:
+        assert reason is None
+        assert reader.reads[-1] == ("ancestor", "mm:parent-run")
+    else:
+        assert reason and "Unverified criteria" in reason
+        assert reader.reads[-1] == ("disclosure", "mm:parent-run")
+
+
+@pytest.mark.asyncio
+async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> None:
+    reader = _AdmittedReader(_merged_pr(), disclosure=True)
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+    )
+    assert reason and "Unverified criteria" in reason
 
 
 @pytest.mark.asyncio
@@ -6030,6 +6071,8 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
         path = request.url.path
         if path == "/repos/acme/repo/pulls/7":
             return httpx.Response(200, json={**_merged_pr(), "body": "Fixes acme/repo#4"})
+        if path == "/repos/acme/repo/issues/7/comments":
+            return httpx.Response(200, json=[])
         if path.endswith("/commits/refs%2Fheads%2Fmain") or path.endswith(
             "/commits/refs/heads/main"
         ):
@@ -6095,7 +6138,7 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
         pair == (remediation, resolver)
         for pair in zip(client.described[::2], client.described[1::2])
     )
-    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "commits", "compare"]
+    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "issues", "commits", "compare"]
     assert {r.headers["Authorization"] for r in requests} == {"Bearer selected-token-b"}
 
 

@@ -480,7 +480,7 @@ async def test_jira_review_rejects_stale_or_incomplete_candidate_proof(
 # "origin/release" is the remote-tracking name a workspace records as its
 # publish base; "advanced" is a later merge landing on the target after ours.
 @pytest.mark.parametrize("target", [None, "release", "origin/release"])
-@pytest.mark.parametrize("defect", [None, "advanced", "open", "head", "issue", "target", "configured-target", "number", "moved", "missing"])
+@pytest.mark.parametrize("defect", [None, "advanced", "open", "head", "issue", "target", "configured-target", "number", "moved", "missing", "unverified"])
 async def test_post_merge_activity_validates_real_merge_before_github_completion(
     candidate, pull_request, github_boundary, monkeypatch, target, defect,
 ):
@@ -525,6 +525,12 @@ async def test_post_merge_activity_validates_real_merge_before_github_completion
         pull_request["body"] = "Closes example/repo#10"
     elif defect == "target":
         pull_request["base"]["ref"] = "other"
+    elif defect == "unverified":
+        pull_request["body"] = (
+            "Refs example/repo#1\n<!-- moonmind:unverified:start -->\n"
+            "## Unverified criteria\n- Native playback not run.\n"
+            "<!-- moonmind:unverified:end -->"
+        )
     elif defect == "number":
         gate._input.pull_request.number = 3
     elif defect == "moved":

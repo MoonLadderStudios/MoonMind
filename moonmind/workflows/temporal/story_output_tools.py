@@ -7139,6 +7139,24 @@ async def _validate_post_merge_issue_handoff(
     merge_commit = _string(pr.get("merge_commit_sha"))
     if pr.get("merged") is not True or pr.get("state") != "closed" or not merge_commit:
         return "GitHub has not confirmed the exact candidate was merged"
+    # A merge proves source delivery, not every criterion of acceptance.
+    # The immutable disclosure is revision-bound. Fail closed when a PR
+    # promises disclosure but the evidence is unreadable or still outstanding.
+    body = _string(pr.get("body"))
+    marked = (
+        "<!-- moonmind:unverified:start -->" in body
+        or "MoonMind publishes the current Unverified criteria" in body
+    )
+    try:
+        disclosure = await service.read_pull_request_verification_disclosure(
+            repository, _string(pull_request.get("url")),
+            head_sha=_string(pull_request.get("headSha")),
+            admitted_workflow_id=admitted_workflow_id,
+        )
+    except Exception:
+        return "Unverified criteria: the merged candidate's current disclosure could not be read; preserve the issue for verification"
+    if disclosure is True or (marked and disclosure is None):
+        return "Unverified criteria remain or lack exact-head clearance; the merge is preserved, but the issue requires verification before completion"
     # Workspaces record their publish base as a remote-tracking name
     # ("origin/main"); the remote branch is its short name.
     base_branch = _string(pull_request.get("baseBranch"))

@@ -498,11 +498,14 @@ async def test_verified_transition_survives_an_issue_read_failure(
         "read_repository_target",
         AsyncMock(return_value={"ref": "refs/heads/main", "revision": "c" * 40}),
     )
+    disclosure_reader = AsyncMock(return_value=None)
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure", disclosure_reader)
     result = await github_project.sync_claim_project(project_store, restarted, service)
     assert result["status"] == "confirmed", result
     assert provider.items[0]["column"]["optionId"] == "done"
     if phase == "closed":
         service.read_pull_request.assert_not_awaited()
+        disclosure_reader.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -680,6 +683,14 @@ async def test_late_merge_uses_exact_candidate_and_completion_target(
         "read_repository_target",
         AsyncMock(return_value={"ref": "refs/heads/main", "revision": "c" * 40}),
     )
+    disclosure_reader = AsyncMock(return_value=True)
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure", disclosure_reader)
+    pending = await github_project.sync_claim_project(
+        project_store, await project_store.get(receipt.owner), service
+    )
+    assert pending["reasonCode"] == "project_completion_unverified"
+    assert provider.items[0]["column"]["optionId"] == "review"
+    disclosure_reader.return_value = False
     result = await github_project.sync_claim_project(
         project_store, await project_store.get(receipt.owner), service
     )

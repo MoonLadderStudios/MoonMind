@@ -371,6 +371,8 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
         "head": {"ref": "work", "sha": head, "repo": {"full_name": repo}},
     })
     monkeypatch.setattr(GitHubService, "read_pull_request", pr_reader)
+    disclosure_reader = AsyncMock(return_value=None)
+    monkeypatch.setattr(GitHubService, "read_pull_request_verification_disclosure", disclosure_reader)
     monkeypatch.setattr(GitHubService, "read_repository_target", AsyncMock(
         return_value={"ref": "refs/heads/main", "revision": merge}
     ))
@@ -382,6 +384,7 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
     )
     assert result.status == "COMPLETED", result.outputs
     assert pr_reader.await_args.kwargs["admitted_workflow_id"] == "parent"
+    assert disclosure_reader.await_args.kwargs["admitted_workflow_id"] == "parent"
     assert result.outputs["confirmedState"] == "closed"
     assert set(state["labels"]) == {"bug", "status: done"}
 
