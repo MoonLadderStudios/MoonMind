@@ -133,6 +133,9 @@ def _explained_issue(sample: Mapping[str, Any], repository: str) -> dict[str, An
         detail = (
             f"Waiting for {prerequisite or 'a prerequisite'}, which is not complete."
         )
+    elif category == "evidence_unavailable" and sample.get("prerequisite"):
+        item["prerequisite"] = sample["prerequisite"]
+        detail = f"Could not authorize a GitHub read for {item['prerequisite']}."
     elif category == "retry_cooldown":
         claim = sample.get("claimEvidence") or {}
         retry = claim.get("retry") or {}

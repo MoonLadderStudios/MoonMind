@@ -79,6 +79,51 @@ async def test_prerequisites_share_one_authorization_per_repository(activity_bou
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_ready_issue", [True, False])
+@pytest.mark.parametrize("on_confirmation", [False, True])
+async def test_search_isolates_unauthorized_external_prerequisite(
+    activity_boundary, has_ready_issue, on_confirmation
+):
+    def scoped_token(explicit_token=None, *, repo, operations):
+        if repo.casefold() == REPOSITORY.casefold():
+            return "primary-only", None
+        return "", "Repository connection is unavailable"
+
+    GitHubService.resolve_github_token.side_effect = scoped_token
+    blocked = issue(1000, body="Depends on example/other#12.")
+    candidates = [issue(1000) if on_confirmation else blocked]
+    activity_boundary.dependency_details[f"/repos/{REPOSITORY}/issues/1000"] = blocked
+    if has_ready_issue:
+        candidates.append(issue())
+    activity_boundary.pages[:] = [candidates]
+    result = await activity_boundary.execute(
+        "github.load_issue_preset_brief",
+        {"repository": REPOSITORY, "issueSearch": "", "includeAllAuthors": False},
+    )
+    assert "searchEvidence" in result.outputs, result.outputs
+    assert result.outputs["searchEvidence"]["rejectedCandidates"] == [
+        {
+            "issueNumber": 1000,
+            "reasonCode": "github_evidence_unavailable",
+            "prerequisite": "example/other#12",
+        }
+    ]
+    assert not any(
+        "/example/other/" in request.url.path
+        or ("/issues/1000" in request.url.path and request.method != "GET")
+        for request in activity_boundary.requests
+    )
+    if has_ready_issue:
+        assert result.status == "COMPLETED", result.outputs
+        assert result.outputs["issue"]["number"] == issue()["number"]
+    else:
+        assert result.status == "FAILED"
+        explanation = result.outputs["issueSearchExplanation"]
+        assert explanation["outcome"] == "lookup_unavailable"
+        assert explanation["issues"][0]["prerequisite"] == "example/other#12"
+
+
+@pytest.mark.asyncio
 async def test_prerequisite_denial_names_the_unavailable_dependency(activity_boundary):
     service = GitHubService()
     service.resolve_github_token.return_value = ("", "Repository connection is unavailable")

@@ -279,6 +279,14 @@ class PrerequisiteUnavailable(ValueError):
     reason_code = "prerequisite_unavailable"
 
 
+class _ExternalPrerequisiteUnavailable(PrerequisiteUnavailable):
+    """Search can skip this candidate without changing repository authority."""
+
+    def __init__(self, prerequisite: str, message: str):
+        super().__init__(message)
+        self.prerequisite = prerequisite
+
+
 _PREREQUISITE_REQUEST_BUDGET = 100
 _PREREQUISITE_RETRY_DELAY_SECONDS = 0.5
 _PREREQUISITE_TRANSIENT_HTTP = {500, 502, 503, 504}
@@ -383,10 +391,14 @@ async def check_prerequisites(
                         repo=dependency_repo, operations=ISSUE_OPERATIONS
                     )
                     if not token:
-                        raise PrerequisiteUnavailable(
-                            f"GitHub prerequisite lookup is unavailable for {dependency_repo}#{number}: "
+                        prerequisite = f"{dependency_repo}#{number}"
+                        message = (
+                            f"GitHub prerequisite lookup is unavailable for {prerequisite}: "
                             f"{error or 'No authorized GitHub credential.'}"
                         )
+                        if key[0] != repository.casefold():
+                            raise _ExternalPrerequisiteUnavailable(prerequisite, message)
+                        raise PrerequisiteUnavailable(message)
                     tokens[key[0]] = token
                 payload = await _read_prerequisite(
                     client,
@@ -743,6 +755,10 @@ def _record_blocked(
     blocker = blockers[0]
     if any(item.get("label") == GITHUB_MANUAL_ONLY_LABEL for item in blockers):
         _record_rejection(counts, issue_number, "manual_hold")
+    elif prerequisite := blocker.get("unavailablePrerequisite"):
+        _record_rejection(
+            counts, issue_number, "github_evidence_unavailable", prerequisite=prerequisite
+        )
     elif blocker.get("source") in {"label", "body"}:
         _record_rejection(counts, issue_number, "declared_blocker")
     elif blocker.get("repository") and blocker.get("number"):
@@ -998,6 +1014,13 @@ async def resolve_issue(
         "candidatesExamined": 0,
         "authorMismatchesSkipped": 0,
     }
+
+    async def candidate_blockers_for(issue: Mapping[str, Any]) -> list[dict[str, Any]]:
+        try:
+            return await blockers_from_issue(issue)
+        except _ExternalPrerequisiteUnavailable as exc:
+            return [{"unavailablePrerequisite": exc.prerequisite}]
+
     if not project_source:
         counts["issueOrder"] = "newest_first" if newest_first else "oldest_first"
     project_queue = None
@@ -1284,7 +1307,7 @@ async def resolve_issue(
                 # blocked_prerequisite on both the query and fallback paths.
                 candidate_blockers: (
                     list[dict[str, Any]] | None
-                ) = await blockers_from_issue(normalized)
+                ) = await candidate_blockers_for(normalized)
                 shared = admit_for_entrypoint(
                     ENTRYPOINT_SEARCH,
                     repository=repository,
@@ -1355,7 +1378,7 @@ async def resolve_issue(
                         lifecycleState=interpret_issue(current).settled,
                     )
                     continue
-                if current_blockers := await blockers_from_issue(current):
+                if current_blockers := await candidate_blockers_for(current):
                     _record_blocked(counts, candidate["number"], current_blockers)
                     continue
                 if interpret_issue(
