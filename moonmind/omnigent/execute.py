@@ -2337,13 +2337,14 @@ async def omnigent_activity_heartbeat(
             _safe_heartbeat({"activityAlive": True})
             await asyncio.sleep(interval)
 
-    heartbeat_task = asyncio.create_task(heartbeat())
-    try:
-        yield
-    finally:
-        heartbeat_task.cancel()
-        await asyncio.gather(heartbeat_task, return_exceptions=True)
-        _ACTIVITY_HEARTBEAT_STATE.reset(token)
+    with activity_ownership.journal_delivery_scope():
+        heartbeat_task = asyncio.create_task(heartbeat())
+        try:
+            yield
+        finally:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            _ACTIVITY_HEARTBEAT_STATE.reset(token)
 
 
 def _heartbeat_details() -> tuple[Any, ...]:
@@ -3185,6 +3186,10 @@ class _ActiveJournal:
         self._raw: list[dict[str, Any]] = []
         self._normalized: list[dict[str, Any]] = []
         self._pending_bytes = 0
+        # Freeze the flush boundary before the transaction. If its commit
+        # acknowledgement is lost, retry exactly those bytes, even if new
+        # events have been received in the meantime.
+        self._staging: tuple[JournalBatch, int, int, list[dict[str, Any]]] | None = None
         # A staged batch whose events are not all indexed yet.
         self._unindexed: tuple[_StagedBatch, list[dict[str, Any]]] | None = None
         self._batches: deque[_StagedBatch] = deque()
@@ -3303,12 +3308,17 @@ class _ActiveJournal:
     async def _commit(self) -> None:
         while self._unindexed is not None or self._normalized:
             if self._unindexed is None:
-                raw, normalized = list(self._raw), list(self._normalized)
-                batch = JournalBatch(
-                    self.event_count - len(normalized),
-                    _journal_jsonl(redact_raw_events(raw)),
-                    _journal_jsonl(normalized),
-                )
+                if self._staging is None:
+                    normalized = list(self._normalized)
+                    batch = JournalBatch(
+                        self.event_count - len(normalized),
+                        _journal_jsonl(redact_raw_events(self._raw)),
+                        _journal_jsonl(normalized),
+                    )
+                    self._staging = (
+                        batch, len(self._raw), self._pending_bytes, normalized
+                    )
+                batch, raw_count, pending_bytes, normalized = self._staging
                 await self._run_store.stage_journal_batch(
                     self._bridge_session_id,
                     batch,
@@ -3316,8 +3326,9 @@ class _ActiveJournal:
                         self._chunks[-1].get("normalized") if self._chunks else None
                     ),
                 )
-                del self._raw[: len(raw)], self._normalized[: len(normalized)]
-                self._pending_bytes = 0
+                del self._raw[:raw_count], self._normalized[: len(normalized)]
+                self._pending_bytes -= pending_bytes
+                self._staging = None
                 self._unindexed = (_StagedBatch.of(batch), normalized)
             staged, events = self._unindexed
             await self._index(events)
@@ -3475,6 +3486,8 @@ class _ActiveJournal:
 
     async def read(self, kind: str) -> AsyncIterator[str]:
         """Yield the ``raw`` or ``normalized`` journal in order, in whole lines."""
+        if self._run_store is not None and activity_ownership.journal_delivery_identity():
+            await self._run_store.assert_journal_delivery(self._bridge_session_id)
         # Publication would move batches into a chunk during the read.
         await self.close()
         for chunk in self._chunks:
@@ -3603,6 +3616,7 @@ async def run_omnigent_execution(
 
     client: OmnigentHttpClient | None = None
     session_id = ""
+    bridge_session_id: str | None = None
     stream_task: asyncio.Task[None] | None = None
     # Loop times of the two observations the turn-start budget is anchored to:
     # when this attempt learned the marked message was accepted, and when the
@@ -3689,7 +3703,6 @@ async def run_omnigent_execution(
             target_agent_id = target.agent_id
             durable_row = None
             durable_terminal_status: str | None = None
-            bridge_session_id: str | None = None
             if run_store is not None:
                 durable_row = await run_store.get_or_create(
                     request=request,
@@ -3702,6 +3715,13 @@ async def run_omnigent_execution(
                         **journal_metadata,
                     },
                 )
+                bridge_session_id = str(
+                    getattr(durable_row, "bridge_session_id", "") or ""
+                )
+                if bridge_session_id and activity_ownership.journal_delivery_identity():
+                    durable_row = await run_store.claim_journal_delivery(
+                        bridge_session_id
+                    )
                 required_profile_authority = {
                     "providerProfileId",
                     "credentialGeneration",
@@ -4336,6 +4356,13 @@ async def run_omnigent_execution(
                 marker=marker,
             )
             if durable_row is not None and bridge_session_id:
+                if activity_ownership.journal_delivery_identity() is not None:
+                    durable_row = await run_store.claim_journal_delivery(
+                        bridge_session_id
+                    )
+                    durable_terminal_status = _durable_terminal_status_with_evidence(
+                        durable_row
+                    )
                 await journal.restore(durable_row, journaled_evidence)
                 durable_cursor = await run_store.latest_stream_cursor(bridge_session_id)
             if durable_cursor:
@@ -4597,7 +4624,9 @@ async def run_omnigent_execution(
                                 **start_watchdog.heartbeat_fields(),
                             }
                         )
-                except asyncio.CancelledError:
+                except asyncio.CancelledError as exc:
+                    if activity_ownership.delivery_was_revoked():
+                        failure = exc
                     raise
                 except BaseException as exc:
                     failure = exc
@@ -4911,6 +4940,8 @@ async def run_omnigent_execution(
                 )
             # Terminal evidence is committed before the turn's outcome is acted on.
             await journal.flush(wait_for_storage=True)
+            if bridge_session_id and activity_ownership.journal_delivery_identity():
+                await run_store.assert_journal_delivery(bridge_session_id)
 
             final_snapshot_observed_at: float | None = None
             final_snapshot_completed_at: float | None = None
@@ -5157,6 +5188,8 @@ async def run_omnigent_execution(
             # identity and remote session for its Temporal retry. Explicit
             # workflow cancellation still owns stop/capture/delete below.
             raise
+        if bridge_session_id and activity_ownership.journal_delivery_identity():
+            await run_store.assert_journal_delivery(bridge_session_id)
         if client is not None and session_id:
             async with omnigent_httpx_client(transport_pool) as cleanup_httpx_client:
                 cleanup_client = OmnigentHttpClient(

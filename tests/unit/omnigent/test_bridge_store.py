@@ -1895,6 +1895,125 @@ async def assert_recent_event_kinds(store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_staged_journal_batch_replay_is_exact_and_conflicts_fail_closed(store):
+    from moonmind.omnigent.bridge_store import JournalBatch
+
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    session_id = row.bridge_session_id
+    batch = JournalBatch(0, '{"type":"frame"}\n', '{"type":"frame"}\n')
+    await store.stage_journal_batch(session_id, batch, previous_ref=None)
+    # The transaction may have committed before acknowledgement was lost.
+    await store.stage_journal_batch(session_id, batch, previous_ref=None)
+    for changed in (
+        batch._replace(raw='{"type":"other"}\n'),
+        batch._replace(normalized='{"type":"other"}\n'),
+    ):
+        with pytest.raises(OmnigentIdempotencyError, match="Journal batch conflicts"):
+            await store.stage_journal_batch(session_id, changed, previous_ref=None)
+    assert await store.read_journal_batches(session_id) == [batch]
+
+
+async def assert_overlapping_journal_delivery_handoff(store, monkeypatch):
+    """A resumed Activity wins before restoring; a delayed predecessor cannot write."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from moonmind.omnigent import activity_ownership
+    from moonmind.omnigent.bridge_store import JOURNAL_TAIL_KEY, JournalBatch
+
+    row = await store.get_or_create(
+        request=_request(),
+        endpoint_ref="default",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    session_id = row.bridge_session_id
+    timestamp = datetime.now(UTC)
+    info = SimpleNamespace(
+        namespace="default",
+        workflow_id="workflow",
+        workflow_run_id="run",
+        activity_id="7",
+        attempt=1,
+        current_attempt_scheduled_time=timestamp,
+    )
+    monkeypatch.setattr(activity_ownership.activity, "in_activity", lambda: True)
+    monkeypatch.setattr(activity_ownership.activity, "info", lambda: info)
+    monkeypatch.setattr(
+        activity_ownership.activity, "cancellation_details", lambda: None
+    )
+    frame = {"type": "session.terminal.activity", "deduplicationKey": "old"}
+    text = json.dumps(frame) + "\n"
+    batch = JournalBatch(0, text, text)
+    next_frame = {"type": "stream.resume_gap", "deduplicationKey": "gap"}
+    gap = JournalBatch(1, "", json.dumps(next_frame) + "\n")
+    with activity_ownership.journal_delivery_scope():
+        await store.claim_journal_delivery(session_id)
+        await store.stage_journal_batch(session_id, batch, previous_ref=None)
+        # The original Activity is still alive. The new delivery claims the
+        # row and sees its committed, not-yet-indexed batch.
+        info = SimpleNamespace(
+            namespace="default",
+            workflow_id="workflow",
+            workflow_run_id="run",
+            activity_id="12",
+            attempt=1,
+            current_attempt_scheduled_time=timestamp + timedelta(seconds=120),
+        )
+        with activity_ownership.journal_delivery_scope():
+            restored = await store.claim_journal_delivery(session_id)
+            assert restored.metadata_[JOURNAL_TAIL_KEY] == 0
+            assert await store.read_journal_batches(session_id) == [batch]
+            await store.append_events(session_id, [frame])
+            await store.stage_journal_batch(session_id, gap, previous_ref=None)
+            await store.stage_journal_batch(session_id, gap, previous_ref=None)
+            with pytest.raises(OmnigentIdempotencyError, match="Journal batch conflicts"):
+                await store.stage_journal_batch(
+                    session_id, gap._replace(raw=text), previous_ref=None
+                )
+            await store.append_events(session_id, [next_frame])
+        # The superseded delivery has not received Temporal cancellation yet.
+        operations = (
+            lambda: store.stage_journal_batch(
+                session_id, JournalBatch(1, text, text), previous_ref=None
+            ),
+            lambda: store.append_events(session_id, [frame]),
+            lambda: store.attach_active_journal_refs(
+                session_id,
+                raw_ref="obsolete-raw",
+                normalized_ref="obsolete-normalized",
+                new_chunk=True,
+                batches=[batch],
+            ),
+            lambda: store.mark_terminal("idem-1", status="failed"),
+            lambda: store.claim_journal_delivery(session_id),
+        )
+        for operation in operations:
+            with pytest.raises(asyncio.CancelledError, match="superseded"):
+                await operation()
+            assert activity_ownership.delivery_was_revoked()
+    assert await store.read_journal_batches(session_id) == [batch, gap]
+    assert [
+        event.deduplication_key for event in await store.list_events(session_id)
+    ] == ["old", "gap"]
+    final = await store.get_existing("idem-1")
+    assert final.status != "failed"
+    assert final.normalized_events_ref is None
+
+
+@pytest.mark.asyncio
+async def test_overlapping_journal_delivery_handoff(store, monkeypatch):
+    await assert_overlapping_journal_delivery_handoff(store, monkeypatch)
+
+
+@pytest.mark.asyncio
 async def test_terminal_refs_take_over_a_long_unsealed_tail(store, monkeypatch):
     """An outage can leave far more in the tail than one read should hold."""
 

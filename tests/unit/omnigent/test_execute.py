@@ -4214,6 +4214,200 @@ async def test_storage_outage_keeps_progress_readable_at_stream_boundaries(
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_successor_restores_running_journal_before_predecessor_cancel(
+    monkeypatch, tmp_path
+):
+    """Reproduce the heartbeat-timeout overlap through the actual streaming driver."""
+    from datetime import UTC, datetime, timedelta
+
+    from moonmind.omnigent import activity_ownership, execute
+
+    monkeypatch.setenv("OMNIGENT_ENABLED", "true")
+    monkeypatch.setenv("OMNIGENT_SERVER_URL", "https://omnigent.test")
+    monkeypatch.setattr(execute, "_await_marked_turn_terminal", _settle_completed)
+    monkeypatch.setattr(execute, "_JOURNAL_FLUSH_MAX_EVENTS", 1)
+    old_indexed = asyncio.Event()
+    new_claimed = asyncio.Event()
+    old_stopped = asyncio.Event()
+    provider_calls = []
+    attachments = 0
+    base = _streamed_turn_client([])
+
+    class Provider(base):
+        async def post_event(self, session_id, payload):
+            provider_calls.append("post")
+            return await super().post_event(session_id, payload)
+
+        async def stream_events(self, session_id):
+            nonlocal attachments
+            attachments += 1
+            if attachments == 1:
+                yield _delta_frames(0, 1)[0]
+                await new_claimed.wait()
+                # The server still sends events to the timed-out delivery.
+                yield _delta_frames(1, 2)[0]
+                await asyncio.Event().wait()
+            else:
+                await old_stopped.wait()
+                yield _delta_frames(2, 3)[0]
+                yield {"type": "session.status", "status": "idle"}
+
+        async def interrupt(self, session_id):
+            provider_calls.append("interrupt")
+            return {}
+
+        async def stop_session(self, session_id):
+            provider_calls.append("stop")
+            return {}
+
+    monkeypatch.setattr(execute, "OmnigentHttpClient", Provider)
+    timestamp = datetime.now(UTC)
+    info = SimpleNamespace(
+        namespace="default",
+        workflow_id="workflow",
+        workflow_run_id="run",
+        activity_id="7",
+        attempt=1,
+        current_attempt_scheduled_time=timestamp,
+    )
+    monkeypatch.setattr(
+        activity_ownership,
+        "activity",
+        SimpleNamespace(
+            in_activity=lambda: True,
+            info=lambda: info,
+            cancellation_details=lambda: None,
+        ),
+    )
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    index = harness.store.append_events
+    claim = harness.store.claim_journal_delivery
+
+    async def record_index(*args, **kwargs):
+        result = await index(*args, **kwargs)
+        if activity_ownership.journal_delivery_identity()["activityId"] == "7":
+            old_indexed.set()
+        return result
+
+    async def record_claim(*args, **kwargs):
+        row = await claim(*args, **kwargs)
+        if activity_ownership.journal_delivery_identity()["activityId"] == "12":
+            new_claimed.set()
+        return row
+
+    monkeypatch.setattr(harness.store, "append_events", record_index)
+    monkeypatch.setattr(harness.store, "claim_journal_delivery", record_claim)
+    request = _stream_request("overlap")
+
+    async def run():
+        return await run_omnigent_execution(
+            request, artifact_gateway=harness.gateway, run_store=harness.store
+        )
+
+    old = successor = None
+    try:
+        with activity_ownership.journal_delivery_scope():
+            old = asyncio.create_task(run())
+        await asyncio.wait_for(old_indexed.wait(), timeout=10)
+        info = SimpleNamespace(
+            namespace="default",
+            workflow_id="workflow",
+            workflow_run_id="run",
+            activity_id="12",
+            attempt=1,
+            current_attempt_scheduled_time=timestamp + timedelta(seconds=120),
+        )
+        with activity_ownership.journal_delivery_scope():
+            successor = asyncio.create_task(run())
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(old, timeout=10)
+        old_stopped.set()
+        result = await asyncio.wait_for(successor, timeout=10)
+        assert result.failure_class is None
+        assert provider_calls == ["post"]
+        row = await harness.store.get_existing("idem-overlap")
+        assert row.status == "completed"
+        final = await harness.gateway.read_text(row.normalized_events_ref)
+        events = [json.loads(line) for line in final.splitlines()]
+        assert sum(event["type"] == "stream.resume_gap" for event in events) == 1
+        assert [
+            event["textPreview"]
+            for event in events
+            if event["type"] == "response.output_text.delta"
+        ] == ["token-0", "token-2"]
+        assert await _index_rows_without_evidence(harness, row.bridge_session_id) == []
+    finally:
+        for task in (old, successor):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await harness.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_journal_retry_preserves_committed_flush_boundary(monkeypatch, tmp_path):
+    """A lost acknowledgement cannot concatenate a new event onto a committed batch."""
+    from moonmind.omnigent import execute
+
+    harness = await _durable_journal_harness(monkeypatch, tmp_path)
+    request = _stream_request("lost-ack")
+    row = await harness.store.get_or_create(
+        request=request,
+        endpoint_ref="test",
+        agent_id=None,
+        agent_name=None,
+        target_metadata={},
+    )
+    journal = execute._ActiveJournal(
+        artifact_gateway=harness.gateway,
+        request=request,
+        run_store=harness.store,
+        bridge_session_id=row.bridge_session_id,
+    )
+    stage = harness.store.stage_journal_batch
+    failed = False
+
+    async def lose_ack(*args, **kwargs):
+        nonlocal failed
+        await stage(*args, **kwargs)
+        if not failed:
+            failed = True
+            raise ConnectionError("commit acknowledgement lost")
+
+    def append(index):
+        raw = {"type": "session.terminal.activity", "event_id": f"paint-{index}"}
+        journal.append_raw(raw, 10)
+        journal.append(
+            execute.build_omnigent_bridge_event(
+                payload=raw,
+                sequence=index + 1,
+                request=request,
+                omnigent_session_id="host",
+                bridge_session_id=row.bridge_session_id,
+            ).event
+        )
+
+    monkeypatch.setattr(harness.store, "stage_journal_batch", lose_ack)
+    try:
+        append(0)
+        with pytest.raises(ConnectionError, match="acknowledgement lost"):
+            await journal.flush()
+        append(1)
+        await journal.flush()
+        batches = await harness.store.read_journal_batches(row.bridge_session_id)
+        assert [batch.start for batch in batches] == [0, 1]
+        assert [batch.count for batch in batches] == [1, 1]
+        assert len(await harness.store.list_events(row.bridge_session_id)) == 2
+        assert journal.pending == 0
+        await journal.flush(wait_for_storage=True)
+        assert await harness.store.read_journal_batches(row.bridge_session_id) == []
+    finally:
+        await journal.close()
+        await harness.engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_normalized_upload_retry_reuses_committed_raw_bytes(
     monkeypatch, tmp_path
 ):
