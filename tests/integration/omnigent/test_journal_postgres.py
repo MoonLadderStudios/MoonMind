@@ -4,6 +4,7 @@ import pytest
 
 from tests.unit.omnigent.test_bridge_store import (
     assert_latest_stream_cursor,
+    assert_overlapping_journal_delivery_handoff,
     assert_recent_event_kinds,
 )
 from tests.unit.omnigent.test_execute import (
@@ -102,3 +103,15 @@ async def test_journal_migration_preserves_sessions_and_pending_work(
             )
     finally:
         await engine.dispose()
+
+
+async def test_overlapping_journal_delivery_handoff_on_postgres(
+    monkeypatch, tmp_path, control_plane_postgres_url
+):
+    harness = await _durable_journal_harness(
+        monkeypatch, tmp_path, control_plane_postgres_url
+    )
+    try:
+        await assert_overlapping_journal_delivery_handoff(harness.store, monkeypatch)
+    finally:
+        await harness.engine.dispose()

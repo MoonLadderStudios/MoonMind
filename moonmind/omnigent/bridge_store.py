@@ -37,6 +37,7 @@ from api_service.db.models import (
     OmnigentBridgeSessionEvent,
     OmnigentJournalBatch,
 )
+from moonmind.omnigent import activity_ownership
 from moonmind.omnigent.bridge_events import (
     TURN_TERMINAL_EVENT_TYPES,
     _first_artifact_ref,
@@ -140,6 +141,7 @@ SEALED_JOURNAL_CHUNKS_KEY = "sealedJournalChunks"
 # The run's chosen journal period in days; absent means the standard one.
 JOURNAL_RETENTION_KEY = "journalRetentionDays"
 JOURNAL_TAIL_KEY = "journalTailStart"
+JOURNAL_DELIVERY_KEY = "journalDelivery"
 SESSION_CREATED_EVENT_TYPE = "session.created"
 CAPTURE_RECEIPT_KEY = "capture_receipt"
 PROVIDER_SESSION_DELETED_KEY = "provider_session_deleted_at"
@@ -484,6 +486,14 @@ class JournalBatch(NamedTuple):
     @property
     def count(self) -> int:
         return self.normalized.count("\n")
+
+
+def _assert_journal_delivery(row: OmnigentBridgeSession) -> None:
+    owner = activity_ownership.journal_delivery_identity()
+    if owner is not None:
+        recorded = (row.metadata_ or {}).get(JOURNAL_DELIVERY_KEY)
+        if recorded is not None and recorded != owner:
+            activity_ownership.revoke_journal_delivery()
 
 
 async def _journal_batches(
@@ -1212,6 +1222,7 @@ class OmnigentBridgeSessionStore:
 
         metadata = dict(target_metadata or {})
         metadata.pop(WORKFLOW_LAUNCH_DEFAULTS_KEY, None)
+        metadata.pop(JOURNAL_DELIVERY_KEY, None)
         # Persist the request's logical step so the chat-binding projection can
         # label and validate the Chat context. The row only carries the physical
         # ``step_execution_id`` column; the logical id lives in metadata
@@ -4149,6 +4160,7 @@ class OmnigentBridgeSessionStore:
             row = result.scalars().first()
             if row is None:
                 raise OmnigentIdempotencyError("missing Omnigent bridge session row")
+            _assert_journal_delivery(row)
             terminal_normalized_ref = None
             replaced_normalized_refs: set[str] = set()
             row.status = coalesce_bridge_status(status)
@@ -4401,6 +4413,7 @@ class OmnigentBridgeSessionStore:
             row = result.scalars().first()
             if row is None:
                 raise OmnigentIdempotencyError("missing Omnigent bridge session row")
+            _assert_journal_delivery(row)
             dedup_keys = [_event_deduplication_key(event) for event in events]
             existing_result = await session.execute(
                 select(OmnigentBridgeSessionEvent.deduplication_key).where(
@@ -4549,6 +4562,46 @@ class OmnigentBridgeSessionStore:
             await session.commit()
             return rows
 
+    async def claim_journal_delivery(
+        self, bridge_session_id: str
+    ) -> OmnigentBridgeSession:
+        """Fence a timed-out delivery before a successor restores the journal.
+
+        Temporal can admit the next Activity before cancellation reaches its
+        predecessor. The server-issued scheduling timestamp orders deliveries
+        even when both Activity attempt numbers are one.
+        """
+        owner = activity_ownership.journal_delivery_identity()
+        async with self._session_factory() as session:
+            row = await session.get(
+                OmnigentBridgeSession, bridge_session_id, with_for_update=True
+            )
+            if row is None:
+                raise OmnigentIdempotencyError("Missing Omnigent bridge session")
+            if owner is not None:
+                metadata = dict(row.metadata_ or {})
+                existing = metadata.get(JOURNAL_DELIVERY_KEY)
+                if existing is not None and existing != owner:
+                    if (owner["scheduledAt"], owner["attempt"]) <= (
+                        existing["scheduledAt"], existing["attempt"]
+                    ):
+                        activity_ownership.revoke_journal_delivery()
+                if existing != owner:
+                    metadata[JOURNAL_DELIVERY_KEY] = owner
+                    row.metadata_ = metadata
+                    await session.commit()
+                    await session.refresh(row)
+            return _detached(session, row)
+
+    async def assert_journal_delivery(self, bridge_session_id: str) -> None:
+        if activity_ownership.journal_delivery_identity() is None:
+            return
+        async with self._session_factory() as session:
+            row = await session.get(OmnigentBridgeSession, bridge_session_id)
+            if row is None:
+                raise OmnigentIdempotencyError("Missing Omnigent bridge session")
+            _assert_journal_delivery(row)
+
     async def stage_journal_batch(
         self, bridge_session_id: str, batch: JournalBatch, *, previous_ref: str | None
     ) -> None:
@@ -4557,8 +4610,24 @@ class OmnigentBridgeSessionStore:
             row = await session.get(
                 OmnigentBridgeSession, bridge_session_id, with_for_update=True
             )
-            if row is None or row.normalized_events_ref != previous_ref:
+            if row is None:
+                raise OmnigentIdempotencyError("Missing Omnigent bridge session")
+            _assert_journal_delivery(row)
+            if row.normalized_events_ref != previous_ref:
                 raise OmnigentIdempotencyError("Journal advanced before batch commit")
+            existing = await session.get(
+                OmnigentJournalBatch, (bridge_session_id, batch.start)
+            )
+            if existing is not None:
+                if (existing.raw_jsonl, existing.normalized_jsonl) != (
+                    batch.raw,
+                    batch.normalized,
+                ):
+                    raise OmnigentIdempotencyError(
+                        "Journal batch conflicts with staged evidence"
+                    )
+                # The prior commit may have succeeded without its acknowledgement.
+                return
             if JOURNAL_TAIL_KEY not in (row.metadata_ or {}):
                 row.metadata_ = {**(row.metadata_ or {}), JOURNAL_TAIL_KEY: batch.start}
             session.add(
@@ -5032,6 +5101,7 @@ class OmnigentBridgeSessionStore:
                 .with_for_update()
             )
             row = result.scalar_one()
+            _assert_journal_delivery(row)
             previous = (row.raw_events_ref, row.normalized_events_ref)
             replacements = (raw_ref, normalized_ref)
             repository = TemporalArtifactRepository(session)
