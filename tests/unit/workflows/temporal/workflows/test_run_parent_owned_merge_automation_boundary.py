@@ -117,6 +117,59 @@ async def test_parent_owned_merge_automation_awaits_child_success(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["merged", "already_merged"])
+async def test_confirmed_merge_with_unverified_issue_needs_attention(
+    monkeypatch: pytest.MonkeyPatch, status: str,
+):
+    from tests.unit.workflows.temporal.workflows.test_run_integration import (
+        _finalize_and_capture_summary,
+    )
+
+    _patch_workflow_context(monkeypatch)
+    parent = MoonMindRunWorkflow()
+    parent._repo = "org/repo"
+    url = "https://github.com/org/repo/pull/350"
+    parent._publish_status = "published"
+    parent._pull_request_url = url
+    parent._publish_context.update(
+        branch="feature", baseRef="main", headSha="a" * 40, pullRequestUrl=url,
+    )
+    parameters = {
+        "publishMode": "pr",
+        "mergeAutomation": {"enabled": True},
+        "workflow": {"inputs": {"github_issue": {"repository": "org/repo", "number": 7}}},
+    }
+
+    async def merged(*args, **kwargs):
+        return {
+            "status": status,
+            "postMergeGithub": {
+                "status": "verification_blocked",
+                "issueRef": "org/repo#7",
+                "summary": "Unverified criteria remain.",
+            },
+        }
+
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_child_workflow", merged)
+    await parent._maybe_start_merge_gate(parameters=parameters, pull_request_url=url)
+    assert parent._publish_context["mergeAutomationStatus"] == status
+    assert parent._publish_context["objectiveOutcome"] == "verification_blocked"
+    assert parent._attention_required
+    _, message, failed = parent._determine_publish_completion(parameters=parameters)
+    assert not failed
+    assert "org/repo#7" in message and "verification" in message
+    assert "completed successfully" not in message
+    summary = await _finalize_and_capture_summary(
+        monkeypatch, parent, parameters=parameters,
+    )
+    assert summary["publish"]["status"] == "published"
+    assert summary["mergeAutomation"]["status"] == status
+    assert summary["mergeAutomation"]["postMergeGithub"]["status"] == "verification_blocked"
+    assert summary["publishContext"]["objectiveOutcome"] == "verification_blocked"
+    assert summary["attentionRequired"] is True
+
+
+@pytest.mark.asyncio
 async def test_parent_owned_merge_automation_preserves_post_merge_jira_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -7112,6 +7112,12 @@ async def _read_bound_issue_pull_request(
     return pr, None
 
 
+_MERGED_UNVERIFIED = (
+    "The pull request merged into the completion target. Unverified criteria "
+    "remain, so MoonMind withheld issue completion."
+)
+
+
 async def _validate_post_merge_issue_handoff(
     service: GitHubService, *, repository: str, issue_ref: str,
     pull_request: Mapping[str, Any],
@@ -7143,10 +7149,8 @@ async def _validate_post_merge_issue_handoff(
     # The immutable disclosure is revision-bound. Fail closed when a PR
     # promises disclosure but the evidence is unreadable or still outstanding.
     body = _string(pr.get("body"))
-    marked = (
-        "<!-- moonmind:unverified:start -->" in body
-        or "MoonMind publishes the current Unverified criteria" in body
-    )
+    marked = "<!-- moonmind:unverified:start -->" in body
+    promised = "MoonMind publishes the current Unverified criteria" in body
     try:
         disclosure = await service.read_pull_request_verification_disclosure(
             repository, _string(pull_request.get("url")),
@@ -7155,8 +7159,10 @@ async def _validate_post_merge_issue_handoff(
         )
     except Exception:
         return "Unverified criteria: the merged candidate's current disclosure could not be read; preserve the issue for verification"
-    if disclosure is True or (marked and disclosure is None):
-        return "Unverified criteria remain or lack exact-head clearance; the merge is preserved, but the issue requires verification before completion"
+    if promised and disclosure is None:
+        return "Unverified criteria: the promised disclosure for the merged revision is missing"
+    # An outstanding check can coexist with confirmed delivery. Validate the
+    # destination before distinguishing that case from a failed merge.
     # Workspaces record their publish base as a remote-tracking name
     # ("origin/main"); the remote branch is its short name.
     base_branch = _string(pull_request.get("baseBranch"))
@@ -7180,6 +7186,8 @@ async def _validate_post_merge_issue_handoff(
         )
     if not contained:
         return "The completion target no longer contains the merge; verify its current content before finalizing the issue"
+    if disclosure is True or (marked and disclosure is None):
+        return _MERGED_UNVERIFIED
     return None
 
 
@@ -8907,10 +8915,13 @@ async def _update_github_issue_status(
                     ),
                 )
             if reason:
-                return ToolResult(status="FAILED", outputs={
+                blocked = {
                     "issueRef": issue_ref, "decision": "blocked", "summary": reason,
                     "remainingEvidence": reason,
-                })
+                }
+                if merged_pull_request is not None and reason == _MERGED_UNVERIFIED:
+                    blocked["reasonCode"] = "merged_unverified"
+                return ToolResult(status="FAILED", outputs=blocked)
             completion_verified = True
         if pull_request_url and require_verification and not completion_verified:
             if not (

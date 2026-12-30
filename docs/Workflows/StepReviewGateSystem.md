@@ -71,16 +71,17 @@ qualification from implementation unless the selected scope explicitly owns them
 A criterion the verifier cannot check with the capabilities, access, and time it
 has is recorded as Unverified, with the reason and who can verify it. It is listed
 in the pull request instead of blocking publication, and is never reported as
-passed. New native PR bodies label their initial verification snapshot. Reused
-PRs receive a commit-labelled MoonMind verification-disclosure comment, including
-an explicit statement when no Unverified criteria remain. The latest such comment
-for a revision is its current disclosure; prior snapshots are historical. Posting
-checks the candidate head first and never rewrites operator body text or comments.
-PR-creating agents leave disclosure to the parent workflow rather than writing a
-second unowned section. Incomplete draft reports also list their Unverified criteria without
-turning observed implementation gaps into success. Workflow history keeps bounded
-disclosure text and the full report reference. An AI visual judgment that does run must use the actual images and rubric
-through the repository's declared proof owner.
+passed. New native PR bodies label their initial verification snapshot. With a
+validated report, the parent workflow posts a commit-labelled disclosure, even
+when no Unverified criteria remain. The latest comment for that revision governs.
+Posting checks the candidate head and preserves operator text and comments.
+When issue implementation skips verification, the PR lists unrun checks, reasons
+and owners directly. Only unmet verification of required criteria gets the
+Unverified markers. Promising a comment would block issue completion because
+there is no report to publish. Draft reports also disclose unverified criteria.
+Observed defects remain blocking. Workflow history keeps bounded disclosure text
+and the full report reference. AI visual judgments must use the actual images
+and rubric through the repository's declared proof owner.
 
 Input sections remain bounded to 64,000 bytes, the complete prompt to 256,000
 bytes, and responses to 64,000 bytes. Feedback and finding limits stay enforced
