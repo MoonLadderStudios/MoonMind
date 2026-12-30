@@ -5947,13 +5947,22 @@ async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("disclosure", [True, None, False])
-async def test_post_merge_handoff_retains_unverified_pr_disclosure(disclosure) -> None:
-    pr = _merged_pr()
-    pr["body"] = (
+@pytest.mark.parametrize(
+    "body",
+    [
         "Refs acme/repo#4\n\n<!-- moonmind:unverified:start -->\n"
         "## Unverified criteria\n\n- physical-device-proof: No runner.\n"
-        "<!-- moonmind:unverified:end -->"
-    )
+        "<!-- moonmind:unverified:end -->",
+        "Closes acme/repo#4\n\nMoonMind publishes the current Unverified criteria, "
+        "reasons, and verification owners in its commit-labelled verification-disclosure comment.",
+    ],
+    ids=["initial-snapshot", "promised-comment"],
+)
+async def test_post_merge_handoff_retains_unverified_pr_disclosure(
+    disclosure, body,
+) -> None:
+    pr = _merged_pr()
+    pr["body"] = body
     reader = _AdmittedReader(pr, disclosure=disclosure)
 
     reason = await story_tools._validate_post_merge_issue_handoff(
@@ -5961,12 +5970,16 @@ async def test_post_merge_handoff_retains_unverified_pr_disclosure(disclosure) -
         pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
     )
 
-    if disclosure is False:
-        assert reason is None
-        assert reader.reads[-1] == ("ancestor", "mm:parent-run")
-    else:
-        assert reason and "Unverified criteria" in reason
+    if disclosure is None and "MoonMind publishes" in body:
+        assert reason and "promised disclosure" in reason
         assert reader.reads[-1] == ("disclosure", "mm:parent-run")
+    else:
+        # Delivery requires checking the target even if acceptance is pending.
+        assert reader.reads[-1] == ("ancestor", "mm:parent-run")
+        if disclosure is False:
+            assert reason is None
+        else:
+            assert reason and "Unverified criteria" in reason
 
 
 @pytest.mark.asyncio

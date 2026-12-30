@@ -3621,6 +3621,14 @@ async def test_search_implement_verification_is_opt_in(
     assert ("Remediation loop controller" in titles) is expected_verification
     assert "Implement the issue" in titles
     assert "Create pull request" in titles
+    # The post-merge reader requires a current disclosure if the PR promises
+    # one. A skipped verifier produces no report for the publisher to post.
+    handoff = expanded["steps"][titles.index("Create pull request")]["instructions"]
+    assert ("MoonMind publishes the current Unverified criteria" in handoff) is (
+        expected_verification
+    )
+    assert ("<!-- moonmind:unverified:start -->" in handoff) is not expected_verification
+    assert ("<!-- moonmind:unverified:end -->" in handoff) is not expected_verification
     assert (
         expanded["steps"][-1]["tool"]["inputs"]["requireVerification"]
         is expected_verification

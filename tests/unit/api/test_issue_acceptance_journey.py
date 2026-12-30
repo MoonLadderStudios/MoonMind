@@ -480,7 +480,7 @@ async def test_jira_review_rejects_stale_or_incomplete_candidate_proof(
 # "origin/release" is the remote-tracking name a workspace records as its
 # publish base; "advanced" is a later merge landing on the target after ours.
 @pytest.mark.parametrize("target", [None, "release", "origin/release"])
-@pytest.mark.parametrize("defect", [None, "advanced", "open", "head", "issue", "target", "configured-target", "number", "moved", "missing", "unverified"])
+@pytest.mark.parametrize("defect", [None, "advanced", "open", "head", "issue", "target", "configured-target", "number", "moved", "missing", "unverified", "unverified-moved", "promised"])
 async def test_post_merge_activity_validates_real_merge_before_github_completion(
     candidate, pull_request, github_boundary, monkeypatch, target, defect,
 ):
@@ -525,12 +525,16 @@ async def test_post_merge_activity_validates_real_merge_before_github_completion
         pull_request["body"] = "Closes example/repo#10"
     elif defect == "target":
         pull_request["base"]["ref"] = "other"
-    elif defect == "unverified":
+    elif defect == "promised":
+        pull_request["body"] += "\nMoonMind publishes the current Unverified criteria."
+    elif defect in {"unverified", "unverified-moved"}:
         pull_request["body"] = (
             "Refs example/repo#1\n<!-- moonmind:unverified:start -->\n"
             "## Unverified criteria\n- Native playback not run.\n"
             "<!-- moonmind:unverified:end -->"
         )
+        if defect == "unverified-moved":
+            git(repo, "update-ref", "refs/heads/release", git(repo, "rev-parse", "HEAD"))
     elif defect == "number":
         gate._input.pull_request.number = 3
     elif defect == "moved":
@@ -555,6 +559,13 @@ async def test_post_merge_activity_validates_real_merge_before_github_completion
     assert completed is succeeds, gate._post_merge_github_result
     assert issue["state"] == ("closed" if succeeds else "open")
     assert any(method != "GET" for method, _ in requests) is succeeds
+    if defect == "unverified":
+        # The issue stays incomplete, but the merge into the requested target
+        # was confirmed. Losing the target or a promised report is an error.
+        assert gate._summary_payload()["status"] == "merged"
+        assert gate._post_merge_github_result["status"] == "verification_blocked"
+    elif not succeeds:
+        assert gate._summary_payload()["status"] == "failed"
 
 
 @pytest.mark.asyncio

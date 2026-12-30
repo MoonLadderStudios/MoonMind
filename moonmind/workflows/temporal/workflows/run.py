@@ -21540,6 +21540,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         publish_mode: str = "",
     ) -> str:
         if (
+            self._publish_context.get("objectiveOutcome") == "verification_blocked"
+            and self._merge_happened()
+            and self._publish_reason
+        ):
+            return self._publish_reason
+        if (
             self._issue_search_capacity_retry_enabled
             and self._publish_context.get("objectiveOutcome") == "idle"
         ):
@@ -23334,6 +23340,20 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_context["mergeAutomationStatus"] = "failed"
         if reason:
             self._publish_context["mergeAutomationSummary"] = reason
+        post_merge = self._get_from_result(child_result, "postMergeGithub")
+        if (
+            child_status in MERGE_AUTOMATION_MERGED_STATUSES
+            and isinstance(post_merge, Mapping)
+            and post_merge.get("status") == "verification_blocked"
+            and self._workflow_patch_enabled("run-merged-unverified-v1")
+        ):
+            self._attention_required = True
+            self._publish_context["objectiveOutcome"] = "verification_blocked"
+            issue = post_merge.get("issueRef") or "the linked issue"
+            self._publish_reason = (
+                f"PR {pull_request_url} merged. MoonMind needs verification "
+                f"before marking {issue} Done."
+            )
         self._update_memo()
         self._update_search_attributes()
         if self._merge_automation_child_canceled(child_result):

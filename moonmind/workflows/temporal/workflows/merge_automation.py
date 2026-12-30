@@ -1692,6 +1692,22 @@ class MoonMindMergeAutomationWorkflow:
         self._post_merge_github_result = decision_map
         status = str(decision_map.get("status") or "").strip()
         required = bool(decision_map.get("required", True))
+        if (
+            status == "failed"
+            and decision_map.get("decision") == "blocked"
+            and decision_map.get("reasonCode") == "merged_unverified"
+            and decision_map.get("issueRef")
+            and decision_map.get("summary")
+            and resolver_disposition in {DISPOSITION_MERGED, DISPOSITION_ALREADY_MERGED}
+            and workflow.patched("merge-automation-merged-unverified-v1")
+        ):
+            # End here, preserving both the confirmed merge and the incomplete
+            # issue handoff. Older handlers still see a failed required update.
+            decision_map["status"] = "verification_blocked"
+            self._status = resolver_disposition
+            self._summary = decision_map["summary"]
+            self._publish_visibility()
+            return False
         if required and status in {"blocked", "failed"}:
             reason = str(
                 decision_map.get("reason")

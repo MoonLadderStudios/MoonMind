@@ -3818,6 +3818,62 @@ def test_runtime_planner_preserves_github_issue_pr_handoff_instructions():
     assert "commit your work" not in pr_node["inputs"]["instructions"]
 
 
+@pytest.mark.parametrize(
+    "verify, preset",
+    [(False, "issue-implement-work-pr"), (True, "issue-implement-work-pr"), (False, "custom")],
+)
+def test_runtime_planner_repairs_saved_issue_pr_disclosure_only_when_opted_out(
+    verify, preset,
+):
+    # Schedules store expanded instructions in the input artifact. The compact
+    # start parameters carry the steps without their instructions.
+    promise = (
+        "- a note that MoonMind publishes the current Unverified criteria, reasons, "
+        "and verification owners in its commit-labelled verification-disclosure "
+        "comment; do not write a separate Unverified section because the parent "
+        "workflow owns that disclosure"
+    )
+    policy = (
+        "Create a pull request only after verification."
+        if verify else "The verification and remediation pass is off for this workflow execution."
+    )
+    before = f"{policy}\n\nThe pull request body must include:\n- tests run\n- remaining risks\n"
+    after = "\n\nRecord the confirmed pull request URL."
+    saved = before + promise + after
+    handoff = {
+        "id": "publish",
+        "source": {"kind": "preset-derived", "presetSlug": preset},
+        "annotations": {"issueImplementRole": "pull-request-handoff"},
+    }
+    task = {
+        "instructions": "Implement the selected issue.",
+        "publish": {"mode": "pr"},
+        "appliedStepTemplates": [{
+            "slug": "github-issue-search-and-implement",
+            "stepIds": ["implement", "publish"],
+            "inputs": {"run_verify": verify},
+        }],
+        "steps": [
+            {"id": "implement", "instructions": "Implement the issue."},
+            {**handoff, "instructions": saved},
+        ],
+    }
+    plan = _build_runtime_planner()(
+        inputs={"workflow": task},
+        parameters={"task": {"steps": [{"id": "implement"}, handoff]}},
+        snapshot=_make_snapshot(),
+    )
+    rendered = plan["nodes"][1]["inputs"]["instructions"]
+    if not verify and preset == "issue-implement-work-pr":
+        assert "MoonMind publishes the current Unverified criteria" not in rendered
+        assert "<!-- moonmind:unverified:start -->" in rendered
+        assert "<!-- moonmind:unverified:end -->" in rendered
+        assert rendered.startswith(before) and rendered.endswith(after)
+    else:
+        assert rendered == saved
+    assert task["steps"][1]["instructions"] == saved
+
+
 @pytest.mark.parametrize("step_index", [12, 13])
 def test_runtime_planner_preserves_jira_orchestrate_pr_handoff_step_id_fallback(
     step_index,

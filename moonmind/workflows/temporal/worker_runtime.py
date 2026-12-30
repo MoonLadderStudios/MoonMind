@@ -1336,6 +1336,33 @@ def _is_explicit_pr_handoff_node(
     )
 
 
+def _saved_issue_pr_instructions(step: Mapping[str, Any], instructions: str) -> str:
+    """Repair the old opt-out prompt until saved schedules have been reapplied."""
+    # Schedules freeze the expanded preset. Match its old opt-out wording and
+    # exact generated bullet so custom instructions and verified PRs survive.
+    source = _coerce_mapping(step.get("source"))
+    if (
+        source.get("kind") != "preset-derived"
+        or source.get("presetSlug") != "issue-implement-work-pr"
+        or _coerce_mapping(step.get("annotations")).get("issueImplementRole")
+        != "pull-request-handoff"
+        or "The verification and remediation pass is off for this workflow execution"
+        not in instructions
+    ):
+        return instructions
+    return instructions.replace(
+        "\n- a note that MoonMind publishes the current Unverified criteria, reasons, "
+        "and verification owners in its commit-labelled verification-disclosure "
+        "comment; do not write a separate Unverified section because the parent "
+        "workflow owns that disclosure\n",
+        "\n- any checks you could not run, why, and who can run them. "
+        "Do not promise a separate verification comment. Only if required acceptance "
+        "criteria remain unverified, enclose those details between "
+        "`<!-- moonmind:unverified:start -->` and `<!-- moonmind:unverified:end -->`.\n",
+        1,
+    )
+
+
 def _append_story_breakdown_instructions(
     instructions: str,
     *,
@@ -1928,6 +1955,10 @@ def _build_runtime_planner():
                 step_instructions = str(step_entry.get("instructions") or "").strip()
                 if not step_instructions:
                     step_instructions = instructions  # fall back to task-level
+                else:
+                    step_instructions = _saved_issue_pr_instructions(
+                        step_entry, step_instructions
+                    )
 
                 step_id = str(step_entry.get("id") or "").strip() or f"step-{idx + 1}"
                 base_runtime_payload = _coerce_mapping(node_inputs.get("runtime"))
