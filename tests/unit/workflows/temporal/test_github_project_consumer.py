@@ -683,14 +683,14 @@ async def test_late_merge_uses_exact_candidate_and_completion_target(
         "read_repository_target",
         AsyncMock(return_value={"ref": "refs/heads/main", "revision": "c" * 40}),
     )
-    disclosure_reader = AsyncMock(return_value=True)
+    disclosure_reader = AsyncMock(return_value="Run GPU tests")
     monkeypatch.setattr(service, "read_pull_request_verification_disclosure", disclosure_reader)
     pending = await github_project.sync_claim_project(
         project_store, await project_store.get(receipt.owner), service
     )
     assert pending["reasonCode"] == "project_completion_unverified"
     assert provider.items[0]["column"]["optionId"] == "review"
-    disclosure_reader.return_value = False
+    disclosure_reader.return_value = ""
     result = await github_project.sync_claim_project(
         project_store, await project_store.get(receipt.owner), service
     )

@@ -147,6 +147,7 @@ async def test_confirmed_merge_with_unverified_issue_needs_attention(
                 "status": "verification_blocked",
                 "issueRef": "org/repo#7",
                 "summary": "Unverified criteria remain.",
+                "remainingEvidence": "PR description: Native playback not run.",
             },
         }
 
@@ -158,6 +159,7 @@ async def test_confirmed_merge_with_unverified_issue_needs_attention(
     _, message, failed = parent._determine_publish_completion(parameters=parameters)
     assert not failed
     assert "org/repo#7" in message and "verification" in message
+    assert "PR description: Native playback not run." in message
     assert "completed successfully" not in message
     summary = await _finalize_and_capture_summary(
         monkeypatch, parent, parameters=parameters,

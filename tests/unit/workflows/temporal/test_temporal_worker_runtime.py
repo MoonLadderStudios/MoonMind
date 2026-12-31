@@ -3818,6 +3818,45 @@ def test_runtime_planner_preserves_github_issue_pr_handoff_instructions():
     assert "commit your work" not in pr_node["inputs"]["instructions"]
 
 
+@pytest.mark.parametrize("ref", ["", "org/repo#7"])
+@pytest.mark.parametrize("preset", ["custom", "issue-implement-work-pr"])
+def test_saved_issue_pr_closure_depends_on_verification(ref, preset):
+    saved = (
+        "Publish so the pull request reliably closes and records the selected issue.\n"
+        f"On merge, the required closing keyword closes issue {ref} when the pull "
+        "request merges, and parent-owned post-merge completion applies the configured "
+        "Done labels and confirms the closed state.\n"
+        f"- a standalone `Closes {ref}` line so GitHub closes the issue only after "
+        "the pull request merges\n- tests run"
+    )
+    handoff = {
+        "id": "publish",
+        "source": {"kind": "preset-derived", "presetSlug": preset},
+        "annotations": {"issueImplementRole": "pull-request-handoff"},
+        "instructions": saved,
+    }
+    plan = _build_runtime_planner()(
+        inputs={"workflow": {
+            "instructions": "Implement the issue.",
+            "publish": {"mode": "pr"},
+            "steps": [{"id": "implement", "instructions": "Implement."}, handoff],
+        }},
+        parameters={},
+        snapshot=_make_snapshot(),
+    )
+    rendered = plan["nodes"][1]["inputs"]["instructions"]
+    if preset == "custom":
+        assert rendered == saved
+    else:
+        assert f"Refs {ref}" in rendered
+        assert f"Closes {ref}" in rendered
+        assert "when required acceptance criteria remain unverified" in rendered
+        assert "the required closing keyword" not in rendered
+        assert "reliably closes" not in rendered
+        assert rendered.endswith("- tests run")
+    assert handoff["instructions"] == saved
+
+
 @pytest.mark.parametrize(
     "verify, preset",
     [(False, "issue-implement-work-pr"), (True, "issue-implement-work-pr"), (False, "custom")],

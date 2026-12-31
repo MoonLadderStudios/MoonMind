@@ -5880,7 +5880,7 @@ async def test_default_story_fetcher_resolves_credentials_for_requested_reposito
 class _AdmittedReader:
     """Repository reader double that records the admitted run per read."""
 
-    def __init__(self, pull_request: dict[str, Any], *, fail: bool = False, disclosure: bool | None = None) -> None:
+    def __init__(self, pull_request: dict[str, Any], *, fail: bool = False, disclosure: str | None = None) -> None:
         self.pull_request = pull_request
         self.fail = fail
         self.disclosure = disclosure
@@ -5946,7 +5946,7 @@ async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("disclosure", [True, None, False])
+@pytest.mark.parametrize("disclosure", ["Run GPU tests", None, ""])
 @pytest.mark.parametrize(
     "body",
     [
@@ -5976,20 +5976,45 @@ async def test_post_merge_handoff_retains_unverified_pr_disclosure(
     else:
         # Delivery requires checking the target even if acceptance is pending.
         assert reader.reads[-1] == ("ancestor", "mm:parent-run")
-        if disclosure is False:
+        if disclosure == "":
             assert reason is None
         else:
-            assert reason and "Unverified criteria" in reason
+            assert isinstance(reason, story_tools._MergedUnverified)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", [None, "AC-3: Run on GPU CI"])
+async def test_post_merge_reports_only_current_bounded_disclosure(section):
+    pr = _merged_pr()
+    pr["body"] = (
+        "Closes acme/repo#4\n<!-- moonmind:unverified:start -->\n"
+        "Native specs pending. token=ghp_" + "x" * 36 + " detail" * 200
+        + "\n<!-- moonmind:unverified:end -->\nUnrelated prose"
+    )
+    result = await story_tools._update_github_issue_status(
+        {"mode": "done", "repository": "acme/repo", "issueNumber": 4},
+        github_service_factory=lambda: _AdmittedReader(pr, disclosure=section),
+        merged_pull_request=_MERGED_HANDOFF,
+    )
+    assert result.status == "FAILED"
+    assert result.outputs["reasonCode"] == "merged_unverified"
+    preview = result.outputs["remainingEvidence"]
+    assert len(preview) <= 600
+    assert "ghp_" not in preview and "Unrelated prose" not in preview
+    if section:
+        assert "Run on GPU CI" in preview and "Native specs" not in preview
+    else:
+        assert "Native specs pending" in preview
 
 
 @pytest.mark.asyncio
 async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> None:
-    reader = _AdmittedReader(_merged_pr(), disclosure=True)
+    reader = _AdmittedReader(_merged_pr(), disclosure="Run GPU tests")
     reason = await story_tools._validate_post_merge_issue_handoff(
         reader, repository="acme/repo", issue_ref="acme/repo#4",
         pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
     )
-    assert reason and "Unverified criteria" in reason
+    assert isinstance(reason, story_tools._MergedUnverified)
 
 
 @pytest.mark.asyncio

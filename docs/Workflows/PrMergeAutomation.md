@@ -26,7 +26,7 @@ The compiler resolves the authored policy and finish/review options, pins defini
 
 For merge and fix-only, the gate waits for configured review/check/Jira state, then starts an ordinary UserWorkflow resolver child that runs the pinned Skill bundle in AgentRun. Its machine-readable result completes the objective, requests review for the exact head, re-enters the gate, or reports a blocker. The gate awaits resolver cancellation before closing so parent-close cannot terminate runtime stop, saved-work capture and cleanup. Review-only uses the owned review-request and evidence operations directly and completes on fresh current-head review.
 
-After verified merge or already-merged, trusted issue Activities complete required Jira/GitHub effects. Merge finish requires successful completion or no-op. Fix-only succeeds at a verified clean gate without merging or post-merge effects. Review-only succeeds with review_complete, including when the review has findings. Blocked, failed, and expired fail the parent; canceled cancels it.
+After merge, trusted Activities apply required tracker updates. Outstanding [GitHub verification](GitHubIssueStatusStateMachineDesign.md) preserves the merge with attention required. Fix-only succeeds at a verified clean gate without merging or post-merge effects. Review-only succeeds with review_complete, including when the review has findings. Blocked, failed, and expired fail the parent; canceled cancels it.
 
 A resolver may merge a newer head. Before post-merge effects, the gate confirms the merge and head through the same repository connection. A transient unknown result gets up to two more reads within the deadline, without rerunning the resolver. Persistent unavailability retains the diagnostic. Issue finalization independently checks repository, PR, head, branch, issue association, merge and completion target.
 
@@ -118,7 +118,7 @@ Jira-backed work carries canonical jiraIssueKey and normally enables post-merge 
 
 `merge_automation.complete_post_merge_jira` runs through the trusted Jira boundary only after verified merge/already-merged. Target precedence is explicit configured key, canonical jiraIssueKey, validated workflow/publish context, then a strict exact-key PR-metadata fallback — never fuzzy summary search or transitioning every mentioned key. An explicit transition ID must be available; an explicit name matches exactly (case-insensitive); automatic selection requires exactly one transition to Jira's done category. Missing required fields block. Already-done is a successful no-op, and a required failure prevents automation success with a Jira-sourced reason.
 
-The trusted GitHub issue Activity applies configured Done actions — closing, adding `status: done`, removing `status: code-review` — and confirms the result, since PR closing keywords do not prove labels were applied. A retry observes an accepted close before issuing another request, so repeated updates are idempotent.
+After verification, the GitHub Activity confirms closure, adds `status: done` and removes `status: code-review` as configured. Retries check for an accepted close before repeating it.
 
 For Jira PR work whose PR output is optional, explicit structured confirmation that the issue is already implemented can invoke the same completion boundary without a PR. An ambiguous no-diff result causes no tracker mutation and explains why.
 

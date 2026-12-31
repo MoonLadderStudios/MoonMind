@@ -7402,10 +7402,23 @@ def test_omnigent_publication_handoff_restores_implementation_without_remediatio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unverified, current", [(False, True), (True, True), (True, False)])
 async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_head(
     mock_run_workflow: MoonMindRunWorkflow,
     monkeypatch: pytest.MonkeyPatch,
+    unverified_publication_gate,
+    unverified: bool,
+    current: bool,
 ) -> None:
+    if unverified:
+        mock_run_workflow._publish_context["moonSpecGate"] = unverified_publication_gate
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "patched",
+        lambda key: (
+            current if key == "run-unverified-issue-reference-v1"
+            else _all_patches_except_empty_skillset(key)
+        ),
+    )
     mock_run_workflow._repo = "MoonLadderStudios/MoonMind"
     mock_run_workflow._assessment_context = {
         "assessmentVerdict": "PARTIALLY_IMPLEMENTED",
@@ -7438,7 +7451,10 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
         "publishMode": "pr",
         "workflow": {
             "title": "Implement GitHub issue 3815",
-            "publish": {"prBaseBranch": "main"},
+            "publish": {
+                "prBaseBranch": "main",
+                "prBody": "Does not fix #17. Closes MoonLadderStudios/MoonMind#3815",
+            },
             "inputs": {
                 "github_issue": {
                     "repository": "MoonLadderStudios/MoonMind",
@@ -7457,16 +7473,24 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     )
 
     assert url == "https://github.com/MoonLadderStudios/MoonMind/pull/3912"
-    execute_activity.assert_awaited_once()
-    activity_type, payload = execute_activity.await_args.args
+    if unverified:
+        assert execute_activity.await_count == 2
+        assert execute_activity.await_args_list[1].args[0] == "repo.sync_pr_unverified_criteria"
+    else:
+        execute_activity.assert_awaited_once()
+    activity_type, payload = execute_activity.await_args_list[0].args
     assert activity_type == "repo.create_pr"
     assert payload["repo"] == "MoonLadderStudios/MoonMind"
     assert payload["head"] == "moonmind-job-50a4d228"
     assert payload["base"] == "main"
     assert "MoonLadderStudios/MoonMind#3815" in payload["title"]
-    assert payload["body"].splitlines()[-1] == (
-        "Closes MoonLadderStudios/MoonMind#3815"
-    )
+    if unverified and current:
+        assert "Needs a GPU render host" in payload["body"]
+        assert "Closes MoonLadderStudios/MoonMind#3815" not in payload["body"]
+        assert "fix #17" not in payload["body"]
+        assert payload["body"].splitlines()[-1] == "Refs MoonLadderStudios/MoonMind#3815"
+    else:
+        assert payload["body"].splitlines()[-1] == "Closes MoonLadderStudios/MoonMind#3815"
     assert mock_run_workflow._publish_status == "published"
     assert mock_run_workflow._publish_context["pullRequestUrl"] == url
     assert mock_run_workflow._accepted_published_base_branch() == "main"

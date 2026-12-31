@@ -5992,9 +5992,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         if issue_ref:
             if issue_ref not in title:
                 title = f"{title.rstrip()} ({issue_ref})"
-            closing_line = f"Closes {issue_ref}"
-            if closing_line not in body.splitlines():
-                body = body.rstrip() + f"\n\n{closing_line}\n"
+            reference = f"Closes {issue_ref}"
+            if (
+                "<!-- moonmind:unverified:start -->" in body
+                and self._workflow_patch_enabled("run-unverified-issue-reference-v1")
+            ):
+                # GitHub processes closing directives before the post-merge gate.
+                title = _GITHUB_CLOSING_REFERENCE.sub(r"\1\2 issue ", title)
+                body = _GITHUB_CLOSING_REFERENCE.sub(r"\1\2 issue ", body)
+                reference = f"Refs {issue_ref}"
+            if reference not in body.splitlines():
+                body = body.rstrip() + f"\n\n{reference}\n"
         create_result = await workflow.execute_activity(
             "repo.create_pr",
             {
@@ -23354,6 +23362,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 f"PR {pull_request_url} merged. MoonMind needs verification "
                 f"before marking {issue} Done."
             )
+            evidence = self._coerce_text(post_merge.get("remainingEvidence"), max_chars=600)
+            if (
+                evidence and evidence != post_merge.get("summary")
+                and self._workflow_patch_enabled("run-merged-unverified-evidence-v1")
+            ):
+                self._publish_reason += f" {evidence}"
         self._update_memo()
         self._update_search_attributes()
         if self._merge_automation_child_canceled(child_result):

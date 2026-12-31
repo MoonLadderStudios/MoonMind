@@ -946,8 +946,8 @@ class GitHubService:
     async def read_pull_request_verification_disclosure(
         self, repository: str, url: str, *, head_sha: str,
         admitted_workflow_id: str = "",
-    ) -> bool | None:
-        """Read the latest exact-head disclosure; None means confirmed absence.
+    ) -> str | None:
+        """Return the exact-head section, empty for clearance, None for absence.
 
         The publisher hashes the disclosed section and binds it to its PR
         head. A missing, malformed or mismatched receipt does not clear a
@@ -1043,7 +1043,7 @@ class GitHubService:
             section = ""
         if hashlib.sha256(section.encode("utf-8")).hexdigest() != digest:
             raise ValueError("Disclosure content does not match its digest")
-        return bool(section)
+        return section
 
     async def read_repository_target(
         self,
