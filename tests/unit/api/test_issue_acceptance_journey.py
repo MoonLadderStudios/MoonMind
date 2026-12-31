@@ -564,6 +564,7 @@ async def test_post_merge_activity_validates_real_merge_before_github_completion
         # was confirmed. Losing the target or a promised report is an error.
         assert gate._summary_payload()["status"] == "merged"
         assert gate._post_merge_github_result["status"] == "verification_blocked"
+        assert "Native playback not run." in gate._post_merge_github_result["remainingEvidence"]
     elif not succeeds:
         assert gate._summary_payload()["status"] == "failed"
 

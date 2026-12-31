@@ -46,9 +46,11 @@ Labels such as bug, feature, priority and component do not alter lifecycle. Scop
 
 A search selecting nothing saves an [explanation](../../moonmind/workflows/temporal/github_issue_search_explanation.py) with the run: each sampled issue's reason, open prerequisite or retry time, and whether the queue was empty, waiting, excluded, or unreadable. Waiting only on held issues counts as excluded: rerunning cannot help. Unreadable evidence fails the run: that issue may be ready.
 
-A verified completion adds `status: done`. The post-merge activity checks the admitted publisher's disclosure for the merged revision even on unmarked PRs. Missing promised comments and unreadable or ambiguous history fail the required handoff. When the PR marks outstanding criteria or its current disclosure lists them, only a cleared disclosure for that revision permits completion. Once the target is confirmed to contain the merge, the workflow records delivery with attention required and objective `verification_blocked`. The issue and project stay unconfirmed.
+Issue implementation uses `Refs` for outstanding acceptance checks. GitHub can process closing directives before MoonMind checks the merge. MoonMind does not reopen issues closed independently or authorize another implementation.
 
-GitHub closing keywords can still close the issue. MoonMind neither reopens it nor authorizes another implementation. For verified closures, the handoff retires ordinary In progress or Code review labels and preserves holds. A not-planned closure does not establish implementation. An open issue carrying `status: done` stays unavailable.
+The post-merge activity reads the admitted publisher’s latest disclosure for the merged revision, even on unmarked PRs. Missing promised comments and unreadable history fail the handoff. A cleared disclosure supersedes the PR snapshot. Outstanding checks leave issue and project completion unconfirmed. Once the target contains the merge, the workflow records delivery with `verification_blocked` and a redacted preview of the outstanding checks.
+
+Verified completion adds `status: done`, retires ordinary In progress or Code review labels and preserves holds. A not-planned closure does not establish implementation. Open issues carrying `status: done` stay unavailable.
 
 ### 2.1 State interpretation
 

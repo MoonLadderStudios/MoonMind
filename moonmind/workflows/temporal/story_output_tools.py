@@ -8,6 +8,7 @@ import inspect
 import json
 import re
 import time as _time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -7112,10 +7113,22 @@ async def _read_bound_issue_pull_request(
     return pr, None
 
 
-_MERGED_UNVERIFIED = (
-    "The pull request merged into the completion target. Unverified criteria "
-    "remain, so MoonMind withheld issue completion."
-)
+@dataclass(frozen=True)
+class _MergedUnverified:
+    remaining_evidence: str
+    summary = (
+        "The pull request merged into the completion target. Unverified criteria "
+        "remain, so MoonMind withheld issue completion."
+    )
+
+
+def _disclosure_preview(source: str, section: str) -> _MergedUnverified:
+    # Keep PR prose out of the decision. Redact before truncating so a split
+    # credential cannot slip through, and leave the full report on the PR.
+    text = " ".join(redact_comment_body(section).split())
+    if len(text) > 500:
+        text = text[:500].rstrip() + "…"
+    return _MergedUnverified(f"{source}: {text}" if text else f"See {source}.")
 
 
 async def _validate_post_merge_issue_handoff(
@@ -7123,7 +7136,7 @@ async def _validate_post_merge_issue_handoff(
     pull_request: Mapping[str, Any],
     expected_ref: str = "",
     admitted_workflow_id: str = "",
-) -> str | None:
+) -> str | _MergedUnverified | None:
     """Validate an actual merge, independently of assessment/verification prose.
 
     Only the existing merge-automation Activity supplies this handoff. The
@@ -7149,7 +7162,7 @@ async def _validate_post_merge_issue_handoff(
     # The immutable disclosure is revision-bound. Fail closed when a PR
     # promises disclosure but the evidence is unreadable or still outstanding.
     body = _string(pr.get("body"))
-    marked = "<!-- moonmind:unverified:start -->" in body
+    _, marked, snapshot = body.partition("<!-- moonmind:unverified:start -->")
     promised = "MoonMind publishes the current Unverified criteria" in body
     try:
         disclosure = await service.read_pull_request_verification_disclosure(
@@ -7186,8 +7199,13 @@ async def _validate_post_merge_issue_handoff(
         )
     if not contained:
         return "The completion target no longer contains the merge; verify its current content before finalizing the issue"
-    if disclosure is True or (marked and disclosure is None):
-        return _MERGED_UNVERIFIED
+    if disclosure:
+        return _disclosure_preview(
+            f"Verification comment for {pull_request['headSha']}", disclosure,
+        )
+    if marked and disclosure is None:
+        section, end, _ = snapshot.partition("<!-- moonmind:unverified:end -->")
+        return _disclosure_preview("PR description", section if end else "")
     return None
 
 
@@ -8914,14 +8932,19 @@ async def _update_github_issue_status(
                         repo, ref, admitted_workflow_id=_admitted_repository_workflow(_context)
                     ),
                 )
+            if isinstance(reason, _MergedUnverified):
+                return ToolResult(status="FAILED", outputs={
+                    "issueRef": issue_ref,
+                    "decision": "blocked",
+                    "reasonCode": "merged_unverified",
+                    "summary": reason.summary,
+                    "remainingEvidence": reason.remaining_evidence,
+                })
             if reason:
-                blocked = {
+                return ToolResult(status="FAILED", outputs={
                     "issueRef": issue_ref, "decision": "blocked", "summary": reason,
                     "remainingEvidence": reason,
-                }
-                if merged_pull_request is not None and reason == _MERGED_UNVERIFIED:
-                    blocked["reasonCode"] = "merged_unverified"
-                return ToolResult(status="FAILED", outputs=blocked)
+                })
             completion_verified = True
         if pull_request_url and require_verification and not completion_verified:
             if not (

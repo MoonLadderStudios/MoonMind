@@ -1337,18 +1337,43 @@ def _is_explicit_pr_handoff_node(
 
 
 def _saved_issue_pr_instructions(step: Mapping[str, Any], instructions: str) -> str:
-    """Repair the old opt-out prompt until saved schedules have been reapplied."""
-    # Schedules freeze the expanded preset. Match its old opt-out wording and
-    # exact generated bullet so custom instructions and verified PRs survive.
+    """Repair frozen built-in handoffs until saved schedules are reapplied."""
     source = _coerce_mapping(step.get("source"))
     if (
         source.get("kind") != "preset-derived"
         or source.get("presetSlug") != "issue-implement-work-pr"
         or _coerce_mapping(step.get("annotations")).get("issueImplementRole")
         != "pull-request-handoff"
-        or "The verification and remediation pass is off for this workflow execution"
-        not in instructions
     ):
+        return instructions
+    # Search resolves the issue later, so its expanded reference is empty.
+    old = re.search(
+        r"^- a standalone `Closes ([^`\n]*)` line so GitHub closes the issue "
+        r"only after the pull request merges$",
+        instructions, re.MULTILINE,
+    )
+    if old:
+        ref = old[1] or "<owner/repo#number>"
+        instructions = instructions.replace(
+            "an empty reference, title, or `Closes ` line", "an empty issue reference or title",
+        ).replace(
+            "the pull request reliably closes and records the selected issue",
+            "the pull request records the selected issue",
+        ).replace(
+            f"the required closing keyword closes issue {old[1]} when the pull request "
+            "merges, and parent-owned post-merge completion applies the configured "
+            "Done labels and confirms the closed state",
+            "MoonMind checks outstanding verification before completing the GitHub issue",
+        ).replace(
+            old[0],
+            f"- a standalone `Refs {ref}` line when required acceptance criteria remain "
+            "unverified, including criteria disclosed by a passing verifier. In that case "
+            "avoid all closing directives in the title, body and commit messages, even "
+            f"in negated examples. Use `Closes {ref}` only when all required criteria "
+            "are verified. Substitute the selected issue in either line.",
+            1,
+        )
+    if "The verification and remediation pass is off for this workflow execution" not in instructions:
         return instructions
     return instructions.replace(
         "\n- a note that MoonMind publishes the current Unverified criteria, reasons, "

@@ -34,9 +34,9 @@ def _receipt(section, *, head=HEAD, author=42, tampered=False):
     ("comments", "expected"),
     [
         ([], None),
-        ([_receipt("## Unverified criteria")], True),
-        ([_receipt("## Unverified criteria"), _receipt("")], False),
-        ([_receipt("## Unverified criteria"), _receipt("", head=OTHER)], True),
+        ([_receipt("## Unverified criteria")], "## Unverified criteria"),
+        ([_receipt("## Unverified criteria"), _receipt("")], ""),
+        ([_receipt("## Unverified criteria"), _receipt("", head=OTHER)], "## Unverified criteria"),
         ([_receipt("## Unverified criteria"), _receipt("", author=99)], ValueError),
         ([_receipt("", tampered=True)], ValueError),
     ],
@@ -72,7 +72,7 @@ async def test_exact_head_disclosure(monkeypatch, comments, expected):
         with pytest.raises(ValueError, match="digest|publisher"):
             await read()
     else:
-        assert await read() is expected
+        assert await read() == expected
 
 @pytest.mark.asyncio
 async def test_disclosure_reads_last_page_not_first_500(monkeypatch):
@@ -96,5 +96,5 @@ async def test_disclosure_reads_last_page_not_first_500(monkeypatch):
     assert await service.read_pull_request_verification_disclosure(
         "acme/repo", "https://github.com/acme/repo/pull/4", head_sha=HEAD,
         admitted_workflow_id="mm:parent",
-    ) is False
+    ) == ""
     assert pages == [1, 11]

@@ -3624,6 +3624,9 @@ async def test_search_implement_verification_is_opt_in(
     # The post-merge reader requires a current disclosure if the PR promises
     # one. A skipped verifier produces no report for the publisher to post.
     handoff = expanded["steps"][titles.index("Create pull request")]["instructions"]
+    assert "Refs" in handoff and "when required acceptance criteria remain unverified" in handoff
+    assert "the required closing keyword" not in handoff
+    assert "so GitHub closes the issue" not in handoff
     assert ("MoonMind publishes the current Unverified criteria" in handoff) is (
         expected_verification
     )
