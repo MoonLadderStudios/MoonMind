@@ -2161,7 +2161,8 @@ async def test_verified_handoff_survives_transient_comment_read_failure(journey,
 @pytest.mark.parametrize("obstruction", [
     None, "changed_head", "changed_base", "hold", "successor", "expired_successor",
     "github_503", "authority_unavailable", "unknown_dispatch", "verification_missing",
-    "mixed", "lost_label_ack", "normal",
+    "mixed", "lost_label_ack", "normal", "normal_mixed",
+    "pending_lease_ack", "pending_lease_unapplied", "pending_conflict",
 ])
 async def test_accepted_pr_survives_first_finalization_read_outage(journey, monkeypatch, obstruction):
     """The accepted native publication exists before the first status read."""
@@ -2199,7 +2200,7 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
         "requireVerification": obstruction == "verification_missing",
     }
     original = service.list_issue_comments
-    if obstruction != "normal":
+    if obstruction not in {"normal", "normal_mixed"}:
         monkeypatch.setattr(service, "list_issue_comments", AsyncMock(
             return_value={"ok": False, "reasonCode": "list_failed", "httpStatus": 503}
         ))
@@ -2227,6 +2228,11 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
         artifact_ref="art:sha256:5792-recovery",
         skills=(parse_tool_definition(_default_registry_skill_payload(name=tool_name)),),
     )
+    original_remove = service.remove_issue_label
+    if obstruction == "normal_mixed":
+        monkeypatch.setattr(service, "remove_issue_label", AsyncMock(
+            return_value={"ok": False, "reasonCode": "outcome_unknown"}
+        ))
     result = await execute_tool_activity(
         invocation_payload={"id": "finalize", "tool": {"type": "skill", "name": tool_name}, "inputs": finalize},
         registry_snapshot=registry, dispatcher=dispatcher, context=context,
@@ -2240,6 +2246,14 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
     assert result.status == "FAILED"
     receipt = await store.get(owner)
     saved = receipt.finalization_json["publication"]
+    if obstruction == "normal_mixed":
+        assert set(state["labels"]) == {"status: code-review", "status: in-progress"}
+        assert receipt.finalization_json["publication_label_intent"] == saved
+        monkeypatch.setattr(service, "remove_issue_label", original_remove)
+        retried = await tools.update_github_issue_status(finalize, context, github_service_factory=lambda: service)
+        assert retried.status == "FAILED" and retried.outputs["reasonCode"] == "publication_review_pending"
+        assert set(state["labels"]) == {"status: code-review", "status: in-progress"}
+        obstruction = None
     assert (saved["prUrl"], saved["headSha"], saved["branch"], saved["baseBranch"]) == (url, head, "fix", "main")
     monkeypatch.setattr(service, "list_issue_comments", original)
     conflicting = await tools.update_github_issue_status(
@@ -2264,6 +2278,17 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
     from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
     await publish_claim_comment(store, receipt, service, render_attempt_comment(expired))
     await store.end_ownership(owner, receipt.attempt_id, reason="reservation_expired")
+    if obstruction in {"pending_lease_ack", "pending_lease_unapplied", "pending_conflict"}:
+        pending = replace(expired,
+            lease_renewed_at=(datetime.now(UTC) - timedelta(minutes=5)).isoformat(),
+            lease_expires_at=(datetime.now(UTC) - timedelta(seconds=30)).isoformat(),
+        )
+        if obstruction == "pending_conflict":
+            pending = replace(pending, pr_url="https://github.com/example/repo/pull/43")
+        pending_body = render_attempt_comment(pending)
+        await store.prepare_comment_update(owner, pending_body)
+        if obstruction == "pending_lease_ack":
+            state["comments"][0]["body"] = pending_body
     next_run = await tools.load_github_issue_preset_brief(
         issue, {"execution_owner": "default/fifo-before-recovery"}, github_service_factory=lambda: service
     )
@@ -2339,6 +2364,9 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
         )
         retained = await store.get(owner)
         obstruction = None
+    if obstruction in {"pending_lease_ack", "pending_lease_unapplied"}:
+        assert retained.pending_comment_body is None
+        obstruction = None
     if obstruction:
         assert "publication_review" not in retained.finalization_json
         if obstruction == "mixed":
@@ -2352,6 +2380,10 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
             assert sweep["results"][0]["reasonCode"] == "publication_review_artifact_authority_unavailable"
         elif obstruction == "unknown_dispatch":
             assert sweep["results"][0]["reasonCode"] == "shared_mutation_outcome_unknown"
+        elif obstruction == "pending_conflict":
+            assert sweep["results"][0]["reasonCode"] == "publication_review_pending_conflict"
+            assert retained.pending_comment_body == pending_body
+            assert state["comments"][0]["body"] != pending_body
     else:
         assert sweep["results"][0]["reasonCode"] == "publication_review_confirmed", sweep
         handoff = parse_attempt_comment(retained.comment_body).handoff

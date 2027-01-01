@@ -838,7 +838,14 @@ async def _reconcile_accepted_review(store, receipt, publication, service):
     await _read_accepted_review_candidate(receipt, publication, service)
     if receipt.pending_comment_body:
         pending = parse_attempt_comment(receipt.pending_comment_body).handoff
-        if (
+        # Renewal may have lost its acknowledgement while publication was
+        # being recorded. Permit only the exact pending lease-only change to
+        # this same confirmed handoff, never another lifecycle/PR intent.
+        lease_only = pending is not None and bool(pending.lease_expires_at) and (
+            replace(pending, lease_renewed_at=handoff.lease_renewed_at,
+                    lease_expires_at=handoff.lease_expires_at) == handoff
+        )
+        if not lease_only and (
             pending is None or pending.pr_url != publication["prUrl"]
             or pending.pr_head != publication["headSha"]
             or pending.pr_base != publication["baseBranch"]

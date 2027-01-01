@@ -9300,6 +9300,24 @@ async def _update_github_issue_status(
                 },
             )
     if interpretation.settled in {"blocked_mixed", "blocked_unknown", "blocked_open_done"}:
+        claim = (_context or {}).get("issue_claim_receipt")
+        finalization = (claim.finalization_json or {}) if isinstance(claim, ClaimReceipt) else {}
+        publication = finalization.get("publication")
+        if (
+            was_finalize_after_pr and (_context or {}).get("verified_issue_claim")
+            and publication and publication.get("prUrl") == pull_request_url
+            and finalization.get("publication_gate") == publication
+            and finalization.get("publication_label_intent") == publication
+            and interpretation.canonical_present == {"status: code-review", "status: in-progress"}
+            and not interpretation.unknown_status_labels and not interpretation.done_present
+        ):
+            # A retry of our own interrupted label transition belongs to the
+            # precise publication recovery route, not the generic conflict
+            # path that adds needs-attention and preserves mixed labels.
+            return ToolResult(status="FAILED", outputs={
+                "issueRef": issue_ref, "reasonCode": "publication_review_pending",
+                "summary": "Exact accepted PR review handoff awaits reconciliation.",
+            })
         if (
             was_finalize_after_pr
             and interpretation.settled in {"blocked_mixed", "blocked_unknown"}
@@ -9489,6 +9507,17 @@ async def _update_github_issue_status(
     # and it does not fence delayed old requests.
     for operation, label in mutation_plan.ordered_operations():
         if operation == "add":
+            if was_finalize_after_pr and target == "to_code_review" and label == "status: code-review":
+                claim = (_context or {}).get("issue_claim_receipt")
+                if isinstance(claim, ClaimReceipt) and (_context or {}).get("verified_issue_claim"):
+                    publication = (claim.finalization_json or {}).get("publication")
+                    gate = (claim.finalization_json or {}).get("publication_gate")
+                    if publication and gate == publication and publication["prUrl"] == pull_request_url:
+                        # A lost removal response can leave both statuses. Only
+                        # this exact accepted candidate may later reconcile it.
+                        await IssueClaimStore().record_finalization(
+                            claim.owner, "publication_label_intent", publication
+                        )
             add_result = await service.add_issue_labels(
                 repo=repository,
                 issue_number=issue_number,
