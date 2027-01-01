@@ -225,6 +225,7 @@ def test_production_runner_selects_only_current_images_and_consumers(
                         "image": image_id,
                         "project": "test",
                         "configHash": self.live,
+                        "running": True,
                         "mounts": [
                             {
                                 "Type": "bind",
@@ -355,3 +356,214 @@ def test_unverified_activation_blocks_other_mutation_until_retry(
     )
     assert store.load("add-image")["status"] == "partially_verified"
     assert not server.unresolved_resource_activation(store, "moonmind")
+
+
+def test_stopped_consumer_recovers_only_when_survivor_proves_idle(
+    controller_path, monkeypatch
+):
+    mod = load("resource_activation")
+    image_id = "sha256:" + "c" * 64
+
+    class Runner:
+        def __init__(self):
+            self.pointer = OLD
+            self.live = dict.fromkeys(mod.SERVICES, OLD)
+            self.running = dict.fromkeys(mod.SERVICES, True)
+            self.idle = True
+            self.fail_running_probe = False
+            self.actions = []
+
+        def run(self, args, timeout_seconds):
+            text = ""
+            if args[1:3] == ("image", "inspect"):
+                text = image_id
+            elif args[:2] == ("docker", "ps"):
+                text = ""
+            elif "--quiet" in args and "ps" in args:
+                text = args[-1]
+            elif args[1] == "inspect":
+                service = args[-1]
+                text = json.dumps(
+                    {
+                        "image": image_id,
+                        "project": "test",
+                        "configHash": self.live[service],
+                        "running": self.running[service],
+                        "mounts": [
+                            {
+                                "Type": "bind",
+                                "Destination": mod.MOUNT,
+                                "Source": "/deployment/runtime-resources",
+                                "RW": False,
+                            }
+                        ],
+                    }
+                )
+            elif "--hash=*" in args:
+                text = "\n".join(f"{name} {self.pointer}" for name in mod.SERVICES)
+            elif "config" in args:
+                text = json.dumps(
+                    {
+                        "services": {
+                            service: {
+                                "image": IMAGE,
+                                "environment": {mod.KEY: self.pointer},
+                            }
+                            for service in mod.SERVICES
+                        }
+                    }
+                )
+            elif "exec" in args:
+                service = args[args.index("-T") + 1]
+                if not self.running[service] or self.fail_running_probe:
+                    return {"exit": 1, "stdout": "probe unavailable"}
+                text = mod.PREFIX + json.dumps(
+                    {
+                        "activeDigest": self.live[service],
+                        "pointerDigest": self.pointer,
+                        "sourceRef": "private",
+                        "image": IMAGE,
+                        "idle": self.idle,
+                    }
+                )
+            elif args[1] == "run":
+                self.actions.append(("switch", args[-2], args[-1]))
+                self.pointer = args[-1]
+                text = mod.PREFIX + json.dumps({"pointerDigest": self.pointer})
+            elif "up" in args:
+                self.actions.append(("recreate", self.pointer))
+                self.live = dict.fromkeys(mod.SERVICES, self.pointer)
+                self.running = dict.fromkeys(mod.SERVICES, True)
+            else:
+                pytest.fail(f"Unexpected command: {args}")
+            return {"exit": 0, "stdout": text}
+
+    for stopped in mod.SERVICES:
+        runner = Runner()
+        runner.actions = []
+        runner.pointer = OLD
+        runner.live = dict.fromkeys(mod.SERVICES, OLD)
+        runner.running = dict.fromkeys(mod.SERVICES, True)
+        monkeypatch.setattr(
+            mod.engine,
+            "wait_for_services",
+            lambda *a, **k: {"services": dict.fromkeys(mod.SERVICES, True)},
+        )
+        activation = mod.DockerActivation(
+            runner,
+            ("docker", "compose", "--project-name", "test"),
+            "test",
+            IMAGE,
+            {
+                "currentDigest": OLD,
+                "targetDigest": NEW,
+                "sessionKey": "IMAGE_SOURCE",
+                "principalType": "user",
+                "principalId": "owner",
+            },
+        )
+        admitted = mod.plan(activation)
+        # The previous process switched the pointer and recreated only one
+        # consumer before dying. The other exists but is demonstrably stopped.
+        runner.pointer = NEW
+        runner.live = dict.fromkeys(mod.SERVICES, NEW)
+        runner.running[stopped] = False
+        with pytest.raises(mod.ActivationRefused):
+            mod.plan(activation)  # fresh admission never tolerates stopped services
+        runner.idle = False
+        with pytest.raises(mod.ActivationRefused):
+            mod.apply(activation, admitted)
+        assert not any(action[0] == "recreate" for action in runner.actions)
+        runner.idle = True
+        runner.fail_running_probe = True
+        with pytest.raises(mod.ActivationRefused):
+            mod.apply(activation, admitted)
+        assert not any(action[0] == "recreate" for action in runner.actions)
+        runner.fail_running_probe = False
+        mod.apply(activation, admitted)
+        assert runner.pointer == NEW and all(runner.running.values())
+        assert all(digest == NEW for digest in runner.live.values())
+        assert sum(action[0] == "recreate" for action in runner.actions) == 1
+
+        # An interrupted rollback can have already restored the old pointer
+        # while the stopped consumer still carries the new Compose hash.
+        runner.actions.clear()
+        runner.pointer = OLD
+        runner.live = dict.fromkeys(mod.SERVICES, OLD)
+        runner.live[stopped] = NEW
+        runner.running[stopped] = False
+        mod.apply(activation, admitted)
+        assert runner.pointer == NEW and all(runner.running.values())
+        assert sum(action[0] == "recreate" for action in runner.actions) == 1
+
+        # No surviving in-container observation can establish Temporal idle.
+        runner.actions.clear()
+        runner.running = dict.fromkeys(mod.SERVICES, False)
+        with pytest.raises(
+            mod.ActivationRefused, match="Active workflow state unavailable"
+        ):
+            mod.apply(activation, admitted)
+        assert runner.actions == []
+
+
+def test_preflight_exception_detail_is_not_returned(controller_path, tmp_path):
+    server = load("server")
+    store = server.record_mod.OperationStore(tmp_path / "state")
+
+    def fail(*args):
+        raise server.resource_activation_mod.ActivationRefused(
+            "raw sensitive stack trace"
+        )
+
+    app = server.build_app(store=store, secret="secret", resource_factory=fail)
+    body = {
+        "stack": "moonmind",
+        "currentDigest": OLD,
+        "targetDigest": NEW,
+        "sessionKey": "IMAGE_SOURCE",
+        "principalType": "user",
+        "principalId": "operator",
+    }
+    status, response = request(app, "/v1/runtime-resources/plan", body)
+    assert status.startswith("409")
+    assert "raw sensitive stack trace" not in json.dumps(response)
+
+
+def test_apply_exception_detail_is_not_persisted_or_returned(controller_path, tmp_path):
+    server = load("server")
+    mod = server.resource_activation_mod
+    activation = FakeActivation(mod)
+    store = server.record_mod.OperationStore(tmp_path / "state")
+    baseline = store.begin(
+        stack="moonmind",
+        desired_image=IMAGE,
+        source_revision="",
+        target={"project": "moonmind", "projectDir": str(tmp_path)},
+        operation_id="base",
+    )
+    store.confirm_installed("base", image=IMAGE)
+    baseline = store.load("base")
+    original = activation.observe
+
+    def observe(**kwargs):
+        if kwargs.get("require_idle") is False:
+            raise mod.ActivationRefused("raw sensitive stack trace")
+        return original(**kwargs)
+
+    activation.observe = observe
+    app = server.build_app(
+        store=store, secret="secret", resource_factory=lambda *a: (baseline, activation)
+    )
+    body = {
+        "stack": "moonmind",
+        "currentDigest": OLD,
+        "targetDigest": NEW,
+        "sessionKey": "IMAGE_SOURCE",
+        "principalType": "user",
+        "principalId": "operator",
+        "operationId": "failed-apply",
+    }
+    status, response = request(app, "/v1/runtime-resources/apply", body)
+    assert status.startswith("202") and response["status"] == "failed"
+    assert "raw sensitive stack trace" not in json.dumps(response)
+    assert "raw sensitive stack trace" not in json.dumps(store.load("failed-apply"))

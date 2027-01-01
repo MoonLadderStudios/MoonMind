@@ -22,6 +22,10 @@ class ActivationRefused(ValueError):
     """The requested activation cannot be admitted or verified."""
 
 
+class ActivationRestored(ActivationRefused):
+    """The admitted operation failed, but the original package was restored."""
+
+
 class ActivationUnverified(ActivationRefused):
     """A previous mutation may still be in effect or rollback incomplete."""
 
@@ -123,6 +127,7 @@ class DockerActivation:
         self.image_id = None
         self.mount_source = None
         self.live_hashes = {}
+        self.running = {}
 
     def command(self, args, timeout=60):
         result = engine.run_command(self.runner, args, timeout_seconds=timeout)
@@ -162,6 +167,7 @@ class DockerActivation:
             raise ActivationRefused("Installed image cannot be observed")
         mounts = []
         hashes = {}
+        running = {}
         for service in SERVICES:
             ids = self.command((*self.base, "ps", "--all", "--quiet", service)).split()
             if len(ids) != 1:
@@ -192,10 +198,14 @@ class DockerActivation:
                     "Installed service configuration hash unavailable"
                 )
             hashes[service] = row["configHash"]
+            if type(row.get("running")) is not bool:
+                raise ActivationRefused("Resource consumer running state unavailable")
+            running[service] = row["running"]
         if len(set(mounts)) != 1:
             raise ActivationRefused("Resource consumers do not share the package bind")
         self.image_id, self.mount_source = image_id, mounts[0]
         self.live_hashes = hashes
+        self.running = running
         return image_id, mounts[0]
 
     def probe(self, service):
@@ -248,25 +258,30 @@ class DockerActivation:
         self.check_no_switch()
         self.identity()
         config = self.config()
-        reports = []
+        reports = {}
         for service in SERVICES:
-            try:
-                reports.append(self.probe(service))
-            except Exception:
+            if not self.running[service]:
                 if not allow_partial:
-                    raise
-        if not reports or (not allow_partial and len(reports) != len(SERVICES)):
+                    raise ActivationRefused("Resource consumer is stopped")
+                # A stopped, inspected consumer cannot execute its helper.
+                # Its exact image, project, bind and Compose hash were still
+                # verified by identity(); never ignore a failed running probe.
+                continue
+            reports[service] = self.probe(service)
+        if not reports:
             raise ActivationRefused("Active workflow state unavailable")
-        if require_idle and any(report.get("idle") is not True for report in reports):
+        if require_idle and any(
+            report.get("idle") is not True for report in reports.values()
+        ):
             raise ActivationRefused(
                 "Active workflow or unknown workflow state; retry when idle"
             )
         agreed = {
             (r.get("pointerDigest"), r.get("sourceRef"), r.get("image"))
-            for r in reports
+            for r in reports.values()
         }
         if len(agreed) != 1 or any(
-            r.get("activeDigest") not in (self.old, self.new) for r in reports
+            r.get("activeDigest") not in (self.old, self.new) for r in reports.values()
         ):
             raise ActivationRefused("Resource consumers disagree")
         pointer, source, image = next(iter(agreed))
@@ -277,7 +292,12 @@ class DockerActivation:
             "pointerDigest": pointer,
             "sourceRef": source,
             "image": image,
-            "activeDigests": [r["activeDigest"] for r in reports],
+            # Position remains service-aligned, even when the first
+            # consumer is stopped; a missing digest never counts as verified.
+            "activeDigests": [
+                reports[service]["activeDigest"] if service in reports else None
+                for service in SERVICES
+            ],
             "configHashes": self.config_hashes(),
             "liveHashes": self.live_hashes.copy(),
         }
@@ -376,7 +396,7 @@ def apply(activation, admitted):
     repeat. If active/unknown work prevents recreating the old consumers, the
     old package remains selected and the failed operation reports uncertainty.
     """
-    observed = activation.observe(require_idle=False)
+    observed = activation.observe(allow_partial=True, require_idle=False)
     fingerprint = admitted["configFingerprint"]
     if observed["configFingerprint"] != fingerprint or any(
         observed[k] != admitted[k] for k in ("sourceRef", "image")
@@ -390,29 +410,44 @@ def apply(activation, admitted):
                 "Activated consumers have unrelated configuration drift"
             )
         return
+    target_hashes = (
+        observed["configHashes"]
+        if observed["pointerDigest"] == activation.new
+        else None
+    )
     for service, digest in zip(SERVICES, observed["activeDigests"], strict=True):
-        if (
-            digest == activation.old
-            and observed["liveHashes"][service] != admitted["configHashes"][service]
-        ):
+        if digest == activation.old:
+            allowed = {admitted["configHashes"][service]}
+        elif target_hashes is None:
+            # The pointer may already have been restored by a failed rollback.
+            # Before any restart we render the target and validate its hash.
+            continue
+        else:
+            allowed = {target_hashes[service]}
+            if digest is None:
+                allowed.add(admitted["configHashes"][service])
+        if observed["liveHashes"][service] not in allowed:
             raise ActivationRefused(
                 "Running services have unrelated configuration drift"
             )
-    activation.observe()
+    activation.observe(allow_partial=True)
     try:
         activation.switch(activation.old, activation.new)
         if activation.config() != fingerprint:
             raise ActivationRefused("Activation would change unrelated configuration")
-        ready = (
-            activation.observe()
+        ready = activation.observe(
+            allow_partial=True
         )  # Refuse newly active/unknown workflows before restart.
+        target_hashes = ready["configHashes"]
         for service, digest in zip(SERVICES, ready["activeDigests"], strict=True):
-            expected = (
-                admitted["configHashes"][service]
+            allowed = (
+                {admitted["configHashes"][service], ready["configHashes"][service]}
+                if digest is None
+                else {admitted["configHashes"][service]}
                 if digest == activation.old
-                else ready["configHashes"][service]
+                else {ready["configHashes"][service]}
             )
-            if ready["liveHashes"][service] != expected:
+            if ready["liveHashes"][service] not in allowed:
                 raise ActivationRefused(
                     "Resource consumers have unrelated configuration drift"
                 )
@@ -425,7 +460,7 @@ def apply(activation, admitted):
             or verified["liveHashes"] != verified["configHashes"]
         ):
             raise ActivationRefused("Resource activation readback failed")
-    except Exception as exc:
+    except Exception:  # noqa: BLE001 - any mutation failure must restore the pointer
         try:
             activation.switch(activation.new, activation.old)
             if activation.config() != fingerprint:
@@ -434,6 +469,16 @@ def apply(activation, admitted):
             if len(rollback["activeDigests"]) != len(SERVICES) or any(
                 d != activation.old for d in rollback["activeDigests"]
             ):
+                # A rollback also restarts consumers. Refuse unrelated drift
+                # rather than hiding it with the approved package restoration.
+                for service in SERVICES:
+                    allowed = {admitted["configHashes"][service]}
+                    if target_hashes is not None:
+                        allowed.add(target_hashes[service])
+                    if rollback["liveHashes"][service] not in allowed:
+                        raise ActivationRefused(
+                            "Rollback consumer configuration changed"
+                        )
                 activation.recreate()
             verified = activation.observe(require_idle=False)
             if (
@@ -446,4 +491,6 @@ def apply(activation, admitted):
             raise ActivationUnverified(
                 "Activation failed; rollback could not be verified; inspect before retry"
             ) from None
-        raise ActivationRefused("Activation failed; previous package restored") from exc
+        raise ActivationRestored(
+            "Activation failed; previous package restored"
+        ) from None

@@ -885,8 +885,8 @@ def build_app(
             return _json_response(start_response, "202 Accepted", _public_operation(store.load(requested_id)))
         except lock_mod.LockBusyError:
             return _json_response(start_response, "409 Conflict", {"error": "stack is owned by another writer"})
-        except resource_activation_mod.ActivationRefused as exc:
-            return _json_response(start_response, "409 Conflict", {"error": str(exc)})
+        except resource_activation_mod.ActivationRefused:
+            return _json_response(start_response, "409 Conflict", {"error": "resource activation preflight refused"})
         except (ValueError, TypeError, KeyError):
             return _json_response(start_response, "400 Bad Request", {"error": "invalid resource activation request"})
         except Exception:  # noqa: BLE001 - never reflect sensitive probe output
@@ -2441,9 +2441,14 @@ def _apply_resource_activation(store, operation, *, activation=None):
     except resource_activation_mod.ActivationRefused as exc:
         uncertain = isinstance(exc, resource_activation_mod.ActivationUnverified) or (
             (operation.get("status") == "applying" or operation.get("resourceActivationUnverified"))
-            and "previous package restored" not in str(exc)
+            and not isinstance(exc, resource_activation_mod.ActivationRestored)
         )
-        return store.fail_resource_activation(operation_id, reason=str(exc), unverified=uncertain)
+        reason = (
+            "Activation failed; previous package restored"
+            if isinstance(exc, resource_activation_mod.ActivationRestored) else
+            "Resource activation failed; inspect before retry"
+        )
+        return store.fail_resource_activation(operation_id, reason=reason, unverified=uncertain)
     except Exception:  # noqa: BLE001 - unknown mutation effects stay blocked
         return store.fail_resource_activation(operation_id, reason="Resource activation observation or apply failed; inspect before retry", unverified=True)
 
