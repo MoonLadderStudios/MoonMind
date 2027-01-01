@@ -557,18 +557,16 @@ async def reconcile_claim_comment(
     shared-write authority, so a contender must not block it. Blocking here
     deadlocked release: the finalizer reconciles before it can withdraw.
     """
-    listed = await service.list_issue_comments(
-        repo=receipt.repository, issue_number=receipt.issue_number
+    comments = await read_claim_comments(
+        service, receipt.repository, receipt.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("read_failure: claim comment update cannot be reconciled")
     comment_id = inspect_claim_comments(
-        receipt, listed["comments"], block_on_contenders=False
+        receipt, comments, block_on_contenders=False
     )
     if not comment_id:
         raise ValueError("claim_evidence_conflict: announced comment disappeared")
     observed = next(
-        item for item in listed["comments"] if str(item.get("id")) == comment_id
+        item for item in comments if str(item.get("id")) == comment_id
     )
     await store.confirm_comment_update(receipt.owner, str(observed.get("body") or ""))
     return await store.get(receipt.owner)
@@ -592,18 +590,16 @@ async def publish_claim_comment(
             lease_renewed_at=admitted.lease_renewed_at, lease_expires_at=admitted.lease_expires_at))
     block = not is_withdrawal(body)
     # Finish any acknowledged-by-GitHub update before accepting a new intent.
-    listed = await service.list_issue_comments(
-        repo=receipt.repository, issue_number=receipt.issue_number
+    comments = await read_claim_comments(
+        service, receipt.repository, receipt.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("read_failure: claim comment update cannot be reconciled")
     comment_id = inspect_claim_comments(
-        receipt, listed["comments"], block_on_contenders=block
+        receipt, comments, block_on_contenders=block
     )
     if not comment_id:
         raise ValueError("claim_evidence_conflict: announced comment disappeared")
     observed = next(
-        item for item in listed["comments"] if str(item.get("id")) == comment_id
+        item for item in comments if str(item.get("id")) == comment_id
     )
     await store.confirm_comment_update(receipt.owner, str(observed.get("body") or ""))
     await store.prepare_comment_update(receipt.owner, body)
@@ -611,23 +607,23 @@ async def publish_claim_comment(
 
     async def readback() -> str:
         current = await store.get(receipt.owner)
-        listed = await service.list_issue_comments(
-            repo=receipt.repository, issue_number=receipt.issue_number
-        )
-        if not listed.get("ok") or not isinstance(listed.get("comments"), list):
+        try:
+            comments = await read_claim_comments(
+                service, receipt.repository, receipt.issue_number
+            )
+        except ValueError as exc:
             raise ValueError(
-                "read_failure: claim comment update is unconfirmed; "
-                f"{listed.get('summary') or listed.get('reasonCode') or 'comment read unavailable'}"
+                f"{exc}; claim comment update is unconfirmed"
                 + (
                     f"; first update outcome: {first_update_failure}"
                     if first_update_failure
                     else ""
                 )
-            )
-        inspect_claim_comments(current, listed["comments"], block_on_contenders=block)
+            ) from exc
+        inspect_claim_comments(current, comments, block_on_contenders=block)
         return next(
             str(item.get("body") or "")
-            for item in listed["comments"]
+            for item in comments
             if str(item.get("id")) == comment_id
         )
 

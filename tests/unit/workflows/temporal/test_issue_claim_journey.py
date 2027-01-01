@@ -2092,3 +2092,66 @@ async def test_finalization_receipt_phases_are_immutable_and_explicit(journey, p
     with pytest.raises(ValueError, match="Unknown claim finalization phase"):
         await store.record_finalization(context["execution_owner"], "unknown", value)
     assert (await store.get(context["execution_owner"])).finalization_json == {phase: value}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["before_intent", "after_patch", "after_patch_sustained"])
+async def test_verified_handoff_survives_transient_comment_read_failure(journey, monkeypatch, stage):
+    """Keep the same claim and accepted handoff through a transient 503."""
+    from dataclasses import replace
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment, render_attempt_comment
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/review-handoff"
+    result = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueSearch": ""},
+        {"execution_owner": owner}, github_service_factory=lambda: service,
+    )
+    assert result.status == "COMPLETED"
+    receipt = await store.get(owner)
+    current = parse_attempt_comment(receipt.comment_body).handoff
+    handoff = replace(
+        current, activity="awaiting-review", outcome="implemented",
+        next_action="continue_review", pr_url="https://github.com/example/repo/pull/42",
+    )
+    body = render_attempt_comment(handoff)
+    original_read = service.list_issue_comments
+    original_update = service.update_issue_comment
+    reads_failed = 0
+    updates = 0
+    failure_limit = 3 if stage == "after_patch_sustained" else 1
+
+    async def read(**kwargs):
+        nonlocal reads_failed
+        if reads_failed < failure_limit and (stage == "before_intent" or updates):
+            reads_failed += 1
+            return {"ok": False, "reasonCode": "list_failed", "httpStatus": 503}
+        return await original_read(**kwargs)
+
+    async def update(**kwargs):
+        nonlocal updates
+        updates += 1
+        return await original_update(**kwargs)
+
+    monkeypatch.setattr(service, "list_issue_comments", read)
+    monkeypatch.setattr(service, "update_issue_comment", update)
+    if stage == "after_patch_sustained":
+        from moonmind.workflows.temporal.issue_claim_store import reconcile_claim_comment
+
+        with pytest.raises(ValueError, match="claim comment update is unconfirmed"):
+            await publish_claim_comment(store, receipt, service, body)
+        # A process restart can construct the existing durable store afresh.
+        # The remote PATCH succeeded, but its local confirmation is pending.
+        store = IssueClaimStore(sessions)
+        pending = await store.get(owner)
+        assert pending.pending_comment_body == body
+        assert parse_attempt_comment(pending.comment_body).handoff.pr_url == ""
+        await reconcile_claim_comment(store, pending, service)
+    else:
+        assert await publish_claim_comment(store, receipt, service, body) == receipt.comment_id
+    assert reads_failed == failure_limit and updates == 1 and state["posts"] == 1
+    retained = await store.get(owner)
+    assert parse_attempt_comment(retained.comment_body).handoff.pr_url == handoff.pr_url
+    assert retained.pending_comment_body is None
