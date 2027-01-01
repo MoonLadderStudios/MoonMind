@@ -367,3 +367,52 @@ async def test_a_granted_registry_credential_is_the_deployments(runs, monkeypatc
     runs.enter("bob-run")
     credential = await resolve_registry_pull_credentials("db://registry-login")
     assert credential.username == "robot"
+
+
+async def test_strict_owner_never_falls_back_to_the_operator(runs):
+    assert await workflow_owner_id("alice-run", require_user=True) == ALICE
+    assert await workflow_owner_id("bob-run", require_user=True) == BOB
+    for run in ("no-such-run", "system-run", "retired-run", ""):
+        with pytest.raises(CredentialOwnerUnavailableError):
+            await workflow_owner_id(run, require_user=True)
+
+
+async def test_enrollment_snapshot_cannot_select_another_owners_volume(runs):
+    from api_service.services.provider_profile_service import guided_oauth_volume_ref
+    from moonmind.omnigent.credential_materializers import load_profile_credential_home
+    from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
+    from moonmind.omnigent.harness_platform.materializers import ClaudeEnrollmentHome
+
+    homes = {}
+    async with runs.maker() as session:
+        for name, owner in (("alice", ALICE), ("bob", BOB)):
+            profile_id = f"{name}-claude"
+            volume = guided_oauth_volume_ref(runtime_id="claude_code", profile_id=profile_id)
+            home = ClaudeEnrollmentHome(
+                volumeRef=volume,
+                targetPath="/home/app/claude-auth",
+                credentialGeneration=1,
+            )
+            homes[name] = home
+            session.add(ManagedAgentProviderProfile(
+                profile_id=profile_id, owner_id=owner, runtime_id="claude_code",
+                provider_id="anthropic", volume_ref=volume, volume_mount_path=home.targetPath,
+            ))
+        await session.commit()
+    for name, owner, other in (("alice", ALICE, "bob"), ("bob", BOB, "alice")):
+        with acting_owner(owner):
+            actual = await load_profile_credential_home(
+                runs.maker, profile_id=f"{name}-claude", credential_generation=1,
+                selected_home=homes[name],
+            )
+            assert actual.volume_ref == homes[name].volumeRef
+            with pytest.raises(HarnessPlatformError, match="owner's credential home"):
+                await load_profile_credential_home(
+                    runs.maker, profile_id=f"{name}-claude", credential_generation=1,
+                    selected_home=homes[other],
+                )
+            with pytest.raises(HarnessPlatformError, match="disappeared"):
+                await load_profile_credential_home(
+                    runs.maker, profile_id=f"{other}-claude", credential_generation=1,
+                    selected_home=homes[other],
+                )
