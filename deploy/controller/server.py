@@ -31,6 +31,7 @@ from wsgiref.simple_server import WSGIServer, make_server
 
 import engine
 import lock as lock_mod
+import mounts
 import operator_access as operator_access_mod
 import record as record_mod
 import resource_activation as resource_activation_mod
@@ -1688,7 +1689,8 @@ def _controller_state_bind(store, runner) -> dict:
         if not candidates:
             raise ValueError("Controller state has no observed host bind")
         destination, host_source = max(candidates, key=lambda pair: len(pair[0].parts))
-        source = str(Path(host_source) / store.state_dir.relative_to(destination))
+        host = Path(mounts.daemon_visible_host_path(host_source))
+        source = str(host / store.state_dir.relative_to(destination))
     return {
         "type": "bind",
         "source": source,

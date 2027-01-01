@@ -6,6 +6,7 @@ request boundary.
 """
 
 import copy
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from tests.integration.security import test_recurring_assessments as recurring
 from tests.unit.api.test_presets_service import template_db
 from tests.unit.security.test_assessment_evidence_exports import unpack
 from tests.unit.security.test_soc2_readiness import (
+    NOW,
     complete_requirement,
     review_sampling,
     selection,
@@ -93,7 +95,19 @@ async def test_selectable_catalog_matches_direct_api_and_exports_matrix(
     )
 
 
-async def test_period_reassessment_reuses_evidence_without_erasing_gaps(environment):
+async def test_period_reassessment_reuses_evidence_without_erasing_gaps(environment, monkeypatch):
+    from moonmind.workflows.skills import security_assessment as module
+
+    # The shared fixture has a finite validity period. The synthetic assessment
+    # must run in that period regardless of the date on which CI runs.
+    assessed_at = NOW
+
+    class AssessmentClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return assessed_at.astimezone(tz) if tz else assessed_at.replace(tzinfo=None)
+
+    monkeypatch.setattr(module, "datetime", AssessmentClock)
     request = complete_requirement()
     refs = []
     for item in request.system_inputs["requirementEvidence"]["CC6.1"]:
@@ -149,6 +163,18 @@ async def test_period_reassessment_reuses_evidence_without_erasing_gaps(environm
     changed, context = await retained(environment.service, later)
     assert criterion(changed)["status"] == "incomplete"
     assert context["reassessment"]["periodChanged"]
+    assert (
+        await recurring.read(environment.service, first["controlAssessmentRef"])
+        == original
+    )
+
+    # A fresh assessment of the original period at the exact expiry boundary
+    # must no longer treat the evidence as valid, even with retained history.
+    assessed_at = datetime(2027, 1, 1, tzinfo=UTC)
+    payload["framework"]["period"]["start"] = "2026-01-01"
+    expired = await recurring.invoke(environment.service, payload, key="evidence-expired")
+    expired_report, _ = await retained(environment.service, expired)
+    assert criterion(expired_report)["status"] == "incomplete"
     assert (
         await recurring.read(environment.service, first["controlAssessmentRef"])
         == original
