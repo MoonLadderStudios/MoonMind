@@ -33,6 +33,7 @@ import engine
 import lock as lock_mod
 import operator_access as operator_access_mod
 import record as record_mod
+import resource_activation as resource_activation_mod
 from redact import redact_mapping, redact_text
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ CONTROLLER_CAPABILITIES = (
     "storage-transfer-budget",
     "journal-consumer-topology",
     "compose-owned-controller",
+    "resource-activation",
 )
 # Full Docker inspection includes mounts, network state, and environment
 # secrets. Project only journal ownership; rows are parsed from the runner's
@@ -782,6 +784,7 @@ def build_app(
     applier: Callable[[dict], Any] | None = None,
     legacy_writer_probe: Callable[[], bool] | None = None,
     target_resolver: Callable[[str], dict] | None = None,
+    resource_factory=None,
 ):
     """Build the WSGI application. The secret is deployment-owned.
 
@@ -809,6 +812,8 @@ def build_app(
         if not isinstance(body, dict):
             return _json_response(start_response, "400 Bad Request", {"error": "JSON object required"})
 
+        if method == "POST" and path in ("/v1/runtime-resources/plan", "/v1/runtime-resources/apply"):
+            return _resource_activation(start_response, body, apply=path.endswith("/apply"))
         if method == "POST" and path == "/v1/operations":
             return _submit(start_response, body)
         if method == "GET" and path == "/v1/operations":
@@ -830,6 +835,62 @@ def build_app(
                 "status": "ok", "capabilities": list(CONTROLLER_CAPABILITIES),
             })
         return _json_response(start_response, "404 Not Found", {"error": "unknown route"})
+
+    def _resource_activation(start_response, body, *, apply):
+        try:
+            request = resource_activation_mod.validate_request(body)
+            stack = body["stack"]
+            requested_id = body.get("operationId")
+            if apply:
+                record_mod.check_operation_id(requested_id)
+            with submission_guard:
+                if requested_id:
+                    try:
+                        prior = store.load(requested_id)
+                    except KeyError:
+                        prior = None
+                    if prior is not None:
+                        if prior.get("stack") != stack or prior.get("target", {}).get("resourceActivation", {}).get("request") != request:
+                            return _json_response(start_response, "409 Conflict", {"error": "operation id names a different request"})
+                        return _json_response(start_response, "202 Accepted", _public_operation(prior))
+                if unresolved_resource_activation(store, stack):
+                    return _json_response(start_response, "409 Conflict", {"error": "previous resource activation is unverified; retry that operation"})
+                # A dry run does not create a lock or operation record. Apply
+                # rechecks the complete plan under the same existing stack lock.
+                if store.list_open(stack=stack) or lock_mod.StackLock(store.state_dir, stack).probe():
+                    return _json_response(start_response, "409 Conflict", {"error": "stack is owned by another writer"})
+                with contextlib.ExitStack() as held:
+                    if apply:
+                        held.enter_context(lock_mod.StackLock(store.state_dir, stack).acquire())
+                        if store.list_open(stack=stack):
+                            return _json_response(start_response, "409 Conflict", {"error": "stack is owned by another writer"})
+                    if check_legacy_cutover(legacy_writer_probe):
+                        return _json_response(start_response, "409 Conflict", {"error": "legacy writer ownership is unverified"})
+                    baseline, activation = (resource_factory or production_resource_activation)(store, stack, request)
+                    admitted = resource_activation_mod.plan(activation)
+                    if not apply:
+                        return _json_response(start_response, "200 OK", {
+                            "stack": stack, "currentDigest": request["currentDigest"],
+                            "targetDigest": request["targetDigest"], "image": admitted["image"],
+                            "sourceRef": admitted["sourceRef"], "services": admitted["services"],
+                        })
+                    target = {**baseline["target"], "resourceActivation": {
+                        "request": request, "admitted": admitted,
+                        "baselineOperationId": baseline["operationId"],
+                    }}
+                    operation = store.begin(stack=stack, desired_image=baseline["installed"]["image"],
+                        source_revision="", reason="Scoped runtime resources activation", target=target,
+                        operation_id=requested_id)
+                    _apply_resource_activation(store, operation, activation=activation)
+            return _json_response(start_response, "202 Accepted", _public_operation(store.load(requested_id)))
+        except lock_mod.LockBusyError:
+            return _json_response(start_response, "409 Conflict", {"error": "stack is owned by another writer"})
+        except resource_activation_mod.ActivationRefused as exc:
+            return _json_response(start_response, "409 Conflict", {"error": str(exc)})
+        except (ValueError, TypeError, KeyError):
+            return _json_response(start_response, "400 Bad Request", {"error": "invalid resource activation request"})
+        except Exception:  # noqa: BLE001 - never reflect sensitive probe output
+            return _json_response(start_response, "409 Conflict", {"error": "resource activation preflight unavailable"})
 
     def _submit(start_response, body):
         stack = body.get("stack")
@@ -856,6 +917,8 @@ def build_app(
                     if decision is not None:
                         status_line, payload = decision
                         return _json_response(start_response, status_line, payload)
+                    if unresolved_resource_activation(store, stack) or any(open_op.get("target", {}).get("resourceActivation") for open_op in store.list_open(stack=stack)):
+                        return _json_response(start_response, "409 Conflict", {"error": "resource activation is unresolved"})
                     cutover_block = check_legacy_cutover(legacy_writer_probe)
                     if cutover_block is not None:
                         return _json_response(start_response, "409 Conflict", {"error": cutover_block})
@@ -920,7 +983,7 @@ def build_app(
             except KeyError:
                 existing = None
             if existing is not None:
-                if existing.get("stack") != stack or (
+                if existing.get("target", {}).get("resourceActivation") or existing.get("stack") != stack or (
                     existing.get("desired") or {}
                 ).get("image") != desired_image:
                     return "409 Conflict", {"error": "operation id names a different request"}
@@ -932,7 +995,7 @@ def build_app(
             return None
         opens = store.list_open(stack=stack)
         for operation in opens:
-            if (operation.get("desired") or {}).get("image") == desired_image:
+            if not (operation.get("target") or {}).get("resourceActivation") and (operation.get("desired") or {}).get("image") == desired_image:
                 return "202 Accepted", _public_operation(operation)
         active = max(
             opens,
@@ -2335,6 +2398,56 @@ def require_previous_oneoffs_exited(store, operation, *, runner) -> None:
     raise engine.StageError("previous-owner", 1, redact_text(detail))
 
 
+def unresolved_resource_activation(store, stack):
+    """Do not supersede an uncertain pointer mutation with a normal update."""
+    resource = [op for op in store.list_terminal(stack=stack)
+                if op.get("target", {}).get("resourceActivation")]
+    latest = max(resource, key=lambda op: op.get("createdAt", ""), default={})
+    return latest.get("status") == "failed" and latest.get("resourceActivationUnverified") is True
+
+
+def production_resource_activation(store, stack, request):
+    """Use the controller's last confirmed release configuration, not a checkout refresh."""
+    baseline = next((op for op in reversed(store.list_terminal(stack=stack))
+        if (op.get("installed") or {}).get("image") and not op.get("target", {}).get("resourceActivation")), None)
+    if baseline is None:
+        raise resource_activation_mod.ActivationRefused("No confirmed deployment release")
+    target = baseline["target"]
+    project = target.get("project")
+    if project != os.environ.get(TARGET_PROJECT_ENV) or target.get("projectDir") != os.environ.get(TARGET_REPO_ENV):
+        raise resource_activation_mod.ActivationRefused("Deployment identity cannot be verified")
+    overlay = store.state_dir / "image-overlays" / (baseline["operationId"] + ".env")
+    if not overlay.is_file():
+        raise resource_activation_mod.ActivationRefused("Confirmed release environment is unavailable")
+    base = engine.compose_base(project=project, project_dir=target["projectDir"],
+        compose_files=target["composeFiles"], env_files=_env_files_for_apply(target, str(overlay)))
+    return baseline, resource_activation_mod.DockerActivation(engine.subprocess_runner(), base, project, baseline["installed"]["image"], request)
+
+
+def _apply_resource_activation(store, operation, *, activation=None):
+    operation_id = operation["operationId"]
+    scope = operation["target"]["resourceActivation"]
+    try:
+        if activation is None:
+            baseline, activation = production_resource_activation(store, operation["stack"], scope["request"])
+            if baseline["operationId"] != scope["baselineOperationId"]:
+                raise resource_activation_mod.ActivationRefused("Deployment release changed after admission")
+        store.mark_stage(operation_id, stage="applying")
+        resource_activation_mod.apply(activation, scope["admitted"])
+        store.confirm_installed(operation_id, image=operation["desired"]["image"], verification_pending=True)
+        store.record_verification(operation_id, name="resource-activation", status="passed", detail="Both consumers read back the admitted package in the existing app release")
+        store.record_verification(operation_id, name="managed-smoke", status="unavailable", detail="Run the approved managed container job against the exact private image to qualify it")
+        return store.finish_verification(operation_id, complete=False)
+    except resource_activation_mod.ActivationRefused as exc:
+        uncertain = isinstance(exc, resource_activation_mod.ActivationUnverified) or (
+            (operation.get("status") == "applying" or operation.get("resourceActivationUnverified"))
+            and "previous package restored" not in str(exc)
+        )
+        return store.fail_resource_activation(operation_id, reason=str(exc), unverified=uncertain)
+    except Exception:  # noqa: BLE001 - unknown mutation effects stay blocked
+        return store.fail_resource_activation(operation_id, reason="Resource activation observation or apply failed; inspect before retry", unverified=True)
+
+
 def production_apply(
     store: record_mod.OperationStore,
     operation: dict,
@@ -2345,6 +2458,12 @@ def production_apply(
 ) -> dict:
     """Default applier: stage images, apply, verify, and record the result."""
     target = operation.get("target") or {}
+    if target.get("resourceActivation"):
+        return _apply_resource_activation(store, operation)
+    if unresolved_resource_activation(store, operation["stack"]):
+        # Restart recovery and explicit Retry use this same production path.
+        store.record_attempt_error(operation["operationId"], error="Previous resource activation must be reconciled")
+        raise engine.ApplyError("resource-activation", 1, "Previous resource activation must be reconciled")
     project = target.get("project", operation.get("stack"))
     if "controller" in application_services(target):
         raise engine.SelfReplacementError("Controller cannot be selected for application apply")

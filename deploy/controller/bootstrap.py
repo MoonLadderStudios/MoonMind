@@ -1657,6 +1657,52 @@ def cmd_status(args, env) -> int:
     return 0
 
 
+def cmd_resource_activation(args, env) -> int:
+    """Host operator entry point; sends only the request to the local owner."""
+    _ensure_outside_controller(env)
+    state_dir = Path(args.state_dir).resolve()
+    identity = load_identity(state_dir)
+    if not identity or args.controller_url:
+        raise RuntimeError("Resource activation requires the recorded local controller")
+    if Path(identity["repo"]).resolve() != Path(args.repo).resolve():
+        raise RuntimeError("Resource activation deployment identity does not match")
+    port = identity.get("hostPort") or identity.get("port")
+    if not isinstance(port, int) or not 0 < port < 65536:
+        raise RuntimeError("Controller loopback endpoint unavailable")
+    payload = json.loads(Path(args.request).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("stack") != args.stack:
+        raise RuntimeError("Resource activation request must name the selected stack")
+    from resource_activation import validate_request
+    validate_request(payload)
+    apply = args.command == "resource-apply"
+    if apply:
+        record_mod.check_operation_id(payload.get("operationId"))
+    endpoint = f"http://127.0.0.1:{port}"
+    secret = _secret_path(state_dir).read_text(encoding="utf-8").strip()
+    if "resource-activation" not in controller_capabilities(endpoint, secret):
+        raise RuntimeError("Installed controller lacks resource activation support")
+    # Do not send the bearer through an ambient proxy or arbitrary URL.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    route = "apply" if apply else "plan"
+    request = urllib.request.Request(f"{endpoint}/v1/runtime-resources/{route}",
+        data=json.dumps(payload).encode(), method="POST",
+        headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"})
+    try:
+        with opener.open(request, timeout=120) as response:
+            result = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode(errors="replace"), file=sys.stderr)
+        return 1
+    except (OSError, TimeoutError):
+        if apply:
+            print("Apply acknowledgment unavailable; observe or resubmit the same operationId, never a new id.", file=sys.stderr)
+        else:
+            print("Plan unavailable", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return 1 if result.get("status") == "failed" else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1677,6 +1723,8 @@ def build_parser() -> argparse.ArgumentParser:
         "recover-identity",
         "describe-installation",
         "handoff",
+        "resource-plan",
+        "resource-apply",
     ):
         child = sub.add_parser(name, parents=[common])
         child.add_argument("--repo", default=None, help="Target MoonMind checkout.")
@@ -1707,6 +1755,8 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="MoonMind Compose project that owns the API link network.",
         )
+        if name in ("resource-plan", "resource-apply"):
+            child.add_argument("--request", required=True, help="JSON resource activation request file")
         if name == "ensure":
             child.add_argument(
                 "--prefer-requested",
@@ -1766,6 +1816,8 @@ def main(argv=None, env=None) -> int:
         "recover-identity": cmd_recover_identity,
         "describe-installation": cmd_describe_installation,
         "handoff": cmd_handoff,
+        "resource-plan": cmd_resource_activation,
+        "resource-apply": cmd_resource_activation,
     }
     return commands[args.command](args, marker)
 
