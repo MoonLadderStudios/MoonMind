@@ -200,6 +200,54 @@ def test_no_argument_host_refreshes_a_capable_controller_before_submission(
     assert len(controller.applied) == 1
 
 
+def test_default_refresh_reads_the_windows_created_secret_only_for_its_owner(
+    installed, monkeypatch
+):
+    repo, controller = installed()
+    commands = _stub_host_docker(monkeypatch, _git_checkout(repo))
+    secret = update._default_controller_secret_file(repo)
+    identity = secret.parents[1] / "controller-identity.json"
+    identity.write_text(
+        json.dumps({**json.loads(identity.read_text()), "repo": str(repo)})
+    )
+    original = Path.read_text
+    run = subprocess.run
+    reads = []
+
+    def read_text(path, *args, **kwargs):
+        if path == secret:
+            raise PermissionError("Windows Compose created a root-owned bearer")
+        return original(path, *args, **kwargs)
+
+    def capture(command, **kwargs):
+        if command[:2] == ["docker", "run"] and "cat" in command:
+            assert "--network=none" in command and "--read-only" in command
+            assert "--log-driver=none" in command
+            assert [part for part in command if part.startswith("type=bind")] == [
+                f"type=bind,source={secret},target=/credential,readonly"
+            ]
+            assert command[-2:] == [IMAGE, "/credential"]
+            reads.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout=SECRET, stderr="")
+        return run(command, **kwargs)
+
+    monkeypatch.setenv("WSL_DISTRO_NAME", "test")
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(update.subprocess, "run", capture)
+    monkeypatch.chdir(repo)
+    with pytest.raises(PermissionError):
+        update.main(["--controller-secret-file", str(secret)])
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(update.os, "getuid", lambda: repo.stat().st_uid + 1)
+        with pytest.raises(PermissionError):
+            update.main([])
+    assert not controller.applied and not reads
+    assert update.main([]) == 0
+    assert len(reads) == 1
+    assert not any("install" in command for command in commands)
+    assert len(controller.applied) == 1
+
+
 @pytest.mark.parametrize(
     "checkout,daemon_source",
     [

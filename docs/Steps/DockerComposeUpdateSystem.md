@@ -31,7 +31,7 @@ One portable controller serves the host entrypoint and Settings Operations. It o
 
 **Target image:** The requested allowlisted MoonMind tag or digest. A tag is a selector; the controller resolves and records the concrete image that will run.
 
-**Controller:** The `controller` service in the MoonMind Compose project. It keeps durable state and a deployment-owned bearer secret, has a direct Docker socket mount, and is reachable by trusted clients through the private `moonmind-controller` network alias. Its loopback host port is allocated by Docker unless `MOONMIND_CONTROLLER_HOST_PORT` is explicitly set. Startup derives paths and project identity from Docker's actual mounts and labels, not the invoking shell. Root-created startup metadata is assigned to the checkout owner so the ordinary host command remains usable; the bearer stays owner-readable only. It adopts an older standalone installation only after verifying its state bind and obtaining the shared stack lock; active old deployment work is not interrupted.
+**Controller** runs as the `controller` service with durable state, an owner-only bearer, direct Docker access and a private alias, `moonmind-controller`. Docker allocates the loopback port unless `MOONMIND_CONTROLLER_HOST_PORT` is set. Startup reads Docker's mounts and labels to identify the checkout and project. It adopts an idle standalone installation only after acquiring the stack lock and verifying the state bind. A stopped installation keeps its identity even before the first update.
 
 Application updates exclude the controller, refuse an explicit selection of it, and reject dependencies that would recreate it indirectly; an all-services target recorded by an older controller drops it instead of refusing the update. An operation-scoped handoff (§11.2) replaces it under the same Compose project/service and durable journal, and rollback to an application whose updater lacks these protections keeps the current controller. Retired service containers are removed only after verifying their exact project and ordinary Compose-service ownership; configured services, the controller, lifecycle helpers, one-off jobs and volumes are never removed by that cleanup.
 
@@ -75,7 +75,9 @@ Stack state lists controller operations beside read-only workflow-backed history
 
 The API reaches the controller over the private `deployment-controller-network` using the bearer secret in the read-only deployment state mount (`deploy/state/controller`). Only the API (read-only) and the deployment-control worker see that state; the agent runtime sees an empty view, and the secret never reaches the browser.
 
-Compose startup initializes and preserves the controller secret and installation identity before serving requests. Without a controller, Settings Operations returns `deployment_controller_not_installed` (HTTP 503) and the host repair route `./tools/update-moonmind.sh`. Submitters require `/v1/healthz` capabilities `active-journal-transition` and `request-identity`: without request identity, a new `latest` update could return an earlier success without pulling. The API returns `deployment_controller_refresh_required` and the same repair route for an incompatible controller. Only the host entrypoint and deployment-control worker refresh it; the worker does so before submission. API submission needs neither Temporal nor the worker.
+The API can start independently. Settings Operations rechecks controller availability while the page is open and enables updates when the controller answers. If Docker DNS cannot resolve `moonmind-controller`, check `docker compose ps -a controller` and `docker compose logs --tail 50 controller`. A restarting controller loses its DNS entry even when both services declare the right network. The host repair command is `./tools/update-moonmind.sh`.
+
+Submission requires the journal, request identity and routing cutover capabilities advertised by `/v1/healthz`. A missing or incompatible controller returns HTTP 503. The host and deployment-control worker can refresh it. API submission needs neither Temporal nor the worker.
 
 The workflow's deployment observer heartbeats while reading its registry and observing the controller. A 60-second heartbeat timeout detects a replaced observer independently of the longer release budget, and its retry reattaches with the same operation identity, reading the recorded result without repeating deployment.
 
@@ -233,7 +235,11 @@ The primary result is persisted before secondary cleanup, and ownership is relea
 
 A development bind mount can change files without restarting imported code, so affected processes are recreated through the same owner. Actual startup provenance is recorded for diagnosis but is not a runtime admission or compatibility gate.
 
-Windows binds use Desktop's `/run/desktop/mnt/host/<drive>`, while WSL keeps `/mnt/<drive>`. Bootstrap rejects missing sources and removes stopped controllers with stale network IDs before `up`. No-pull refresh bounds startup, stops owned process groups, and reconciles before reporting timeout; uncertainty prevents retry. Windows refresh preserves image, endpoint identity and TLS trust in a Linux helper: private networking for default refresh, Docker’s bridge for explicit endpoints. Cold startup allows unbounded removal/download time; Compose readiness times out after 30 seconds.
+Windows binds use Desktop's `/run/desktop/mnt/host/<drive>`. WSL clients need `/mnt/<drive>` because the Desktop path can mount an empty directory. When switching clients, host repair verifies the checkout and default state directory before updating the idle controller's paths. To adopt an older standalone controller with different drive spelling, Compose startup verifies a temporary file through the old container's actual mount under the stack lock. A copied checkout cannot prove ownership.
+
+Windows refresh retains the selected endpoint and TLS trust. The helper joins the private network by default and uses Docker's bridge for explicit endpoints. If WSL cannot read a Windows-created bearer, the checkout owner can still use the default host command. It mounts only that file read-only in a network-disabled helper.
+
+Bootstrap rejects missing sources and removes stopped controllers with stale network IDs. No-pull refresh bounds startup and reconciles timeouts before retry. Cold startup allows unbounded removal and download time, with 30 seconds for Compose readiness.
 
 ## 11. Updater runner execution model
 
@@ -241,9 +247,9 @@ Windows binds use Desktop's `/run/desktop/mnt/host/<drive>`, while WSL keeps `/m
 
 The deployment-control worker only submits to and observes the controller and is not the recovery path: without a controller a workflow caller gets `deployment_controller_not_installed`, unretried, and the host entrypoint installs one. Privileged Docker operations stay in trusted deployment infrastructure and cannot be supplied by agent-authored code.
 
-### 11.2 Standalone controller project
+### 11.2 Controller lifecycle
 
-The controller's restart policy, durable state, and Docker access preserve ownership, target, progress, deadline, and budget across target-project shutdown. Restart resumes unfinished work under the stack lock after earlier one-offs exit, and a one-off flushes its receipt or original error before exiting.
+Restart resumes unfinished work from durable state under the stack lock after earlier one-offs exit. The original target, progress, deadline and budget survive shutdown.
 
 The host command uses the installed controller's endpoint and project. `--compose-project` overrides the project, and unrecorded targets use Compose's name. The command verifies that the checkout and the recorded mount identify the same directory, then submits the mount path for the project and its `.env`. This preserves path casing inside the Linux controller. Target-less submissions use bootstrap/`.env` files and overrides, omitting Docker transport services. The bundled Wollomatic socket-proxy passes BuildKit upgrades and stdin half-close through, and the controller's own socket access survives proxy recreation. `MOONMIND_DEPLOYMENT_CONTROLLER_NETWORK` overrides its private network.
 
