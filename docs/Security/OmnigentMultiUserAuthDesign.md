@@ -324,7 +324,7 @@ step can be turned against its neighbors without any person intending it.
 | Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. | None is on the hosts' network. The egress proxy passes three API routes. Omnigent is direct. |
 | Other hosts | Hosts cannot reach each other over the network. | All hosts share one open network. |
 
-The staged owner-isolation checks (#5694) require an enrollment snapshot to
+The staged owner-isolation checks require an enrollment snapshot to
 match its owner's current credential volume and mount path. In login mode,
 sandbox paths and existing-workspace grants must resolve to the admitted
 human owner; container jobs recheck the workspace at launch and reuse

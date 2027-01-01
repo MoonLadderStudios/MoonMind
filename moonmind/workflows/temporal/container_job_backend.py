@@ -823,6 +823,11 @@ class DockerContainerJobBackend:
             # Use a new namespace, not an existing shared or per-execution cache.
             digest = hashlib.sha256(f"{owner}\0{name}".encode()).hexdigest()
             name = f"moonmind-owner-cache-{digest[:32]}"
+            # Multiple authorized cache references may mount one underlying
+            # volume (e.g. scanner feed writer and read-only database reader).
+            # Verify the volume identity; mount permissions remain per reference.
+            del labels["moonmind.cache_ref"]
+            labels["moonmind.cache_volume"] = cache.volume_name
             labels["moonmind.cache_owner_id"] = hashlib.sha256(owner.encode()).hexdigest()
         args = ["volume", "create"]
         for key, value in labels.items():
