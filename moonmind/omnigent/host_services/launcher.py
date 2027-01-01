@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from collections.abc import Mapping
 from pathlib import PurePosixPath
@@ -16,7 +17,11 @@ from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformFailure,
 )
 from moonmind.omnigent.harness_platform.host_classes import HostClass, LaunchPolicy
-from moonmind.omnigent.host_ports import HostLaunchSpec, host_correlation_identity
+from moonmind.omnigent.host_ports import (
+    HostLaunchSpec,
+    expected_omnigent_host_id,
+    host_correlation_identity,
+)
 from moonmind.omnigent.host_services.docker_backend import DockerCommandBackend
 from moonmind.omnigent.host_services.mounted_tools import classify_tool_attachment
 from moonmind.omnigent.host_services.project_environment import (
@@ -24,6 +29,11 @@ from moonmind.omnigent.host_services.project_environment import (
 )
 from moonmind.omnigent.host_services.runtime_scripts import (
     OmnigentRuntimeScriptService,
+)
+from moonmind.omnigent.host_services.scoped_tokens import (
+    HostLaunchTokenService,
+    ScopedHostAuthenticationError,
+    scoped_control_volume_name,
 )
 from moonmind.omnigent.machine_client import (
     OmnigentMachineToken,
@@ -35,6 +45,7 @@ from moonmind.provider_profiles.claude_configuration import (
     claude_process_home_from_handles,
 )
 from moonmind.security.egress import omnigent_proxy_env
+from moonmind.security.operator_admission import login_mode_enabled
 
 
 def docker_attachment_mount(attachment: Mapping[str, Any]) -> str:
@@ -104,10 +115,14 @@ class DockerOmnigentHostLauncher:
         runtime_scripts: OmnigentRuntimeScriptService,
         server_url: str | None = None,
         host_api_token: str | OmnigentMachineToken | None = None,
+        scoped_host_tokens: HostLaunchTokenService | None = None,
     ) -> None:
         self._backend = backend
         self._scripts = runtime_scripts
         self._host_api_token = host_api_token or ""
+        # Only an explicitly qualified composition may inject the scoped
+        # adapter; the current production pin has no such qualification.
+        self._scoped_host_tokens = scoped_host_tokens
         self._server_url = str(
             server_url or os.environ.get("MOONMIND_OMNIGENT_HOST_SERVER_URL") or ""
         ).strip()
@@ -140,12 +155,17 @@ class DockerOmnigentHostLauncher:
         *,
         require_capability_mount: bool = False,
     ) -> dict[str, Any] | None:
-        if not self._host_api_token and not require_capability_mount:
+        scoped = login_mode_enabled()
+        if not scoped and not self._host_api_token and not require_capability_mount:
             return None
+        # A scoped launch must never mount an older shared-credential volume.
         digest = hashlib.sha256(host_lease_ref.encode("utf-8")).hexdigest()[:32]
         return {
             "kind": "volume",
-            "sourceRef": f"mm-omnigent-control-{digest}",
+            "sourceRef": (
+                scoped_control_volume_name(host_lease_ref)
+                if scoped else f"mm-omnigent-control-{digest}"
+            ),
             "targetPath": "/run/moonmind-host-auth",
             "accessMode": "read-only",
         }
@@ -363,6 +383,70 @@ class DockerOmnigentHostLauncher:
         credential_handles: list[dict[str, Any]],
         runtime_environment: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
+        if not login_mode_enabled():
+            return await self._launch(
+                spec=spec,
+                host_class=host_class,
+                launch_policy=launch_policy,
+                credential_handles=credential_handles,
+                runtime_environment=runtime_environment,
+            )
+        authority = self._scoped_host_tokens
+        host_id = expected_omnigent_host_id(spec.hostLeaseRef, spec.hostLeaseGeneration)
+        if (
+            authority is None
+            or spec.serverUrl != self._server_url
+            or spec.expectedOmnigentHostId != host_id
+            or spec.controlAttachment != self.control_attachment(spec.hostLeaseRef)
+        ):
+            raise HarnessPlatformError(
+                "scoped host authentication is unavailable or launch identity is invalid",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            )
+        # Registration uses the backend endpoint, which may differ from the
+        # host's network-relative server URL. Both are deployment-owned.
+        try:
+            token = await authority.issue(host_id, spec.correlationName)
+        except ScopedHostAuthenticationError as exc:
+            raise HarnessPlatformError(
+                str(exc),
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            ) from None
+        try:
+            return await self._launch(
+                spec=spec,
+                host_class=host_class,
+                launch_policy=launch_policy,
+                credential_handles=credential_handles,
+                runtime_environment=runtime_environment,
+                scoped_token=token.value,
+            )
+        except BaseException:
+            # A failed launch must not leave its credential active. Preserve
+            # the original failure, and let fenced teardown retry revocation.
+            try:
+                await authority.revoke(host_id)
+            except ScopedHostAuthenticationError:
+                logging.getLogger(__name__).warning(
+                    "scoped host authentication revocation deferred"
+                )
+            raise
+
+    async def _launch(
+        self,
+        *,
+        spec: HostLaunchSpec,
+        host_class: HostClass,
+        launch_policy: LaunchPolicy,
+        credential_handles: list[dict[str, Any]],
+        runtime_environment: Mapping[str, str] | None = None,
+        scoped_token: str | None = None,
+    ) -> dict[str, Any]:
+        if login_mode_enabled() and scoped_token is None:
+            raise HarnessPlatformError(
+                "scoped host authentication cannot fall back to a shared credential",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            )
         if spec.serverUrl != self._server_url:
             raise HarnessPlatformError(
                 "HostLaunchSpec endpoint does not match launcher configuration",
@@ -461,7 +545,14 @@ class DockerOmnigentHostLauncher:
                         control_volume,
                     ]
                 )
-                if self._host_api_token:
+                if scoped_token is not None:
+                    await self._write_capability_file(
+                        control_volume=control_volume,
+                        image_ref=launch_image,
+                        filename="host-token",
+                        bearer=scoped_token,
+                    )
+                elif self._host_api_token:
                     await self._backend.run(
                         [
                             "docker",
@@ -530,7 +621,10 @@ class DockerOmnigentHostLauncher:
             tool_attachments=spec.toolAttachments,
             github_credential_attachment=spec.githubCredentialAttachment,
             control_attachment=spec.controlAttachment,
-            control_credential_available=bool(self._host_api_token),
+            control_credential_available=(
+                scoped_token is not None or bool(self._host_api_token)
+            ),
+            **({"scoped_host_credential": True} if scoped_token is not None else {}),
             enable_opencode_runtime=any(
                 item.harnessId == "opencode-native"
                 for item in host_class.declaredHarnessImplementations

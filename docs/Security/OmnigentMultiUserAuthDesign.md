@@ -230,8 +230,13 @@ Omnigent would then own step restarts.
 
 Omnigent also gives each runner a 30-minute bearer with the machine principal's
 full access. Login mode is not available until both credentials are confined,
-with no fallback to a shared token. A step whose host loses authentication
-fails within its stall window with an error naming the cause.
+with no fallback to a shared token. The staged launch adapter validates the issued
+host identity and expiry, uses a separate lease-owned control volume and passes
+only `OMNIGENT_HOST_TOKEN` at bootstrap. Cleanup revokes the generation-fenced
+credential after removing the host. Production does not inject this adapter until
+upstream issuance, renewal and runner isolation are qualified. A step whose
+host loses authentication must fail within its stall window with an error naming
+the cause.
 
 ### Sessions in Omnigent's own UI
 
