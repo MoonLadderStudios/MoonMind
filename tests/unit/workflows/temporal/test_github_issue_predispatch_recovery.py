@@ -446,3 +446,144 @@ async def test_fast_capacity_backoff_records_an_unspent_allowance(journey):
     assert recovered.next_action == "fresh_retry"
     assert recovered.retry_remaining == announced.retry_allowance
     assert "Retry: 3/3 remaining." in state["comments"][0]["body"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["transient", "sustained", "denied"])
+async def test_admitted_authority_fault_after_claim_label(journey, monkeypatch, fault):
+    """Retry only the frozen authority read; never create another claim."""
+    from temporalio import activity
+    from moonmind.auth.bound_acquisition import EphemeralCredential
+    from moonmind.workflows.adapters.github_service import GitHubService
+    from moonmind.workflows.temporal.artifacts import (
+        TemporalArtifactAuthorizationError,
+        TemporalArtifactUnavailableError,
+    )
+    from moonmind.workflows.temporal.runtime import managed_api_key_resolve as credentials
+
+    state, service, sessions = journey
+    owner = "default/authority-confirmation"
+    async def resolve(*args, **kwargs):
+        with monkeypatch.context() as activity_patch:
+            activity_patch.setattr(activity, "in_activity", lambda: True)
+            activity_patch.setattr(activity, "info", lambda: SimpleNamespace(
+                namespace="default", workflow_id=owner.split("/")[1],
+                workflow_type="MoonMind.UserWorkflow", activity_type="mm.tool.execute",
+            ))
+            return await GitHubService.resolve_github_token(service, *args, **kwargs)
+
+    monkeypatch.setattr(service, "resolve_github_token", resolve)
+    fallback = AsyncMock()
+    monkeypatch.setattr(credentials, "resolve_default_github_connection_credential", fallback)
+    failed_reads = 0
+
+    async def acquire(workflow_id, **kwargs):
+        nonlocal failed_reads
+        assert workflow_id == owner.split("/")[1]
+        assert kwargs["repository"] == "example/repo"
+        if state["labels"] and (fault != "transient" or failed_reads == 0):
+            failed_reads += 1
+            if fault == "denied":
+                raise TemporalArtifactAuthorizationError("Denied")
+            raise TemporalArtifactUnavailableError(
+                "art_fixture", dependency="authority", operation="get_metadata"
+            ) from ConnectionError("private connection details")
+        return "https://api.github.com", SimpleNamespace(
+            credential=EphemeralCredential(b"fixture-only")
+        )
+
+    monkeypatch.setattr(credentials, "acquire_admitted_repository_use", acquire)
+    result = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueSearch": ""},
+        {"execution_owner": owner},
+        github_service_factory=lambda: service,
+    )
+    assert state["posts"] == 1
+    fallback.assert_not_awaited()
+    receipt = await IssueClaimStore(sessions).get(owner)
+    if fault == "transient":
+        assert result.status == "COMPLETED", result.outputs
+        assert receipt.confirmed
+        assert failed_reads == 1
+    else:
+        assert result.status == "FAILED"
+        assert not receipt.confirmed
+        error = result.outputs["error"]
+        assert "private connection details" not in error
+        if fault == "sustained":
+            assert failed_reads == 3
+            assert "artifact_authority_unavailable" in error
+            assert "get_metadata" in error
+            assert recovery.runtime_provisioning_failure(error)
+
+            # The actual loader returned a failed ToolResult after a confirmed
+            # label write. Reconciliation must inspect the closed history and
+            # re-read the claim, rather than starting a second agent.
+            async def recovered_token(*args, **kwargs):
+                return "fixture-only", None
+
+            store = IssueClaimStore(sessions)
+            events = [
+                HistoryEvent(
+                    event_id=1,
+                    workflow_execution_started_event_attributes=WorkflowExecutionStartedEventAttributes(),
+                ),
+                HistoryEvent(
+                    event_id=2,
+                    activity_task_scheduled_event_attributes=ActivityTaskScheduledEventAttributes(
+                        activity_type=ActivityType(name="mm.tool.execute")
+                    ),
+                ),
+                HistoryEvent(
+                    event_id=3,
+                    activity_task_completed_event_attributes=ActivityTaskCompletedEventAttributes(
+                        scheduled_event_id=2
+                    ),
+                ),
+                HistoryEvent(
+                    event_id=4,
+                    workflow_execution_failed_event_attributes=WorkflowExecutionFailedEventAttributes(
+                        failure=Failure(message=error)
+                    ),
+                ),
+            ]
+            handle = SimpleNamespace(
+                describe=AsyncMock(return_value=_closed(
+                    WorkflowExecutionStatus.FAILED, "MoonMind.UserWorkflow", "parent-run"
+                )),
+                fetch_history_events=lambda **kwargs: history_events(events),
+                result=AsyncMock(side_effect=RuntimeError(error)),
+            )
+            client = SimpleNamespace(get_workflow_handle=lambda *args, **kwargs: handle)
+            monkeypatch.setattr(service, "resolve_github_token", recovered_token)
+            sweep = await recovery.reconcile_local_claims(
+                state={}, store=store, service=service,
+                client_factory=AsyncMock(return_value=client),
+            )
+            assert sweep["released"] == 1, sweep
+            released = parse_attempt_comment(state["comments"][0]["body"]).handoff
+            assert released.activity == "released"
+            assert released.writers_stopped
+            assert released.retry_remaining == released.retry_allowance == 3
+            assert released.outcome == "runtime_unavailable"
+            assert state["labels"] == []
+            # The ordinary FIFO selection can consume the same candidate
+            # again once the recorded cooldown has elapsed.
+            elapsed = replace(
+                released, cooldown_until=(datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+            )
+            await publish_claim_comment(
+                store, await store.get(owner), service, render_attempt_comment(elapsed)
+            )
+            resumed = await tools.load_github_issue_preset_brief(
+                {"repository": "example/repo", "issueSearch": ""},
+                {"execution_owner": "default/authority-recovered-successor"},
+                github_service_factory=lambda: service,
+            )
+            assert resumed.status == "COMPLETED" and resumed.completion_disposition != "idle"
+            successor = await store.get("default/authority-recovered-successor")
+            assert successor.issue_number == receipt.issue_number
+            assert parse_attempt_comment(successor.comment_body).handoff.retry_remaining == 3
+        else:
+            assert failed_reads == 1
+            assert not recovery.runtime_provisioning_failure(error)
