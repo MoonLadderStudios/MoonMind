@@ -475,8 +475,19 @@ def test_release_staging_failures_exhaust_as_retryable_recorded_operations(
     assert store.begin_retry(op["operationId"])["status"] == "pending"
 
 
+@pytest.mark.parametrize(
+    "observed,expected",
+    [
+        ("/host/custom/controller-state", "/host/custom/controller-state"),
+        (
+            r"D:\custom\controller-state",
+            "/run/desktop/mnt/host/d/custom/controller-state",
+        ),
+        ("/mnt/d/custom/controller-state", "/mnt/d/custom/controller-state"),
+    ],
+)
 def test_custom_controller_state_is_mounted_into_the_release_helper(
-    controller_path, tmp_path, monkeypatch
+    controller_path, tmp_path, monkeypatch, observed, expected
 ):
     server, store, op = installation(controller_path, tmp_path)
     op = server.prepare_release_configuration(
@@ -498,7 +509,7 @@ def test_custom_controller_state_is_mounted_into_the_release_helper(
                             {
                                 "Type": "bind",
                                 "Destination": str(store.state_dir),
-                                "Source": "/host/custom/controller-state",
+                                "Source": observed,
                             }
                         ]
                     ),
@@ -514,7 +525,7 @@ def test_custom_controller_state_is_mounted_into_the_release_helper(
                 and v["target"] == "/workspace/deployment_state/controller"
             ]
             assert len(mounts) == 1
-            assert mounts[0]["source"] == "/host/custom/controller-state"
+            assert mounts[0]["source"] == expected
             assert mounts[0]["bind"]["create_host_path"] is False
             assert (
                 helper["environment"]["MOONMIND_CONTROLLER_STATE_DIR"]

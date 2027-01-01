@@ -58,13 +58,24 @@ def test_compose_owned_controller_first_start_dns_and_down_up(tmp_path):
     # A test-owned random port makes parallel CI independent of host settings.
     controller["ports"] = ["127.0.0.1::8472"]
     config = {
-        "services": {"controller": controller},
+        "services": {
+            "controller": controller,
+            "api": {
+                "image": image,
+                "entrypoint": ["python", "-c", "import time; time.sleep(1200)"],
+                "environment": {
+                    "MOONMIND_CONTROLLER_STATE_DIR": "/workspace/deployment_state/controller"
+                },
+                "volumes": ["./deploy/state:/workspace/deployment_state:ro"],
+                "networks": ["deployment-controller-network"],
+            },
+        },
         "networks": {
             "default": {},
             "deployment-controller-network": {"name": network, "internal": True},
         },
     }
-    compose_file = repo / "docker-compose.json"
+    compose_file = repo / "docker-compose.yaml"
     compose_file.write_text(json.dumps(config))
     compose = [
         "docker",
@@ -275,6 +286,35 @@ def test_compose_owned_controller_first_start_dns_and_down_up(tmp_path):
         assert initial["identity"]["port"] == 8472
         assert 0 < initial["identity"]["hostPort"] < 65536
         assert "compose-owned-controller" in client_health()["capabilities"]
+        # An authenticated health check can succeed with a broken checkout
+        # mount. Submit through the Settings client with no target paths.
+        # Deliberately fail staging at a closed loopback registry before
+        # application mutation. The operation must retain its actual target.
+        command(
+            *compose,
+            "exec",
+            "-T",
+            "api",
+            "python",
+            "-c",
+            """
+import sys
+from moonmind.workflows.skills.deployment_controller import (
+    resolve_controller_endpoint, submit_controller_update,
+)
+op = submit_controller_update(
+    resolve_controller_endpoint(), operation_id="ui-first-start",
+    stack="moonmind", desired_image=f"127.0.0.1:1/{sys.argv[1]}:latest",
+)
+assert op["operationId"] == "ui-first-start"
+assert op["target"]["project"] == sys.argv[1]
+assert op["target"]["projectDir"] == sys.argv[2]
+assert op["target"]["services"] == ["api"]
+assert op["status"] == "failed" and "staging failed" in op["errorSummary"]
+""",
+            project,
+            initial["identity"]["repo"],
+        )
         first_network = command(
             "docker", "network", "inspect", "--format", "{{.Id}}", network
         ).stdout.strip()
