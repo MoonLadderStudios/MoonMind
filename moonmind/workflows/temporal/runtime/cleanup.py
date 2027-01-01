@@ -199,7 +199,7 @@ class ManagedRuntimeCleanupConfig:
             artifact_root=artifact_root,
             pressure_watermark_percent=_pressure_watermark(source),
             host_data_path=(Path(source["MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR"]) if source.get("MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR") else None),
-            host_critical_watermark_percent=DockerStorageMaintenanceConfig.from_env(source).host_critical_watermark_percent,
+            host_critical_watermark_percent=_host_pressure_watermark(source),
             pressure_free_floor_bytes=floor,
             pressure_free_target_bytes=max(
                 floor,
@@ -2059,6 +2059,13 @@ def _pressure_watermark(source: Mapping[str, str]) -> int:
     # janitor keeps the default rather than evicting at a nonsensical bound.
     value = _env_int(source, CRITICAL_WATERMARK_ENV, DEFAULT_CRITICAL_WATERMARK_PERCENT)
     return value if 2 <= value <= 99 else DEFAULT_CRITICAL_WATERMARK_PERCENT
+
+
+def _host_pressure_watermark(source: Mapping[str, str]) -> int:
+    # Keep cleanup independent of invalid Docker-only or guest settings.
+    high = _env_int(source, "MOONMIND_DOCKER_HOST_STORAGE_HIGH_WATERMARK_PERCENT", 90)
+    critical = _env_int(source, "MOONMIND_DOCKER_HOST_STORAGE_CRITICAL_WATERMARK_PERCENT", 95)
+    return critical if 1 <= high < critical <= 99 else 95
 
 
 def _percent(used: int, total: int) -> int:
