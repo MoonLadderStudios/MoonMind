@@ -59,7 +59,7 @@ def _read_json(path: Path) -> dict:
 def _download(url: str, destination: Path, expected_sha256: str) -> None:
     """Retry transient downloads, never invalid artifacts or permanent errors."""
 
-    # GitHub's release asset API otherwise returns metadata instead of the archive.
+    # Request archive bytes; pinned public releases use their direct download URLs.
     request = urllib.request.Request(
         url, headers={"Accept": "application/octet-stream"}
     )

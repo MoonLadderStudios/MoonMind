@@ -1,8 +1,10 @@
 """First Compose start adopts persisted controller state without another writer."""
 
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 from conftest import load
 
 
@@ -87,6 +89,77 @@ def test_stale_identity_without_old_container_is_repaired(controller_path, tmp_p
     identity = start.initialize(state, snapshot(repo, state), docker=docker)
     assert identity["project"] == "moonmind-test-first"
     assert not any(c[0] in ("stop", "rm") for c in calls)
+
+
+def test_windows_compose_boot_produces_usable_linux_repair_manifest(
+    controller_path, tmp_path
+):
+    start = load("compose_start")
+    repo = r"D:\code\MoonMind"
+    row = snapshot(repo, repo + r"\deploy\state\controller")
+    identity = start.initialize(tmp_path, row, docker=lambda *args: "")
+    expected = "/run/desktop/mnt/host/d/code/MoonMind"
+    assert identity["repo"] == expected
+    config = yaml.safe_load((tmp_path / "controller-compose.yaml").read_text())
+    controller = config["services"]["controller"]
+    assert controller["environment"]["MOONMIND_CONTROLLER_TARGET_REPO"] == expected
+    assert f"{expected}:{expected}:ro" in controller["volumes"]
+    assert (
+        f"{expected}/deploy/state/controller:/var/lib/moonmind-controller"
+        in controller["volumes"]
+    )
+
+
+@pytest.mark.parametrize("lost_identity", [False, True])
+@pytest.mark.parametrize("shared", [False, True])
+def test_desktop_migration_requires_proof_from_the_prior_mount(
+    controller_path, tmp_path, lost_identity, shared
+):
+    start = load("compose_start")
+    state = tmp_path / "controller"
+    state.mkdir()
+    identity = state / "controller-identity.json"
+    if not lost_identity:
+        identity.write_text(json.dumps({"project": "legacy", "port": 8500}))
+    repo = r"D:\code\MoonMind"
+    new = snapshot(repo, repo + r"\deploy\state\controller")
+    prior = snapshot(
+        "/mnt/d/code/MoonMind",
+        "/mnt/d/code/MoonMind/deploy/state/controller",
+        project="legacy",
+    )
+    prior["Id"] = "legacy-id"
+    before = set(state.iterdir())
+    actions = []
+
+    def docker(*args):
+        if args[0] == "ps":
+            return "legacy-id"
+        if args[0] == "inspect":
+            return json.dumps([prior])
+        assert start.lock_mod.StackLock(state, "moonmind").probe()
+        if args[0] == "cp":
+            assert args[1].startswith("legacy-id:/var/lib/moonmind-controller/")
+            source = state / Path(args[1]).name
+            assert source not in before
+            if not shared:
+                raise RuntimeError("file missing on prior mount")
+            Path(args[2]).write_bytes(source.read_bytes())
+            return ""
+        actions.append(args)
+        return ""
+
+    if shared:
+        current = start.initialize(state, new, docker=docker)
+        assert current["project"] == current["targetProject"] == "moonmind-test-first"
+        assert actions == [("stop", "--time", "30", "legacy-id"), ("rm", "legacy-id")]
+    else:
+        with pytest.raises(RuntimeError, match="state bind"):
+            start.initialize(state, new, docker=docker)
+        assert not actions
+        assert set(state.iterdir()) - before <= {state / "locks"}
+        if not lost_identity:
+            assert json.loads(identity.read_text())["project"] == "legacy"
 
 
 def test_legacy_live_owner_stopped_only_under_shared_lock(controller_path, tmp_path):
@@ -303,7 +376,6 @@ def test_direct_lifecycle_cannot_erase_safe_image_on_unsafe_rollback(
 def test_host_access_changes_only_root_owned_bootstrap_paths(
     controller_path, tmp_path, monkeypatch
 ):
-    from pathlib import Path
     from types import SimpleNamespace
 
     start = load("compose_start")

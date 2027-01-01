@@ -1,8 +1,8 @@
 """Portable host entrypoint for the standalone MoonMind release controller.
 
 Only standard-library Python, Bash and Compose are required on the host. The
-submission is executed by the standalone controller in its own Compose
-project (deploy/controller), which owns image staging, changed-service
+submission is executed by the deployment controller (deploy/controller),
+which owns image staging, changed-service
 ``up``, local state, and recovery independently of MoonMind health.
 """
 
@@ -383,6 +383,7 @@ def _submit_release(
         controller_url = (
             _installed_controller_url(_controller_identity(repo)) or controller_url
         )
+    credential = {}
     if not explicit_controller:
         default_secret = _default_controller_secret_file(repo)
         install_notice = None
@@ -394,7 +395,24 @@ def _submit_release(
                 "the selected release image before submitting."
             )
         else:
-            secret = default_secret.read_text(encoding="utf-8").strip()
+            try:
+                secret = default_secret.read_text(encoding="utf-8").strip()
+            except PermissionError:
+                # A Windows-created 0600 file can remain root-owned in WSL
+                # even after chown. Only the local checkout owner using the
+                # default installed controller may use the Docker read.
+                identity = _controller_identity(repo) or {}
+                if not (
+                    os.name == "posix"
+                    and os.environ.get("WSL_DISTRO_NAME")
+                    and repo.stat().st_uid == os.getuid()
+                    and _same_checkout(repo, identity.get("repo"))
+                    and default_secret.is_file()
+                    and default_secret.resolve() == default_secret
+                ):
+                    raise
+                secret = _read_desktop_bearer(record["image"], default_secret)
+                credential["secret"] = secret
             try:
                 _controller_call(
                     controller_url, secret, "GET", "/v1/healthz", timeout=5
@@ -427,7 +445,41 @@ def _submit_release(
         controller_url=controller_url,
         secret_file=secret_file,
         refresh_controller_on_failure=not explicit_controller,
+        **credential,
     )
+
+
+def _read_desktop_bearer(image, path):
+    """Keep the default bearer in memory, out of command diagnostics."""
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network=none",
+            "--log-driver=none",
+            "--pull",
+            "never",
+            "--read-only",
+            "--user",
+            "0:0",
+            "--mount",
+            f"type=bind,source={path},target=/credential,readonly",
+            "--entrypoint",
+            "cat",
+            image,
+            "/credential",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError(
+            "Could not read the installed controller credential from WSL."
+        )
+    return result.stdout.strip()
 
 
 def _installed_controller_url(identity):
@@ -564,6 +616,13 @@ def _controller_never_started(repo):
         return not (state_dir / "controller-compose.yaml").exists()
     project = identity.get("project")
     if not isinstance(project, str) or not project:
+        return False
+    # Compose records its own service during startup. After "down" that
+    # service still owns recovery, even before the first update was submitted.
+    if (
+        project == identity.get("targetProject")
+        and (state_dir / "controller-compose.yaml").is_file()
+    ):
         return False
     containers = run(
         [
@@ -1215,6 +1274,7 @@ def _submit_via_controller(
     *,
     controller_url,
     secret_file,
+    secret=None,
     refresh_controller_on_failure=None,
 ):
     """Execute the recorded submission through the standalone controller.
@@ -1233,7 +1293,8 @@ def _submit_via_controller(
             "selection so this command installs it, or restore it with "
             "`python3 deploy/controller/bootstrap.py restore`."
         )
-    secret = secret_path.read_text(encoding="utf-8").strip()
+    if secret is None:
+        secret = secret_path.read_text(encoding="utf-8").strip()
     identity = _controller_identity(repo)
     installed_url = _installed_controller_url(identity)
     if refresh_controller_on_failure is None:
