@@ -13,6 +13,10 @@ class MemoryOccurrence:
         self.records = {}
         self.lock = asyncio.Lock()
 
+    async def known_run_id(self, key):
+        async with self.lock:
+            return self.records.get(key)
+
     async def claim(self, key):
         async with self.lock:
             if key in self.records:
@@ -44,6 +48,8 @@ class FakeActions:
         return self.direct
 
     async def list_runs(self, intent):
+        if isinstance(self.listed, Exception):
+            raise self.listed
         return self.listed
 
     async def get_run(self, run_id):
@@ -78,11 +84,30 @@ class DispatchIntentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second.run_id, 42)
         self.assertEqual(self.git.posts, 1)
 
+    async def test_transient_initial_reconciliation_does_not_poison_occurrence(self):
+        self.git.listed = TimeoutError()
+        receipt = await dispatch_once(self.intent, self.store, self.git)
+        self.assertEqual(receipt.reason, 'provider_reconciliation_unavailable')
+        self.assertEqual(self.git.posts, 0)
+        self.assertEqual(self.store.records, {})
+        self.git.listed = []
+        self.git.direct = 42
+        self.git.by_id[42] = self.git.run()
+        first = await dispatch_once(self.intent, self.store, self.git)
+        self.git.listed = TimeoutError()
+        retry = await dispatch_once(self.intent, self.store, self.git)
+        self.assertEqual(first.run_id, 42)
+        self.assertEqual(retry.run_id, 42)
+        self.assertEqual(self.git.posts, 1)
+
     async def test_ambiguous_response_is_reconciliation_only(self):
         self.git.direct = TimeoutError()
         for _ in range(2):
             result = await dispatch_once(self.intent, self.store, self.git)
             self.assertEqual(result.state, 'uncertain')
+        self.git.listed = TimeoutError()
+        self.assertEqual((await dispatch_once(self.intent, self.store, self.git)).state, 'uncertain')
+        self.assertEqual(self.git.posts, 1)
         self.git.listed = [self.git.run()]
         self.git.by_id[42] = self.git.run()
         self.assertEqual((await dispatch_once(self.intent, self.store, self.git)).run_id, 42)

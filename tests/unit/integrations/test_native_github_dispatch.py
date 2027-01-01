@@ -172,11 +172,13 @@ async def test_actual_occurrence_claim_survives_separate_sqlite_sessions(tmp_pat
     with pytest.raises(ValueError, match='Run now'):
         await resolve_dispatch_occurrence(sessions, plan_only=False, **args)
     occurrence = await resolve_dispatch_occurrence(sessions, plan_only=True, **args)
+    assert await occurrence.known_run_id('fixture') is None
     claims = await asyncio.gather(*(occurrence.claim('fixture') for _ in range(3)))
     assert claims.count((True,None)) == 1
     assert claims.count((False,None)) == 2
     await occurrence.record_run('fixture',42)
     restarted = await resolve_dispatch_occurrence(sessions, plan_only=True, **args)
+    assert await restarted.known_run_id('fixture') == 42
     assert await restarted.claim('fixture') == (False,42)
     await engine.dispose()
 
@@ -200,6 +202,22 @@ async def test_builtin_dispatch_preset_expands_to_exact_native_tool(tmp_path):
     assert expanded['steps'][0]['tool']['id'] == TOOL_NAME
     assert GitHubDispatchInput.model_validate(expanded['steps'][0]['tool']['inputs']).admitted_value() == REQUEST
     assert not workflow_requires_agent({'steps':expanded['steps']},{})
+    # Expanded presets carry planner provenance, not extra GitHub arguments.
+    from moonmind.workflows.temporal.worker_runtime import _build_runtime_planner
+    from moonmind.workflows.skills.tool_registry import ToolRegistrySnapshot, compute_registry_digest
+    from moonmind.workflows.skills.tool_plan_contracts import parse_tool_definition
+    from moonmind.workflows.skills.plan_validation import validate_plan_payload
+    definitions = (parse_tool_definition(build_tool_definition()),)
+    snapshot = ToolRegistrySnapshot(digest=compute_registry_digest(skills=definitions), artifact_ref='artifact://test',
+        skills=definitions)
+    authored_workflow = {'instructions':'Dispatch only', 'publish':{'mode':'none'},
+        'steps':expanded['steps']}
+    payload = _build_runtime_planner()(inputs={'workflow':authored_workflow}, parameters={}, snapshot=snapshot)
+    validated = validate_plan_payload(payload=payload, registry_snapshot=snapshot)
+    [node] = validated.plan.nodes
+    assert GitHubDispatchInput.model_validate(node.inputs).admitted_value() == REQUEST
+    assert node.options['authoredStepMetadata']['source']['kind'] == 'preset-derived'
+    assert node.options['authoredStepMetadata']['type'] == 'tool'
 
 
 @pytest.mark.asyncio

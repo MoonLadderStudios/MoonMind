@@ -55,6 +55,11 @@ class GitHubDispatchOccurrenceStore:
         await session.rollback()
         return False
 
+    async def known_run_id(self, key: str) -> int | None:
+        async with self._session_factory() as session:
+            effects = await self._record(session)
+            return (effects or {}).get(key, {}).get('run_id')
+
     async def claim(self, key: str) -> tuple[bool, int | None]:
         for _ in range(5):
             async with self._session_factory() as session:

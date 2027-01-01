@@ -79,6 +79,8 @@ class DispatchIntent:
 
 
 class OccurrenceStore(Protocol):
+    async def known_run_id(self, key: str) -> int | None:
+        """Read retained evidence without creating or modifying a claim."""
     async def claim(self, key: str) -> tuple[bool, int | None]:
         """Atomically commit exclusive intent and return (may POST, known run ID)."""
     async def record_run(self, key: str, run_id: int) -> None:
@@ -128,24 +130,38 @@ async def dispatch_once(intent: DispatchIntent, occurrence: OccurrenceStore, act
     Bounded retries can repeat this function but cannot erase that claim.
     """
     key = intent.effect_key
-    may_post, known_id = await occurrence.claim(key)
-    if may_post and known_id is not None:
-        raise ValueError('New dispatch claim cannot already have a run ID')
+    known_id = await occurrence.known_run_id(key)
     if known_id is None:
+        # The first inventory read is not an external effect. A failed GET
+        # must not consume the occurrence's only permitted POST attempt.
         try:
             listed = await actions.list_runs(intent)
             matching = [run for run in listed if run.get('display_title') == intent.run_name]
         except Exception:
             return DispatchReceipt('uncertain', reason='provider_reconciliation_unavailable')
         if len(matching) > 1:
+            # Positive ambiguous evidence is different from a failed read:
+            # quarantine this occurrence from future POSTs, even if listings
+            # later return fewer candidates.
+            await occurrence.claim(key)
             return DispatchReceipt('uncertain', reason='multiple_correlated_runs')
+        found_id = None
         if matching:
             found = matching[0]
-            run_id = found.get('id')
-            if not _positive_id(run_id) or _verified_receipt(intent, run_id, found).state != 'accepted':
+            found_id = found.get('id')
+            if not _positive_id(found_id) or _verified_receipt(intent, found_id, found).state != 'accepted':
+                await occurrence.claim(key)
                 return DispatchReceipt('uncertain', reason='provider_run_identity_mismatch')
-            await occurrence.record_run(key, run_id)
-            known_id = run_id
+        # Competing workers can both complete the read, but only one can
+        # commit this exclusive claim. Commit immediately before any POST.
+        may_post, known_id = await occurrence.claim(key)
+        if may_post and known_id is not None:
+            raise ValueError('New dispatch claim cannot already have a run ID')
+        if found_id is not None:
+            if known_id is not None and known_id != found_id:
+                return DispatchReceipt('uncertain', known_id, 'multiple_correlated_runs')
+            await occurrence.record_run(key, found_id)
+            known_id = found_id
         elif may_post:
             try:
                 run_id = await actions.post(intent)

@@ -276,10 +276,10 @@ class GitHubDispatchTool:
             'githubRunUrl': f'https://github.com/{intent.repository}/actions/runs/{receipt.run_id}' if receipt.run_id else None,
             'actor': receipt.actor, 'githubRunStatus': receipt.status, 'reason': receipt.reason}
         if receipt.state != 'accepted':
-            # Failure is retryable because the durable claim makes every next
-            # Activity reconciliation-only, not another external effect.
+            # A failed pre-claim read can retry safely. After a committed
+            # claim every retry is reconciliation-only, never another POST.
             raise ToolFailure('GITHUB_DISPATCH_UNCERTAIN',
-                'Could not prove one correlated GitHub dispatch; retries reconcile the retained occurrence only.', True, details=outputs)
+                'Could not prove one correlated GitHub dispatch; retries may dispatch only if no claim was committed.', True, details=outputs)
         return ToolResult(status='COMPLETED', outputs=outputs)
 
 
