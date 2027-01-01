@@ -5412,6 +5412,11 @@ async def _load_github_issue_preset_brief(
             reconcile_expired_issue,
         )
 
+        pending = await IssueClaimStore().pending_publication_for_issue(repository, issue_number)
+        if pending:
+            return {"reclaimed": False, "reasonCode": "publication_review_pending",
+                "owner": pending.owner,
+                "prUrl": pending.finalization_json["publication"]["prUrl"]}
         try:
             return await reconcile_expired_issue(service=github_service_factory(),
                 repository=repository, issue_number=issue_number)
@@ -7079,6 +7084,7 @@ def _admitted_repository_workflow(context: Mapping[str, Any] | None) -> str:
 async def _read_bound_issue_pull_request(
     service: GitHubService, *, repository: str, url: str, issue_ref: str,
     head_sha: str, branch: str = "", admitted_workflow_id: str = "",
+    propagate_read_errors: bool = False,
 ) -> tuple[Mapping[str, Any], str | None]:
     """Validate the existing publication owner's handoff against GitHub facts."""
     if not repository or not head_sha:
@@ -7088,6 +7094,8 @@ async def _read_bound_issue_pull_request(
             repository, url, admitted_workflow_id=admitted_workflow_id
         )
     except Exception as exc:
+        if propagate_read_errors:
+            raise
         return {}, (
             "Read the matching GitHub pull request through the authorized "
             f"repository reader ({type(exc).__name__})"
@@ -7688,6 +7696,13 @@ async def _prepare_github_issue_claim(*, inputs, context, repository, issue_numb
         if (existing.repository, existing.issue_number) != (repository.casefold(), issue_number):
             raise ValueError("substitution_denied: execution already selected a different issue")
         return existing
+    pending_publication = await IssueClaimStore().pending_publication_for_issue(repository, issue_number)
+    if pending_publication is not None:
+        raise ActiveIssueClaimConflict(
+            "publication_review_pending: accepted candidate awaits status recovery",
+            evidence={"reasonCode": "publication_review_pending", "owner": pending_publication.owner,
+                "prUrl": pending_publication.finalization_json["publication"]["prUrl"]},
+        )
     actor = await service.issue_claim_actor(repo=repository)
     if not actor.get("ok"):
         raise ValueError("claim_actor_unavailable: authenticated GitHub poster could not be verified")
@@ -8830,6 +8845,44 @@ async def _finalize_blocked_to_needs_attention(
     return ToolResult(status="COMPLETED", outputs=outputs)
 
 
+def _accepted_review_publication(inputs, context, receipt):
+    """Freeze the workflow-owned accepted head, not raw authored PR metadata."""
+    if _github_status_mode(inputs) != "finalize_after_pr_or_done":
+        return None
+    previous = _mapping((context or {}).get("previousOutputs"))
+    published = _mapping(previous.get("publishContext"))
+    accepted = _mapping(published.get("acceptedPublishedHead"))
+    url = _string(published.get("pullRequestUrl"))
+    head = _string(accepted.get("headSha"))
+    branch = _string(accepted.get("branch"))
+    base = _string(accepted.get("baseBranch") or published.get("baseRef"))
+    base = re.sub(r"^(?:refs/remotes/origin/|refs/heads/|origin/)", "", base)
+    if not (
+        url and previous.get("pullRequestUrl") == url and branch and base and branch != base
+        and re.fullmatch(r"[0-9a-f]{40,64}", head)
+        and re.fullmatch(
+            r"https://github\.com/" + re.escape(receipt.repository) + r"/pull/[1-9][0-9]*",
+            url, flags=re.IGNORECASE,
+        )
+    ):
+        return None
+    if _github_status_pull_request_url(inputs, context) != url:
+        raise ValueError("claim_publication_conflict: finalization targets another PR")
+    # Preserve the existing verification gate. An unverified candidate can
+    # be retained, but maintenance must not silently move it to review.
+    required = _github_status_requires_verification(inputs)
+    verdict, available = _github_status_verification_verdict(inputs, context)
+    review_eligible = not required or (
+        bool(inputs.get("verificationArtifactPath") or inputs.get("verification_artifact_path"))
+        and available and verdict == "FULLY_IMPLEMENTED"
+    )
+    return {
+        "repository": receipt.repository, "issueNumber": receipt.issue_number,
+        "attemptId": receipt.attempt_id, "prUrl": url, "headSha": head,
+        "branch": branch, "baseBranch": base,
+    }, review_eligible
+
+
 async def update_github_issue_status(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
@@ -8850,13 +8903,43 @@ async def update_github_issue_status(
             repository, number = _github_issue_inputs(inputs)
             if (repository.casefold(), number) != (receipt.repository, receipt.issue_number):
                 raise ValueError("substitution_denied: lifecycle transition targets another issue")
+            accepted_review = _accepted_review_publication(inputs, context, receipt)
+            publication = None
+            if accepted_review:
+                publication, review_eligible = accepted_review
+                # Persist before the first ownership or issue read can fail.
+                await IssueClaimStore().record_finalization(
+                    receipt.owner, "publication", publication, publication_review_eligible=review_eligible,
+                )
+                receipt = await IssueClaimStore().get(receipt.owner)
+            elif _github_status_mode(inputs) == "finalize_after_pr_or_done":
+                publication = (receipt.finalization_json or {}).get("publication")
+                if publication:
+                    requested = _github_status_pull_request_url(inputs, context)
+                    if requested and requested != publication["prUrl"]:
+                        raise ValueError("claim_publication_conflict: retry targets another PR")
+            if publication:
+                inputs = {**inputs, "pullRequestUrl": publication["prUrl"],
+                    "prHead": publication["headSha"], "prBase": publication["baseBranch"]}
             context["verified_issue_claim"] = receipt.confirmed and await verify_claim(receipt, github_service_factory())
+            if publication:
+                from moonmind.workflows.temporal.github_issue_claim_recovery import _read_accepted_review_candidate
+
+                await _read_accepted_review_candidate(receipt, publication, github_service_factory())
             context["issue_claim_receipt"] = receipt
             inputs = {**inputs, **receipt.handoff()}
         result = await _update_github_issue_status(
             inputs, context, github_service_factory=github_service_factory,
             merged_pull_request=merged_pull_request,
         )
+        if receipt and result.status == "COMPLETED" and result.outputs.get("lifecycleSettled") == "code_review":
+            publication = (await IssueClaimStore().get(receipt.owner)).finalization_json or {}
+            candidate = publication.get("publication")
+            handoff = _mapping(result.outputs.get("attemptHandoff"))
+            if candidate and publication.get("publication_gate") == candidate and (
+                handoff.get("prUrl"), handoff.get("prHead"), handoff.get("prBase")
+            ) == (candidate["prUrl"], candidate["headSha"], candidate["baseBranch"]):
+                await IssueClaimStore().record_finalization(receipt.owner, "publication_review", candidate)
         if receipt and getattr(receipt, "project_binding_json", None) and result.status == "COMPLETED":
             from moonmind.workflows.temporal.github_project import sync_claim_project
 
