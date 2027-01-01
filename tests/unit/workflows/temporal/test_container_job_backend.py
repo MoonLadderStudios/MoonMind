@@ -2664,7 +2664,6 @@ async def test_resolve_external_state_never_grants_workspace_store_root(tmp_path
 
 @pytest.mark.asyncio
 async def test_login_private_cache_is_reused_by_human_not_execution(tmp_path, monkeypatch):
-    import json
     from moonmind.workflows.temporal import container_job_backend as backend_module
 
     monkeypatch.setattr(backend_module, "login_mode_enabled", lambda: True)
@@ -2752,7 +2751,6 @@ async def test_login_container_job_workspace_requires_same_owner(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_login_cache_aliases_share_only_the_same_owners_volume(tmp_path, monkeypatch):
-    import json
     from moonmind.workflows.temporal import container_job_backend as backend_module
 
     monkeypatch.setattr(backend_module, "login_mode_enabled", lambda: True)
