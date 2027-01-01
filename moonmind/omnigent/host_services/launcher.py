@@ -33,7 +33,9 @@ from moonmind.omnigent.host_services.runtime_scripts import (
 from moonmind.omnigent.host_services.scoped_tokens import (
     HostLaunchTokenService,
     ScopedHostAuthenticationError,
+    ScopedHostRegistrationConflict,
     scoped_control_volume_name,
+    scoped_host_launch_fence,
 )
 from moonmind.omnigent.machine_client import (
     OmnigentMachineToken,
@@ -374,6 +376,30 @@ class DockerOmnigentHostLauncher:
         )
         return fallback
 
+    async def _verify_stopped_scoped_launch(self, spec: HostLaunchSpec) -> None:
+        """Require confirmed absence of the prior local launch before rotation.
+
+        The exact lease-derived host ID and name were checked before this
+        method. Do not delete or adopt a container on an issuance conflict:
+        even a stopped container may still belong to a different generation.
+        A prior failed launch removes its container and both volumes. An
+        inspection failure or leftover launch resource is not proof of that.
+        """
+        resources = (
+            ("container", spec.correlationName),
+            ("volume", str(spec.stateAttachment["sourceRef"])),
+            ("volume", str(spec.controlAttachment["sourceRef"])),
+        )
+        for kind, name in resources:
+            code, _out, error = await self._backend.run(
+                ["docker", kind, "inspect", "--format", "{{.Name}}", name],
+                check=False,
+            )
+            if code == 0 or "no such" not in error.lower():
+                raise ScopedHostAuthenticationError(
+                    "scoped host authentication cannot verify cleared local launch resources"
+                )
+
     async def launch(
         self,
         *,
@@ -397,16 +423,58 @@ class DockerOmnigentHostLauncher:
             authority is None
             or spec.serverUrl != self._server_url
             or spec.expectedOmnigentHostId != host_id
+            or spec.correlationName != host_correlation_identity(spec.hostLeaseRef)
             or spec.controlAttachment != self.control_attachment(spec.hostLeaseRef)
         ):
             raise HarnessPlatformError(
                 "scoped host authentication is unavailable or launch identity is invalid",
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
+        try:
+            with scoped_host_launch_fence(spec.hostLeaseRef):
+                return await self._launch_scoped(
+                    spec=spec,
+                    host_class=host_class,
+                    launch_policy=launch_policy,
+                    credential_handles=credential_handles,
+                    runtime_environment=runtime_environment,
+                    authority=authority,
+                    host_id=host_id,
+                )
+        except ScopedHostAuthenticationError as exc:
+            raise HarnessPlatformError(
+                str(exc),
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            ) from None
+
+    async def _launch_scoped(
+        self,
+        *,
+        spec: HostLaunchSpec,
+        host_class: HostClass,
+        launch_policy: LaunchPolicy,
+        credential_handles: list[dict[str, Any]],
+        runtime_environment: Mapping[str, str] | None,
+        authority: HostLaunchTokenService,
+        host_id: str,
+    ) -> dict[str, Any]:
         # Registration uses the backend endpoint, which may differ from the
         # host's network-relative server URL. Both are deployment-owned.
         try:
-            token = await authority.issue(host_id, spec.correlationName)
+            try:
+                token = await authority.issue(host_id, spec.correlationName)
+            except ScopedHostRegistrationConflict:
+                # Docker launch retry of the exact fenced lease generation.
+                # Verify upstream is offline, then prove local cleanup
+                # completed before requesting replacement. A name conflict,
+                # active host, newer generation, or unavailable daemon fails closed.
+                await authority.verify_stopped_registration(
+                    host_id, spec.correlationName
+                )
+                await self._verify_stopped_scoped_launch(spec)
+                token = await authority.replace_stopped_host(
+                    host_id, spec.correlationName
+                )
         except ScopedHostAuthenticationError as exc:
             raise HarnessPlatformError(
                 str(exc),

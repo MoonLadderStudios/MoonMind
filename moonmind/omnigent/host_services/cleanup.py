@@ -14,6 +14,7 @@ from moonmind.omnigent.host_services.scoped_tokens import (
     HostLaunchTokenService,
     ScopedHostAuthenticationError,
     scoped_control_volume_name,
+    scoped_host_launch_fence,
 )
 
 # The ephemeral host container is the only place the runner and harness log
@@ -133,6 +134,33 @@ class DockerOmnigentHostCleanupService:
             )
 
     async def cleanup(
+        self,
+        *,
+        container_name: str,
+        host_lease_ref: str,
+        host_lease_generation: int,
+        state_volume_ref: str,
+        control_volume_ref: str | None = None,
+    ) -> dict[str, Any]:
+        kwargs = {
+            "container_name": container_name,
+            "host_lease_ref": host_lease_ref,
+            "host_lease_generation": host_lease_generation,
+            "state_volume_ref": state_volume_ref,
+            "control_volume_ref": control_volume_ref,
+        }
+        if control_volume_ref == scoped_control_volume_name(host_lease_ref):
+            try:
+                with scoped_host_launch_fence(host_lease_ref):
+                    return await self._cleanup(**kwargs)
+            except ScopedHostAuthenticationError as exc:
+                raise HarnessPlatformError(
+                    str(exc),
+                    code=HarnessPlatformFailure.OMNIGENT_CLEANUP_DEFERRED,
+                ) from None
+        return await self._cleanup(**kwargs)
+
+    async def _cleanup(
         self,
         *,
         container_name: str,

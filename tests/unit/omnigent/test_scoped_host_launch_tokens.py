@@ -77,9 +77,16 @@ async def test_issue_refuses_bad_contract_without_fallback(failure):
     assert calls == ["/v1/hosts"]
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["not-qualified", "pin", "success", "docker-failure"])
-async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenario):
-    from moonmind.omnigent.host_ports import HostLaunchSpec, expected_omnigent_host_id
+@pytest.mark.parametrize("scenario", [
+    "not-qualified", "pin", "success", "docker-failure", "failed-retry",
+    "conflict-live", "conflict-wrong-name", "conflict-missing-id",
+    "conflict-local-host", "conflict-local-volume", "conflict-daemon",
+])
+async def test_scoped_launch_never_writes_machine_credential(monkeypatch, tmp_path, scenario):
+    monkeypatch.setenv("WORKFLOW_WORKSPACE_ROOT", str(tmp_path))
+    from moonmind.omnigent.host_ports import (
+        HostLaunchSpec, expected_omnigent_host_id, host_correlation_identity,
+    )
     from moonmind.omnigent.host_services.launcher import DockerOmnigentHostLauncher
     from moonmind.omnigent.host_services.runtime_scripts import OmnigentRuntimeScriptService
     from moonmind.omnigent.harness_platform.host_classes import HostClass, get_launch_policy
@@ -87,16 +94,32 @@ async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenar
 
     lease = "host-lease:test-scoped"
     host = expected_omnigent_host_id(lease, 2)
+    name = host_correlation_identity(lease)
     network_calls = []
+    failed = False
+    registered = scenario.startswith("conflict-")
     def respond(request):
+        nonlocal registered
         network_calls.append((request.method, request.url.path))
         assert request.headers["Authorization"] == f"Bearer {MACHINE}"
         if scenario == "pin":
             return httpx.Response(405)
         if request.method == "DELETE":
             return httpx.Response(204)
-        return httpx.Response(201, json={
-            "host_id": host, "name": "mm-host-test", "token": "host-only-token",
+        if request.method == "GET":
+            if scenario == "conflict-missing-id":
+                return httpx.Response(404)
+            return httpx.Response(200, json={
+                "host_id": host, "name": "other" if scenario == "conflict-wrong-name" else name,
+                "status": "online" if scenario == "conflict-live" else "offline",
+            })
+        replacement = request.url.path.endswith("/token")
+        if not replacement and registered:
+            return httpx.Response(409)
+        registered = True
+        return httpx.Response(200 if replacement else 201, json={
+            "host_id": host, "name": name,
+            "token": "replacement-token" if replacement else "host-only-token",
             "expires_at": NOW + 60,
         })
     service = HostLaunchTokenService(
@@ -106,8 +129,17 @@ async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenar
     docker_calls = []
     class Backend:
         async def run(self, argv, **kwargs):
+            nonlocal failed
             docker_calls.append((argv, kwargs))
-            if scenario == "docker-failure" and argv[:2] == ["docker", "start"]:
+            if argv[2:3] == ["inspect"] and argv[1] in ("container", "volume"):
+                if scenario == "conflict-daemon":
+                    return 1, "", "cannot connect to Docker daemon"
+                if (scenario == "conflict-local-host" and argv[1] == "container"
+                    or scenario == "conflict-local-volume" and argv[1] == "volume"):
+                    return 0, argv[-1], ""
+                return 1, "", f"no such {argv[1]}"
+            if scenario in {"docker-failure", "failed-retry"} and not failed and argv[:2] == ["docker", "start"]:
+                failed = True
                 raise RuntimeError("start failed")
             return 0, "container-id" if argv[1] == "create" else "", ""
     launcher = DockerOmnigentHostLauncher(
@@ -135,7 +167,7 @@ async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenar
         "hostClassRef": host_class.ref, "imageRef": host_class.imageRef,
         "serverEndpointRef": "default", "serverUrl": "http://omnigent:8000",
         "networkRef": "moonmind_default", "limits": {"cpuMillis": 2000},
-        "runtime": {}, "correlationName": "mm-host-test",
+        "runtime": {}, "correlationName": name,
         "workspaceAttachment": {"kind": "bind", "sourceRef": "/tmp/workspace",
             "targetPath": "/workspaces/run", "accessMode": "read-write"},
         "skillAttachment": {"kind": "bind", "sourceRef": "/tmp/skills",
@@ -151,23 +183,47 @@ async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenar
             launch_policy=get_launch_policy("omnigent-on-demand@1"),
             credential_handles=[],
         )
+    if scenario == "failed-retry":
+        from moonmind.omnigent.host_services.scoped_tokens import scoped_host_launch_fence
+
+        with scoped_host_launch_fence(lease):
+            with pytest.raises(HarnessPlatformError, match="already in progress"):
+                await launch()
+        assert not network_calls and not docker_calls
     if scenario in {"not-qualified", "pin"}:
         with pytest.raises(HarnessPlatformError, match="scoped host authentication"):
             await launch()
         assert not docker_calls
         assert network_calls == ([] if scenario == "not-qualified" else [("POST", "/v1/hosts")])
         return
-    if scenario == "docker-failure":
+    if scenario.startswith("conflict-"):
+        with pytest.raises(HarnessPlatformError, match="scoped host authentication"):
+            await launch()
+        assert network_calls == [
+            ("POST", "/v1/hosts"), ("GET", f"/v1/hosts/{host}"),
+        ]
+        assert all(argv[2:3] == ["inspect"] for argv, _ in docker_calls)
+        return
+    if scenario in {"docker-failure", "failed-retry"}:
         with pytest.raises(RuntimeError, match="start failed"):
             await launch()
         assert network_calls[-1] == ("DELETE", f"/v1/hosts/{host}/token")
+        if scenario == "failed-retry":
+            result = await launch()
+            assert "replacement-token" not in repr(result)
+            assert network_calls == [
+                ("POST", "/v1/hosts"), ("DELETE", f"/v1/hosts/{host}/token"),
+                ("POST", "/v1/hosts"), ("GET", f"/v1/hosts/{host}"),
+                ("POST", f"/v1/hosts/{host}/token"),
+            ]
     else:
         result = await launch()
         assert "host-only-token" not in repr(result)
         assert network_calls == [("POST", "/v1/hosts")]
     assert MACHINE not in repr(docker_calls)
     assert all("host-only-token" not in repr(argv) for argv, _ in docker_calls)
-    assert [kwargs["input_bytes"] for _, kwargs in docker_calls if kwargs.get("input_bytes")] == [b"host-only-token"]
+    tokens = [kwargs["input_bytes"] for _, kwargs in docker_calls if kwargs.get("input_bytes")]
+    assert tokens == ([b"host-only-token", b"replacement-token"] if scenario == "failed-retry" else [b"host-only-token"])
     create = next(argv for argv, _ in docker_calls if argv[:2] == ["docker", "create"])
     assert f"OMNIGENT_HOST_ID={host}" in create
     assert any("host-token" in arg for arg in create)
@@ -175,7 +231,8 @@ async def test_scoped_launch_never_writes_machine_credential(monkeypatch, scenar
 
 
 @pytest.mark.asyncio
-async def test_fenced_cleanup_revokes_scoped_generation_not_legacy_or_successor():
+async def test_fenced_cleanup_revokes_scoped_generation_not_legacy_or_successor(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKFLOW_WORKSPACE_ROOT", str(tmp_path))
     from moonmind.omnigent.host_ports import expected_omnigent_host_id
     from moonmind.omnigent.host_services.cleanup import DockerOmnigentHostCleanupService
     from moonmind.omnigent.host_services.scoped_tokens import scoped_control_volume_name
