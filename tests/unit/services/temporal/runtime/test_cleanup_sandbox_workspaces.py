@@ -10,6 +10,7 @@ long-finished workflows filled the shared Docker disk.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -814,7 +815,11 @@ def _pressure_janitor(
     return ManagedRuntimeWorkspaceJanitor(
         run_store=ManagedRunStore(root / "managed_runs"),
         session_store=ManagedSessionStore(root / "managed_sessions"),
-        config=_config(root, dry_run=dry_run),
+        # Exercise emergency eviction independently of the shorter ordinary policy.
+        config=replace(
+            _config(root, dry_run=dry_run),
+            saved_terminal_workspace_retention=timedelta(days=7),
+        ),
         docker_reference_provider=DockerReferenceState,
         closed_workflow_provider=closures,
         storage_usage_provider=disk,
@@ -1242,3 +1247,79 @@ def test_pass_metrics_report_bytes_by_category_from_existing_estimates(
     metrics = result.to_dict()["metrics"]
     assert metrics["bytes.workspace.deleted"] == len("checkout")
     assert metrics["bytes.workspace.budget_exhausted"] == 4096
+
+
+@pytest.mark.parametrize("marker", ["valid", "missing", "malformed", "stale", "unsaved"])
+def test_normal_retention_requires_current_positive_save(tmp_path: Path, marker: str):
+    root = tmp_path / "agent_jobs"
+    workspace = _sandbox_workspace(root)
+    store = SandboxWorkspaceRecordStore(root)
+    if marker != "missing":
+        _mark_saved(root, WORKSPACE_ID)
+    if marker == "malformed":
+        (store.store_root / f"{WORKSPACE_ID}.saved.json").write_text("{}")
+        _age(store.store_root)
+    if marker == "stale":
+        _age(store.store_root / f"{WORKSPACE_ID}.ready.json", OLD + timedelta(days=1))
+    if marker == "unsaved":
+        store.mark_unsaved(WORKSPACE_ID, reason_code="FAILED", recorded_at=NOW)
+        _age(store.store_root)
+    result = _janitor(root, _Closures({OWNER: NOW - timedelta(days=4)})).run()
+    assert workspace.exists() == (marker != "valid")
+    assert result.deleted_roots == int(marker == "valid")
+
+
+@pytest.mark.parametrize("pressure", [True, False])
+def test_save_invalidated_between_rescan_and_rename(tmp_path: Path, pressure: bool):
+    root = tmp_path / "agent_jobs"
+    workspace = _sandbox_workspace(root)
+    _mark_saved(root, WORKSPACE_ID)
+    store = SandboxWorkspaceRecordStore(root)
+    closures = _Closures({OWNER: NOW - timedelta(days=2 if pressure else 4)})
+    janitor = (
+        _pressure_janitor(root, closures, _Disk(root, base_percent=90))
+        if pressure else _janitor(root, closures)
+    )
+    def progress(event):
+        if event["phase"] == "delete" and event.get("path") == str(workspace):
+            store.invalidate_saved(WORKSPACE_ID)
+    janitor._progress_callback = progress
+    result = janitor.run()
+    assert workspace.exists()
+    assert result.deleted_roots == 0
+
+
+def test_hourly_passes_reclaim_saved_backlog_without_pressure(tmp_path: Path):
+    root = tmp_path / "agent_jobs"
+    saved_ids = [f"{i:024x}" for i in range(105)]
+    saved = [_sandbox_workspace(root, wid, owner=f"mm:{wid}") for wid in saved_ids]
+    _mark_saved(root, *saved_ids)
+    protected = _sandbox_workspace(root, "f" * 24, owner="mm:protected")
+    closures = _Closures({
+        **{f"mm:{wid}": NOW - timedelta(days=4) for wid in saved_ids},
+        "mm:protected": NOW - timedelta(days=4),
+    })
+    # A deterministic available-byte reading based on the fixture's measured
+    # allocated data blocks isolates this test from unrelated filesystem use.
+    total = 100 * GIB
+    def usage(_):
+        used = 20 * GIB + sum(
+            path.stat().st_blocks * 512
+            for root_path in [*saved, protected] if root_path.exists()
+            for path in root_path.rglob("*") if path.is_file()
+        )
+        return DiskUsageSnapshot(total=total, used=used, free=total - used)
+    before = usage(root).free
+    janitor = _janitor(root, closures)
+    janitor._config = replace(janitor._config, max_delete_paths=100)
+    janitor._storage_usage_provider = usage
+    first = janitor.run()
+    second = janitor.run()
+    assert first.deleted_roots == 100
+    assert second.deleted_roots == 5
+    assert first.pressure_evicted_roots == second.pressure_evicted_roots == 0
+    assert second.to_dict()["availableBytesAfter"] == usage(root).free > before
+    assert first.to_dict()["availableBytesBefore"] == before
+    assert second.to_dict()["savedTerminalWorkspaceRetentionDays"] == 3
+    assert second.to_dict()["workspaceProtections"] == {"protected_recent": 1}
+    assert protected.exists() and not any(path.exists() for path in saved)
