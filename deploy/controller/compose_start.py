@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
+import tempfile
 from pathlib import Path
 
 import bootstrap
 import lock as lock_mod
+import mounts
 import record as record_mod
 
 STATE_TARGET = "/var/lib/moonmind-controller"
@@ -45,6 +48,38 @@ def bind_source(container: dict, target: str) -> str:
     return str(matches[0])
 
 
+def _verify_state_bind(
+    state_dir: Path, source: str, prior: str, identifier: str, docker
+) -> None:
+    if source == prior:
+        return
+    error = "Controller migration refuses an unverified prior state bind"
+    if not mounts.possible_drive_alias(source, prior):
+        raise RuntimeError(error)
+    # A drive letter can name different storage in another Docker client.
+    # Read a fresh nonce through the old container's actual mount, even when
+    # stopped. A copied checkout or identical saved credential cannot pass.
+    with (
+        tempfile.NamedTemporaryFile(dir=state_dir) as marker,
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        nonce = secrets.token_bytes(32)
+        marker.write(nonce)
+        marker.flush()
+        observed = Path(tmp) / "proof"
+        try:
+            docker(
+                "cp",
+                f"{identifier}:{STATE_TARGET}/{Path(marker.name).name}",
+                str(observed),
+            )
+            if not observed.is_symlink() and observed.read_bytes() == nonce:
+                return
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(error) from exc
+        raise RuntimeError(error)
+
+
 def _retire_legacy(
     state_dir: Path, self_row: dict, old: dict, state_source: str, docker
 ) -> None:
@@ -68,8 +103,12 @@ def _retire_legacy(
                 ]
                 labels = (row.get("Config") or {}).get("Labels") or {}
                 if (
-                    bindings == [state_source]
-                    and labels.get("com.docker.compose.project") != own_project
+                    labels.get("com.docker.compose.project") != own_project
+                    and len(bindings) == 1
+                    and (
+                        bindings[0] == state_source
+                        or mounts.possible_drive_alias(bindings[0], state_source)
+                    )
                 ):
                     matches.append(labels.get("com.docker.compose.project"))
         if len(matches) > 1:
@@ -100,11 +139,13 @@ def _retire_legacy(
         labels.get("com.docker.compose.project") != project
         or labels.get("com.docker.compose.service") != "controller"
         or labels.get("moonmind.controller.managed") != "true"
-        or bind_source(prior, STATE_TARGET) != state_source
     ):
         raise RuntimeError(
             "Controller migration refuses an unverified prior state bind"
         )
+    _verify_state_bind(
+        state_dir, state_source, bind_source(prior, STATE_TARGET), ids[0], docker
+    )
     if (prior.get("State") or {}).get("Running") and record_mod.OperationStore(
         state_dir
     ).list_open():
@@ -126,7 +167,7 @@ def initialize(state_dir: Path, container: dict, *, docker=docker_command) -> di
         or labels.get("moonmind.controller.managed") != "true"
     ):
         raise RuntimeError("Controller startup requires its Compose service identity")
-    repo_source = bind_source(container, REPO_TARGET)
+    repo_source = mounts.daemon_visible_host_path(bind_source(container, REPO_TARGET))
     state_source = bind_source(container, STATE_TARGET)
     networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
     links = [
@@ -171,12 +212,11 @@ def initialize(state_dir: Path, container: dict, *, docker=docker_command) -> di
             project=project,
             target_project=project,
             target_network=links[0],
-            state_source=state_source,
+            state_source=mounts.daemon_visible_host_path(state_source),
             repo_source=repo_source,
             host_port=host_port,
         )
-        record_mod._atomic_write_json(state_dir / "controller-identity.json", identity)
-        os.chmod(state_dir / "controller-identity.json", 0o644)
+        bootstrap.write_identity(state_dir, identity)
         bootstrap.record_controller_image(
             state_dir,
             requested=str(container["Config"].get("Image") or image),
@@ -231,7 +271,9 @@ def main() -> int:
     rows = json.loads(docker_command("inspect", os.environ["HOSTNAME"]))
     if len(rows) != 1:
         raise RuntimeError("Controller startup cannot identify its container")
-    expose_repository(bind_source(rows[0], REPO_TARGET))
+    expose_repository(
+        mounts.daemon_visible_host_path(bind_source(rows[0], REPO_TARGET))
+    )
     state_dir = Path(os.environ.get("MOONMIND_CONTROLLER_STATE_DIR", STATE_TARGET))
     identity = initialize(state_dir, rows[0])
     prepare_host_access(state_dir, Path(REPO_TARGET))

@@ -193,7 +193,7 @@ export interface WorkerPauseConfig {
 }
 
 const DEPLOYMENT_STACK = 'moonmind';
-// Ordinary bounded reads while a controller operation is still in progress.
+const HOST_UPDATE_COMMAND = './tools/update-moonmind.sh';
 const DEPLOYMENT_ACTIVE_POLL_MS = 5_000;
 const ACTIVE_DEPLOYMENT_STATUSES = new Set(['QUEUED', 'RUNNING']);
 
@@ -525,6 +525,7 @@ export function OperationsSettingsSection({
       return DeploymentStackStateSchema.parse(await response.json());
     },
     refetchInterval: (query) =>
+      query.state.data?.controller.reachable === false ||
       query.state.data?.recentActions.some(
         (action) =>
           action.owner === 'controller' &&
@@ -765,10 +766,8 @@ export function OperationsSettingsSection({
     });
   };
 
-  const controllerUnavailable = Boolean(
-    deploymentState?.controller.installed && !deploymentState.controller.reachable,
-  );
-  const controllerNotInstalled = Boolean(deploymentState && !deploymentState.controller.installed);
+  const controller = deploymentState?.controller;
+  const controllerReady = controller?.installed && controller.reachable;
   const latestAction = deploymentState?.latestAction;
   const latestActionSummary = latestAction
     ? [
@@ -871,10 +870,7 @@ export function OperationsSettingsSection({
             <Button variant="secondary"
               type="button"
               className="text-sm text-sky-700 hover:text-sky-600 dark:text-sky-400"
-              disabled={
-                retryMutation.isPending ||
-                controllerUnavailable
-              }
+              disabled={retryMutation.isPending || !controllerReady}
               onClick={() => retryMutation.mutate(String(action.operationId))}
             >
               Retry operation
@@ -983,25 +979,17 @@ export function OperationsSettingsSection({
                 Build metadata unavailable for this image.
               </p>
             ) : null}
-            {controllerUnavailable ? (
+            {controller && !controllerReady ? (
               <div
                 role="alert"
                 className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-300"
               >
-                {deploymentState?.controller.message ||
-                  'The deployment controller is unavailable.'}{' '}
-                The dashboard cannot submit updates until it answers; the host command{' '}
-                <code>./tools/update-moonmind.sh</code> remains usable.
-              </div>
-            ) : controllerNotInstalled ? (
-              <div
-                role="alert"
-                className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-300"
-              >
-                {deploymentState?.controller.message ||
-                  'The standalone deployment controller is not installed.'}{' '}
-                The dashboard cannot submit updates until it is installed; the host command{' '}
-                <code>./tools/update-moonmind.sh</code> installs it.
+                {controller.message || 'The deployment controller is unavailable.'}{' '}
+                {!controller.message?.includes(HOST_UPDATE_COMMAND) && (
+                  <>To repair and update from the host, run <code>{HOST_UPDATE_COMMAND}</code>.{' '}</>
+                )}
+                Rechecking automatically. For startup details, run{' '}
+                <code>docker compose logs --tail 50 controller</code>.
               </div>
             ) : deploymentState ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1043,11 +1031,7 @@ export function OperationsSettingsSection({
 
               <Button variant="secondary"
                 type="submit"
-                disabled={
-                  deploymentMutation.isPending ||
-                  controllerUnavailable ||
-                  controllerNotInstalled
-                }
+                disabled={deploymentMutation.isPending || !controllerReady}
                 className="inline-flex items-center justify-center text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Update MoonMind
