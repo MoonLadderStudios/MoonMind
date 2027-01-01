@@ -149,8 +149,14 @@ class _CapacityProbe:
         self.recover = recover
         self.defer_first = defer_first
         self.calls: list[dict[str, Any]] = []
+        self.storage_checks: list[dict[str, Any]] = []
         self.started = asyncio.Event()
         self.deferred_token: bytes | None = None
+
+    @activity.defn(name="agent_runtime.storage_pressure")
+    async def storage_pressure(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.storage_checks.append(payload)
+        return {"critical": False, "reasonCode": "storage_headroom_available"}
 
     @activity.defn(name=_PROBE_ACTIVITY)
     async def search(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -262,38 +268,61 @@ async def test_production_capacity_wait_survives_restart_and_replays_legacy_hist
             "workflow_runner": UnsandboxedWorkflowRunner(),
             "max_cached_workflows": 0,
         }
-        async with Worker(env.client, **worker_args):
-            current = await env.client.start_workflow(
-                _CurrentCapacitySearch.run,
-                id=f"capacity-replay-current-{recover}",
-                task_queue="capacity-replay-current",
-            )
-            async with asyncio.timeout(10):
-                while True:
-                    state = await current.query(_CurrentCapacitySearch.capacity_state)
-                    if state == "awaiting_slot":
-                        break
-                    await asyncio.sleep(0.05)
-            waiting_history = await asyncio.wait_for(
-                current.fetch_history(), timeout=10
-            )
-            assert await asyncio.wait_for(
-                current.query(_CurrentCapacitySearch.capacity_retry_enabled), timeout=10
-            )
-            assert any(
-                event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
-                for event in waiting_history.events
-            )
-            assert len(probe.calls) == 1
+        # The production capacity retry checks storage on the separate trusted
+        # agent-runtime control queue before each subsequent unclaimed search.
+        # Keep that activity available across the workflow-worker restart.
+        storage_route = run_module.DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+            "agent_runtime.storage_pressure"
+        )
+        async with Worker(
+            env.client,
+            task_queue=storage_route.task_queue,
+            activities=[probe.storage_pressure],
+        ):
+            async with Worker(env.client, **worker_args):
+                current = await env.client.start_workflow(
+                    _CurrentCapacitySearch.run,
+                    id=f"capacity-replay-current-{recover}",
+                    task_queue="capacity-replay-current",
+                )
+                async with asyncio.timeout(10):
+                    while True:
+                        state = await current.query(_CurrentCapacitySearch.capacity_state)
+                        if state == "awaiting_slot":
+                            break
+                        await asyncio.sleep(0.05)
+                waiting_history = await asyncio.wait_for(
+                    current.fetch_history(), timeout=10
+                )
+                assert await asyncio.wait_for(
+                    current.query(_CurrentCapacitySearch.capacity_retry_enabled), timeout=10
+                )
+                assert any(
+                    event.event_type == EventType.EVENT_TYPE_TIMER_STARTED
+                    for event in waiting_history.events
+                )
+                assert len(probe.calls) == 1
 
-        # Restart the worker while the parent is durably waiting, preserving
-        # its exact owner and the pending timer rather than starting a run.
-        async with Worker(env.client, **worker_args):
-            result = await asyncio.wait_for(current.result(), timeout=30)
-            histories.append(
-                await asyncio.wait_for(current.fetch_history(), timeout=10)
-            )
+            # Restart the worker while the parent is durably waiting, preserving
+            # its exact owner and the pending timer rather than starting a run.
+            # The new worker must replay the old waiting history. Caching
+            # after that replay avoids quadratic replay of all 60 search and
+            # storage-probe pairs; the final history is explicitly replayed
+            # below with the production workflow owner.
+            async with Worker(env.client, **{**worker_args, "max_cached_workflows": 1}):
+                result = await asyncio.wait_for(current.result(), timeout=90)
+                histories.append(
+                    await asyncio.wait_for(current.fetch_history(), timeout=10)
+                )
 
+    assert legacy_probe.storage_checks == []
+    assert probe.storage_checks == [{}] * (len(probe.calls) - 1)
+    assert any(
+        event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+        and event.activity_task_scheduled_event_attributes.activity_type.name
+        == "agent_runtime.storage_pressure"
+        for event in histories[-1].events
+    )
     initial_payload = probe.calls[0]["payload"]
     for index, call in enumerate(probe.calls[1:], start=1):
         payload = call["payload"]
