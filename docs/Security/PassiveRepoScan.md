@@ -149,7 +149,7 @@ reassessment recheck authority. Credential resolution stays with its workload
 owner: `CredentialGrant.revision` identifies the secret, not a policy revision.
 Passive work acquires no network rights.
 
-Renew/revoke through the recorded rules panel in Recurring or Workflow Detail.
+Renew/revoke through the recorded rules panel in schedule or Workflow detail.
 After material changes, edit the schedule, review current authority, use the
 proposal, then save. Equivalent runs need no extra confirmation. Renewal does
 not reset consumption. The occurrence panel links retained comparisons;

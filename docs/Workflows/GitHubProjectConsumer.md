@@ -88,12 +88,12 @@ concurrent with an already submitted request can race.
 ## Access and scheduling
 
 The GitHub connection needs issue access and project read/write access. In
-**Settings → Source control**, enable **Allow project board updates** for that
-connection. This admits the `projects` operation in MoonMind; it does not change
-the credential's GitHub permissions. Classic tokens require `project` scope;
-organization GitHub Apps require Projects write permission. Read-only or missing
-project access stops selection before an issue is claimed. Retained connection
-grants are not broadened automatically.
+**Settings → Providers & Secrets → Source Control**, enable **Allow project
+board updates** for that connection. This admits the `projects` operation in
+MoonMind; it does not change the credential's GitHub permissions. Classic tokens
+require `project` scope; organization GitHub Apps require Projects write
+permission. Read-only or missing project access stops selection before an issue
+is claimed. Retained connection grants are not broadened automatically.
 
 Use the existing recurring workflow scheduler to consume continuously. Skip
 overlapping occurrences for serial consumption; the next run reevaluates the

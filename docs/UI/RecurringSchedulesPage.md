@@ -1,29 +1,31 @@
-# Recurring Schedules Page
+# Schedules Page
 
 Owners: MoonMind Engineering
-Canonical for: Recurring dashboard route, recurring schedule table, recurring schedule sidebar, schedule detail workspace composition, shell/workspace list display behavior for recurring schedules, and the product boundary between recurring schedules and one-off scheduled workflow executions
+Canonical for: the Schedules dashboard page, its recurring schedule table and sidebar, its group of one-time runs that have not started, schedule detail workspace composition, and shell/workspace list display behavior for schedules
+
+The page name, the one-time group, and labels are a proposed design. The running dashboard calls this page Recurring and lists recurring schedules only.
 
 ---
 
 ## 1. Purpose
 
-MoonMind should expose recurring schedule definitions as a first-class dashboard workspace.
+Schedules answers one question: what is set to run later? It lists recurring schedules, and above them any one-time runs that have not started yet.
 
 The page helps operators scan, create, inspect, edit, pause, resume, manually run, and delete recurring workflow schedules. It should reuse the Workflows list/detail mental model: a full table for scanning many items, a sidebar for adjacent navigation after selecting an item, and a detail page for controlling the selected entity.
 
-This page is not a generic Temporal namespace browser and not a combined view of every future-dated workflow execution. It is the control-plane surface for reusable recurring schedule definitions.
+This page is not a generic Temporal namespace browser or a second Workflows list. It controls recurring schedule definitions; a one-time run is an ordinary workflow that appears here only until it starts.
 
 ---
 
 ## 2. Related docs and implementation surfaces
 
-Use this document for Recurring schedules page behavior. Related docs:
+Use this document for Schedules page behavior. Related docs:
 
-- `docs/UI/CollectionWorkspaceLayout.md` — canonical masthead navigation, shared collection-sidebar primitive, and Workflow/Recurring detail frame.
+- `docs/UI/CollectionWorkspaceLayout.md` — canonical dashboard navigation, shared collection-sidebar primitive, and the workflow and schedule detail frame.
 - `docs/UI/WorkflowsListPage.md` — reference for the full Workflows table visual rhythm, filtering posture, loading states, mobile cards, pagination, and row scanning behavior.
 - `docs/UI/WorkflowListDisplayModes.md` — reference for the shell/workspace list display radio group, the three-mode list model, and sidebar-as-table-slice visual contract.
 - `docs/UI/WorkflowWorkspaceSidebar.md` — reference for desktop list-to-detail workspace composition and route-owned sidebars.
-- `docs/UI/RecurringScheduleDetailsPage.md` — schedule detail data contract, edit, delete, run history, and detail error states; this document covers the full Recurring workspace around it.
+- `docs/UI/RecurringScheduleDetailsPage.md` — schedule detail data contract, edit, delete, run history, and detail error states; this document covers the full Schedules workspace around it.
 - `docs/UI/WorkflowConsoleArchitecture.md` — dashboard route model and API boundary expectations.
 - `docs/UI/DashboardDesignSystem.md` — shared dashboard visual language, focus states, density, panels, and motion posture.
 - `docs/Temporal/WorkflowSchedulingGuide.md` — scheduling flows and backend/API expectations.
@@ -44,35 +46,20 @@ api_service/services/recurring_workflows_service.py
 
 ## 3. Product stance
 
-The visible product surface is named **Recurring**, not broadly **Schedules**.
+The page is named **Schedules**: a plain noun that matches its `/schedules` route and covers both kinds of entry.
 
-Core rules:
-
-1. The navigation label is `Recurring`, a System menu destination under **Workflow resources** (see `docs/UI/CollectionWorkspaceLayout.md`).
-2. The page title may be `Recurring` or `Recurring schedules`; use `Recurring schedules` where extra clarity is helpful.
-3. The route remains `/schedules` for compatibility even though the visible label is `Recurring`.
-4. The page lists recurring schedule definitions only.
-5. One-off scheduled workflow executions belong in the Workflows table and Workflow detail pages.
-6. A recurring schedule is a reusable definition that can spawn many workflow executions.
-7. A one-off scheduled workflow is a single execution with a future scheduled time; it uses the normal workflow execution lifecycle, status, logs, artifacts, and detail surface.
-
-Rationale:
-
-- The API and detail model operate on recurring schedule definitions.
-- The actions on this page, such as pause, resume, run now, edit cadence, and delete future dispatch, are definition-level actions.
-- Mixing one-off scheduled executions into this table would blur execution state with schedule-definition state.
-- Operators already inspect one-off workflow executions through Workflows, where scheduled timing, status, dependencies, artifacts, and logs are available.
-
-Naming model:
+1. A recurring schedule is a reusable definition that can spawn many workflow executions. Pause, resume, run now, edit, and delete act on the definition.
+2. A one-time run is a single workflow execution with a future start time. It uses the normal workflow lifecycle, status, logs, artifacts, and detail page.
+3. The two kinds stay in separate groups, never one table, because a definition and an execution have different states and actions.
+4. The word "recurring" appears only where it tells the two kinds apart.
 
 | Surface | Label |
 | --- | --- |
-| Navigation item | `Recurring` |
-| Page title | `Recurring schedules` |
+| Navigation item, page title, sidebar heading | `Schedules` |
+| One-time group | `One-time runs` |
 | Table accessible name | `Recurring schedules` |
-| Sidebar accessible name | `Recurring schedule navigation` (distinct from workflow navigation) |
-| Detail breadcrumb | `Recurring / {schedule name}` |
-| Route | `/schedules` |
+| Sidebar accessible name | `Schedule navigation` (distinct from workflow navigation) |
+| Detail breadcrumb | `Schedules / {schedule name}` |
 
 ---
 
@@ -80,13 +67,13 @@ Naming model:
 
 | Route | Purpose |
 | --- | --- |
-| `/schedules` | Full Recurring table view. |
+| `/schedules` | One-time runs that have not started, then the full recurring schedule table. |
 | `/schedules/{definitionId}` | Recurring schedule detail, controls, configuration, and run history. |
 
 Rules:
 
 1. `/schedules` opens in full table mode on desktop.
-2. `/schedules/{definitionId}` opens in schedule detail mode with the recurring schedule sidebar visible by default on desktop.
+2. `/schedules/{definitionId}` opens in schedule detail mode with the schedule sidebar visible by default on desktop.
 3. `definitionId` is the stable MoonMind product identity for the schedule definition, never a spawned workflow execution ID.
 4. Internal navigation uses the dashboard SPA/router model where available, not document reloads.
 5. Direct deep links to either route remain reloadable and shareable.
@@ -96,16 +83,16 @@ Rules:
 
 ## 5. List display mode model
 
-Recurring participates in the shared `hidden`/`sidebar`/`table` list display system (`frontend/src/lib/collectionListDisplayMode.ts`), but the entity is a recurring schedule definition rather than a workflow execution. Its mode and selection state, persisted as `recurringListDisplayMode` and `lastSelectedDefinitionId` in dashboard preferences, are independent of Workflow state.
+Schedules participates in the shared `hidden`/`sidebar`/`table` list display system (`frontend/src/lib/collectionListDisplayMode.ts`), but the entity is a recurring schedule definition rather than a workflow execution. Its mode and selection state, persisted as `recurringListDisplayMode` and `lastSelectedDefinitionId` in dashboard preferences, are independent of Workflow state. Those stored names stay as they are, so the page's rename keeps saved choices.
 
 | Current route family | Selected mode | Required route result | Primary surface | List surface |
 | --- | --- | --- | --- | --- |
-| `/schedules` | `table` | Stay on `/schedules`. | Full Recurring table. | Table. |
-| `/schedules` | `sidebar` | Navigate to the last selected recurring schedule when the table shows it, otherwise the first visible one. | Recurring detail. | Sidebar. |
-| `/schedules` | `hidden` | Same selection as `sidebar`. | Recurring detail. | None. |
-| `/schedules/{definitionId}` | `table` | Navigate to `/schedules`. | Full Recurring table. | Table. |
-| `/schedules/{definitionId}` | `sidebar` | Stay on current detail route. | Recurring detail. | Sidebar. |
-| `/schedules/{definitionId}` | `hidden` | Stay on current detail route. | Recurring detail. | None. |
+| `/schedules` | `table` | Stay on `/schedules`. | Full schedule table. | Table. |
+| `/schedules` | `sidebar` | Navigate to the last selected recurring schedule when the table shows it, otherwise the first visible one. | Schedule detail. | Sidebar. |
+| `/schedules` | `hidden` | Same selection as `sidebar`. | Schedule detail. | None. |
+| `/schedules/{definitionId}` | `table` | Navigate to `/schedules`. | Full schedule table. | Table. |
+| `/schedules/{definitionId}` | `sidebar` | Stay on current detail route. | Schedule detail. | Sidebar. |
+| `/schedules/{definitionId}` | `hidden` | Stay on current detail route. | Schedule detail. | None. |
 
 Default behavior:
 
@@ -121,7 +108,7 @@ Default behavior:
 
 ## 6. Shell/workspace list display radio control
 
-The list display selector belongs to the current Recurring collection's shell/workspace utility region. It remains adjacent to route and collection context without becoming a centered masthead element or moving into page content, the Recurring sidebar, or the table toolbar. Radio semantics, keyboard behavior, and visual treatment are shared with Workflows; see `docs/UI/WorkflowListDisplayModes.md`.
+The list display selector belongs to the Schedules collection's shell/workspace utility region. It remains adjacent to route and collection context without becoming a centered masthead element or moving into page content, the sidebar, or the table toolbar. Radio semantics, keyboard behavior, and visual treatment are shared with Workflows; see `docs/UI/WorkflowListDisplayModes.md`.
 
 | Mode | Icon | Accessible label |
 | --- | --- | --- |
@@ -131,24 +118,24 @@ The list display selector belongs to the current Recurring collection's shell/wo
 
 Rules:
 
-1. On Recurring routes, the group's accessible name is `Recurring list display`.
+1. On Schedules routes, the group's accessible name is `Schedules list display`.
 2. The selected option reflects the resolved mode after route transitions settle.
-3. `table` always means the full Recurring table at `/schedules`.
-4. `sidebar` always means a Recurring schedule sidebar beside Recurring schedule detail.
-5. `hidden` keeps the current detail route and removes only the Recurring collection sidebar.
-6. The Recurring detail page must never show Workflow rows as its list region.
-7. Routes without declared Recurring list-display behavior hide the control.
+3. `table` always means the full table at `/schedules`.
+4. `sidebar` always means the schedule sidebar beside schedule detail.
+5. `hidden` keeps the current detail route and removes only the schedule sidebar.
+6. Schedule detail must never show Workflow rows as its list region.
+7. Routes without declared Schedules list-display behavior hide the control.
 8. Mobile omits desktop-only modes.
 
 ---
 
 ## 7. Default full-table page layout
 
-The `/schedules` table starts directly below the masthead and reaches both page edges. It uses the Workflows table's header, divider, and transparent body treatment, without a title/description band, refresh/add toolbar, summary counts, or standalone Filters button. An accessible page heading and browser-tab title remain available.
+The `/schedules` table starts directly below the masthead, or below the one-time group when a run is waiting (section 15), and reaches both page edges. It uses the Workflows table's header, divider, and transparent body treatment, without a title/description band, refresh/add toolbar, summary counts, or standalone Filters button. An accessible page heading and browser-tab title remain available.
 
-Creation stays available through a compact `+` action in the shell on the overview and beside the Recurring sidebar heading on desktop detail. Both use the accessible label `Create recurring schedule` and open `/workflows/new?scheduleMode=recurring`.
+Creation stays available through a compact `+` action in the shell on the overview and beside the sidebar heading on desktop detail. Both use the accessible label `Create recurring schedule` and open `/workflows/new?scheduleMode=recurring`.
 
-The overview contains schedule definitions only; selecting a name opens `/schedules/{definitionId}`. Table mode does not mount a detail pane.
+Selecting a schedule name opens `/schedules/{definitionId}`. Table mode does not mount a detail pane.
 
 ---
 
@@ -160,7 +147,7 @@ Provider Profile, repository, model, and effort describe the saved target, rathe
 
 ## 9. Full table row model and columns
 
-The Recurring table should feel like a schedule-specific sibling of the Workflows table. Rows are schedule definitions from the list API; their fields are listed in the data contract of `docs/UI/RecurringScheduleDetailsPage.md`.
+The recurring schedule table should feel like a schedule-specific sibling of the Workflows table. Rows are schedule definitions from the list API; their fields are listed in the data contract of `docs/UI/RecurringScheduleDetailsPage.md`.
 
 Desktop table columns:
 
@@ -204,17 +191,21 @@ Rules:
 6. URL query parameters preserve filters, page size, cursor, sort, and safe return context.
 7. URL state must not include raw target payloads, prompts, secrets, logs, artifacts, or large detail data.
 
+### 10.1 Labels
+
+Labels are optional words people type in a schedule's edit form, such as `accounting` or `website`, to organize a long list. They can filter the table by label or group it by label, which folds many similar schedules into one group. MoonMind suggests no labels and gives none a meaning. While no schedule has a label, the page shows nothing about labels.
+
 ---
 
-## 11. Recurring schedule sidebar
+## 11. Schedule sidebar
 
-When a user opens `/schedules/{definitionId}` on desktop, the workspace shows a recurring schedule sidebar by default.
+When a user opens `/schedules/{definitionId}` on desktop, the workspace shows a schedule sidebar by default.
 
-The sidebar is the collapsed table-slice version of the Recurring table. It is not a generic nav menu and not the Workflows sidebar.
+The sidebar is the collapsed table-slice version of the recurring schedule table. It is not a generic nav menu and not the Workflows sidebar. One-time runs are not in it, because they open in Workflows.
 
 ```text
 ┌──────────────────────────────┐
-│ Recurring                [+] │
+│ Schedules                [+] │
 ├──────────────────────────────┤
 │ Nightly code scan       ▶    │
 ├──────────────────────────────┤
@@ -225,40 +216,40 @@ The sidebar is the collapsed table-slice version of the Recurring table. It is n
 Rules:
 
 1. The sidebar uses the shared `CollectionSidebar` shell, header, row metrics, selected/focus states, divider, scrolling, and localized state components, so it reads as the first-column slice of the full table rather than cards, a menu, or a separate navigation rail.
-2. It is the first content-region column immediately right of the masthead navigation and is never wrapped inside the detail frame or a centered page container.
+2. It is the first content-region column and is never wrapped inside the detail frame or a centered page container.
 3. Sidebar rows link to `/schedules/{definitionId}`; the active row exposes `aria-current="page"`.
-4. The sidebar reuses the Recurring table's list query and cached data.
+4. The sidebar reuses the table's list query and cached data.
 5. Sidebar failures do not block selected detail from rendering, and detail failures do not erase a loaded sidebar.
 6. The sidebar header row remains visible during loading, empty, and error states.
 7. Rows show an accessible Active or Paused icon, without next-run text; dispatch attention remains in detail and the full table State.
 8. Rows must not grow individually based on long descriptions, errors, payloads, or target metadata. Long names clamp; full names remain available through accessible text or title attributes when appropriate.
 9. The sidebar has no search box or refresh action. Its localized error state retains Retry.
-10. A compact `+` action sits to the right of the Recurring heading, using the same primary-button treatment as Skills.
-11. Clicking a spawned Workflow run inside detail navigates to the Workflow detail route and does not change the Recurring sidebar selection.
+10. A compact `+` action sits to the right of the heading, using the same primary-button treatment as Skills.
+11. Clicking a spawned Workflow run inside detail navigates to the Workflow detail route and does not change the sidebar selection.
 
 ---
 
 ## 12. Detail page composition
 
-The Recurring detail page is a schedule-definition control surface. It uses the shared `EntityDetailFrame` and the Workflow detail composition without implying the schedule definition is itself a workflow execution. Edit, delete, run history, and detail error behavior are defined in `docs/UI/RecurringScheduleDetailsPage.md`.
+The schedule detail page is a schedule-definition control surface. It uses the shared `EntityDetailFrame` and the Workflow detail composition without implying the schedule definition is itself a workflow execution. Edit, delete, run history, and detail error behavior are defined in `docs/UI/RecurringScheduleDetailsPage.md`.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │ Masthead navigation                                                                    │
 ├──────────────────────────┬─────────────────────────────────────────────────────────────┤
-│ Recurring sidebar        │ Shared entity-detail frame                                  │
+│ Schedule sidebar         │ Shared entity-detail frame                                  │
 │ content-region far-left  │ breadcrumb, title/state/actions                            │
 │                          │ summary/facts, tabs, main, optional rail                   │
 └──────────────────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
-The Recurring sidebar and detail frame are workspace siblings. The full composition is fluid and must not be centered inside a narrower page container.
+The schedule sidebar and detail frame are workspace siblings. The full composition is fluid and must not be centered inside a narrower page container.
 
 Header content:
 
 | Element | Contract |
 | --- | --- |
-| Breadcrumb | `Recurring / {schedule name}`. |
+| Breadcrumb | `Schedules / {schedule name}`. |
 | Title | schedule name. |
 | Subtitle | description or compact target summary. |
 | State pill | Active, Paused, Needs attention. |
@@ -292,11 +283,11 @@ Rules:
 
 ## 13. Schedule actions
 
-Recurring schedule actions operate on the schedule definition unless explicitly stated otherwise.
+These actions operate on the recurring schedule definition unless explicitly stated otherwise. A waiting one-time run has its own action (section 15).
 
 | Action | Surface | Behavior |
 | --- | --- | --- |
-| Create | Shell or Recurring sidebar heading | Starts recurring schedule creation at `/workflows/new?scheduleMode=recurring`. |
+| Create | Shell or sidebar heading | Starts recurring schedule creation at `/workflows/new?scheduleMode=recurring`. |
 | Open detail | Table row or sidebar row | Navigates to `/schedules/{definitionId}`. |
 | Edit schedule | Detail | Edits definition fields such as name, description, enabled, cron, timezone, policy, and supported target parameters. |
 | Run now | Table row or detail | Creates an immediate manual run from the definition. |
@@ -376,15 +367,28 @@ target summary.
 
 ---
 
-## 15. One-off scheduled workflow executions
+## 15. One-time runs that have not started
 
-One-off scheduled workflow executions are intentionally out of scope for the Recurring page.
+Create can start a workflow once, at a set time or after a delay. Until it starts, that run appears in a **One-time runs** group above the recurring schedule table, soonest first:
+
+```text
+One-time runs
+  Draft release notes      Tomorrow, 9:00 AM      codex_work      Cancel
+
+Recurring schedules
+  Nightly code scan        Active                 ...
+```
 
 Rules:
 
-1. One-off scheduled workflows remain in the Workflows table, which may filter by scheduled time and status.
-2. A one-off scheduled workflow opens the normal Workflow detail page, where execution-specific steps, logs, artifacts, cost, live logs, and diagnostics stay.
-3. The Recurring page must not include one-off scheduled executions. A combined Schedules product with `Recurring` and `One-off` sub-surfaces would be a separate design, not an extension of this workspace.
+1. The group appears only when a run is waiting. With none, the page shows the recurring table alone, without a heading for either kind.
+2. Each row shows the workflow's name, start time, and Provider Profile, with **Cancel**. The name opens the normal Workflow detail page.
+3. A run leaves the group when it starts or is canceled. A paused run has not started, so it stays and is marked paused. Workflows lists the run the whole time.
+4. Cancel asks for confirmation, then uses the workflow's own cancel action and permission.
+5. The group has no way to change a start time, because [no endpoint changes it](../Temporal/TemporalScheduling.md#63-api-contract). To move a run, cancel it and create it again.
+6. Runs started by a recurring schedule never appear in the group, even while they briefly hold the same waiting state.
+
+The group needs no new storage. It reads the executions list filtered to `stateIn=scheduled`, separately from the recurring schedule request, so neither can hide the other when it fails, and the table's filters, counts, and paging cover recurring schedules only. The page orders these runs itself after reading all of them, because Temporal's SQL visibility store rejects `ORDER BY`.
 
 ---
 
@@ -394,6 +398,7 @@ Full table states:
 
 | State | Behavior |
 | --- | --- |
+| One-time runs unavailable | Say so in one line with Retry above the table; while loading or with none waiting, show nothing. |
 | Loading | Preserve the table header and show table skeletons. |
 | Empty | Show `No recurring schedules yet. Create one from the workflow page.`; the shell keeps its create action. |
 | Filtered empty | Show `No recurring schedules match the current filters.` and keep filters editable. |
@@ -406,7 +411,7 @@ Sidebar states:
 | --- | --- |
 | Loading | Preserve header row and divider; show `Loading recurring schedules...`. |
 | Empty | Preserve sidebar frame and show `No recurring schedules yet.` |
-| Error | Show `Recurring schedule navigation is unavailable.` with Retry; do not block selected detail. |
+| Error | Show `Schedule navigation is unavailable.` with Retry; do not block selected detail. |
 | Selected item absent from list | Keep the detail route authoritative and show a pinned `Current recurring schedule` row. |
 
 Detail states follow `docs/UI/RecurringScheduleDetailsPage.md`: loading appears beside the sidebar when it is available, and a detail error does not erase a loaded sidebar.
@@ -418,7 +423,7 @@ Detail states follow `docs/UI/RecurringScheduleDetailsPage.md`: loading appears 
 Desktop:
 
 1. `/schedules` renders full table mode; `/schedules/{definitionId}` renders sidebar plus detail by default.
-2. The shell/workspace list display radio control is available on Recurring routes.
+2. The shell/workspace list display radio control is available on Schedules routes.
 3. Sidebar and detail scroll independently when practical.
 
 Tablet / narrow desktop:
@@ -430,7 +435,7 @@ Mobile:
 
 1. Use a card-list-to-standalone-detail flow without the desktop list display control or sidebar.
 2. Creation remains available in shell navigation.
-3. Cards include schedule name, state, cadence, next run, Provider Profile, repository, model, and effort.
+3. Cards include schedule name, state, cadence, next run, Provider Profile, repository, model, and effort. One-time runs are cards above them.
 4. Mobile detail keeps the same actions and run-history behavior.
 
 ---
@@ -440,7 +445,7 @@ Mobile:
 Mode-control and sidebar rules above and in `docs/UI/WorkflowListDisplayModes.md` apply. In addition:
 
 1. Route-changing mode switches restore focus deterministically to the page title, selected schedule row, active sidebar row, or detail heading.
-2. The full table is named `Recurring schedules` and the sidebar `Recurring schedule navigation`; the sidebar header row is not announced as a selectable schedule.
+2. The full table is named `Recurring schedules`, the one-time group `One-time runs`, and the sidebar `Schedule navigation`; the sidebar header row is not announced as a selectable schedule.
 3. The create button has the accessible label `Create recurring schedule`.
 4. Status and attention are not conveyed by color alone.
 5. Error and permission messages use appropriate live-region or alert semantics when they appear after user action.
@@ -459,17 +464,17 @@ Switching between full table and sidebar/detail should feel like changing how mu
 
 Implementation should add or preserve tests for these behaviors:
 
-1. The visible nav/page copy uses `Recurring` or `Recurring schedules` rather than ambiguous broad `Schedules`.
+1. The navigation item and page title are `Schedules`.
 2. `/schedules` resolves to full table mode on desktop, starting at the top without an overview control band or schedule counts.
 3. The create action has accessible text `Create recurring schedule` and points to the recurring creation flow.
-4. The shell/workspace utility region renders the `Recurring list display` radio group on Recurring routes with `No list`, `Sidebar list`, and `Full table` options.
+4. The shell/workspace utility region renders the `Schedules list display` radio group on Schedules routes with `No list`, `Sidebar list`, and `Full table` options.
 5. Selecting `Full table` from detail navigates to `/schedules` and unmounts the detail pane.
 6. Selecting `Sidebar list` from `/schedules` opens the last selected recurring schedule when the filtered table shows it, otherwise the table's first visible schedule.
-7. Selecting `No list` on detail keeps the detail route and hides the recurring sidebar.
+7. Selecting `No list` on detail keeps the detail route and hides the schedule sidebar.
 8. Selecting a schedule from the table navigates to `/schedules/{definitionId}`.
-9. Direct desktop visits to `/schedules/{definitionId}` render the recurring schedule sidebar by default; it lists recurring schedules, not workflows, and the active row exposes `aria-current="page"`.
+9. Direct desktop visits to `/schedules/{definitionId}` render the schedule sidebar by default; it lists recurring schedules, not workflows, and the active row exposes `aria-current="page"`.
 10. Sidebar failure does not prevent authorized detail from rendering, and detail failure does not erase a loaded sidebar.
-11. One-off scheduled workflow executions do not appear in the Recurring table.
+11. A waiting one-time run appears in its own group, never in the recurring table or sidebar, and leaves when it starts or is canceled. With none waiting, the group is not rendered.
 12. Run-history rows link to Workflow detail when spawned workflow IDs are available.
 13. Delete confirmation copy says prior workflow executions and artifacts remain available.
 14. Mobile does not expose non-rendered desktop sidebar controls.

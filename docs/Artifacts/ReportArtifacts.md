@@ -383,7 +383,7 @@ Report-producing executions should expose:
 - a **Related Evidence** section for supporting artifacts
 - continued access to **Artifacts**, **Stdout**, **Stderr**, **Diagnostics**, and other observability surfaces
 
-The report surface should complement, not replace, the generic artifact surface.
+The report surface should complement, not replace, the generic artifact surface. Final reports also appear on the proposed [Review page](../UI/ReviewPage.md), which reads the same artifacts.
 
 ## 12.2 Default read behavior
 

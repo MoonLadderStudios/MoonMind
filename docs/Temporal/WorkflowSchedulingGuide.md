@@ -262,7 +262,7 @@ POST /api/executions
 
 #### User Flow
 
-1. User navigates to **New Workflow** from the dashboard sidebar or header.
+1. User chooses **Create** in the dashboard header.
 2. The submit form offers:
  - **Instructions** text area
  - **Harness** and **Provider Profile** selectors
@@ -367,6 +367,7 @@ When a workflow is started with `start_delay`:
 
 - it is immediately visible in Temporal Visibility with `mm_state=scheduled`
 - The dashboard shows it in the workflow list with `dashboardStatus=queued`
+- until it starts, the proposed [Schedules page](../UI/RecurringSchedulesPage.md#15-one-time-runs-that-have-not-started) lists it too
 - the detail page shows `state=scheduled` and a "Scheduled to run at {time}" indicator
 - the execution transitions to `initializing` when the delay elapses
 
@@ -383,7 +384,7 @@ Each time a Temporal Schedule fires:
 
 | Route | Purpose |
 | --- | --- |
-| `/schedules` | List all recurring schedules (personal scope by default) |
+| `/schedules` | List recurring schedules |
 | `/schedules/:scheduleId` | Schedule detail and run history |
 
 ---

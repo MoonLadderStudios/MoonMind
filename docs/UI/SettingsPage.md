@@ -1,8 +1,10 @@
 # Settings Configuration Pages
 
-**Related design documents:** [Harness, Provider Profile, and Backend Selection](./HarnessProfileBackendSelection.md), [SettingsSystem.md](../Security/SettingsSystem.md), [SecretsSystem.md](../Security/SecretsSystem.md), [ProviderProfiles.md](../Security/ProviderProfiles.md), [ProviderProfileCreation.md](./ProviderProfileCreation.md), [ProviderProfileModelEffortTierSettings.md](./ProviderProfileModelEffortTierSettings.md), [OAuthTerminal.md](../ManagedAgents/OAuthTerminal.md), [DashboardDesignSystem.md](./DashboardDesignSystem.md), [DashboardSPAArchitecture.md](./DashboardSPAArchitecture.md)
+**Related design documents:** [CollectionWorkspaceLayout.md](./CollectionWorkspaceLayout.md), [Harness, Provider Profile, and Backend Selection](./HarnessProfileBackendSelection.md), [SettingsSystem.md](../Security/SettingsSystem.md), [SecretsSystem.md](../Security/SecretsSystem.md), [ProviderProfiles.md](../Security/ProviderProfiles.md), [ProviderProfileCreation.md](./ProviderProfileCreation.md), [ProviderProfileModelEffortTierSettings.md](./ProviderProfileModelEffortTierSettings.md), [OAuthTerminal.md](../ManagedAgents/OAuthTerminal.md), [DashboardDesignSystem.md](./DashboardDesignSystem.md), [DashboardSPAArchitecture.md](./DashboardSPAArchitecture.md)
 
 Owners: MoonMind Engineering
+
+The Settings list described here is a proposed design. The running dashboard reaches these pages from a Settings dropdown instead.
 
 ---
 
@@ -10,7 +12,7 @@ Owners: MoonMind Engineering
 
 MoonMind Settings is the human-facing configuration plane for instance, provider, secret, and operational configuration.
 
-Settings is a family of sibling dashboard pages, not one large page with a second navigation layer: **Providers & Secrets** and **Operations** are separate pages in the Settings dropdown's **Configuration** group. This gives every configuration surface a durable URL, page title, loading boundary, authorization state, and browser-history entry, removes redundant navigation, and lets each page load only the data it owns.
+Settings is a family of separate dashboard pages with one list beside them, not one large page. This document covers the two configuration pages in that list, **Providers & Secrets** and **Operations**. Separate pages give every configuration surface a durable URL, page title, loading boundary, authorization state, and browser-history entry, and let each page load only the data it owns.
 
 ---
 
@@ -24,7 +26,7 @@ The detailed Provider Profile create and edit form is described in [ProviderProf
 
 ## 3. Design principles
 
-**One navigation owner.** The Settings dropdown is the only cross-page navigation surface for configuration. A page-local control only changes state inside the current page, such as a Harness filter, a category filter, or an operation subview.
+**One navigation owner.** The Settings list is the only cross-page navigation surface for configuration. A page-local control only changes state inside the current page, such as a Harness filter, a category filter, or an operation subview.
 
 **Pathname owns page identity.** The pathname selects the configuration page. Query parameters may select filters or scope within a page but never select among configuration pages.
 
@@ -45,17 +47,20 @@ The detailed Provider Profile create and edit form is described in [ProviderProf
 ## 4. Information architecture
 
 ```text
-Settings dropdown
-  Configuration
-    Providers & Secrets
-    Operations
+Settings list
+  Providers & Secrets
+  Skills
+  Security assessments
+  Operations
+  Advanced
+    Agents
+    Policies
+    Run files
 ```
 
-The two entries are sibling dashboard destinations, not sections of a parent Settings page. The dropdown renders the `Configuration` label once, lists the entries in this order as route links, marks one active entry with `aria-current="page"`, closes after selection, supports the dashboard's keyboard menu behavior, and renders the same group and order in the mobile drawer. The group label is omitted when none of its destinations is visible. Group membership is explicit metadata (not inferred from one destination key) so the label is never repeated or dropped.
+The masthead gear opens Providers & Secrets with this list beside it, so the accounts and secrets that agent runs depend on are one click away. There is no Settings landing page, because the list already is the index. **Advanced** holds the pages that show MoonMind's inner workings: agent definitions, policies, and the raw list of files every run saved.
 
-While any Configuration page is active, the masthead trigger stays `Settings` with the Settings icon; the active page is communicated by the active menu item, URL, document title, and page header.
-
-There is no Settings landing page, because the dropdown already is the configuration index.
+The list's placement, active state, phone behavior, and handling of unavailable pages follow the [navigation contract](./CollectionWorkspaceLayout.md#3-navigation-contract). The gear keeps the name `Settings` on all of these pages; the active list item, URL, document title, and page header say which one is open. Group membership is explicit metadata, not inferred from a destination key, so the **Advanced** label is never repeated or dropped.
 
 ---
 
@@ -68,11 +73,11 @@ There is no Settings landing page, because the dropdown already is the configura
 | Providers & Secrets | `/settings/providers-secrets` | `settings-providers-secrets` | `Providers & Secrets \| MoonMind` |
 | Operations | `/settings/operations` | `settings-operations` | `Operations \| MoonMind` |
 
-Both use the dashboard's utility-page classification and share a bundle with separate route-owned components. Security is its own workspace in the System menu, not a Configuration page (section 7.2).
+Both use the dashboard's utility-page classification and share a bundle with separate route-owned components. The other pages in the Settings list have their own workspaces and are not configuration pages.
 
 ### 5.2 Default entry point
 
-`/settings` resolves to Providers & Secrets with replacement history, keeping approved page-local filters. Protected operator admission is shared by both Configuration pages; no account permission list selects a destination.
+`/settings` resolves to Providers & Secrets with replacement history, keeping approved page-local filters. Protected operator admission is shared by both configuration pages; no account permission list selects a destination.
 
 ### 5.3 `section` query parameter
 
@@ -88,7 +93,7 @@ Standalone paths users may have bookmarked redirect with replacement history:
 |---|---|
 | `/secrets` | `/settings/providers-secrets` |
 | `/workers` | `/settings/operations` |
-| `/settings/user-workspace`, `/settings/instance` | `/settings/operations#advanced`; assessment project/authorization anchors and `authorizationRef` go to Security → Targets, new-work-default and `workflow.*` anchors to Providers & Secrets → New Work Defaults, and other anchors are kept |
+| `/settings/user-workspace`, `/settings/instance` | `/settings/operations#advanced`; assessment project/authorization anchors and `authorizationRef` go to `/security/targets`, new-work-default and `workflow.*` anchors to Providers & Secrets → New Work Defaults, and other anchors are kept |
 | an unknown older Settings alias | the default entry point |
 
 These are client redirects so fragments survive. Redirects keep page-relevant query parameters and drop ones that no longer mean anything on the target. A backend failure stays on its destination with readable errors.
@@ -111,9 +116,9 @@ ConfigurationPage
   PageDiagnosticsOrAudit
 ```
 
-There is no `SectionSwitcher`, tab list, segmented destination control, destination radio group, or duplicate Settings sidebar.
+The Settings list sits beside this shell, not inside it, so a page adds no section switcher, tab list, or segmented control for moving between pages.
 
-The header shows an optional `Configuration` overline, page title, short description, and deployment context. Page-scoped warnings explain degraded persistence, catalog loading, authorization, or operations; diagnostic and audit links appear when authorized.
+The header shows the page title, short description, and deployment context. Page-scoped warnings explain degraded persistence, catalog loading, authorization, or operations; diagnostic and audit links appear when authorized.
 
 | Page | Status summary emphasis |
 |---|---|
@@ -125,7 +130,7 @@ Pages do not load unrelated datasets to build a global health summary on every r
 
 ### 6.1 Unsaved changes
 
-Dropdown navigation is real route navigation. When the current page has a dirty draft, the page offers `Stay` and `Discard and leave`, does not mark the destination active until navigation succeeds, preserves the draft on cancel, and navigates immediately when the page is clean or saved. Leaving the page discards every draft on it.
+Following a link in the Settings list is real route navigation. When the current page has a dirty draft, the page offers `Stay` and `Discard and leave`, does not mark the destination active until navigation succeeds, preserves the draft on cancel, and navigates immediately when the page is clean or saved. Leaving the page discards every draft on it.
 
 Switching an editor in place (editing another Provider Profile, changing the Harness filter, selecting another Source Control connection or form, or editing another Managed Secret) asks only when the draft being replaced is dirty, offers `Stay` and `Discard and continue`, and discards only that draft; other editors on the page keep theirs.
 
@@ -186,11 +191,11 @@ Creation uses one standard form with progressive disclosure, described in [Provi
 
 Editing uses the same form. Initial advanced-options state, the collapsed effective-policy summary, and draft preservation are described in sections 3 and 7 of [ProviderProfileCreation.md](./ProviderProfileCreation.md); connection and readiness are shown separately from that summary, so `Using recommended settings` does not mean connected or launch ready.
 
-### 7.2 Advanced settings and Security
+### 7.2 Advanced settings and Security assessments
 
 New-work Harness, publish mode and Provider Profile defaults belong to Providers & Secrets → New Work Defaults; Create preselects their saved values and a submission that omits one falls back to it. Remaining descriptor-driven controls, such as Aggregate Host Limit, are listed directly on Operations: the whole page is advanced, so they sit behind no disclosure, and `#advanced` stays their link target. Both retain the same catalog keys, validation, reset, audit and draft guards. Collapsing the New Work Defaults disclosure retains an edited draft. Browser-local Dashboard preferences can be reset in Operations without changing server configuration.
 
-Security is a separate workspace, reached from the System menu, with Assessments, Targets and Reports. Targets reuses the saved assessment project/environment and authorization editors. Target context does not confer access; authorization remains a separate, explicit grant with validity and scope. Assessment launches and resumptions use existing workflow admission and detail actions, not a second runner. Reports link to retained evidence rather than copying it into another store. When the preset catalog is disabled, Assessments and Reports still load direct security assessment work and state that preset-based history is unavailable. Access checks remain those of the corresponding settings resources.
+Security assessments is a separate workspace in the Settings list, with Assessments, Targets and Reports. It carries the longer name because "Security" under Settings would suggest passwords and sign-in. Targets reuses the saved assessment project/environment and authorization editors. Target context does not confer access; authorization remains a separate, explicit grant with validity and scope. Assessment launches and resumptions use existing workflow admission and detail actions, not a second runner. Reports link to retained evidence rather than copying it into another store, and the same reports appear in [Review](./ReviewPage.md). When the preset catalog is disabled, Assessments and Reports still load direct security assessment work and state that preset-based history is unavailable. Access checks remain those of the corresponding settings resources.
 
 ### 7.3 Operations
 
@@ -199,8 +204,6 @@ This page holds explicit administrative commands and statusful controls, in this
 Pause is the only worker command: it blocks new submissions and asks running workflows to pause at a safe point ([System Pause](../Temporal/WorkerPauseSystem.md)). Each command shows current state, expected impact, confirmation and reason requirements, pending transitions, last actor and time, failure state, and its resume action. Commands are not modeled as boolean preferences.
 
 The MoonMind update card submits to the standalone deployment controller with one request identity per update intent, as described in [Docker Compose Deployment Update System](../Steps/DockerComposeUpdateSystem.md). History shows each operation's identity, requested and installed image, status (`UNKNOWN` when unreadable), original error, attempt log, and verification checks, with Retry for a failed operation. The card keeps polling with bounded reads while an operation is queued or running, so a reload or API restart reconnects to the same operation. When no controller is installed or it does not answer, the card says so, disables dashboard submission, and points to `./tools/update-moonmind.sh`. Updates recorded by the earlier workflow-based updater appear as read-only history with run and log links and no rollback; their shared disclaimer is shown once. History lists the latest few operations and any still running, with older entries behind a disclosure, and timestamps render in local time with the ISO value in the tooltip.
-
-The page title `Operations` is distinct from any broader dropdown group with the same label; the group classifies destinations, while this page owns configuration and administration controls.
 
 ---
 
@@ -240,7 +243,7 @@ Saves submit `expected_versions` with the changed keys, so `PATCH` rejects the w
 
 ## 10. Admission, availability and failure states
 
-Shared server-side operator admission protects Configuration pages and APIs. The dashboard carries no human roles or settings permission list. Destination metadata controls navigation visibility, while each page fetches its instance resources and reports denied access or backend failure in place. Navigation visibility is not authorization.
+Shared server-side operator admission protects configuration pages and APIs. The dashboard carries no human roles or settings permission list. Destination metadata controls navigation visibility, while each page fetches its instance resources and reports denied access or backend failure in place. Navigation visibility is not authorization.
 
 | Backend state | UI behavior |
 |---|---|
@@ -266,7 +269,7 @@ Advanced settings show source and application metadata from the backend. Pending
 
 ## 12. Accessibility
 
-The configuration pages provide keyboard access to the dropdown, route links, page-local controls, and dialogs; visible focus and Escape-to-close; the same destination order on desktop and mobile; one active route exposed with route semantics; focus moved to the new page heading where appropriate; associated labels, descriptions, and errors; no reliance on color alone; confirmation and focus restoration for destructive operations; and readable long keys, SecretRefs, and profile identifiers.
+The configuration pages provide keyboard access to the Settings list, page-local controls, and dialogs; visible focus and Escape-to-close; the same destination order on desktop and mobile; one active route exposed with route semantics; focus moved to the new page heading where appropriate; associated labels, descriptions, and errors; no reliance on color alone; confirmation and focus restoration for destructive operations; and readable long keys, SecretRefs, and profile identifiers.
 
 The destination links are links, not `role="tab"` or radio controls, because they navigate to separate documents. The Provider Profile `Show advanced options` control is a native checkbox tied to an expandable form region; it is local form state, not navigation.
 
@@ -280,7 +283,7 @@ A distinct user goal with independent data loading may warrant another route; a 
 
 Patterns the design avoids, and why:
 
-- page-local tabs, radio cards, pills, segmented controls, sidebars, or cards repeating the two destinations, and `?section=` as page identity — they duplicate the dropdown's navigation;
+- page-local tabs, radio cards, pills, segmented controls, or cards repeating the Settings list's pages, and `?section=` as page identity — they duplicate its navigation;
 - eager loading of every configuration dataset — it breaks independent failure and page-scoped loading;
 - frontend copies of defaults, validation, or authorization — the backend owns these, including on curated cards;
 - a second provider-creation wizard or duplicate Harness/Provider catalog — one form and one choice authority;
@@ -292,7 +295,7 @@ Patterns the design avoids, and why:
 
 ## 14. Ownership structure
 
-**Destination registry.** Section 5.1 lists the two destinations. The client registry (`frontend/src/lib/dashboardRoutes.ts`) and server registry agree on entries, groups and order; the runtime skew check compares keys, paths and capability keys.
+**Destination registry.** Section 5.1 lists the two configuration pages. The client registry (`frontend/src/lib/dashboardRoutes.ts`) and server registry agree on entries, groups and order; the runtime skew check compares keys, paths and capability keys.
 
 **Route and state ownership.** Each route owns its component, loaders and local state: Harness filtering on Providers & Secrets, worker commands on Operations. Bundle sharing does not mount sibling managers or introduce internal page switching.
 
