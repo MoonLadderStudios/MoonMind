@@ -67,6 +67,7 @@ from api_service.api.routers.omnigent_policies import router as omnigent_policie
 from api_service.api.routers.omnigent_session_timeline import (
     router as omnigent_session_timeline_router,
 )
+from api_service.api.routers.omnigent_sign_in import router as omnigent_sign_in_router
 from api_service.api.routers.presets import (
     router as presets_router,
 )
@@ -1117,6 +1118,7 @@ async def docs_redirect() -> RedirectResponse:
 
 
 app.include_router(health_router, tags=["health"])
+app.include_router(omnigent_sign_in_router)
 
 # Include workflow-oriented and operational routers.
 app.include_router(mcp_tools_router)

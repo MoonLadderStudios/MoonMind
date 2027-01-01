@@ -5594,3 +5594,35 @@ class RepositoryConnectionAuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class OmnigentAccountIdentity(Base):
+    """A MoonMind owner for one upstream account incarnation; no role cache."""
+
+    __tablename__ = "omnigent_account_identities"
+    __table_args__ = (
+        Index(
+            "uq_omnigent_account_active_incarnation",
+            "upstream_id", "upstream_created_at", unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+            sqlite_where=text("retired_at IS NULL"),
+        ),
+    )
+
+    owner_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    upstream_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    upstream_created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removal_pending_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OmnigentOwnerAdoption(Base):
+    """Singleton receipt serializing adoption of the account-free owner."""
+
+    __tablename__ = "omnigent_owner_adoption"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    adopter_owner_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("omnigent_account_identities.owner_id")
+    )
+    adopted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("id = 1", name="ck_omnigent_adoption_singleton"),)
