@@ -4805,7 +4805,7 @@ export interface components {
              * @deprecated
              * @description Ignored: assigned repositories inherit allowedOperations from the connection. Accepted for cached clients of the v1 API.
              */
-            operations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
+            operations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read" | "actions_dispatch")[];
             /**
              * Revision
              * @default 1
@@ -5854,7 +5854,7 @@ export interface components {
             /** Token */
             token?: string | null;
             /** Allowedoperations */
-            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[] | null;
+            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read" | "actions_dispatch")[] | null;
         };
         /** ContainerJobAccepted */
         ContainerJobAccepted: {
@@ -8524,7 +8524,7 @@ export interface components {
              *       "merge_request"
              *     ]
              */
-            allowedOperations: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
+            allowedOperations: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read" | "actions_dispatch")[];
         };
         /** GitHubAppBeginResponse */
         GitHubAppBeginResponse: {
@@ -9574,7 +9574,7 @@ export interface components {
              * Allowedoperations
              * @description Defaults to read and merge_request on GitHub and read on GitLab.
              */
-            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read")[];
+            allowedOperations?: ("read" | "write" | "branch_write" | "lock" | "review_request" | "merge_request" | "issues" | "projects" | "security_read" | "actions_dispatch")[];
             /** Endpointref */
             endpointRef?: string | null;
         };

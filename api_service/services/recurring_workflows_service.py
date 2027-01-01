@@ -387,6 +387,22 @@ def _first_mapping_value(
             return source[key]
     return None
 
+def _validate_native_dispatch_policy(target: Mapping[str, Any], policy: RecurringPolicy) -> None:
+    from moonmind.workflows.skills.github_dispatch import scheduled_dispatch_input
+
+    try:
+        request = scheduled_dispatch_input(target.get("initialParameters") or {})
+    except ValueError as exc:
+        raise RecurringWorkflowValidationError(str(exc)) from exc
+    if request is not None and not request.plan_only and (
+        policy.overlap_mode != "skip" or policy.max_concurrent_runs != 1
+        or policy.catchup_mode != "last" or policy.jitter_seconds != 0
+    ):
+        raise RecurringWorkflowValidationError(
+            "Publishing dispatch requires overlap skip, one concurrent run, catchup last, and no jitter"
+        )
+
+
 def _normalize_target(target_payload: Mapping[str, Any]) -> dict[str, Any]:
     target = dict(target_payload)
     target.pop(_REPOSITORY_PLAN_INPUTS, None)
@@ -425,8 +441,8 @@ def _normalize_target(target_payload: Mapping[str, Any]) -> dict[str, Any]:
     initial_parameters = copy.deepcopy(dict(initial_parameters))
     initial_parameters.pop("_publicationGitIdentity", None)
     initial_parameters.pop("publicationGitIdentityAdmission", None)
-    # Only submission admits repository tool selections; recurring runs carry
-    # none, so their GitLab steps are refused at run time.
+    # Never trust an authored repository-tool admission. Native dispatch
+    # selections are re-admitted by the schedule submission owner below.
     initial_parameters.pop("repositoryToolAdmissions", None)
     try:
         from moonmind.workflows.executions.execution_contract import (
@@ -2252,6 +2268,12 @@ class RecurringWorkflowsService:
 
         normalized = _normalize_target(_json_object(target, field_name="target"))
         parameters = normalized["initialParameters"]
+        from moonmind.workflows.skills.github_dispatch import admit_schedule_dispatch
+
+        try:
+            await admit_schedule_dispatch(self._session, actor=actor, parameters=parameters)
+        except ValueError as exc:
+            raise RecurringWorkflowValidationError(str(exc)) from exc
         from api_service.services.assessment_engagements import (
             AUTHORITY_KEYS,
             admit_assessment_parameters,
@@ -2718,6 +2740,7 @@ class RecurringWorkflowsService:
             policy_payload,
             global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL,
         )
+        _validate_native_dispatch_policy(target_payload, policy_obj)
         scope = _normalize_scope_type(scope_type)
 
         owner_id = await current_owner_id()
@@ -2955,6 +2978,13 @@ class RecurringWorkflowsService:
                         "register or launch manifest ingest workflows."
                     )
 
+        effective_dispatch_target = normalized_target if normalized_target is not None else definition.target
+        from moonmind.workflows.skills.github_dispatch import scheduled_dispatch_input
+
+        if not (enabled is False and target is None and policy is None) and scheduled_dispatch_input((effective_dispatch_target or {}).get("initialParameters") or {}) is not None:
+            _validate_native_dispatch_policy(effective_dispatch_target, _normalize_policy(
+                policy if policy is not None else definition.policy,
+                global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL))
         if normalized_target is not None:
             current_plan = (
                 (definition.target or {}).get("initialParameters") or {}
@@ -3632,11 +3662,30 @@ class RecurringWorkflowsService:
         target_payload = (
             dict(dfn.target) if isinstance(dfn.target, Mapping) else {}
         )
+        normalized = _normalize_target(target_payload)
+        # Restore only the server-written dispatch admission from the saved DB
+        # target, not from a caller-authored normalization request. The Tool
+        # independently compares it with the original start and rechecks the
+        # live connection before obtaining any credential.
+        from moonmind.workflows.skills.github_dispatch import (
+            ADMISSIONS_PARAMETER, TOOL_NAME, scheduled_dispatch_input,
+        )
+        parameters = normalized["initialParameters"]
+        request = scheduled_dispatch_input(parameters)
+        if request is not None:
+            _validate_native_dispatch_policy(normalized, _normalize_policy(
+                dfn.policy, global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL))
+            retained = (target_payload.get("initialParameters") or {}).get(ADMISSIONS_PARAMETER) or []
+            matches = [entry for entry in retained if isinstance(entry, Mapping)
+                       and entry.get("tool") == TOOL_NAME and entry.get("dispatch") == request.admitted_value()]
+            if len(matches) != 1:
+                raise RecurringWorkflowValidationError("Saved dispatch schedule has no matching operator admission")
+            parameters[ADMISSIONS_PARAMETER] = matches
         return self._workflow_bundle_for_target(
             definition_id=dfn.id,
             name=dfn.name or "",
             owner_user_id=_schedule_run_owner(dfn),
-            target_payload=_normalize_target(target_payload),
+            target_payload=normalized,
             input_artifact_root_id=dfn.input_artifact_root_id,
         )
 

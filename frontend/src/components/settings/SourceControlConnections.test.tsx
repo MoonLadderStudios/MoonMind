@@ -249,6 +249,28 @@ describe('SourceControlConnections', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('adds Actions dispatch only with explicit opt-in and preserves other grants', async () => {
+    const state = { items: [connection({ allowedOperations: PUBLISH_OPERATIONS })] };
+    const fetchMock = stubApi(state, {
+      'PATCH /api/v1/repository-connections/personal-github': (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        const saved = connection({ allowedOperations: body.allowedOperations, policyRevision: 2 });
+        state.items = [saved];
+        return json(saved);
+      },
+    });
+    renderSection();
+    await openFirstConnection();
+    const form = await screen.findByRole('form', { name: 'Edit connection' });
+    const toggle = within(form).getByRole('checkbox', { name: /Allow GitHub Actions workflow dispatch/ }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    fireEvent.click(within(form).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github')).toHaveLength(1));
+    expect(bodyOf(calls(fetchMock, 'PATCH', '/api/v1/repository-connections/personal-github')[0]).allowedOperations)
+      .toEqual([...PUBLISH_OPERATIONS, 'actions_dispatch']);
+  });
+
   it('adds project updates explicitly without changing other connection grants', async () => {
     const state = { items: [connection({ allowedOperations: PUBLISH_OPERATIONS })] };
     const fetchMock = stubApi(state, {

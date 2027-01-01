@@ -783,6 +783,7 @@ def test_projects_uses_its_own_explicit_connection_operation():
 
     assert operations_to_permissions(["projects"]) == {"organization_projects": "write"}
     assert operations_to_permissions(["issues"]) == {"issues": "write"}
+    assert operations_to_permissions(["actions_dispatch"]) == {"actions": "write"}
 
 
 @pytest.mark.asyncio

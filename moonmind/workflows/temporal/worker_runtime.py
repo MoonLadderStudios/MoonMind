@@ -3183,6 +3183,9 @@ def _register_fleet_tool_handlers(
         )
 
         register_gitlab_merge_request_tool_handler(dispatcher)
+        from moonmind.workflows.skills.github_dispatch import register_github_dispatch_tool_handler
+
+        register_github_dispatch_tool_handler(dispatcher)
     if fleet in _STORY_OUTPUT_TOOL_FLEETS:
 
         async def _read_story_output_artifact(artifact_ref: str) -> bytes:
