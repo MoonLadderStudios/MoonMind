@@ -120,6 +120,8 @@ def fixture(monkeypatch, *, files=None):
         assert request.headers["authorization"] == "Bearer " + state.get(
             "token", "admitted-token"
         )
+        if path == f"/repos/{REPO}":
+            return httpx.Response(200, json={"id": 10, "full_name": REPO})
         if path.endswith("/pulls/7"):
             state["pulls"] += 1
             return httpx.Response(
@@ -415,6 +417,53 @@ async def collect(service, **kwargs):
     return await service.read_actions_evidence(
         REPO, 7, HEAD, admitted_workflow_id="work-1", **kwargs
     )
+
+
+def dispatched_fixture(monkeypatch):
+    workflow_sha = "d" * 40
+    service, state, requests = fixture(monkeypatch, files={
+        "proof/report.json": json.dumps({"candidate": HEAD, "scenario": "native"}).encode(),
+    })
+    state["run"].update(head_sha=workflow_sha, event="workflow_dispatch", head_branch="main",
+                        display_title="Verify native (request-42)")
+    state["artifact"]["workflow_run"]["head_sha"] = workflow_sha
+    receipt = {"repository": REPO, "runId": 101, "runAttempt": 1, "workflowId": 71,
+               "workflowPath": ".github/workflows/test.yml", "dispatchRef": "refs/heads/main",
+               "workflowHeadSha": workflow_sha, "candidateSha": HEAD,
+               "correlationKey": "request-42", "runDisplayTitle": "Verify native (request-42)"}
+    return service, state, requests, receipt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [None, "head", "workflow", "attempt", "correlation", "ref", "stale"])
+async def test_dispatched_evidence_reads_bound_run_not_candidate_workflow_head(monkeypatch, change):
+    service, state, requests, receipt = dispatched_fixture(monkeypatch)
+    if change == "head":
+        state["run"]["head_sha"] = HEAD
+    elif change == "workflow":
+        state["run"]["workflow_id"] = 72
+    elif change == "attempt":
+        state["run"]["run_attempt"] = 2
+    elif change == "correlation":
+        state["run"]["display_title"] = "Verify native (other-request)"
+    elif change == "ref":
+        state["run"]["head_branch"] = "other"
+    elif change == "stale":
+        state["artifact"]["created_at"] = "2026-10-13T01:00:00Z"
+    result = await service.read_actions_evidence(
+        REPO, None, HEAD, admitted_workflow_id="work-1", artifact_names=["test-proof"],
+        dispatch_receipt=receipt,
+    )
+    if change is None:
+        assert result["status"] == "ready"
+        assert result["subject"]["revision"] == HEAD
+        assert result["dispatchReceipt"] == receipt
+        assert json.loads(result["files"][0]["payload"])["candidate"] == HEAD
+        assert "verdict" not in result and "accepted" not in result
+        assert result["runIds"] == [101]
+    else:
+        assert result["status"] == "unavailable" and result["files"] == []
+    assert not any(request.url.path.endswith("/actions/runs") or "/pulls/" in request.url.path for request in requests)
 
 
 @pytest.mark.asyncio
