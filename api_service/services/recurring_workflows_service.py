@@ -1777,8 +1777,13 @@ class RecurringWorkflowsService:
             return "observation_unavailable"
         statuses = await managed_secret_statuses_by_owner(session=self._session, rows=[profile])
         ready = provider_profile_launch_ready(profile, managed_secret_statuses=statuses.get(owner, {}))
-        reason = provider_profile_readiness_reason(profile, launch_ready=ready)
-        return None if ready and reason == "ready" else reason
+        # The readiness reason describes the latest observation, not launch
+        # authority. A stale unavailable/quota/capacity probe may remain on
+        # an API-key profile indefinitely; the provider manager still owns
+        # transient cooldown and capacity admission after this check.
+        if ready:
+            return None
+        return provider_profile_readiness_reason(profile, launch_ready=False)
 
     async def _scheduled_provider_readiness(
         self, *, definition_id: UUID, scheduled_for: datetime,
