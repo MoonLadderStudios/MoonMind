@@ -81,16 +81,23 @@ class DispatchIntent:
 class OccurrenceStore(Protocol):
     async def known_run_id(self, key: str) -> int | None:
         """Read retained evidence without creating or modifying a claim."""
+
     async def claim(self, key: str) -> tuple[bool, int | None]:
         """Atomically commit exclusive intent and return (may POST, known run ID)."""
+
     async def record_run(self, key: str, run_id: int) -> None:
         """Durably record the returned or reconciled run ID; never overwrite."""
 
 
 class AdmittedActions(Protocol):
-    async def post(self, intent: DispatchIntent) -> int | None: ...
-    async def list_runs(self, intent: DispatchIntent) -> list[Mapping[str, Any]]: ...
-    async def get_run(self, run_id: int) -> Mapping[str, Any]: ...
+    async def post(self, intent: DispatchIntent) -> int | None:
+        """Dispatch the intent, returning the provider's run ID if supplied."""
+
+    async def list_runs(self, intent: DispatchIntent) -> list[Mapping[str, Any]]:
+        """Return the complete bounded reconciliation inventory or raise."""
+
+    async def get_run(self, run_id: int) -> Mapping[str, Any]:
+        """Read exact provider metadata for the retained run ID."""
 
 
 @dataclass(frozen=True)

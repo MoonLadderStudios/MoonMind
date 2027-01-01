@@ -32,12 +32,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PRESET_DIR = _REPO_ROOT / "api_service" / "data" / "presets"
 
 # Presets that publish nothing to the repository. Parent orchestrators own only
-# child workflows or external tracker side effects; assessment presets are
-# repository reads that write local handoff artifacts.
+# child workflows or external integration side effects; assessment presets are
+# repository reads that write local handoff artifacts. A native GitHub Actions
+# dispatch may trigger external work, but never the MoonMind repository publisher.
 _PUBLISH_NOTHING_PRESETS = frozenset(
     {
         "batch-github-workflows",
         "batch-workflows",
+        "github-actions-dispatch",
         "github-issue-breakdown-implement",
         "issue-implement-assessment",
         "jira-breakdown",
@@ -148,6 +150,20 @@ async def test_no_seed_preset_declares_auto_publish(tmp_path):
 @pytest.mark.parametrize(
     ("slug", "inputs"),
     [
+        (
+            "github-actions-dispatch",
+            {
+                "connectionRef": "fixture-connection",
+                "repository": "fixture/repo",
+                "repositoryId": "3",
+                "workflowId": "8",
+                "workflowPath": ".github/workflows/daily.yml",
+                "ref": "main",
+                "slotTimezone": "UTC",
+                "planOnly": False,
+                "workflowInputs": {},
+            },
+        ),
         (
             "security-soc2-readiness",
             {
