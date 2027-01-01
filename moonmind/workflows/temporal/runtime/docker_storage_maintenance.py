@@ -39,6 +39,10 @@ class DiskUsageSnapshot:
 class DockerStorageMaintenanceConfig:
     enabled: bool = True
     data_path: Path = Path("/work/agent_jobs")
+    host_data_path: Path | None = None
+    host_high_watermark_percent: int = 90
+    host_critical_watermark_percent: int = 95
+    workspace_min_free_bytes: int = 0
     high_watermark_percent: int = 80
     critical_watermark_percent: int = DEFAULT_CRITICAL_WATERMARK_PERCENT
     image_min_age_hours: int = 24
@@ -58,6 +62,11 @@ class DockerStorageMaintenanceConfig:
                 source.get("MOONMIND_AGENT_RUNTIME_STORE", "/work/agent_jobs")
                 or "/work/agent_jobs"
             ),
+            host_data_path=(Path(source["MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR"])
+                            if source.get("MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR") else None),
+            host_high_watermark_percent=_required_int(source, "MOONMIND_DOCKER_HOST_STORAGE_HIGH_WATERMARK_PERCENT", 90),
+            host_critical_watermark_percent=_required_int(source, "MOONMIND_DOCKER_HOST_STORAGE_CRITICAL_WATERMARK_PERCENT", 95),
+            workspace_min_free_bytes=_required_int(source, "MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES", 10 << 30),
             high_watermark_percent=_required_int(
                 source,
                 "MOONMIND_DOCKER_STORAGE_HIGH_WATERMARK_PERCENT",
@@ -94,6 +103,10 @@ class DockerStorageMaintenanceConfig:
                 "Docker storage high watermark must be lower than the critical "
                 "watermark, which must not exceed 99"
             )
+        if not 1 <= self.host_high_watermark_percent < self.host_critical_watermark_percent <= 99:
+            raise ValueError("Host storage high watermark must be lower than critical watermark")
+        if self.workspace_min_free_bytes < 0:
+            raise ValueError("Workspace minimum available bytes must not be negative")
         if self.image_min_age_hours < 1:
             raise ValueError("Docker storage image minimum age must be positive")
         if self.build_cache_min_age_hours < 1:
@@ -114,6 +127,8 @@ class DockerStorageMaintenanceResult:
     commands_attempted: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     retained_images: tuple[str, ...] = ()
+    storage_pressure_before: StoragePressureObservation | None = None
+    storage_pressure_after: StoragePressureObservation | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -129,11 +144,90 @@ class DockerStorageMaintenanceResult:
             "commandsAttempted": list(self.commands_attempted),
             "errors": list(self.errors),
             "retainedImages": list(self.retained_images),
+            "storagePressureBefore": self.storage_pressure_before.to_dict() if self.storage_pressure_before else None,
+            "storagePressureAfter": self.storage_pressure_after.to_dict() if self.storage_pressure_after else None,
         }
 
 
 DockerCommandRunner = Callable[[Sequence[str]], Awaitable[tuple[int, str, str]]]
 DiskUsageProvider = Callable[[Path], DiskUsageSnapshot]
+
+
+@dataclass(frozen=True, slots=True)
+class StoragePressureObservation:
+    """Value-only measurements from the existing trusted workspace/host bind."""
+
+    workspace: DiskUsageSnapshot | None
+    host: DiskUsageSnapshot | None
+    host_observation: str
+    limiting_filesystem: str | None
+    warning: bool
+    critical: bool
+    workspace_critical: bool
+    host_critical: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "workspaceFreeBytes": self.workspace.free if self.workspace else None,
+            "workspaceTotalBytes": self.workspace.total if self.workspace else None,
+            "hostFreeBytes": self.host.free if self.host else None,
+            "hostTotalBytes": self.host.total if self.host else None,
+            "hostObservation": self.host_observation,
+            "limitingFilesystem": self.limiting_filesystem,
+            "warning": self.warning,
+            "critical": self.critical,
+            "workspaceCritical": self.workspace_critical,
+            "hostCritical": self.host_critical,
+            "reasonCode": "storage_pressure" if self.critical else "storage_headroom_available",
+        }
+
+
+def observe_storage_pressure(
+    config: DockerStorageMaintenanceConfig | None = None,
+    *, disk_usage: DiskUsageProvider | None = None,
+) -> StoragePressureObservation:
+    """The host bind reports APFS backing space, not Docker VM capacity.
+
+    Read only filesystem metadata (no directory enumeration), and expose both
+    observations. Missing host evidence degrades to the known workspace reading;
+    an unreadable workspace itself defers new work rather than assuming space.
+    """
+    config = config or DockerStorageMaintenanceConfig.from_env()
+    provider = disk_usage or filesystem_usage
+
+    def probe(path: Path | None) -> DiskUsageSnapshot | None:
+        if path is None:
+            return None
+        try:
+            reading = provider(path)
+            if reading.total <= 0 or reading.free < 0:
+                return None
+            return reading
+        except (OSError, ValueError):
+            return None
+
+    workspace = probe(config.data_path)
+    host = probe(config.host_data_path)
+    host_status = "observed" if host else ("unavailable" if config.host_data_path else "not_configured")
+
+    def pressure(reading: DiskUsageSnapshot | None, watermark: int) -> bool:
+        return reading is not None and reading.free * 100 <= reading.total * (100 - watermark)
+
+    workspace_critical = workspace is None or pressure(workspace, config.critical_watermark_percent) or (
+        workspace.free < config.workspace_min_free_bytes if workspace else False
+    )
+    host_critical = pressure(host, config.host_critical_watermark_percent)
+    readings = {name: reading for name, reading in (("workspace", workspace), ("host", host)) if reading}
+    # A critical filesystem limits admission even if another reports fewer
+    # free bytes relative to its lower threshold.
+    critical_readings = {name: reading for name, reading in readings.items()
+                         if (workspace_critical if name == "workspace" else host_critical)}
+    candidates = critical_readings or readings
+    limiting = "workspace" if workspace is None else min(candidates, key=lambda name: candidates[name].free)
+    warning = workspace_critical or host_critical or pressure(workspace, config.high_watermark_percent) or pressure(host, config.host_high_watermark_percent)
+    return StoragePressureObservation(workspace, host, host_status, limiting,
+                                      warning, workspace_critical or host_critical,
+                                      workspace_critical, host_critical)
 
 
 async def reclaim_docker_storage_under_pressure(
@@ -162,7 +256,10 @@ async def reclaim_docker_storage_under_pressure(
 
     config.validate()
     usage_provider = disk_usage or filesystem_usage
-    before = usage_provider(config.data_path)
+    before_pressure = observe_storage_pressure(config, disk_usage=usage_provider)
+    before = before_pressure.workspace
+    if before is None:
+        raise ValueError("Docker workspace storage observation unavailable")
     if not config.enabled:
         return _result(
             config=config,
@@ -170,6 +267,7 @@ async def reclaim_docker_storage_under_pressure(
             after=before,
             pressure_detected=False,
             critical_pressure_detected=False,
+            storage_pressure_before=before_pressure, storage_pressure_after=before_pressure,
         )
 
     commands_attempted: list[str] = []
@@ -310,14 +408,13 @@ async def reclaim_docker_storage_under_pressure(
                 ),
             )
 
-    after_aged = usage_provider(config.data_path)
-    critical_pressure_detected = _at_or_above(
-        after_aged,
-        config.critical_watermark_percent,
-    )
-    after = after_aged
-    if critical_pressure_detected:
-        if images_held:
+    after_pressure = observe_storage_pressure(config, disk_usage=usage_provider)
+    after = after_pressure.workspace or before
+    critical_pressure_detected = after_pressure.critical
+    if critical_pressure_detected and (after_pressure.workspace is not None or after_pressure.host_critical):
+        # Host-only pressure must not extend the existing guest critical
+        # image escalation to unrelated tagged/private images.
+        if images_held and after_pressure.workspace is not None and after_pressure.workspace_critical:
             await run(
                 "critical image prune",
                 (docker_binary, "image", "prune", "-af"),
@@ -331,17 +428,19 @@ async def reclaim_docker_storage_under_pressure(
                 f"critical Buildx cache prune {builder_id}",
                 (docker_binary, "exec", builder_id, "buildctl", "prune", "--all"),
             )
-        after = usage_provider(config.data_path)
+        after_pressure = observe_storage_pressure(config, disk_usage=usage_provider)
+        after = after_pressure.workspace or after
 
     return _result(
         config=config,
         before=before,
         after=after,
-        pressure_detected=_at_or_above(before, config.high_watermark_percent),
+        pressure_detected=before_pressure.warning,
         critical_pressure_detected=critical_pressure_detected,
         commands_attempted=tuple(commands_attempted),
         errors=tuple(errors),
         retained_images=held_images,
+        storage_pressure_before=before_pressure, storage_pressure_after=after_pressure,
     )
 
 
@@ -478,6 +577,8 @@ def _result(
     commands_attempted: tuple[str, ...] = (),
     errors: tuple[str, ...] = (),
     retained_images: tuple[str, ...] = (),
+    storage_pressure_before: StoragePressureObservation | None = None,
+    storage_pressure_after: StoragePressureObservation | None = None,
 ) -> DockerStorageMaintenanceResult:
     return DockerStorageMaintenanceResult(
         enabled=config.enabled,
@@ -492,6 +593,7 @@ def _result(
         commands_attempted=commands_attempted,
         errors=errors,
         retained_images=retained_images,
+        storage_pressure_before=storage_pressure_before, storage_pressure_after=storage_pressure_after,
     )
 
 

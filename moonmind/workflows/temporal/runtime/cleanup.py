@@ -29,6 +29,7 @@ from moonmind.workflows.temporal.runtime.docker_storage_maintenance import (
     CRITICAL_WATERMARK_ENV,
     DEFAULT_CRITICAL_WATERMARK_PERCENT,
     DiskUsageProvider,
+    DockerStorageMaintenanceConfig, StoragePressureObservation, observe_storage_pressure,
 )
 from moonmind.workflows.temporal.runtime.managed_session_store import (
     TERMINAL_MANAGED_SESSION_STATUSES,
@@ -128,6 +129,8 @@ class ManagedRuntimeCleanupConfig:
     # alone misses a disk whose reserved blocks hide how little is left.
     pressure_free_floor_bytes: int = DEFAULT_PRESSURE_FREE_FLOOR_BYTES
     pressure_free_target_bytes: int = DEFAULT_PRESSURE_FREE_TARGET_BYTES
+    host_data_path: Path | None = None
+    host_critical_watermark_percent: int = 95
 
     @classmethod
     def from_env(
@@ -195,6 +198,8 @@ class ManagedRuntimeCleanupConfig:
             runtime_store_root=runtime_store_root,
             artifact_root=artifact_root,
             pressure_watermark_percent=_pressure_watermark(source),
+            host_data_path=(Path(source["MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR"]) if source.get("MOONMIND_DEPLOYMENT_LOCAL_PROJECT_DIR") else None),
+            host_critical_watermark_percent=DockerStorageMaintenanceConfig.from_env(source).host_critical_watermark_percent,
             pressure_free_floor_bytes=floor,
             pressure_free_target_bytes=max(
                 floor,
@@ -355,6 +360,8 @@ class StoragePressureOutcome:
     relieved: bool
     # Why each remaining workspace was kept while pressure persisted.
     protections: Mapping[str, int] = field(default_factory=dict)
+    before: StoragePressureObservation | None = None
+    after: StoragePressureObservation | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -363,6 +370,8 @@ class StoragePressureOutcome:
             "storageFreeTargetBytes": self.free_target_bytes,
             "storagePressureRelieved": self.relieved,
             "storagePressureProtections": dict(self.protections),
+            "storagePressureBefore": self.before.to_dict() if self.before else None,
+            "storagePressureAfter": self.after.to_dict() if self.after else None,
         }
 
 
@@ -652,14 +661,21 @@ class ManagedRuntimeWorkspaceJanitor:
         if provider is None:
             return None
         root = self._config.runtime_store_root
-        try:
-            usage = provider(root)
-            total = usage.total
-            if total <= 0:
-                raise ValueError("filesystem reported a non-positive size")
-        except (OSError, ValueError) as exc:
-            errors.append(f"storage usage unavailable: {exc}")
+        storage_config = DockerStorageMaintenanceConfig(
+            data_path=root, host_data_path=self._config.host_data_path,
+            critical_watermark_percent=self._config.pressure_watermark_percent,
+            host_critical_watermark_percent=self._config.host_critical_watermark_percent,
+            workspace_min_free_bytes=self._config.pressure_free_floor_bytes,
+        )
+        before = observe_storage_pressure(storage_config, disk_usage=provider)
+        usage = before.workspace
+        if usage is None:
+            errors.append("workspace storage usage unavailable")
             return None
+        observation = before
+        if before.host_observation == "unavailable":
+            errors.append("host storage usage unavailable")
+        total = usage.total
         used, free = usage.used, usage.free
         before_percent, before_free = _percent(used, total), free
         watermark = self._config.pressure_watermark_percent
@@ -667,9 +683,9 @@ class ManagedRuntimeWorkspaceJanitor:
         target = max(floor, self._config.pressure_free_target_bytes) if floor else 0
 
         def relieved() -> bool:
-            return used * 100 < total * watermark and free >= target
+            return used * 100 < total * watermark and free >= target and not observation.host_critical
 
-        critical = used * 100 >= total * watermark or free < floor
+        critical = used * 100 >= total * watermark or free < floor or before.host_critical
         order = sorted(
             (
                 index
@@ -709,13 +725,13 @@ class ManagedRuntimeWorkspaceJanitor:
                 used -= decision.estimated_bytes
                 free += decision.estimated_bytes
             elif decision.classification == "deleted":
-                try:
-                    usage = provider(root)
-                except (OSError, ValueError) as exc:
-                    errors.append(f"storage usage unavailable: {exc}")
+                observation = observe_storage_pressure(storage_config, disk_usage=provider)
+                usage = observation.workspace
+                if usage is None or (before.host_critical and observation.host is None):
+                    errors.append("storage usage unavailable after reclamation")
                     break
                 used, free = usage.used, usage.free
-        done = not critical or relieved()
+        done = (not critical or relieved()) and observation.workspace is not None and not (before.host_critical and observation.host is None)
         return StoragePressureOutcome(
             usage_percent_before=before_percent,
             usage_percent_after=_percent(used, total),
@@ -726,6 +742,7 @@ class ManagedRuntimeWorkspaceJanitor:
             protections={} if done else self._pressure_protections(
                 candidates, decisions
             ),
+            before=before, after=observation,
         )
 
     def _pressure_protections(
