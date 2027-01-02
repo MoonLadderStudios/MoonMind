@@ -394,7 +394,7 @@ Rules:
 5. The group has no way to change a start time, because [no endpoint changes it](../Temporal/TemporalScheduling.md#63-api-contract). To move a run, cancel it and create it again.
 6. A run that a recurring schedule started never appears in the group or gets its Cancel action, even when it was due at the same time as a one-time run.
 
-The group needs no new storage, but the server must tell the two kinds apart. A recurring run also holds the `scheduled` state, for a moment or for as long as it is paused, so `stateIn=scheduled` alone would list it here, and list rows do not say where a run came from. The executions list therefore needs a filter by origin. Temporal already records it: a run that a schedule started, including by Run now, carries `TemporalScheduledById`, which its visibility store can filter on.
+The group uses existing Temporal visibility without new storage. The executions list accepts `excludeScheduleRuns=true` to exclude the built-in `TemporalScheduledById` attribute before pagination, including Run now. The opted-in list rows include a compact `canCancel` capability checked against the workflow action and its cancel permission.
 
 The group loads separately from the recurring schedules, so neither can hide the other when it fails, and the table's filters, counts, and paging cover recurring schedules only. The page orders these runs itself after reading all of them, because Temporal's SQL visibility store rejects `ORDER BY`.
 

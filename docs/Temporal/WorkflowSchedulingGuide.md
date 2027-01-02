@@ -376,7 +376,7 @@ When a workflow is started with `start_delay`:
 
 - it is immediately visible in Temporal Visibility with `mm_state=scheduled`
 - The dashboard shows it in the workflow list with `dashboardStatus=queued`
-- until it starts, the proposed [Schedules page](../UI/RecurringSchedulesPage.md#15-one-time-runs-that-have-not-started) lists it too
+- until it starts, the [Schedules page](../UI/RecurringSchedulesPage.md#15-one-time-runs-that-have-not-started) lists it too
 - the detail page shows `state=scheduled` and a "Scheduled to run at {time}" indicator
 - the execution transitions to `initializing` when the delay elapses
 

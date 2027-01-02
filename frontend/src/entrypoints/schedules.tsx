@@ -1,6 +1,7 @@
 import { CirclePlay, ListFilter, Pause, Plus } from 'lucide-react';
 import { AssessmentEngagementReview } from '../components/workflows/AssessmentEngagementReview';
 import { ScheduleAgentSelectionFields } from '../components/workflows/ScheduleAgentSelectionFields';
+import { OneTimeRuns } from '../components/workflows/OneTimeRuns';
 import { ScheduleConversionField } from '../components/workflows/ScheduleConversionField';
 import { savedScheduleAgent, scheduleAgentPatch, type ScheduleAgentDraft } from '../lib/scheduleAgentSelection';
 import { copyAssessmentReview, reviewAssessmentProposal, reviewScheduleAssessmentProposal, type AssessmentEngagementReview as EngagementReview } from '../lib/assessmentEngagement';
@@ -2209,6 +2210,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
     <div className="schedules-page stack">
       <RouterSearchListener onSearchChange={adoptUrlSearch} />
       <RecurringTableTitle />
+      <OneTimeRuns apiBase={payload.apiBase || '/api'} />
       <section className="schedules-table-panel" aria-label="Recurring schedule list">
         <Button
           variant="icon"

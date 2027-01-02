@@ -4082,6 +4082,8 @@ class ExecutionListItemModel(BaseModel):
     repository: Optional[str] = Field(None, alias="repository")
     progress: ExecutionProgressModel | None = Field(None, alias="progress")
     scheduled_for: Optional[datetime] = Field(None, alias="scheduledFor")
+    # The compact one-time runs view opts into this control capability.
+    can_cancel: bool | None = Field(None, alias="canCancel", exclude_if=lambda v: v is None)
     created_at: datetime = Field(..., alias="createdAt")
     started_at: datetime | None = Field(None, alias="startedAt")
     queued_at: datetime | None = Field(None, alias="queuedAt")

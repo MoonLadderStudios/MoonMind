@@ -3345,12 +3345,18 @@ def _build_temporal_execution_query(
     sort_dir: str | None = None,
     exclude_aliases: frozenset[str] = frozenset(),
     include_order: bool = False,
+    exclude_schedule_runs: bool = False,
     usable_search_attributes: frozenset[str] | None = None,
 ) -> tuple[str, str]:
     # Continue-As-New predecessors retain stale mm_state values. Product
     # routes follow the successor, so exclude predecessors before pagination
     # and counting across list, metrics, and facets.
     query_parts: list[str] = ['ExecutionStatus!="ContinuedAsNew"']
+    if exclude_schedule_runs:
+        # The server records this built-in attribute for scheduled dispatch,
+        # including Run now. Filter before pagination, never infer origin from
+        # state or from the presence of a scheduled time.
+        query_parts.append("TemporalScheduledById IS NULL")
     usable_attrs = usable_search_attributes or frozenset()
 
     def excluded(alias: str) -> bool:
@@ -16105,6 +16111,7 @@ async def list_executions(
     page_size: int = Query(50, alias="pageSize", ge=1, le=200),
     next_page_token: Optional[str] = Query(None, alias="nextPageToken"),
     source: Optional[str] = Query(None),
+    exclude_schedule_runs: bool = Query(False, alias="excludeScheduleRuns"),
     user: OperatorAdmission = Depends(get_instance_access),
     session: AsyncSession = Depends(get_async_session),
     temporal_client: Client = Depends(get_temporal_client),
@@ -16186,6 +16193,7 @@ async def list_executions(
             sort=sort,
             sort_dir=sort_dir,
             include_order=True,
+            exclude_schedule_runs=exclude_schedule_runs,
             usable_search_attributes=usable_search_attributes,
         )
 
@@ -16260,12 +16268,23 @@ async def list_executions(
                         getattr(record_obj, "started_at", None) or datetime.now(UTC)
                     )
                 execution = _serialize_execution_list_item(record_obj)
+                if exclude_schedule_runs:
+                    # Extra defense for a visibility row that still carries
+                    # an origin marker. Preserve the server cursor even if
+                    # this filters out the entire current page.
+                    if (payload.get("search_attributes") or {}).get("TemporalScheduledById"):
+                        continue
+                    capabilities = _build_action_capabilities(record_obj, user=user)
+                    permitted = capabilities.can_cancel and await may_access_run(
+                        user, wf.id, RunAccess.CANCEL
+                    )
+                    execution = execution.model_copy(update={"can_cancel": permitted})
                 if title_filter is not None and not title_filter.matches(
                     execution.title,
                     (payload.get("search_attributes") or {}).get("mm_title"),
                 ):
                     continue
-                if _execution_uses_live_workflow_queries(execution):
+                if not exclude_schedule_runs and _execution_uses_live_workflow_queries(execution):
                     live_progress_queries.append((len(items), wf.id))
                 items.append(execution)
 
