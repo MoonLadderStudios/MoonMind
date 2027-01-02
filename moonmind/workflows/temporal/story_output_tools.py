@@ -4913,21 +4913,27 @@ async def update_jira_issue_status(
             },
         )
 
-    return ToolResult(
-        status="COMPLETED",
-        outputs={
-            "issueKey": issue_key,
-            "targetStatus": target_status,
-            "currentStatus": current_status,
-            "confirmedStatus": confirmed_status,
-            "selectedTransition": selected_transition,
-            "decision": "transitioned",
-            "transitioned": True,
-            "transitionId": selected_transition["transitionId"],
-            "transitionName": selected_transition["transitionName"],
-            "summary": f"Transitioned Jira issue {issue_key} to {confirmed_status['name']}.",
-        },
-    )
+    outputs = {
+        "issueKey": issue_key,
+        "targetStatus": target_status,
+        "currentStatus": current_status,
+        "confirmedStatus": confirmed_status,
+        "selectedTransition": selected_transition,
+        "decision": "transitioned",
+        "transitioned": True,
+        "transitionId": selected_transition["transitionId"],
+        "transitionName": selected_transition["transitionName"],
+        "summary": f"Transitioned Jira issue {issue_key} to {confirmed_status['name']}.",
+    }
+    if mode == "finalize_after_pr_or_done" and target_status == "Done":
+        outputs["sideEffect"] = {
+            "effectClass": "external_non_idempotent",
+            "kind": "jira",
+            "operation": "jira.transition",
+            "target": issue_key,
+            "summary": outputs["summary"],
+        }
+    return ToolResult(status="COMPLETED", outputs=outputs)
 
 
 def _github_issue_inputs(inputs: Mapping[str, Any]) -> tuple[str, int]:

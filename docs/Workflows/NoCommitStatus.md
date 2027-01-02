@@ -54,15 +54,11 @@ Do not use no_commit for:
 
 PUBLISH_DISABLED records a local compiled no-publication disposition where appropriate. It does not prove that all descendants were prohibited from publishing. A coordinator can have local None under an authored PR scope and complete its enqueue objective while children continue independently.
 
-## 4. Canonical Jira Implement example
+## 4. GitHub and Jira issue implementation
 
-The workflow's Auto resolves to its declared PR behavior, or the user explicitly selected PR. Implementation establishes the requested code is already present. The trusted tracker boundary completes the canonical issue when that already-implemented fact is explicit. The publication boundary verifies no repository commit was needed. The result is No Commit with the tracker effect shown separately.
+A recorded `FULLY_IMPLEMENTED` assessment skips implementation and sends the issue to read-only verification. If the verified content matches the completion target and no candidate needs publication, the workflow skips PR creation. The trusted tracker tool rechecks the live target and confirms the GitHub issue is closed or Jira is Done. The workflow then reports **No commit** with the tracker effect shown separately.
 
-```text
-No commit was needed because the repository already matched the request. Jira was updated successfully.
-```
-
-An ambiguous no-diff result does not authorize the Jira transition. Required tracker failure remains failure even when no code change was needed.
+A PR cited in assessment or verification prose is evidence only. Candidate-only work still requires publication. Missing verification or an unconfirmed required tracker update prevents successful completion.
 
 ## 5. Required structured result shape
 

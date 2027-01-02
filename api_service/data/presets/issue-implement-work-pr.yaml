@@ -75,6 +75,8 @@ inputs:
   default: ''
 steps:
 - title: Implement the issue
+  annotations:
+    issueImplementRole: issue-implementation
   instructions: |-
     Use the carried assessmentVerdict and briefArtifactRef refs from the assess step; reread {{ inputs.assessment_artifact_path }} or {{ inputs.brief_artifact_path }} only when identity or freshness requires it (new candidate, retry, or carried ref mismatch). When {{ inputs.issue_ref }} is empty, resolve the identity from trusted previous step context or the brief artifact with provenance checks; never infer it from arbitrary prose, and reject missing identity instead of proceeding. Read {{ inputs.assessment_artifact_path }} as initial process context when the carried refs do not include the assessment's requirement rows, evidence, or bounded backlog; the compact handoff alone never substitutes for that verification map.
 

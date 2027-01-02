@@ -3619,7 +3619,8 @@ async def test_search_implement_verification_is_opt_in(
         "" if expected_verification else "FULLY_IMPLEMENTED"
     )
     assert ("Remediation loop controller" in titles) is expected_verification
-    assert "Implement the issue" in titles
+    implementation = expanded["steps"][titles.index("Implement the issue")]
+    assert implementation["annotations"]["issueImplementRole"] == "issue-implementation"
     assert "Create pull request" in titles
     # The post-merge reader requires a current disclosure if the PR promises
     # one. A skipped verifier produces no report for the publisher to post.
