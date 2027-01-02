@@ -5929,11 +5929,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 and effect.get("operation") == "github.issue.close"
             )
         else:
+            # The Jira tool matches the configured status against Jira's
+            # display name and distinguishes an unconfirmed transition.
             status = outputs.get("confirmedStatus")
             confirmed = (
                 outputs.get("targetStatus") == "Done"
+                and outputs.get("decision") in {"transitioned", "already_satisfied"}
                 and isinstance(status, Mapping)
-                and str(status.get("name") or "").strip().casefold() == "done"
+                and bool(status.get("name"))
             )
         if not confirmed:
             self._publish_status = "failed"
@@ -14288,6 +14291,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         previous_step_outputs.update(
                             self._issue_pr_remaining_requirements(native_pr_url)
                         )
+            # The status Activity validates the live target before mutation.
+            # Evidence can expire while a successful receipt is in flight.
+            finalizing_on_target = (
+                publish_mode == "pr"
+                and self._issue_status_finalizer(node)
+                and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
+                and self._issue_already_on_target()
+            )
             handoff_block_reason = self._jira_orchestrate_external_handoff_block_reason(
                 node
             )
@@ -16545,11 +16556,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         execution_result=execution_result,
                     )
                     if (
-                        result_status == "COMPLETED"
-                        and publish_mode == "pr"
-                        and self._issue_status_finalizer(node)
-                        and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
-                        and self._issue_already_on_target()
+                        finalizing_on_target
+                        and result_status == "COMPLETED"
+                        and self._publish_status != "failed"
                     ):
                         self._record_issue_target_completion(
                             tool_name, outputs or {}, parameters,
@@ -17126,6 +17135,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             require_pull_request_url = self._authoritative_pr_requirement(
                 publish_mode=publish_mode,
                 pr_publish_optional=pr_publish_optional,
+                issue_finalized_on_target=issue_finalized_on_target,
             )
             pull_request_url = pull_request_url or self._coerce_text(
                 self._publish_context.get("pullRequestUrl"),
@@ -21394,6 +21404,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         *,
         publish_mode: str,
         pr_publish_optional: bool,
+        issue_finalized_on_target: bool = False,
     ) -> bool:
         """Derive the PR gate from durable publication evidence after all steps."""
 
@@ -21417,6 +21428,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_context.get("pullRequestUrl"), max_chars=500
         ):
             return True
+        if issue_finalized_on_target and self._publish_status == "not_required":
+            return False
         if self._publish_status == "published" and self._publish_context.get(
             "storyOutputMode"
         ) in {"jira", "github"}:

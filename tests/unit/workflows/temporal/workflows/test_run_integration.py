@@ -1033,6 +1033,9 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
     binding = gate["validatedRefs"]["acceptance"]
     binding["completionTarget"].update(revision="abc", contentDigest="git-tree:abc")
     binding["evidence"][1] = {"requirementId": "AC-2", "evidenceRefs": ["test:ac-2"]}
+    if current and provider == "github":
+        expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+        binding["freshness"]["validUntil"] = expiry.isoformat()
     if provider == "jira":
         binding["scope"]["sourceRef"] = "EX-7"
     status_tool = f"{provider}.update_issue_status"
@@ -1090,6 +1093,11 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         assert previous["moonSpecVerify"]["verdict"] == "FULLY_IMPLEMENTED"
         assert not previous.get("pullRequestUrl")
         if provider == "github":
+            if current:
+                # The live check passed before the close. The receipt can
+                # arrive after that evidence's freshness window has ended.
+                assert run_workflow_module.workflow.now() < expiry
+                monkeypatch.setattr(run_workflow_module.workflow, "now", lambda: expiry)
             outputs = {
                 "confirmedState": "closed",
                 "mutationOutcome": "applied",
@@ -1102,7 +1110,7 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         else:
             outputs = {"issueKey": "EX-7", "targetStatus": "Done"}
             if confirmed:
-                outputs.update(confirmedStatus={"name": "DONE"}, decision="already_satisfied")
+                outputs.update(confirmedStatus={"name": "DONE ✅"}, decision="already_satisfied")
             else:
                 outputs.update(decision="transitioned_unverified", summary="Readback unavailable")
         return {"status": "COMPLETED", "outputs": outputs}
