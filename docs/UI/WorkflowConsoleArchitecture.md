@@ -92,7 +92,7 @@ The dashboard relies on two generated outputs:
 | `/workflows/{workflowId}` | Workflow detail |
 | `/workflows/{workflowId}/{chat\|overview\|execution\|evidence\|debug}` | Workflow detail tabs |
 | `/schedules`, `/schedules/{definitionId}` | Schedules and recurring schedule detail (see [RecurringSchedulesPage.md](./RecurringSchedulesPage.md)) |
-| `/review` | Proposed page for judging what runs produce (see [ReviewPage.md](./ReviewPage.md)) |
+| `/review`, `/review/{reviewId}` | Proposed [Review page](./ReviewPage.md) for workflow submissions and project collections |
 | `/skills`, `/skills/{skillId}` | Agent skill management |
 | `/security/{assessments\|targets\|reports}` | Security assessments, their targets, and their reports |
 | `/settings/*` | Configuration pages (see [SettingsPage.md](./SettingsPage.md)) |
