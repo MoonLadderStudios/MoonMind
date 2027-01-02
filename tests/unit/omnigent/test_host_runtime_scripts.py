@@ -852,3 +852,53 @@ def test_credential_only_custom_codex_home_reaches_runner_without_profile_overri
     assert "CODEX_HOME" in environment["OMNIGENT_RUNNER_ENV_PASSTHROUGH"].split(",")
     assert "provider-CODEX_HOME" not in script
     assert ("OMNIGENT_CODEX_PATH" in environment) is context_required
+
+
+def test_scoped_host_bootstrap_never_exports_ambient_shared_bearers(tmp_path):
+    home, skills, binaries, control = (
+        tmp_path / name for name in ("home", "skills", "bin", "control")
+    )
+    for directory in (home, skills, binaries, control):
+        directory.mkdir()
+    script, environment = OmnigentRuntimeScriptService().build_entrypoint(
+        credential_handles=[], skill_attachment={"targetPath": str(skills)},
+        step_execution_id="workflow:run:node-1:execution:1",
+        control_attachment={"targetPath": str(control)},
+        scoped_host_credential=True,
+    )
+    executable = binaries / "omnigent"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os\n"
+        "print(json.dumps({name: os.getenv(name) for name in "
+        "('OMNIGENT_API_TOKEN', 'OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN', 'OMNIGENT_HOST_TOKEN')}))\n"
+    )
+    executable.chmod(0o755)
+    script = script.replace("/home/app", str(home)).replace(
+        "/run/mm-credentials", str(tmp_path / "absent-credentials")
+    )
+    launch_environment = {
+        **environment, "PATH": f"{binaries}:/usr/bin:/bin",
+        "OMNIGENT_API_TOKEN": "ambient-http",
+        "OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN": "ambient-tunnel",
+        "OMNIGENT_HOST_TOKEN": "ambient-host",
+    }
+    for selected in ("first-token", "replacement-token"):
+        (control / "host-token").write_text(selected)
+        result = subprocess.run(
+            ["/bin/sh", "-ceu", script, "--", "http://test-omnigent"],
+            env=launch_environment, text=True, capture_output=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {
+            "OMNIGENT_API_TOKEN": None,
+            "OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN": None,
+            "OMNIGENT_HOST_TOKEN": selected,
+        }
+        assert selected not in script
+        assert selected not in json.dumps(environment)
+    (control / "host-token").unlink()
+    assert subprocess.run(
+        ["/bin/sh", "-ceu", script, "--", "http://test-omnigent"],
+        env=launch_environment, capture_output=True, check=False,
+    ).returncode != 0
