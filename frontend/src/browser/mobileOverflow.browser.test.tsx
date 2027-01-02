@@ -601,6 +601,14 @@ function layoutProblems(root: Element): string[] {
 }
 
 function expectUsableLayout(label: string): void {
+  const workspace = document.querySelector<HTMLElement>('.settings-workspace');
+  if (workspace && window.innerWidth <= 1180) {
+    const primary = workspace.querySelector<HTMLElement>(':scope > .collection-workspace__primary')!;
+    const workspaceBounds = workspace.getBoundingClientRect();
+    const primaryBounds = primary.getBoundingClientRect();
+    expect(primaryBounds.left, `${label}: no empty Settings rail`).toBeCloseTo(workspaceBounds.left, 0);
+    expect(primaryBounds.width, `${label}: full Settings content width`).toBeCloseTo(workspaceBounds.width, 0);
+  }
   const problems = layoutProblems(document.querySelector('.dashboard-root')!);
   expect(problems, `${label}:\n${problems.join('\n')}`).toEqual([]);
 }

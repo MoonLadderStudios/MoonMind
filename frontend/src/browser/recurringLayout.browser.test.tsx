@@ -50,7 +50,7 @@ beforeEach(() => {
     if (url.pathname.endsWith('/runs')) return json({ items: [] });
     const selected = schedules.find(({ id }) => url.pathname === `/api/recurring-workflows/${id}`);
     if (selected) return json(selected);
-    if (url.pathname === '/api/workflows/skills') return json({ legacyItems: [{ id: 'review-code', label: 'Review code', markdown: '# Review code' }] });
+    if (url.pathname === '/api/workflows/skills') return json({ legacyItems: [{ id: 'review-code', label: 'Review code', markdown: '# Review code' }, { id: 'build-docs', label: 'Build docs', markdown: '# Build docs' }] });
     return json({ items: [] });
   });
 });
@@ -180,16 +180,43 @@ describe('Recurring layout and navigation', () => {
     await page.viewport(390, 844);
     mount();
     await screen.findByRole('link', { name: /Nightly repository sweep/ });
+    // Wait until capabilities have settled before opening the drawer: the
+    // fallback gear initially points at Providers, then resolves to Skills.
+    await waitFor(() => expect(document.querySelector('.settings-gear')?.getAttribute('href')).toBe('/skills'));
     await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
     expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
     await userEvent.click(page.getByRole('link', { name: 'Skills', exact: true }));
     await screen.findByText('Review code');
     expect(screen.queryByRole('navigation', { name: 'Settings navigation' })).toBeNull();
+    const workspace = document.querySelector<HTMLElement>('.settings-workspace')!;
+    const primary = workspace.querySelector<HTMLElement>(':scope > .collection-workspace__primary')!;
+    expect(primary.getBoundingClientRect().left).toBeCloseTo(workspace.getBoundingClientRect().left, 0);
+    expect(primary.getBoundingClientRect().width).toBeCloseTo(workspace.getBoundingClientRect().width, 0);
     await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
     expect(screen.getAllByRole('navigation', { name: 'Settings navigation' })).toHaveLength(1);
     expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
     expect(screen.getByRole('link', { name: 'Skills', exact: true }).getAttribute('aria-current')).toBe('page');
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  });
+
+  it('retains a filtered Skills catalog across detail and breadcrumb back', async () => {
+    await page.viewport(1440, 900);
+    window.history.replaceState({}, '', '/skills');
+    mount();
+    await screen.findByText('Build docs');
+    await userEvent.click(page.getByRole('button', { name: 'Skill sidebar filter. No filter applied.' }));
+    await userEvent.fill(page.getByRole('searchbox', { name: 'Skill sidebar filter value' }), 'review');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByText('Build docs')).toBeNull();
+    await userEvent.click(page.getByText('Review code', { exact: true }));
+    await screen.findByRole('heading', { name: 'Review code', level: 1 });
+    expect(screen.getByRole('button', { name: 'Skill sidebar filter: review' })).toBeTruthy();
+    const breadcrumb = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    await userEvent.click(within(breadcrumb).getByRole('link', { name: 'Skills' }));
+    await screen.findByText('Review code', { exact: true });
+    expect(screen.getByRole('button', { name: 'Skill sidebar filter: review' })).toBeTruthy();
+    expect(screen.queryByText('Build docs')).toBeNull();
+    expect(document.querySelectorAll('.collection-sidebar')).toHaveLength(1);
   });
 
   it('filters an initially unfiltered mobile card list without a desktop toolbar', async () => {

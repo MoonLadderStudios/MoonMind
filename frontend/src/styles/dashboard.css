@@ -7460,7 +7460,6 @@ textarea {
   }
 
   .settings-navigation--desktop { display: none; }
-  .collection-workspace.settings-workspace { display: block; }
   .settings-navigation--mobile {
     display: flex;
     margin-top: 0.35rem;
@@ -7653,6 +7652,14 @@ td {
     [primary-end];
   align-items: start;
   column-gap: 1.25rem;
+}
+
+/* A hidden Settings rail must not reserve a grid column on smaller screens.
+ * Match the shared workspace rule's specificity and place this after it. */
+@media (max-width: 1180px) {
+  .collection-workspace--with-sidebar.settings-workspace:not(.workflow-workspace-shell):not(.collection-workspace--edge-rail) {
+    display: block;
+  }
 }
 
 .collection-workspace--with-sidebar:not(.workflow-workspace-shell):not(.collection-workspace--edge-rail) > .collection-sidebar {

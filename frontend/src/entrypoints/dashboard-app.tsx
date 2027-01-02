@@ -797,7 +797,8 @@ function AppShell({
   const { pathname } = useLocation();
   const destination = destinationForPath(pathname);
   const skillDetail = destination?.key === 'skills' && pathname.replace(/\/$/, '') !== '/skills';
-  const hasSettingsRail = destination && destination.navigationGroup !== 'primary' && !skillDetail && visibleSettingsDestinations(uiInfo).length > 0;
+  const inSettingsWorkspace = destination != null && destination.navigationGroup !== 'primary';
+  const hasSettingsRail = inSettingsWorkspace && !skillDetail && visibleSettingsDestinations(uiInfo).length > 0;
   const uiInfoFailed = useDashboardUiInfo().isError;
   const rootRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -842,9 +843,11 @@ function AppShell({
           ref={panelRef}
           className={`panel${dataWidePanel ? ' panel--data-wide' : ''}`}
         >
-          {hasSettingsRail ? (
-            <CollectionWorkspace collection="settings" mode="sidebar" className="settings-workspace" primaryAs="div"
-              sidebar={<SettingsNavigation uiInfo={uiInfo} availabilityUnknown={uiInfoFailed} />}>
+          {/* Keep the primary pane mounted across Skills catalog/detail changes.
+              Only the rail changes; the route keeps its local filter/draft state. */}
+          {inSettingsWorkspace ? (
+            <CollectionWorkspace collection="settings" mode={hasSettingsRail ? 'sidebar' : 'single'} className="settings-workspace" primaryAs="div"
+              sidebar={hasSettingsRail ? <SettingsNavigation uiInfo={uiInfo} availabilityUnknown={uiInfoFailed} /> : null}>
               {children}
             </CollectionWorkspace>
           ) : children}
