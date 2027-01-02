@@ -2994,3 +2994,77 @@ async def test_versioned_cache_concurrent_jobs_share_volume_not_workspace(tmp_pa
     assert [o["workloadCounters"]["misses"] for o in observations] == [1,0]
     assert all(o["hit"] is None for o in observations)
     assert len(state) == 1
+
+
+@pytest.mark.asyncio
+async def test_nonroot_cache_initialization_uses_only_trusted_helper(tmp_path):
+    commands = []
+    volumes = {}
+    helper = "sha256:" + "a" * 64
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([{
+        "cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME, "target": PRIMARY_CACHE_TARGET,
+        "compatibilityVersion": "v1", "ownerUid": 10001, "ownerGid": 10001, "initImage": helper,
+    }])})
+    async def runner(args):
+        commands.append(args)
+        if args[:2] == ("volume", "create"):
+            volumes.setdefault(args[-1], dict(args[i+1].split("=",1) for i,v in enumerate(args) if v == "--label"))
+        if args[:2] == ("volume", "inspect"):
+            if args[-1] not in volumes:
+                return 1, b"", b"no such volume"
+            return 0, json.dumps({"Name": args[-1], "Driver": "local", "Labels": volumes[args[-1]]}).encode(), b""
+        return 0, b"", b""
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, settings=settings, command_runner=runner)
+    req = _request(tmp_path, caches=[{"cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "v1"}])
+    cache = settings.cache_source(PRIMARY_CACHE_REF)
+    name, _ = await backend._versioned_cache_volume(cache, req, provision=True)
+    run = [cmd for cmd in commands if cmd[0] == "run"]
+    assert len(run) == 1
+    assert run[0][-3:] == (helper, "10001:10001", "/cache-init")
+    assert "--network=none" in run[0] and "--read-only" in run[0] and "--cap-drop=ALL" in run[0]
+    assert "--cap-add=CHOWN" in run[0] and "--pull=never" in run[0] and "--entrypoint=/bin/chown" in run[0]
+    assert run[0].count("--mount") == 1
+    assert f"type=volume,src={name},dst=/cache-init,volume-nocopy" in run[0]
+    from dataclasses import replace
+    assert (await backend._versioned_cache_identity(replace(cache, owner_uid=10002), req))[0] != name
+
+
+@pytest.mark.asyncio
+async def test_cache_reconcile_missing_declaration_is_typed_denial(tmp_path):
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=AsyncMock(return_value=(0,b"true",b"")), settings=resolve_container_backend_settings({}))
+    req = _request(tmp_path, caches=[{"cacheRef":"no-longer-configured","target":"/cache","compatibilityVersion":"v1"}])
+    from moonmind.schemas.container_job_models import ContainerJobFailureClass
+    from moonmind.workflows.temporal.container_job_backend import ContainerJobBackendError
+    with pytest.raises(ContainerJobBackendError) as failure:
+        await backend._recover_versioned_cache_mounts(req, "owned")
+    assert failure.value.failure_class == ContainerJobFailureClass.CACHE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("overrides", [
+    {"ownerUid": 10001}, {"ownerUid": True, "initImage":"sha256:"+"a"*64},
+    {"ownerUid": -1, "initImage":"sha256:"+"a"*64},
+    {"ownerUid": 10001, "initImage":"alpine:latest"},
+])
+def test_nonroot_cache_configuration_fails_closed(overrides):
+    with pytest.raises(RuntimeError, match="cache ownership"):
+        resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY:json.dumps([{
+            "cacheRef":"cache","volumeName":"scope","target":"/cache","compatibilityVersion":"v1", **overrides,
+        }])})
+
+
+@pytest.mark.asyncio
+async def test_nonroot_versioned_workload_requires_declared_initializer(tmp_path):
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([{
+        "cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME, "target": PRIMARY_CACHE_TARGET,
+        "compatibilityVersion": "v1",
+    }])})
+    commands = []
+    record = _recording_runner(commands)
+    async def runner(args):
+        if args[:4] == ("image", "inspect", "--format", "{{.Config.User}}"):
+            return 0, b"10001:10001", b""
+        return await record(args)
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, settings=settings, command_runner=runner)
+    with pytest.raises(ContainerJobBackendError, match="requires declared ownerUid"):
+        await backend.create_container(_request(tmp_path, caches=[{"cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "v1"}]))
+    assert not any(command[0] in {"create", "start", "run"} for command in commands)

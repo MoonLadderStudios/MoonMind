@@ -808,6 +808,7 @@ class DockerContainerJobBackend:
         # login mode the human owner further partitions it, even for readers.
         identity = hashlib.sha256(json.dumps([
             self._settings.deployment, self._backend_ref, owner, cache.volume_name, cache.compatibility_version,
+            *([cache.owner_uid, cache.owner_gid] if cache.owner_uid or cache.owner_gid else []),
         ], separators=(",", ":")).encode()).hexdigest()
         labels = {"moonmind.kind": "container-job-cache",
                   "moonmind.cache_identity": identity,
@@ -855,6 +856,21 @@ class DockerContainerJobBackend:
         ):
             raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
                                            "required cache volume identity could not be verified")
+        if provision and cache.init_image is not None:
+            # The helper is immutable and explicitly deployment-owned. It has no
+            # network, credentials, workspace, or workload image, and chowns only
+            # the mount root (never descendants). Retry is idempotent after a crash.
+            code, _, _ = await self._runner((
+                "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                "--cap-drop=ALL", "--cap-add=CHOWN", "--security-opt=no-new-privileges",
+                "--user=0:0", "--pids-limit=16", "--memory=32m", "--cpus=0.25",
+                "--mount", f"type=volume,src={name},dst=/cache-init,volume-nocopy",
+                "--entrypoint=/bin/chown", cache.init_image,
+                f"{cache.owner_uid}:{cache.owner_gid}", "/cache-init",
+            ))
+            if code:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache ownership initialization failed")
         return name, CacheObservation(cacheRef=cache.cache_ref, identity=identity,
             compatibilityVersion=cache.compatibility_version, target=cache.target,
             readOnly=cache.read_only, presence="present" if present else "absent",
@@ -887,7 +903,11 @@ class DockerContainerJobBackend:
     ) -> tuple[CacheObservation, ...]:
         expected = []
         for requested in request.request.spec.caches:
-            configured = self._settings.cache_source(requested.cache_ref)
+            try:
+                configured = self._settings.cache_source(requested.cache_ref)
+            except Exception as exc:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache declaration unavailable") from exc
             if requested.compatibility_version != configured.compatibility_version:
                 raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
                                                "required cache compatibility changed")
@@ -896,7 +916,13 @@ class DockerContainerJobBackend:
             if requested.target != configured.target or requested.read_only != configured.read_only:
                 raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
                                                "required cache mount policy changed")
-            volume, observation = await self._versioned_cache_volume(configured, request, provision=False)
+            try:
+                volume, observation = await self._versioned_cache_volume(configured, request, provision=False)
+            except ContainerJobBackendError:
+                raise
+            except Exception as exc:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache volume could not be verified") from exc
             # A restart proves the current attachment, not cold/warm at launch.
             expected.append((volume, observation.model_copy(update={"presence": "unknown"})))
         return await self._verify_versioned_cache_mounts(name, expected)
@@ -2748,9 +2774,16 @@ class DockerContainerJobBackend:
         # state and republish the attestation evidence so the recovery path can
         # correlate the running workload with its enforced launch policy.
         running = stdout.strip() == b"true"
-        cache_observations = await self._recover_versioned_cache_mounts(request, name) if any(
-            c.compatibility_version is not None for c in request.request.spec.caches
-        ) else ()
+        try:
+            cache_observations = await self._recover_versioned_cache_mounts(request, name) if any(
+                c.compatibility_version is not None for c in request.request.spec.caches
+            ) else ()
+        except ContainerJobBackendError as exc:
+            if exc.failure_class != ContainerJobFailureClass.CACHE_UNAVAILABLE:
+                raise
+            return ContainerJobActivityResult(
+                containerRef=name, cacheDenial=(failure_message_from_exception(exc) or str(exc))[:2048],
+            )
         if running:
             try:
                 await self._check_running_assessment(request)
@@ -3605,6 +3638,15 @@ class DockerContainerJobBackend:
                 raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
                                                "required cache compatibility does not match deployment declaration")
             if cache.compatibility_version is not None:
+                if not cache.read_only and cache.init_image is None:
+                    code, raw_user, _ = await self._runner((
+                        "image", "inspect", "--format", "{{.Config.User}}", request.resolved_image_ref,
+                    ))
+                    # A rootless image needs deployment-declared ownership;
+                    # never silently launch with a root-owned 0755 cache.
+                    if code or raw_user.decode(errors="replace").strip().split(":", 1)[0] not in {"", "0", "root"}:
+                        raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                            "non-root versioned writable cache requires declared ownerUid/ownerGid and initImage")
                 cache_volume, observation = await self._versioned_cache_volume(cache, request, provision=True)
                 versioned_caches.append((cache_volume, observation))
             else:

@@ -606,9 +606,22 @@ async def _reclaim_idle_versioned_caches(config, run, docker, errors):
         if code:
             return 0
         now = time.time()
-        for name in sorted(set(names.splitlines()))[:512]:
-            if removed >= 32 or not re.fullmatch(r"moonmind-versioned-cache-[0-9a-f]{48}", name):
-                continue
+        # Rotate across the lexical inventory, including across controller restarts.
+        # Invalid names never consume a slot. A corrupt cursor restarts safely.
+        candidates = sorted({name for name in names.splitlines()
+                             if re.fullmatch(r"moonmind-versioned-cache-[0-9a-f]{48}", name)})
+        cursor_file = root / "sweep-cursor"
+        try:
+            cursor = cursor_file.read_text().strip()
+        except OSError:
+            cursor = ""
+        ordered = [n for n in candidates if n > cursor] + [n for n in candidates if n <= cursor]
+        for name in ordered[:512]:
+            if removed >= 32:
+                break
+            # Advance only over inspected candidates, including busy ones, so
+            # a 32-removal budget does not starve unvisited names.
+            cursor_file.write_text(name)
             marker = root / f"{name}.json"
             code, payload, _ = await run("versioned cache identity check", (
                 docker, "volume", "inspect", "--format", "{{json .}}", name,

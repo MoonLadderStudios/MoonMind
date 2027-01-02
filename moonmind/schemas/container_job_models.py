@@ -1463,6 +1463,7 @@ class ContainerJobActivityResult(TemporalContractModel):
     assessment_authority_denial: str | None = Field(
         None, alias="assessmentAuthorityDenial", max_length=2048
     )
+    cache_denial: str | None = Field(None, alias="cacheDenial", max_length=2048, exclude_if=lambda v: v is None)
     resolved_resources: ResourceLimits | None = Field(None, alias="resolvedResources")
     resolved_workspace_ref: str | None = Field(
         None, alias="resolvedWorkspaceRef", max_length=1024

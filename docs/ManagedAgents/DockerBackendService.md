@@ -249,7 +249,14 @@ Behavior:
   backing identity within the deployment, additionally partitioned by human owner in login mode.
   Use separate scopes for mutually untrusted projects. Existing unversioned
   declarations retain their volume names. Versioned mounts disable image
-  copy-in and the daemon attachment is checked before execution.
+  copy-in and the daemon attachment is checked before execution. Non-root tools
+  can declare numeric `ownerUid` and `ownerGid` and an immutable, locally present,
+  deployment-trusted `initImage` (image ID or digest with `/bin/chown`). Only the
+  volume root is chowned by the separate, network-disabled, read-only helper;
+  no workspace or workload image is mounted or executed by the helper. Both
+  cache readers and writers sharing a scope must use the same IDs. The IDs
+  partition the cache identity. Profiles inherit the declared compatibility
+  version and remain read-only.
 - The ordinary job diagnostics include verified mount identity and prior
   volume presence, not a claim of a cache hit. A job may set `metricsOutput`
   on a versioned cache to the name of a declared JSON output containing
@@ -262,7 +269,8 @@ Behavior:
   The storage janitor records the first confirmed unreferenced observation;
   admission resets that interval and shares the janitor's lock until Docker
   attaches the volume. Expiry removes only verified deployment-owned local
-  caches with non-forced Docker removal. Retained artifacts/workspaces and
+  caches with non-forced Docker removal. A persistent bounded scan cursor rotates
+  across the inventory to avoid starving later names. Retained artifacts/workspaces and
   unversioned volumes are untouched. Docker local volumes do not supply a
   portable hard size quota: maintain disk headroom and use workload-reported
   allocation to size caches rather than treating those claims as enforcement.

@@ -630,3 +630,39 @@ async def test_versioned_cache_idle_removal_requires_persisted_idle_and_no_refs(
     result = await sweep()
     assert removed == [name] and not marker.exists()
     assert result.to_dict()["versionedCachesRemoved"] == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_rotates_past_512_active_early_names(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal.runtime import docker_storage_maintenance as storage
+
+    ids = [f"{i:048x}" for i in range(513)]
+    names = [f"moonmind-versioned-cache-{i}" for i in ids]
+    inspected = []
+    removed = []
+    current_time = 10000.0
+    monkeypatch.setattr(storage.time, "time", lambda: current_time)
+
+    async def run(label, command):
+        if command[1:3] == ("volume", "ls"):
+            return 0, "\n".join(names), ""
+        if command[1:3] == ("volume", "inspect"):
+            name = command[-1]
+            inspected.append(name)
+            return 0, json.dumps({"Name": name, "Driver": "local", "Options": {}, "CreatedAt": "t0", "Labels": {
+                "moonmind.kind": "container-job-cache", "moonmind.deployment": "moonmind", "moonmind.cache_identity": name[-48:] + "0" * 16}}), ""
+        if command[1:3] == ("ps", "--all"):
+            return 0, "" if f"volume={names[-1]}" in command else "active", ""
+        if command[1:3] == ("volume", "rm"):
+            removed.append(command[-1])
+            return 0, "", ""
+        raise AssertionError(command)
+
+    config = DockerStorageMaintenanceConfig(data_path=tmp_path, versioned_cache_idle_hours=1)
+    for _ in range(4):
+        before = len(inspected)
+        await storage._reclaim_idle_versioned_caches(config, run, "docker", [])
+        assert len(inspected) - before <= 512
+        current_time += 3601
+    assert names[-1] in inspected
+    assert removed == [names[-1]]

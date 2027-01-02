@@ -73,7 +73,8 @@ PYTHON_TEST_DEFAULT_MEMORY_MIB: Final[int] = 4096
 IMAGE_SOURCES_ENV_KEY: Final[str] = "MOONMIND_CONTAINER_BACKEND_IMAGE_SOURCES"
 
 #: Deployment-declared named-volume cache sources, as a JSON array of
-#: ``{"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion"}`` objects.
+#: ``{"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion",
+#: "ownerUid", "ownerGid", "initImage"}`` objects.
 CACHE_SOURCES_ENV_KEY: Final[str] = "MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES"
 
 #: The complete documented schema of each declaration. A key outside these sets
@@ -83,7 +84,7 @@ _IMAGE_SOURCE_KEYS: Final[frozenset[str]] = frozenset(
     {"sourceRef", "image", "pullPolicy", "registryCredentialRef", "build"}
 )
 _CACHE_SOURCE_KEYS: Final[frozenset[str]] = frozenset(
-    {"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion"}
+    {"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion", "ownerUid", "ownerGid", "initImage"}
 )
 PYTHON_TEST_FINGERPRINT_INPUTS: Final[tuple[str, ...]] = (
     ".dockerignore",
@@ -193,6 +194,9 @@ class CacheSource:
     target: str
     read_only: bool = False
     compatibility_version: str | None = None
+    owner_uid: int = 0
+    owner_gid: int = 0
+    init_image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -648,6 +652,17 @@ def _declared_cache_sources(raw: object) -> tuple[CacheSource, ...]:
             or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", compatibility)
         ):
             raise ContainerBackendConfigError(f"{field}.compatibilityVersion is invalid")
+        owner_uid = item.get("ownerUid", 0)
+        owner_gid = item.get("ownerGid", 0)
+        init_image = item.get("initImage")
+        if any(type(value) is not int or not 0 <= value <= 2147483647
+               for value in (owner_uid, owner_gid)):
+            raise ContainerBackendConfigError(f"{field} cache ownership requires numeric IDs")
+        if owner_uid or owner_gid or init_image is not None:
+            if compatibility is None or not isinstance(init_image, str) or not re.fullmatch(
+                r"(?:sha256:|[A-Za-z0-9./:_-]+@sha256:)[0-9a-f]{64}", init_image
+            ):
+                raise ContainerBackendConfigError(f"{field} cache ownership requires a version and immutable initImage")
         sources.append(
             CacheSource(
                 cache_ref=cache_ref,
@@ -656,6 +671,7 @@ def _declared_cache_sources(raw: object) -> tuple[CacheSource, ...]:
                 ),
                 target=_mount_target(item.get("target"), field_name=f"{field}.target"),
                 compatibility_version=compatibility,
+                owner_uid=owner_uid, owner_gid=owner_gid, init_image=init_image,
                 read_only=_coerce_bool(
                     item.get("readOnly"), default=False, field_name=f"{field}.readOnly"
                 ),
@@ -907,10 +923,15 @@ def _workload_profiles(
             cache.cache_ref not in caches
             or not caches[cache.cache_ref].read_only
             or caches[cache.cache_ref].target != cache.target
+            or (cache.compatibility_version is not None
+                and cache.compatibility_version != caches[cache.cache_ref].compatibility_version)
             for cache in profile.caches
         ):
             raise ContainerBackendConfigError(
                 f"{WORKLOAD_PROFILES_ENV_KEY}[{index}] names an undeclared "
                 "image source or a writable/mismatched cache"
             )
-    return profiles
+    return tuple(profile.model_copy(update={"caches": tuple(
+        cache.model_copy(update={"compatibility_version": caches[cache.cache_ref].compatibility_version})
+        for cache in profile.caches
+    )}) for profile in profiles)
