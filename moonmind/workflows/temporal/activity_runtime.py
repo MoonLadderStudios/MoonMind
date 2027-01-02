@@ -12760,6 +12760,15 @@ class TemporalAgentRuntimeActivities:
                         )
                     )
                 ),
+                saved_terminal_workspace_retention=timedelta(
+                    days=max(
+                        3,
+                        int(config_payload.get(
+                            "savedTerminalWorkspaceRetentionDays",
+                            config.saved_terminal_workspace_retention.days,
+                        )),
+                    )
+                ),
                 artifact_retention=timedelta(
                     days=int(
                         config_payload.get(
