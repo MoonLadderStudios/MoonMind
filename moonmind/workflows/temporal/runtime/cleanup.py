@@ -270,6 +270,8 @@ class ManagedRuntimeCleanupDecision:
     estimated_bytes: int = 0
     # Removed (or, in dry-run, selected) before retention under disk pressure.
     pressure: bool = False
+    # Selected before the ordinary window; removed after final revalidation.
+    saved_terminal_early: bool = False
 
 
 @dataclass(frozen=True)
@@ -1509,7 +1511,29 @@ class ManagedRuntimeWorkspaceJanitor:
                 )
             budget.deleted_paths += 1
             budget.deleted_bytes += estimated_bytes
-            return self._decision(candidate, "deleted", "deleted", newest, estimated_bytes)
+            # Count completed deletions originally selected under the shorter
+            # retention, after final revalidation. The ordinary expiry instant
+            # may have passed during deletion; pressure, quarantine and dry-run
+            # are distinct.
+            saved_terminal_early = (
+                not pressure
+                and not candidate.quarantine
+                and kind == "workspace"
+                and candidate.sandbox_owner is not None
+                and candidate.sandbox_owner.save_current
+                and retention <= age < self._config.workspace_retention
+            )
+            return replace(
+                self._decision(
+                    candidate,
+                    "deleted",
+                    "deleted under shortened saved-terminal retention"
+                    if saved_terminal_early else "deleted",
+                    newest,
+                    estimated_bytes,
+                ),
+                saved_terminal_early=saved_terminal_early,
+            )
         except OSError as exc:
             return self._decision(candidate, "error", f"filesystem error: {exc}")
 
@@ -1917,6 +1941,11 @@ class ManagedRuntimeWorkspaceJanitor:
             ):
                 reason = decision.classification
                 workspace_protections[reason] = workspace_protections.get(reason, 0) + 1
+            if decision.saved_terminal_early:
+                key = "resource.workspace.deleted_saved_terminal_early"
+                metrics[key] = metrics.get(key, 0) + 1
+                key = "bytes.workspace.deleted_saved_terminal_early"
+                metrics[key] = metrics.get(key, 0) + decision.estimated_bytes
             key = f"resource.{decision.kind}.{decision.classification}"
             metrics[key] = metrics.get(key, 0) + 1
             # Bytes come from the sizes this pass already measured; protected

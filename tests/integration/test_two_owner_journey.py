@@ -27,10 +27,13 @@ from api_service.api.routers import executions as executions_router
 from api_service.api.routers import provider_profiles as provider_profiles_router
 from api_service.api.routers import recurring_workflows as recurring_router
 from api_service.db import base as db_base
-from api_service.db.models import Base
+from api_service.db.models import Base, OmnigentAgentProfile
 from api_service.main import app
 from api_service.services import single_user_conversion
 from api_service.services.omnigent_policies import seed_bootstrap_policies
+from api_service.services.omnigent_agent_bootstrap_service import (
+    CODEX_API_KEY_BUILTIN_PROFILE_ID, reconcile_bootstrap_agent_profile,
+)
 from moonmind.config.settings import settings
 from moonmind.security import run_access
 from moonmind.security.resource_owner import OPERATOR_OWNER_ID
@@ -97,10 +100,24 @@ async def stack(control_plane_postgres_url, tmp_path, monkeypatch):
         assert conversion.published, conversion.to_sanitized_dict()
 
     async with maker() as session:
-        await _seed_default_deployment(session, monkeypatch)
+        # The real deployment observes both stock agents. The ownership
+        # rehearsal now uses synthetic Codex API keys instead of OpenCode, so
+        # its compatible managed Agent Profile must exist too. Without it the
+        # API legitimately routes to direct Codex, which has no frozen snapshot.
+        await _seed_default_deployment(session, monkeypatch, include_codex=True)
         await seed_bootstrap_policies(session, image_resolver=resolve_image)
         await session.commit()
+        await reconcile_bootstrap_agent_profile(
+            session, env={}, inventory=[
+                {"id": "opencode-native-ui", "name": "opencode-native-ui",
+                 "version": "1", "harness": "opencode-native", "capabilities": []},
+                {"id": "codex-native-ui", "name": "codex-native-ui",
+                 "version": "1", "harness": "codex-native", "capabilities": ["session.start"]},
+            ],
+        )
+        assert await session.get(OmnigentAgentProfile, CODEX_API_KEY_BUILTIN_PROFILE_ID) is not None
     _configure_ready_host_image_pair(monkeypatch)
+    monkeypatch.setenv("MOONMIND_OMNIGENT_GENERIC_CODEX_QUALIFIED", "true")
     monkeypatch.setenv("OMNIGENT_IMAGE_REF", _SERVER_IMAGE_REF)
 
     monkeypatch.setattr(

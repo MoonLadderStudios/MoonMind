@@ -1281,6 +1281,7 @@ def test_host_only_pressure_preserves_unsaved_and_active_work(tmp_path):
     assert not saved.exists()
     assert unsaved.exists() and active.exists()
     assert result.pressure_evicted_roots == 1
+    assert "resource.workspace.deleted_saved_terminal_early" not in result.metrics
 
 
 
@@ -1322,6 +1323,7 @@ def test_save_invalidated_between_rescan_and_rename(tmp_path: Path, pressure: bo
     result = janitor.run()
     assert workspace.exists()
     assert result.deleted_roots == 0
+    assert "resource.workspace.deleted_saved_terminal_early" not in result.metrics
 
 
 def test_hourly_passes_reclaim_saved_backlog_without_pressure(tmp_path: Path):
@@ -1352,9 +1354,30 @@ def test_hourly_passes_reclaim_saved_backlog_without_pressure(tmp_path: Path):
     second = janitor.run()
     assert first.deleted_roots == 100
     assert second.deleted_roots == 5
+    assert first.metrics["resource.workspace.deleted_saved_terminal_early"] == 100
+    assert second.metrics["resource.workspace.deleted_saved_terminal_early"] == 5
+    assert first.metrics["bytes.workspace.deleted_saved_terminal_early"] == 100 * len("checkout")
+    assert second.metrics["bytes.workspace.deleted_saved_terminal_early"] == 5 * len("checkout")
     assert first.pressure_evicted_roots == second.pressure_evicted_roots == 0
     assert second.to_dict()["availableBytesAfter"] == usage(root).free > before
     assert first.to_dict()["availableBytesBefore"] == before
     assert second.to_dict()["savedTerminalWorkspaceRetentionDays"] == 3
     assert second.to_dict()["workspaceProtections"] == {"protected_recent": 1}
     assert protected.exists() and not any(path.exists() for path in saved)
+
+
+@pytest.mark.parametrize("closed_days,dry_run,expected", [(4, False, 1), (8, False, 0), (4, True, 0)])
+def test_early_saved_terminal_deletion_receipt_excludes_ordinary_and_dry_run(
+    tmp_path: Path, closed_days: int, dry_run: bool, expected: int
+):
+    root = tmp_path / "agent_jobs"
+    _sandbox_workspace(root)
+    _mark_saved(root, WORKSPACE_ID)
+    result = _janitor(
+        root, _Closures({OWNER: NOW - timedelta(days=closed_days)}), dry_run=dry_run
+    ).run()
+    assert result.deleted_roots == int(not dry_run)
+    assert result.metrics.get("resource.workspace.deleted_saved_terminal_early", 0) == expected
+    assert result.metrics.get("bytes.workspace.deleted_saved_terminal_early", 0) == expected * len("checkout")
+    if expected:
+        assert result.deleted_samples[0].reason == "deleted under shortened saved-terminal retention"
