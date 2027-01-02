@@ -11155,6 +11155,7 @@ export interface components {
             nextRunAt?: string | null;
             /** Lastscheduledfor */
             lastScheduledFor?: string | null;
+            lastResult?: components["schemas"]["RecurringWorkflowLastResultModel"] | null;
             /** Lastdispatchstatus */
             lastDispatchStatus?: string | null;
             /** Lastdispatcherror */
@@ -11195,6 +11196,32 @@ export interface components {
              * Format: date-time
              */
             updatedAt: string;
+        };
+        /**
+         * RecurringWorkflowLastResultModel
+         * @description Optional execution projection for one schedule list row.
+         */
+        RecurringWorkflowLastResultModel: {
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /** Workflowid */
+            workflowId?: string | null;
+            /** Endedat */
+            endedAt?: string | null;
+            /** State */
+            state?: string | null;
+            /** Objectiveoutcome */
+            objectiveOutcome?: ("active" | "succeeded" | "failed" | "cancelled" | "idle" | "verification_blocked" | "unknown") | null;
+            /** Completiondisposition */
+            completionDisposition?: "gated_continuation" | null;
+            /**
+             * Newerrungoing
+             * @default false
+             */
+            newerRunGoing: boolean;
         };
         /**
          * RecurringWorkflowRunExecutionModel

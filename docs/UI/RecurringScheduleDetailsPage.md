@@ -118,7 +118,7 @@ The page needs the following schedule data:
 | `name` | Page title and editable schedule name |
 | `description` | Page subtitle and editable description |
 | `category` | Proposed: optional [category](./RecurringSchedulesPage.md#101-categories) that groups the list |
-| `lastResult` | Proposed, for list rows: the newest finished run's workflow ID, end time, state, outcome, and review sets, and whether a newer run is going |
+| `lastResult` | For list rows: the newest finished run's workflow ID, end time, state, outcome and whether a newer run is going. Review sets are proposed. |
 | `enabled` | Active/paused state |
 | `cron` | Cadence configuration |
 | `timezone` | Cadence timezone |

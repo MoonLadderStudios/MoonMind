@@ -1963,10 +1963,14 @@ async def test_static_pages_read_only_their_own_definitions(
             before = len(reads)
             page = await get(**query, **({"cursor": cursor} if cursor else {}))
             request_reads = reads[before:]
-            # A count, the page, and the narrow rows the totals need.
-            assert len(request_reads) == 3
+            # A count, the page, the narrow rows the totals need, and one
+            # last-result projection for the entire page (zero run rows here).
+            assert len(request_reads) == (4 if page["items"] else 3)
+            result_reads = [(columns, n) for columns, n in request_reads if "result_rank" in columns]
+            assert len(result_reads) == int(bool(page["items"]))
+            assert all(n == 0 for _, n in result_reads)
             assert _whole_rows(request_reads) == len(page["items"])
-            narrow = [(columns, n) for columns, n in request_reads if "policy" not in columns]
+            narrow = [(columns, n) for columns, n in request_reads if "policy" not in columns and "result_rank" not in columns]
             assert sorted(n for _, n in narrow) == sorted([1, enabled])
             assert all("target" not in columns for columns, _ in narrow)
             assert page["count"] == len(matching)
@@ -2188,3 +2192,139 @@ async def test_cancelled_list_request_leaves_no_describe_outstanding(
     assert temporal.outstanding == 0
     assert temporal.cancelled == 8
     assert len(temporal.describe_calls) == 8
+
+
+@pytest.mark.asyncio
+async def test_list_reports_latest_finished_execution_and_newer_running_without_per_row_reads(tmp_path):
+    from datetime import timedelta
+    from api_service.db.models import RecurringWorkflowRun, TemporalExecutionRecord
+    from moonmind.statuses.workflow import MoonMindWorkflowState
+    from api_service.db.models import TemporalWorkflowType
+
+    first = _stored_definition(name="First", schedule=False)
+    second = _stored_definition(name="Second", schedule=False)
+    now = datetime(2026, 12, 28, 9, tzinfo=UTC)
+    reads = []
+    async with _stored_schedules(tmp_path, [first, second]) as sessions:
+        async with sessions() as session:
+            for name, delta, state, close, outcome in [
+                ("old", -5, MoonMindWorkflowState.COMPLETED, -4, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("failed", -3, MoonMindWorkflowState.FAILED, -2, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("running", -1, MoonMindWorkflowState.EXECUTING, None, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("skipped", 0, MoonMindWorkflowState.COMPLETED, 0, RecurringWorkflowRunOutcome.SKIPPED),
+            ]:
+                workflow_id = f"mm:{name}"
+                started = now + timedelta(hours=delta)
+                session.add(TemporalExecutionRecord(
+                    workflow_id=workflow_id, run_id=name, namespace="default",
+                    workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+                    state=state, entry="user_workflow", owner_id=_LIST_OWNER,
+                    started_at=started, created_at=started,
+                    closed_at=None if close is None else now + timedelta(hours=close),
+                ))
+                session.add(RecurringWorkflowRun(
+                    definition_id=first.id, scheduled_for=started,
+                    outcome=outcome, temporal_workflow_id=workflow_id,
+                    created_at=started,
+                ))
+            await session.commit()
+        async with _list_api(sessions, _CountingTemporal(), reads=reads) as get:
+            page = await get(limit=50)
+    rows = {row["name"]: row for row in page["items"]}
+    result = rows["First"]["lastResult"]
+    assert result["available"] is True
+    assert result["workflowId"] == "mm:failed"
+    assert result["state"] == "failed"
+    assert _aware(result["endedAt"]) == now - timedelta(hours=2)
+    assert result["newerRunGoing"] is True
+    assert rows["Second"]["lastResult"]["available"] is True
+    assert rows["Second"]["lastResult"]["workflowId"] is None
+    assert sum("result_rank" in columns for columns, _ in reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_last_result_lookup_failure_does_not_hide_schedules(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        RecurringWorkflowsService, "last_results_for_definitions",
+        AsyncMock(side_effect=RuntimeError("lookup unavailable")),
+    )
+    definitions = [_stored_definition(name=f"Schedule {index}", schedule=False) for index in range(3)]
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        response = await get(limit=50)
+    assert response["count"] == 3
+    assert len(response["items"]) == 3
+    assert all(row["lastResult"]["available"] is False for row in response["items"])
+
+
+@pytest.mark.asyncio
+async def test_list_includes_native_schedule_occurrences_without_dispatch_receipts(tmp_path):
+    from datetime import timedelta
+    from api_service.db.models import (
+        RecurringWorkflowRun, TemporalExecutionRecord, TemporalExecutionOwnerType,
+        TemporalWorkflowType,
+    )
+    from moonmind.statuses.workflow import MoonMindWorkflowState
+    from moonmind.workflows.temporal.schedule_mapping import make_scheduled_workflow_id_base
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
+    personal = _stored_definition(name="Personal native")
+    theirs = _stored_definition(name="Foreign native", owner_id="someone-else")
+    system = _stored_definition(name="System native", owner_id=OPERATOR_OWNER_ID)
+    retained = _stored_definition(name="Retained native", owner_id=OPERATOR_OWNER_ID,
+                                  owner_user_id=uuid4())
+    now = datetime(2026, 12, 28, 9, tzinfo=UTC)
+    reads = []
+    async with _stored_schedules(tmp_path, [personal, theirs, system, retained]) as sessions:
+        async with sessions() as session:
+            def occurrence(definition, hour, *, owner=None, owner_type=TemporalExecutionOwnerType.USER,
+                           state=MoonMindWorkflowState.COMPLETED, deferred=False,
+                           memo_definition=None, malformed=False, receipt=None):
+                started = now + timedelta(hours=hour)
+                workflow_id = (
+                    make_scheduled_workflow_id_base(definition.id) + "-" +
+                    (started.isoformat().replace("+00:00", "Z") if not malformed else "not-an-occurrence")
+                )
+                session.add(TemporalExecutionRecord(
+                    workflow_id=workflow_id, run_id=str(uuid4()), namespace="default",
+                    workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+                    state=state, entry="user_workflow", owner_id=owner or definition.owner_id,
+                    owner_type=owner_type, started_at=started, created_at=started,
+                    closed_at=None if state == MoonMindWorkflowState.EXECUTING else started + timedelta(minutes=1),
+                    memo={"definitionId": str(memo_definition or definition.id)},
+                    parameters={"system": {"recurrence": {"definitionId": str(definition.id)}}},
+                    finish_summary_json={"scheduleDisposition": "provider_unavailable"} if deferred else None,
+                ))
+                if receipt is not None:
+                    session.add(RecurringWorkflowRun(
+                        definition_id=definition.id, scheduled_for=started, outcome=receipt,
+                        temporal_workflow_id=workflow_id, created_at=started,
+                    ))
+                return workflow_id
+
+            occurrence(personal, -8, receipt=RecurringWorkflowRunOutcome.ENQUEUED)
+            latest = occurrence(personal, -7, state=MoonMindWorkflowState.FAILED)
+            occurrence(personal, -6, state=MoonMindWorkflowState.EXECUTING)
+            occurrence(personal, -5, deferred=True)
+            occurrence(personal, -4, owner="someone-else")
+            occurrence(personal, -3, memo_definition=theirs.id)
+            occurrence(personal, -2, malformed=True)
+            occurrence(personal, -1, receipt=RecurringWorkflowRunOutcome.DISPATCH_ERROR)
+            occurrence(theirs, 0, memo_definition=personal.id, owner=_LIST_OWNER)
+            system_run = occurrence(system, -1, owner="system", owner_type=TemporalExecutionOwnerType.SYSTEM)
+            retained_run = occurrence(retained, -1, owner=str(retained.owner_user_id))
+            await session.commit()
+
+        async with _list_api(sessions, _CountingTemporal(), reads=reads) as get:
+            rows = {row["name"]: row for row in (await get(limit=50))["items"]}
+        assert set(rows) == {"Personal native"}
+        result = rows["Personal native"]["lastResult"]
+        assert result["workflowId"] == latest
+        assert result["state"] == "failed"
+        assert result["newerRunGoing"] is True
+        assert sum("result_rank" in columns for columns, _ in reads) == 1
+
+        async with _list_api(sessions, _CountingTemporal(), owner_id=OPERATOR_OWNER_ID) as get:
+            operator_rows = {row["name"]: row for row in (await get(limit=50))["items"]}
+        assert set(operator_rows) == {"System native", "Retained native"}
+        assert operator_rows["System native"]["lastResult"]["workflowId"] == system_run
+        assert operator_rows["Retained native"]["lastResult"]["workflowId"] == retained_run

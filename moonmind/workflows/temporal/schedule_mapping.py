@@ -118,13 +118,17 @@ def make_scheduled_workflow_id_base(definition_id: UUID) -> str:
     return f"mm:{definition_id}"
 
 
+# Shared lexical boundary for native occurrence identities; the Python parser
+# additionally validates the timestamp as a calendar date.
+SCHEDULED_WORKFLOW_ID_PATTERN = (
+    r"^mm:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-"
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)$"
+)
+
+
 def scheduled_definition_id(workflow_id: str) -> UUID | None:
     """Recognize only the product scheduler's complete occurrence identity."""
-    match = re.fullmatch(
-        r"mm:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-"
-        r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
-        workflow_id,
-    )
+    match = re.fullmatch(SCHEDULED_WORKFLOW_ID_PATTERN, workflow_id)
     if match is None:
         return None
     try:
@@ -147,5 +151,6 @@ __all__ = [
     "map_catchup_window",
     "map_overlap_policy",
     "scheduled_definition_id",
+    "SCHEDULED_WORKFLOW_ID_PATTERN",
     "scheduled_input_scope",
 ]

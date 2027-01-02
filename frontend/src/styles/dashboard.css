@@ -1910,6 +1910,7 @@ h1 {
 }
 
 .schedules-table-panel .schedules-mobile-filter-entry,
+.schedules-mobile-tools,
 .schedules-mobile-card-list {
   display: none;
 }
@@ -3975,7 +3976,21 @@ tbody tr:hover:where(:not(:disabled, [aria-disabled="true"])) {
   color: rgb(var(--mm-status-danger));
 }
 
+.schedules-actions-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 @media (max-width: 720px) {
+  .schedules-mobile-tools {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
   .schedules-table-panel .schedules-mobile-filter-entry {
     display: inline-flex;
     justify-self: end;

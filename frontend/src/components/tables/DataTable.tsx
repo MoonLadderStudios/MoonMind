@@ -53,7 +53,7 @@ export interface DataTableProps<T> {
   density?: DataTableDensity;
   /** Render a trailing actions cell for each row. */
   rowActions?: (item: T) => React.ReactNode;
-  rowActionsHeader?: string;
+  rowActionsHeader?: React.ReactNode;
   /** Render a responsive stacked-card fallback alongside the table. */
   responsive?: boolean;
   /** Initial sort applied when a sortable column is present. */

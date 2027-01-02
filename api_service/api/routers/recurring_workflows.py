@@ -59,6 +59,22 @@ class RecurringWorkflowActionPermissionsModel(BaseModel):
         default_factory=dict, alias="disabledReasons"
     )
 
+class RecurringWorkflowLastResultModel(BaseModel):
+    """Optional execution projection for one schedule list row."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    available: bool = True
+    workflow_id: str | None = Field(None, alias="workflowId")
+    ended_at: datetime | None = Field(None, alias="endedAt")
+    state: str | None = None
+    objective_outcome: ObjectiveOutcomeValue | None = Field(None, alias="objectiveOutcome")
+    completion_disposition: Literal["gated_continuation"] | None = Field(
+        None, alias="completionDisposition"
+    )
+    newer_run_going: bool = Field(False, alias="newerRunGoing")
+
+
 class RecurringWorkflowDefinitionModel(BaseModel):
     """Serialized recurring schedule definition."""
 
@@ -73,6 +89,7 @@ class RecurringWorkflowDefinitionModel(BaseModel):
     timezone: str = Field(..., alias="timezone")
     next_run_at: Optional[datetime] = Field(None, alias="nextRunAt")
     last_scheduled_for: Optional[datetime] = Field(None, alias="lastScheduledFor")
+    last_result: RecurringWorkflowLastResultModel | None = Field(None, alias="lastResult")
     last_dispatch_status: Optional[str] = Field(None, alias="lastDispatchStatus")
     last_dispatch_error: Optional[str] = Field(None, alias="lastDispatchError")
     provider_readiness_wait: Optional[dict[str, Any]] = Field(None, alias="providerReadinessWait")
@@ -224,6 +241,7 @@ def _serialize_definition(
     definition: RecurringWorkflowDefinition,
     runtime_summary: RecurringScheduleRuntimeSummary | None = None,
     action_permissions: RecurringWorkflowActionPermissionsModel | None = None,
+    last_result: RecurringWorkflowLastResultModel | None = None,
 ) -> RecurringWorkflowDefinitionModel:
     permissions = action_permissions or RecurringWorkflowActionPermissionsModel(
         can_edit=True,
@@ -239,6 +257,7 @@ def _serialize_definition(
         cron=definition.cron,
         timezone=definition.timezone,
         next_run_at=_effective_value(definition, runtime_summary, "next_run_at"),
+        last_result=last_result,
         last_scheduled_for=_effective_value(
             definition, runtime_summary, "last_scheduled_for"
         ),
@@ -764,6 +783,23 @@ async def list_recurring_workflows(
         )
         page_items = await service.definitions_by_id(page_ids)
 
+    try:
+        read_results = await service.last_results_for_definitions(page_items)
+        last_results = {
+            definition_id: RecurringWorkflowLastResultModel(
+                workflow_id=result.workflow_id,
+                ended_at=_utc(result.ended_at),
+                state=result.state,
+                objective_outcome=result.objective_outcome,
+                completion_disposition=result.completion_disposition,
+                newer_run_going=result.newer_run_going,
+            )
+            for definition_id, result in read_results.items()
+        }
+    except Exception:
+        logger.warning("Recurring last result projection unavailable", exc_info=True)
+        last_results = {}
+
     next_offset = offset + page_size
     next_page_token = _cursor_from_offset(next_offset) if next_offset < count else None
     return RecurringWorkflowDefinitionListResponse(
@@ -772,6 +808,9 @@ async def list_recurring_workflows(
                 item,
                 runtime_summary=runtime_summaries.get(item.id),
                 action_permissions=_action_permissions_for_definition(item),
+                last_result=last_results.get(
+                    item.id, RecurringWorkflowLastResultModel(available=False)
+                ),
             )
             for item in page_items
         ],
