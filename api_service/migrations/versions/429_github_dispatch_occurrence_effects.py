@@ -3,8 +3,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision = '428_github_dispatch_effects'
-down_revision = '427_artifact_owner_marks'
+revision = '429_github_dispatch_effects'
+down_revision = '428_schedule_provider_wait'
 branch_labels = None
 depends_on = None
 

@@ -231,3 +231,28 @@ async def test_recurring_launch_metadata_never_loads_provider_profile(monkeypatc
     metadata = await executions._resolve_recurring_runtime_metadata(payload,session=None)
     target = executions._build_recurring_target(payload,runtime_metadata=metadata)
     assert scheduled_dispatch_input(target['initialParameters']).admitted_value() == REQUEST
+
+
+@pytest.mark.asyncio
+async def test_native_dispatch_bypasses_scheduled_provider_readiness(monkeypatch):
+    from unittest.mock import AsyncMock
+    from api_service.api.routers import executions
+    from api_service.services.recurring_workflows_service import RecurringWorkflowsService
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
+    payload = {'workflowType': 'MoonMind.UserWorkflow', 'initialParameters': parameters()}
+    metadata = await executions._resolve_recurring_runtime_metadata(payload, session=None)
+    target = executions._build_recurring_target(payload, runtime_metadata=metadata)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    service = RecurringWorkflowsService(session)
+    definition_id = uuid4()
+    monkeypatch.setattr(service, '_lock_definition_for_update', AsyncMock(return_value=SimpleNamespace(
+        id=definition_id, owner_id=OPERATOR_OWNER_ID, enabled=True, target=target,
+    )))
+    monkeypatch.setattr('api_service.services.recurring_workflows_service.current_owner_id', AsyncMock(return_value=OPERATOR_OWNER_ID))
+    readiness = AsyncMock(side_effect=AssertionError('native dispatch must not inspect a provider'))
+    monkeypatch.setattr(service, '_provider_wait_reason', readiness)
+    assert await service._scheduled_provider_readiness(
+        definition_id=definition_id, scheduled_for=EXPECTED, parameters=target['initialParameters'],
+    ) is None
+    readiness.assert_not_awaited()
