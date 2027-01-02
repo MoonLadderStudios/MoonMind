@@ -36,6 +36,15 @@ const uiInfo = {
 
 let unmount: (() => void) | undefined;
 
+async function showSetupColumns() {
+  await userEvent.click(page.getByRole('button', { name: 'View options' }));
+  const options = page.getByRole('dialog', { name: 'Schedule view options' });
+  for (const label of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
+    await userEvent.click(options.getByRole('checkbox', { name: label }));
+  }
+  await userEvent.click(options.getByRole('button', { name: 'Close' }));
+}
+
 beforeEach(() => {
   document.body.style.margin = '0';
   window.localStorage.clear();
@@ -106,12 +115,23 @@ describe('Recurring layout and navigation', () => {
           expect(getComputedStyle(slab).borderRadius).toBe('0px');
           // Like Workflows, only the header carries a panel fill; the table and
           // rows stay clear so the body shows the page canvas below it.
+          // A previous viewport's pointer can land on a row after resize.
+          // Check the idle row fill after moving into the masthead.
+          await userEvent.hover(page.getByRole('button', { name: 'View options' }));
           expect(getComputedStyle(header).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
           expect(getComputedStyle(table).backgroundColor).toBe('rgba(0, 0, 0, 0)');
           expect(getComputedStyle(table.querySelector('tbody tr:nth-child(2)')!).backgroundColor).toBe('rgba(0, 0, 0, 0)');
-          expect(within(table).getByText('codex-primary')).toBeTruthy();
-          expect(within(table).getByText('gpt-6')).toBeTruthy();
-          expect(within(table).getByText('Tier 2')).toBeTruthy();
+          expect(within(table).queryByText('codex-primary')).toBeNull();
+          expect(within(table).queryByText('gpt-6')).toBeNull();
+          expect(within(table).queryByText('Tier 2')).toBeNull();
+          expect(within(table).getByText('Last result')).toBeTruthy();
+          if (width === 1440) {
+            await showSetupColumns();
+            expect(within(table).getByText('codex-primary')).toBeTruthy();
+            expect(within(table).getByText('gpt-6')).toBeTruthy();
+            expect(within(table).getByText('Tier 2')).toBeTruthy();
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+          }
           slab.scrollLeft = slab.scrollWidth;
           const action = within(table).getByRole('button', { name: 'Pause Nightly repository sweep' });
           expect(action.getBoundingClientRect().right).toBeLessThanOrEqual(width);
@@ -120,7 +140,14 @@ describe('Recurring layout and navigation', () => {
           expect(screen.getByRole('button', { name: 'Filter recurring schedules' })).toBeTruthy();
           const cards = screen.getByRole('list', { name: 'Recurring schedule cards' });
           for (const label of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
-            expect(within(cards).getAllByText(label)).toHaveLength(2);
+            expect(within(cards).queryByText(label)).toBeNull();
+          }
+          if (width === 390) {
+            await showSetupColumns();
+            for (const label of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
+              expect(within(cards).getAllByText(label)).toHaveLength(2);
+            }
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
           }
           for (const card of cards.children) {
             expect(card.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);

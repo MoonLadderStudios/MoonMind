@@ -65,6 +65,10 @@ if command[:1] == ["run"]:
             quality = directory / os.environ.get("MOONMIND_SECURITY_QUALITY_OUTPUT", "artifacts/integration-ci/security-quality") / "sample"
             quality.mkdir(parents=True, exist_ok=True)
             (quality / "native.txt").write_text("actual retained fixture observation")
+        if config.get("write_core_worker", False):
+            core = directory / os.environ["MOONMIND_INTEGRATION_REPORT_PATH"] / "core-worker-upgrade"
+            core.mkdir(parents=True, exist_ok=True)
+            (core / "split-workflow.log").write_text("synthetic worker startup failure")
         raise SystemExit(status)
 
     signal.signal(signal.SIGINT, lambda *_: report(2))
@@ -688,3 +692,33 @@ def test_phase_timings_survive_colon_checkout_export(tmp_path):
     assert [row["phase"] for row in _phase_timings(wrapper)] == [
         "storage-up", "storage-port", "main-pytest", "compose-down"
     ]
+
+
+def test_temporary_checkout_retains_core_worker_diagnostics_on_failure(tmp_path):
+    wrapper = _make_wrapper(tmp_path, tmp_path / "work:checkout")
+    wrapper.env["MOONMIND_AGENT_RUNTIME_STORE"] = str(tmp_path / "agent_jobs")
+    wrapper.env["MOONMIND_HERMETIC_SHARD"] = "1"
+    status, _, _ = wrapper.run(run_status=1, write_core_worker=True)
+    assert status == 1
+    report = wrapper.repo / "artifacts/integration-ci-hermetic-shard-1/core-worker-upgrade"
+    assert (report / "split-workflow.log").read_text() == "synthetic worker startup failure"
+
+
+@pytest.mark.parametrize("report_path", [None, "artifacts/integration-ci-hermetic-shard-1"])
+def test_core_worker_diagnostics_use_owned_report_and_clear_stale_phases(tmp_path, monkeypatch, report_path):
+    from tests.integration.temporal.test_core_worker_upgrade import _diagnostics_dir
+
+    monkeypatch.chdir(tmp_path)
+    if report_path is None:
+        monkeypatch.delenv("MOONMIND_INTEGRATION_REPORT_PATH", raising=False)
+    else:
+        monkeypatch.setenv("MOONMIND_INTEGRATION_REPORT_PATH", report_path)
+    expected = Path(report_path or "artifacts") / "core-worker-upgrade"
+    expected.mkdir(parents=True)
+    (expected / "split-workflow.log").write_text("stale")
+    (expected / "history.json").write_text("stale")
+    (expected / "unrelated.txt").write_text("preserve")
+    assert _diagnostics_dir() == expected
+    assert not (expected / "split-workflow.log").exists()
+    assert not (expected / "history.json").exists()
+    assert (expected / "unrelated.txt").read_text() == "preserve"

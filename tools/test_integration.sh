@@ -104,14 +104,18 @@ cleanup() {
     phase_finish "$cleanup_status"
   fi
   if [[ -n "$TEMP_COMPOSE_PROJECT_DIR" ]]; then
-    local retain_quality_source=0
-    if [[ -d "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/security-quality" ]]; then
-      if ! mkdir -p "$REPORT_DIR/security-quality" || \
-        ! cp -R "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/security-quality/." \
-          "$REPORT_DIR/security-quality/"; then
-        retain_quality_source=1
+    local retain_quality_source=0 report_subdir
+    # Export only the two known journey evidence trees, including partial
+    # worker logs when the first process exits before a receipt exists.
+    for report_subdir in security-quality core-worker-upgrade; do
+      if [[ -d "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/$report_subdir" ]]; then
+        if ! mkdir -p "$REPORT_DIR/$report_subdir" || \
+          ! cp -R "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/$report_subdir/." \
+            "$REPORT_DIR/$report_subdir/"; then
+          retain_quality_source=1
+        fi
       fi
-    fi
+    done
     for report in "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/"*.xml \
       "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/"*.receipt.json \
       "$TEMP_COMPOSE_PROJECT_DIR/$REPORT_PATH/"*.environment.json \

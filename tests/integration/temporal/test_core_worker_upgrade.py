@@ -230,11 +230,24 @@ async def _observe_paused(handle, receipts, phase):
     )
 
 
+def _diagnostics_dir() -> Path:
+    """Keep this journey's evidence in the hermetic row's redacted report."""
+    output = Path(os.environ.get("MOONMIND_INTEGRATION_REPORT_PATH") or "artifacts") / "core-worker-upgrade"
+    output.mkdir(parents=True, exist_ok=True)
+    # A failure before the first worker starts must not upload a later phase
+    # or history from a previous attempt in a reused test checkout.
+    for name in (
+        *(f"split-{fleet}.log" for fleet in FLEETS),
+        "sandbox.log", "core.log", "core-restarted.log", "history.json", "receipt.json",
+    ):
+        (output / name).unlink(missing_ok=True)
+    return output
+
+
 async def test_in_progress_workflow_completes_after_core_upgrade_and_restart(
     tmp_path, monkeypatch,
 ):
-    output = Path("artifacts/core-worker-upgrade")
-    output.mkdir(parents=True, exist_ok=True)
+    output = _diagnostics_dir()
     receipts = []
     report = {
         "status": "failed",
