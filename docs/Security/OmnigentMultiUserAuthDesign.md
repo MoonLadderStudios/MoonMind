@@ -324,6 +324,22 @@ step can be turned against its neighbors without any person intending it.
 | Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. | None is on the hosts' network. The egress proxy passes three API routes. Omnigent is direct. |
 | Other hosts | Hosts cannot reach each other over the network. | All hosts share one open network. |
 
+The staged owner-isolation checks require an enrollment snapshot to
+match its owner's current credential volume and mount path. In login mode,
+sandbox paths and existing-workspace grants must resolve to the admitted
+human owner; container jobs recheck the workspace at launch and reuse
+owner-keyed, label-verified private cache volumes, even for read-only caches.
+Legacy/operator-only behavior remains unchanged for login-off deployments
+except that enrolled non-operator credentials are fenced as well.
+
+Login-mode host launch deliberately refuses the shared Omnigent bridge. This
+is a guard, not a working private network: per-host topology, scoped host and
+runner credentials, service and peer reachability probes, and the two-owner
+checkout/save/restore journey still require verification before sign-in is
+enabled. Other container-job workspace locator kinds fail closed until their
+human ownership can be verified. Neither the synthetic tests nor the existing
+single-owner deployment establish isolation in a live multi-user deployment.
+
 ## Administrators
 
 An administrator is whoever Omnigent marks as admin. MoonMind adds no role of
