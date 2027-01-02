@@ -103,7 +103,9 @@ class GitReferenceCache:
             fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             locked = True
         except (OSError, ValueError):
-            pass
+            # Unavailable, contended or unsafe storage is a private-clone
+            # fallback; never grant a lease without acquiring the lock.
+            locked = False
         try:
             yield locked
         finally:
@@ -123,7 +125,9 @@ class GitReferenceCache:
                         os.utime(path, None, follow_symlinks=False)
                         _LOGGER.info("Workspace reference borrowed: pinned_logical_bytes=%s", size)
                 except (OSError, ValueError):
-                    pass
+                    # An incomplete validation or failed lease-touch cannot
+                    # lend a reference. The caller falls back to a private clone.
+                    available = False
             yield available
 
     def _prune(self, *, incoming: int) -> int:
@@ -170,7 +174,9 @@ class GitReferenceCache:
                             total = self._prune(incoming=incoming)
                             reserved = total + incoming <= _MAX_BYTES
                 except (OSError, ValueError):
-                    pass
+                    # No seed may be created if capacity or tree safety
+                    # could not be established under the exclusive lease.
+                    reserved = False
             yield reserved
 
     def publish_seed(self, *, scope: str, staging: Path) -> int:
@@ -200,8 +206,9 @@ class GitReferenceCache:
                     _tree_bytes(path)
                     shutil.rmtree(path)
                 except (OSError, ValueError):
-                    pass
-
+                    # Best effort: leave an unsafe or unremovable generation
+                    # in place, rather than risk deleting an external path.
+                    return
 
     def prune_idle(self, *, max_entries: int, max_bytes: int | None) -> tuple[int, int]:
         """Evict old generations only under the exclusive cache lease."""
@@ -230,5 +237,7 @@ class GitReferenceCache:
                     count += 1
                     size += entry
             except OSError:
-                pass
+                # A concurrent filesystem fault stops this sweep. Only
+                # successfully removed entries contribute to its receipt.
+                return count, size
         return count, size

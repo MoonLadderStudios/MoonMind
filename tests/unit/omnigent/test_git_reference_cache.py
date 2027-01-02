@@ -117,6 +117,26 @@ def test_malformed_reference_and_expired_generation(tmp_path):
     assert source.is_dir()
 
 
+def test_reference_touch_failure_falls_back_to_private_clone(tmp_path, monkeypatch):
+    source = tmp_path / "origin"
+    make_source(source)
+    cache = GitReferenceCache(tmp_path)
+    seed(cache, source, tmp_path)
+    reference = cache.root / SCOPE
+    original_utime = os.utime
+
+    def unavailable(path, *args, **kwargs):
+        if path == reference:
+            raise OSError("reference metadata unavailable")
+        return original_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", unavailable)
+    with cache.borrow(SCOPE) as available:
+        assert not available
+    # Refusal does not delete the generation or affect independent checkouts.
+    assert reference.is_dir()
+
+
 def test_ten_warm_git_clones_reduce_transfer_but_remain_independent(tmp_path):
     source = tmp_path / "origin"
     stale = make_source(source)
