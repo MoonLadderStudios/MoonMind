@@ -6029,6 +6029,8 @@ export interface components {
              * @description Read-only captured inputs mounted at /inputs/<name>. Declaring the list, even empty, replaces the live /workspace mount with job-owned writable /outputs (where declared outputs resolve) and /tmp.
              */
             inputAttachments?: components["schemas"]["InputAttachment"][] | null;
+            /** @description Explicit regenerable job-owned scratch; optional size limit uses RAM. */
+            disposableScratch?: components["schemas"]["DisposableScratch"] | null;
         };
         /**
          * ContainerJobState
@@ -6924,6 +6926,21 @@ export interface components {
             status: string;
             /** Detail */
             detail?: string | null;
+        };
+        /**
+         * DisposableScratch
+         * @description Explicit attestation that temporary bytes are never durable outputs.
+         */
+        DisposableScratch: {
+            /** Sizemib */
+            sizeMiB?: number | null;
+            /** Workspacepath */
+            workspacePath?: string | null;
+            /**
+             * Regenerable
+             * @constant
+             */
+            regenerable: true;
         };
         /** DocumentSelection */
         DocumentSelection: {

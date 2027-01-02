@@ -14,15 +14,18 @@ workspace resolution refuses it.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import hashlib
 import json
 import os
 import shutil
 import stat
+import subprocess
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -727,3 +730,139 @@ def _remove_tree(path: Path) -> None:
         path.unlink()
     elif path.exists():
         shutil.rmtree(path)
+
+
+def validate_empty_workspace_scratch(workspace: Path, relative: str) -> None:
+    """A nested mount must not shadow any existing or Git-tracked checkout data."""
+    parts = relative.split("/")
+    if not parts or any(
+        part in {"", ".", "..", ".git"} for part in parts
+    ) or relative.startswith("/") or "\\" in relative:
+        raise AttachmentStorageError("invalid scratch mount destination")
+    path = workspace
+    for part in parts:
+        if part.casefold() == ".git":
+            raise AttachmentStorageError("scratch cannot overlay Git data")
+        path = path / part
+        if path.is_symlink() or not path.is_dir():
+            raise AttachmentStorageError(
+                "scratch requires a pre-existing non-link directory"
+            )
+    if any(path.iterdir()):
+        raise AttachmentStorageError("scratch mount destination must be empty")
+    # The Git index can record paths that are missing from an empty working
+    # directory (including a deleted tracked file or an unpopulated submodule).
+    # Use literal pathspecs and fail closed if the index cannot be inspected.
+    git = ("git", "-c", "core.fsmonitor=false", "-C", str(workspace))
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(
+            (*git, "rev-parse", "--show-toplevel"), env=env,
+            capture_output=True, check=True, timeout=10,
+        )
+        if Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() != workspace:
+            raise AttachmentStorageError("scratch checkout identity is ambiguous")
+        tracked = subprocess.run(
+            (*git, "--literal-pathspecs", "ls-files", "-z", "--", relative),
+            env=env, capture_output=True, check=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AttachmentStorageError("scratch checkout index cannot be verified") from exc
+    if tracked.stdout:
+        raise AttachmentStorageError("scratch mount overlaps tracked checkout data")
+    if path.is_symlink() or any(path.iterdir()):
+        raise AttachmentStorageError("scratch mount destination changed")
+
+
+def verify_scratch_owner(storage: JobAttachmentStorage, ownership_token: str) -> None:
+    if (
+        storage.root.is_symlink()
+        or (storage.root / _OWNER).is_symlink()
+        or _owner(storage) != ownership_token
+    ):
+        raise AttachmentStorageError("scratch storage owner cannot be verified")
+
+
+def scratch_allocated_bytes(storage: JobAttachmentStorage) -> int:
+    """Count physical blocks without following links; preserve ambiguous contents."""
+    if not storage.scratch.exists() and not storage.scratch.is_symlink():
+        return 0
+    count = 1
+    allocated = 0
+    device = storage.root.stat().st_dev
+    pending = [storage.scratch]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if info.st_dev != device or os.path.ismount(path):
+            raise AttachmentStorageError("scratch contains a mount boundary")
+        if stat.S_ISDIR(info.st_mode):
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > 200_000:
+                        raise AttachmentStorageError("scratch scan exceeds safe entry limit")
+                    pending.append(Path(entry.path))
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise AttachmentStorageError("scratch contains a linked or unsupported entry")
+        allocated += info.st_blocks * 512
+    return allocated
+
+
+def release_workspace_scratch(
+    storage: JobAttachmentStorage, *, ownership_token: str
+) -> dict[str, int]:
+    """Release only a job-owned external scratch root after terminal evidence."""
+    verify_scratch_owner(storage, ownership_token)
+    if set(child.name for child in storage.root.iterdir()) - {_OWNER, "scratch"}:
+        raise AttachmentStorageError("unexpected entries in dedicated scratch storage")
+    before = shutil.disk_usage(storage.root.parent).free
+    allocated = scratch_allocated_bytes(storage)
+    _remove_tree(storage.scratch)
+    (storage.root / _OWNER).unlink()
+    storage.root.rmdir()
+    return {
+        "allocatedBytesRemoved": allocated,
+        "availableBytesBefore": before,
+        "availableBytesAfter": shutil.disk_usage(storage.root.parent).free,
+    }
+
+
+def _scratch_barrier_path(storage: JobAttachmentStorage) -> Path:
+    return storage.root.parent / ".scratch-barriers" / f"{storage.root.name}.lock"
+
+
+@asynccontextmanager
+async def scratch_locked(storage: JobAttachmentStorage):
+    """Keep one job's launch and release serialized across worker retries."""
+    import fcntl
+
+    barrier = _scratch_barrier_path(storage)
+    barrier.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(barrier, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        for _ in range(100):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.05)
+        else:
+            raise AttachmentStorageError("scratch owner is contended")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def ensure_scratch_open(fd: int) -> None:
+    # Any nonempty or malformed barrier is fail-closed. A stale activity may
+    # still wake after cleanup, but it cannot recreate an already closed root.
+    if os.fstat(fd).st_size:
+        raise AttachmentStorageError("scratch job was already closed")
+
+
+def close_scratch(fd: int) -> None:
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"closed-v1")
+        os.fsync(fd)
