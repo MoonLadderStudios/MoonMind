@@ -1373,6 +1373,20 @@ def _saved_issue_pr_instructions(step: Mapping[str, Any], instructions: str) -> 
             "are verified. Substitute the selected issue in either line.",
             1,
         )
+    # Already-expanded schedules may contain either the original closing
+    # directive or the prior verification-only normalization. Apply the new
+    # dependency policy to both without touching custom/Jira handoffs.
+    instructions = instructions.replace(
+        "including criteria disclosed by a passing verifier. In that case",
+        "including criteria disclosed by a passing verifier, or the issue declares "
+        "completion-only dependencies. In either case",
+        1,
+    ).replace(
+        "only when all required criteria are verified. Substitute the selected issue",
+        "only when all required criteria are verified and no completion-only "
+        "dependency declaration exists. Substitute the selected issue",
+        1,
+    )
     if "The verification and remediation pass is off for this workflow execution" not in instructions:
         return instructions
     return instructions.replace(

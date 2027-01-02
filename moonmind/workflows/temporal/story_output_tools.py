@@ -5993,9 +5993,9 @@ async def check_github_issue_blockers(
     )
     if assessment_failure is not None:
         return assessment_failure
-    # This is the completion gate, not the start gate: it holds acceptance and
-    # closure while a declared completion dependency is still open, even though
-    # selection admits the issue's independently useful implementation work.
+    # This step runs before implementation. Keep completion-only dependencies
+    # visible without treating them as start blockers. The final status and
+    # post-merge boundaries re-read their state before accepting completion.
     completion_lookup = PrerequisiteLookup()
     try:
         blockers = await _resolved_github_blockers(
@@ -6004,7 +6004,7 @@ async def check_github_issue_blockers(
             github_service=github_service_factory(),
             prerequisite_lookup=completion_lookup,
             include_completion=True,
-        ) or list(completion_lookup.completion_dependencies)
+        )
     except ValueError as exc:
         return ToolResult(
             status="FAILED",
@@ -6032,7 +6032,8 @@ async def check_github_issue_blockers(
             "issueRef": issue_ref,
             "decision": "continue",
             "blockingIssues": [],
-            "summary": f"GitHub issue {issue_ref} has no configured blocker evidence.",
+            "completionDependencies": list(completion_lookup.completion_dependencies),
+            "summary": f"GitHub issue {issue_ref} has no start-blocking evidence.",
             **assessment_output,
         },
     )
@@ -7133,13 +7134,19 @@ class _MergedUnverified:
     remaining_evidence: str
     merge_sha: str
     remaining_requirements: tuple[str, ...] = ()
+    # Prerequisites are live GitHub observations, not revision-bound verifier
+    # obligations. Record their current state in the claim summary and read it
+    # again on retry rather than importing it into retained disclosure rows.
+    recheckable_prerequisites: bool = False
     summary = (
         "The pull request merged into the completion target. Unverified criteria "
         "remain, so MoonMind withheld issue completion."
     )
 
 
-def _disclosure_preview(source: str, section: str, merge_sha: str) -> _MergedUnverified:
+def _disclosure_preview(
+    source: str, section: str, merge_sha: str, *, recheckable_prerequisites: bool = False,
+) -> _MergedUnverified:
     # Keep PR prose out of the decision. Redact before truncating so a split
     # credential cannot slip through, and leave the full report on the PR.
     text = " ".join(redact_comment_body(section).split())
@@ -7151,6 +7158,27 @@ def _disclosure_preview(source: str, section: str, merge_sha: str) -> _MergedUnv
     )[:20]
     return _MergedUnverified(
         f"{source}: {text}" if text else f"See {source}.", merge_sha, requirements,
+        recheckable_prerequisites,
+    )
+
+
+async def _github_completion_dependency_requirements(
+    service: GitHubService, *, repository: str, issue: Mapping[str, Any],
+    admitted_workflow_id: str | None = None,
+) -> tuple[str, ...]:
+    """Read current hard and completion-only prerequisites before closure."""
+    lookup = PrerequisiteLookup()
+    try:
+        start = await check_prerequisites(
+            issue=issue, repository=repository, github_service=service,
+            lookup=lookup, include_completion=True,
+            admitted_workflow_id=admitted_workflow_id,
+        )
+    except ValueError as exc:
+        return (f"Prerequisite evidence unavailable: {redact_comment_body(str(exc))[:300]}",)
+    return tuple(
+        f"Prerequisite {entry['repository']}#{entry['number']} must be satisfied before completion."
+        for entry in (*start, *lookup.completion_dependencies)
     )
 
 
@@ -7238,6 +7266,35 @@ async def _validate_post_merge_issue_handoff(
     if marked and disclosure is None:
         section, end, _ = snapshot.partition("<!-- moonmind:unverified:end -->")
         return _disclosure_preview("PR description", section if end else "", merge_commit)
+    # Even a fully verified candidate must not complete a ticket whose declared
+    # prerequisites remain open. Bind any such gap to this exact confirmed merge
+    # so the existing owner-checked native-closure reconciliation can retain it.
+    issue_number = int(issue_ref.rsplit("#", 1)[1])
+    try:
+        read = await service.get_issue(
+            repo=repository, issue_number=issue_number,
+            admitted_workflow_id=admitted_workflow_id,
+        )
+        issue = _mapping(read.get("issue"))
+        if (
+            read.get("ok") is not True or issue.get("number") != issue_number
+            or "body" not in issue or not isinstance(issue["body"], (str, type(None)))
+        ):
+            requirements = ("Current issue prerequisite declarations are unavailable.",)
+        else:
+            requirements = await _github_completion_dependency_requirements(
+                service, repository=repository, issue=issue,
+                admitted_workflow_id=admitted_workflow_id,
+            )
+    except Exception:
+        requirements = ("Current issue prerequisite declarations are unavailable.",)
+    if requirements:
+        return _disclosure_preview(
+            "Current issue prerequisites",
+            "\n".join(f"- {requirement}" for requirement in requirements),
+            merge_commit,
+            recheckable_prerequisites=True,
+        )
     return None
 
 
@@ -7282,10 +7339,12 @@ async def _reconcile_merged_unverified_issue(
             return observed
         # Retain exact names where the authenticated report supplies bullet
         # rows. Sparse/legacy prose still yields a pointer to the full report.
-        remaining = tuple(dict.fromkeys((
-            *prior.remaining_requirements,
-            *(reason.remaining_requirements or (reason.remaining_evidence[:300],)),
-        )))[:20]
+        remaining = prior.remaining_requirements
+        if not reason.recheckable_prerequisites:
+            remaining = tuple(dict.fromkeys((
+                *remaining,
+                *(reason.remaining_requirements or (reason.remaining_evidence[:300],)),
+            )))[:20]
         handoff = replace(
             prior, pr_head=head, next_action="verify", remaining_requirements=remaining,
             verification_summary=(
@@ -9253,6 +9312,24 @@ async def _update_github_issue_status(
             },
         )
     issue = _github_issue_payload(issue_data, repository)
+    if target == "to_closed" and merged_pull_request is None:
+        if (
+            issue_data.get("number") != issue_number or "body" not in issue_data
+            or not isinstance(issue_data["body"], (str, type(None)))
+        ):
+            requirements = ("Current issue prerequisite declarations are unavailable.",)
+        else:
+            requirements = await _github_completion_dependency_requirements(
+                service, repository=repository, issue=issue_data,
+            )
+        if requirements:
+            return ToolResult(status="FAILED", outputs={
+                "issueRef": issue_ref, "decision": "blocked",
+                "reasonCode": "completion_prerequisite_pending",
+                "summary": "Declared prerequisites prevent issue completion.",
+                "remainingRequirements": list(requirements),
+                "remainingEvidence": "; ".join(requirements),
+            })
     current_labels = [str(label) for label in issue.get("labels") or []]
     interpretation = interpret_issue({"state": issue.get("state", "open"), "labels": current_labels})
     # Re-read validated attempt context before mutating: a missing

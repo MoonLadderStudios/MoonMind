@@ -447,16 +447,17 @@ class _LifecycleHttpClient:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         return None
 
-    def _payload(self) -> dict[str, Any]:
+    def _payload(self, url: str) -> dict[str, Any]:
         assert type(self).service is not None
         labels = list(type(self).service.labels)
         if type(self).extra_unrelated_labels:
             labels.extend(type(self).extra_unrelated_labels)
+        repository, _, issue_number = url.split("/repos/", 1)[1].rpartition("/issues/")
         return {
-            "number": 4176,
+            "number": int(issue_number),
             "title": "lifecycle",
             "body": "body",
-            "html_url": "https://github.com/MoonLadderStudios/MoonMind/issues/4176",
+            "html_url": f"https://github.com/{repository}/issues/{issue_number}",
             "state": type(self).service.issue_state,
             "labels": [{"name": label} for label in labels],
         }
@@ -465,14 +466,14 @@ class _LifecycleHttpClient:
         type(self).reads += 1
         if type(self).fail_read_back and type(self).reads > 1:
             raise story_tools.httpx.ReadTimeout("lost", request=story_tools.httpx.Request("GET", url))
-        return _LifecycleFakeHttpResponse(self._payload())
+        return _LifecycleFakeHttpResponse(self._payload(url))
 
     async def patch(self, url: str, **kwargs: Any):
         assert type(self).service is not None
         payload = kwargs.get("json") or {}
         if payload.get("state") == "closed":
             type(self).service.issue_state = "closed"
-        return _LifecycleFakeHttpResponse(self._payload())
+        return _LifecycleFakeHttpResponse(self._payload(url))
 
     async def post(self, url: str, **kwargs: Any):
         type(self).posts.append((url, kwargs))
@@ -1281,6 +1282,35 @@ async def test_close_applies_done_destination(monkeypatch: pytest.MonkeyPatch, c
     assert result.outputs["appliedActions"] == ["add_label:status: done", "remove_label:status: code-review", "close_issue"]
     assert result.outputs["mutationOutcome"] == "applied"
     assert result.outputs["confirmedState"] == "closed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_payload", ["wrong_number", "missing_body"])
+async def test_close_rejects_unbound_prerequisite_evidence(monkeypatch, candidate, invalid_payload):
+    service = _LifecycleFakeService(initial_labels=["status: code-review"])
+    report = _bind_verified_target(service, candidate)
+    _install(monkeypatch, service)
+    original_payload = _LifecycleHttpClient._payload
+
+    def invalid_issue(client, url):
+        payload = original_payload(client, url)
+        if invalid_payload == "wrong_number":
+            payload["number"] = 4176
+        else:
+            del payload["body"]
+        return payload
+
+    monkeypatch.setattr(_LifecycleHttpClient, "_payload", invalid_issue)
+    result = await update_github_issue_status(
+        {"repository": "example/repo", "issueNumber": 1, "verificationPayload": report,
+         "mode": "finalize_after_pr_or_done"},
+        github_service_factory=lambda: service,
+    )
+    assert result.status == "FAILED"
+    assert result.outputs["reasonCode"] == "completion_prerequisite_pending"
+    assert service.issue_state == "open"
+    assert service.labels == ["status: code-review"]
+    assert not service.operations
 
 
 @pytest.mark.asyncio

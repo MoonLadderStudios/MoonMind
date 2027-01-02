@@ -473,6 +473,12 @@ async def test_verified_transition_survives_an_issue_read_failure(
     monkeypatch.setattr(github_project, "_read_issue", read_issue)
     provider.issues[1] = issue(1, state="closed", state_reason="completed")
     service = GitHubService()
+    # The fixture supplies an isolated provider, not an admitted live run.
+    # Route fresh issue reads through that same mocked admitted reader.
+    monkeypatch.setattr(
+        service, "_operation_headers",
+        AsyncMock(return_value=({"Authorization": "Bearer test"}, None)),
+    )
     monkeypatch.setattr(
         service,
         "read_pull_request",
@@ -661,6 +667,10 @@ async def test_late_merge_uses_exact_candidate_and_completion_target(
     assert result["phase"] == "code_review"
     provider.issues[1] = issue(1, state="closed", state_reason="completed")
     service = GitHubService()
+    # This fixture mocks the other admitted repository reads as well. Require
+    # the closure prerequisite reads to carry the same original run identity.
+    issue_headers = AsyncMock(return_value=({"Authorization": "Bearer test"}, None))
+    monkeypatch.setattr(service, "_operation_headers", issue_headers)
     reader = AsyncMock(
         return_value={
             "number": 7,
@@ -691,6 +701,15 @@ async def test_late_merge_uses_exact_candidate_and_completion_target(
     assert pending["reasonCode"] == "project_completion_unverified"
     assert provider.items[0]["column"]["optionId"] == "review"
     disclosure_reader.return_value = ""
+    provider.issues[1]["body"] = "Completion depends on #2."
+    provider.issues[2] = issue(2)
+    pending = await github_project.sync_claim_project(
+        project_store, await project_store.get(receipt.owner), service
+    )
+    assert pending["reasonCode"] == "project_completion_unverified"
+    assert provider.items[0]["column"]["optionId"] == "review"
+    assert issue_headers.await_args.kwargs["admitted_workflow_id"] == "project-run"
+    provider.issues[2]["state"] = "closed"
     result = await github_project.sync_claim_project(
         project_store, await project_store.get(receipt.owner), service
     )

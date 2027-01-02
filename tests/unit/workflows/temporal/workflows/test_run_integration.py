@@ -7624,6 +7624,7 @@ def test_omnigent_publication_handoff_restores_implementation_without_remediatio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("completion_declared", [False, True])
 @pytest.mark.parametrize("unverified, current", [(False, True), (True, True), (True, False)])
 async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_head(
     mock_run_workflow: MoonMindRunWorkflow,
@@ -7631,7 +7632,14 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     unverified_publication_gate,
     unverified: bool,
     current: bool,
+    completion_declared: bool,
 ) -> None:
+    if completion_declared:
+        mock_run_workflow._trusted_issue_context = {
+            "trustedSource": "moonmind.github.get_issue",
+            "issue": {"repository": "MoonLadderStudios/MoonMind", "number": 3815,
+                      "body": "Completion depends on #3814."},
+        }
     if unverified:
         mock_run_workflow._publish_context["moonSpecGate"] = unverified_publication_gate
     monkeypatch.setattr(
@@ -7708,6 +7716,7 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     assert "MoonLadderStudios/MoonMind#3815" in payload["title"]
     if unverified and current:
         assert "Needs a GPU render host" in payload["body"]
+    if (unverified and current) or completion_declared:
         assert "Closes MoonLadderStudios/MoonMind#3815" not in payload["body"]
         assert "fix #17" not in payload["body"]
         assert payload["body"].splitlines()[-1] == "Refs MoonLadderStudios/MoonMind#3815"
