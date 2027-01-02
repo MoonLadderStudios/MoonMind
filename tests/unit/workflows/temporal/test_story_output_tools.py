@@ -6014,17 +6014,28 @@ async def test_post_merge_completion_dependency_is_reread(monkeypatch, dependenc
 
 
 @pytest.mark.asyncio
-async def test_no_diff_verified_candidate_cannot_close_with_open_completion_dependency(monkeypatch):
+@pytest.mark.parametrize(
+    "declaration, dependency_state, hold",
+    [
+        ("Completion depends on #5.", "open", True),
+        ("Completion depends on #5.", "unknown", False),
+        ("Depends on #5.", "open", False),
+    ],
+)
+async def test_verified_no_diff_closure_distinguishes_which_dependency_needs_a_hold(
+    monkeypatch, declaration, dependency_state, hold,
+):
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(story_tools.httpx, "AsyncClient", _FakeHttpClient)
     service = _FakeGitHubService()
+    _fake_issue_entry("acme/repo", 5)["state"] = dependency_state
     original_payload = _fake_issue_payload_for
 
     def payload(repository, number):
         data = original_payload(repository, number)
         if number == 4:
-            data["body"] = "Completion depends on #5."
+            data["body"] = declaration
         return data
 
     monkeypatch.setattr(__import__(__name__, fromlist=["_fake_issue_payload_for"]),
@@ -6052,7 +6063,12 @@ async def test_no_diff_verified_candidate_cannot_close_with_open_completion_depe
     )
     assert result.status == "FAILED"
     assert result.outputs["reasonCode"] == "completion_prerequisite_pending"
-    assert "acme/repo#5" in result.outputs["remainingEvidence"]
+    assert result.outputs["blockedPrerequisite"] is hold
+    if dependency_state == "open":
+        assert "acme/repo#5" in result.outputs["remainingEvidence"]
+        assert "acme/repo#5" in result.outputs["summary"]
+    else:
+        assert "unavailable" in result.outputs["remainingEvidence"]
     assert _fake_issue_entry("acme/repo", 4)["state"] == "open"
     assert service.added_labels == service.removed_labels == []
 
