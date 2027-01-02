@@ -62,6 +62,8 @@ _OPERATION_PERMISSIONS: dict[str, dict[str, str]] = {
     "merge_request": {"pull_requests": "write", "contents": "write"},
     # Issue collaboration: labels, comments, state, and the reads that fence them.
     "issues": {"issues": "write"},
+    # Native occurrence dispatch is deliberately separate from branch writes.
+    "actions_dispatch": {"actions": "write"},
     "projects": {"organization_projects": "write"},
     # Existing security alerts, read only; no alert dismissal or settings.
     # Contents read resolves the assessed revision the alerts are bound to.
@@ -539,6 +541,13 @@ class GitHubAppAdapter:
                 "BOUND_SCOPE_MISMATCH", "provider narrowed installation repositories"
             )
         returned_permissions = response.get("permissions")
+        if payload["permissions"].get("actions") == "write" and (
+            not isinstance(returned_permissions, Mapping)
+            or returned_permissions.get("actions") != "write"
+        ):
+            raise _bound_error(
+                "BOUND_SCOPE_MISMATCH", "provider did not grant Actions write authority"
+            )
         if isinstance(returned_permissions, Mapping):
             requested = set(payload["permissions"].keys())
             returned_names = set(str(name) for name in returned_permissions.keys())

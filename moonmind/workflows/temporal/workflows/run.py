@@ -13660,6 +13660,22 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._update_memo()
         return resolved_plan_ref
 
+    @staticmethod
+    def _is_admitted_native_github_dispatch(parameters: Mapping[str, Any]) -> bool:
+        task = parameters.get("workflow") or parameters.get("task") or {}
+        steps = task.get("steps") if isinstance(task, Mapping) else None
+        if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], Mapping):
+            return False
+        tool = steps[0].get("tool")
+        admissions = parameters.get("repositoryToolAdmissions")
+        return bool(
+            steps[0].get("type") == "tool" and isinstance(tool, Mapping)
+            and (tool.get("id") or tool.get("name")) == "github.dispatch_workflow"
+            and isinstance(admissions, list) and len(admissions) == 1
+            and isinstance(admissions[0], Mapping)
+            and admissions[0].get("tool") == "github.dispatch_workflow"
+        )
+
     async def _fetch_profile_snapshots(self) -> None:
         """Best-effort fetch of provider profile snapshots for all managed runtimes.
 
@@ -13935,7 +13951,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         # Fetch provider profile snapshots so that _build_agent_execution_request
         # can validate plan node profile refs against known profiles.
         if workflow.patched(RUN_FETCH_PROFILE_SNAPSHOTS_PATCH):
-            await self._fetch_profile_snapshots()
+            # The static, admitted native dispatch Tool has no provider-account
+            # work. Avoid even the best-effort profile list activity: a down
+            # model/provider plane must not delay a scheduled HTTP effect.
+            native_dispatch = self._is_admitted_native_github_dispatch(parameters)
+            if not (native_dispatch and workflow.patched("run-native-github-dispatch-no-profile-snapshots-v1")):
+                await self._fetch_profile_snapshots()
 
         # MM-880: compile + persist the versioned ResiliencePolicy envelope
         # before any step executes, so every step execution can be traced to the

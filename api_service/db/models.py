@@ -409,6 +409,11 @@ class RecurringWorkflowRun(Base):
         # a registered waiter has no admission yet.
         DateTime(timezone=True), nullable=True,
     )
+    # Exclusive dispatch intent and any accepted provider run belong to this
+    # occurrence, not the worker, Activity attempt, or model session.
+    github_dispatch_effects: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        mutable_json_dict(), nullable=True,
+    )
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

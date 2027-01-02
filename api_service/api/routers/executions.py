@@ -11666,6 +11666,16 @@ async def _admit_repository_tool_selections(
         selected_connections,
     )
 
+    from moonmind.workflows.skills.github_dispatch import scheduled_dispatch_input
+
+    try:
+        native_dispatch = scheduled_dispatch_input(initial_parameters)
+    except ValueError as exc:
+        raise _invalid_workflow_request(str(exc)) from exc
+    if native_dispatch is not None:
+        raise _invalid_workflow_request(
+            "GitHub Actions dispatch must be submitted as a recurring schedule; Run now supports plan-only testing."
+        )
     selections = selected_connections(initial_parameters)
     if not selections:
         return

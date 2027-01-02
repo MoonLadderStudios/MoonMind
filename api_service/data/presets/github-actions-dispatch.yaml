@@ -1,0 +1,72 @@
+slug: github-actions-dispatch
+title: GitHub Actions dispatch
+description: Schedule one explicit GitHub workflow dispatch without a model. Use Run now in plan-only mode to qualify the receiving workflow first.
+tags:
+- github
+- scheduling
+requiredCapabilities:
+- integration:github
+annotations:
+  workflowPublish:
+    mode: none
+  inputSchema:
+    type: object
+    required: [connectionRef, repository, repositoryId, workflowId, workflowPath, ref, slotTimezone, planOnly]
+    properties:
+      connectionRef:
+        type: string
+        title: Repository connection ID
+      repository:
+        type: string
+        title: GitHub repository (owner/name)
+      repositoryId:
+        type: string
+        title: GitHub repository ID
+        pattern: '^[1-9][0-9]{0,18}$'
+      workflowId:
+        type: string
+        title: GitHub Actions workflow ID
+        pattern: '^[1-9][0-9]{0,18}$'
+      workflowPath:
+        type: string
+        title: GitHub workflow path
+      ref:
+        type: string
+        title: Fixed Git ref
+        default: main
+      slotTimezone:
+        type: string
+        title: Logical slot timezone
+        default: UTC
+      planOnly:
+        type: boolean
+        title: Non-publishing plan-only mode
+        default: true
+      workflowInputs:
+        type: object
+        title: Additional workflow inputs
+        default: {}
+        additionalProperties:
+          anyOf:
+          - type: string
+          - type: boolean
+          - type: integer
+          - type: number
+steps:
+- title: Dispatch admitted GitHub occurrence
+  type: tool
+  instructions: Dispatch the selected static GitHub workflow through its explicitly admitted repository connection. Reconcile uncertain deliveries without repeating the POST.
+  tool:
+    id: github.dispatch_workflow
+    requiredCapabilities:
+    - integration:github
+    inputs:
+      connectionRef: '{{ inputs.connectionRef }}'
+      repository: '{{ inputs.repository }}'
+      repositoryId: '{{ inputs.repositoryId }}'
+      workflowId: '{{ inputs.workflowId }}'
+      workflowPath: '{{ inputs.workflowPath }}'
+      ref: '{{ inputs.ref }}'
+      slotTimezone: '{{ inputs.slotTimezone }}'
+      planOnly: '{{ inputs.planOnly }}'
+      inputs: '{{ inputs.workflowInputs }}'

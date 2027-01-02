@@ -301,6 +301,7 @@ RepositoryOperation = Literal[
     "projects",
     # Read existing code-scanning, Dependabot and secret-scanning alerts.
     "security_read",
+    "actions_dispatch",
 ]
 
 

@@ -968,3 +968,22 @@ async def test_acquire_threads_target_repository_to_issuer() -> None:
             repository="acme/evil",
             **edge,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('granted', ['read', None])
+async def test_dispatch_app_issuer_fails_closed_without_actions_write(granted):
+    from moonmind.auth.bound_acquisition import AcquisitionRequest, BoundAccessError, BoundCredentialAcquirer
+    conn = _app_connection(operations=('actions_dispatch',))
+    snapshot = _snapshot_for_app(conn, operations=('actions_dispatch',), role='collaboration')
+    async def post(*, jwt, payload):
+        assert payload['permissions'] == {'actions':'write'}
+        result = {'token':'fixture', 'expires_at':(datetime.now(timezone.utc)+timedelta(minutes=30)).isoformat(),
+                  'repositories':[{'full_name':'acme/repo'}]}
+        if granted is not None:
+            result['permissions'] = {'actions':granted}
+        return result
+    adapter = _issuing_adapter(http_post=post)
+    acquirer = BoundCredentialAcquirer(revision_reader=_reader(conn=conn), issuer_for=lambda _kind: adapter)
+    with pytest.raises(BoundAccessError, match='Actions write'):
+        await acquirer.acquire(AcquisitionRequest(snapshot=snapshot, execution_owner='fixture:dispatch'))
