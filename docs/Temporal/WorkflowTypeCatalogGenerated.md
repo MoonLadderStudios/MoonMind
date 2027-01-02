@@ -123,6 +123,7 @@ with deterministic workflow code, not Temporal Local Activities.
 | `agent_runtime.send_turn` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.session_status` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_runtime.status` | `agent_runtime` | `mm.activity.agent_runtime` |
+| `agent_runtime.storage_pressure` | `agent_runtime` | `mm.activity.agent_runtime.control` |
 | `agent_runtime.terminate_session` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_skill.build_prompt_index` | `agent_runtime` | `mm.activity.agent_runtime` |
 | `agent_skill.materialize` | `agent_runtime` | `mm.activity.agent_runtime` |

@@ -2238,6 +2238,22 @@ class DockerContainerJobBackend:
                 failure_class=ContainerJobFailureClass.WORKSPACE,
             )
 
+        if request.wait_for_capacity and os.environ.get("MOONMIND_AGENT_RUNTIME_STORE"):
+            from moonmind.workflows.temporal.runtime.docker_storage_maintenance import observe_storage_pressure
+            pressure = observe_storage_pressure()
+            if pressure.critical:
+                # Reattaching an existing owned container is recovery, not
+                # fresh disk-growing work, and must not be held by pressure.
+                ownership = await self._reject_ownership_collision(request, self._name(request))
+                if ownership is None:
+                    return ContainerJobActivityResult(
+                        capacityWait=(
+                            f"Waiting for local storage headroom ({pressure.limiting_filesystem or 'unknown'}); "
+                            f"workspace free bytes={pressure.workspace.free if pressure.workspace else 'unknown'}, "
+                            f"host free bytes={pressure.host.free if pressure.host else 'unknown'}"
+                        )
+                    )
+
         if spec.image_source_ref is not None:
             try:
                 source = self._settings.image_source(spec.image_source_ref)

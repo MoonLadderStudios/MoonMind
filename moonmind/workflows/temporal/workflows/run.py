@@ -15191,14 +15191,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             else None
                         )
                         try:
-                            execution_result = await workflow.execute_activity(
-                                route.activity_type,
-                                execute_payload,
-                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-                                **self._execute_kwargs_for_route(
-                                    route,
-                                    max_attempts_override=max_attempts_override,
-                                ),
+                            execution_result = await self._execute_issue_search_with_storage_gate(
+                                tool_name, route, execute_payload, max_attempts_override
                             )
                             execution_result = (
                                 await self._wait_for_issue_search_capacity(
@@ -18339,6 +18333,55 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # A later attempt that selected an issue supersedes the explanation.
             self._publish_context.pop("issueSearch", None)
 
+    async def _execute_issue_search_with_storage_gate(
+        self, tool_name: str, route: Any, execute_payload: Mapping[str, Any],
+        max_attempts_override: int | None,
+    ) -> Any:
+        invocation = execute_payload.get("invocation_payload")
+        inputs = invocation.get("inputs") if isinstance(invocation, Mapping) else None
+        context = execute_payload.get("context")
+        existing_claim_keys = ("issue", "issueNumber", "issue_number", "attemptId",
+                               "attempt_id", "issue_claim_receipt")
+        if (
+            tool_name == "github.load_issue_preset_brief"
+            and isinstance(inputs, Mapping)
+            and "issueSearch" in inputs
+            and not any(inputs.get(key) for key in existing_claim_keys)
+            and not (isinstance(context, Mapping) and
+                     any(context.get(key) for key in existing_claim_keys))
+            and workflow.patched("run-preclaim-storage-pressure-v1")
+        ):
+            storage_route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                "agent_runtime.storage_pressure"
+            )
+            try:
+                evidence = await workflow.execute_activity(
+                    storage_route.activity_type, {},
+                    **self._execute_kwargs_for_route(storage_route),
+                )
+            except Exception as exc:
+                if self._is_run_cancellation(exc):
+                    raise
+                evidence = {"critical": True, "reasonCode": "storage_observation_unavailable"}
+            if not isinstance(evidence, Mapping) or evidence.get("critical") is not False:
+                return {
+                    "status": "COMPLETED",
+                    "completion_disposition": "idle",
+                    "outputs": {
+                        "reasonCode": "local_storage_pressure",
+                        "disposition": "idle",
+                        "summary": "Waiting for local disk headroom. No issue was claimed.",
+                        "capacityEvidence": {"storagePressure": evidence},
+                    },
+                }
+        return await workflow.execute_activity(
+            route.activity_type, execute_payload,
+            cancellation_type=ActivityCancellationType.TRY_CANCEL,
+            **self._execute_kwargs_for_route(
+                route, max_attempts_override=max_attempts_override,
+            ),
+        )
+
     async def _wait_for_issue_search_capacity(
         self,
         *,
@@ -18389,7 +18432,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._activity_result_status(result) == "COMPLETED"
                 and self._get_from_result(result, "completion_disposition") == "idle"
                 and isinstance(outputs, Mapping)
-                and outputs.get("reasonCode") == "local_capacity_unavailable"
+                and outputs.get("reasonCode") in {"local_capacity_unavailable", "local_storage_pressure"}
                 and not any(
                     outputs.get(key)
                     for key in (
@@ -18420,8 +18463,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         current_result = execution_result
         while capacity_deferred(current_result):
             remaining = deadline - workflow.now()
+            current_outputs = self._get_from_result(current_result, "outputs")
+            storage_wait = current_outputs.get("reasonCode") == "local_storage_pressure"
             if remaining <= timedelta():
-                outputs = dict(self._get_from_result(current_result, "outputs"))
+                if storage_wait:
+                    # There is no claimed issue to fail or charge a retry to.
+                    # A later recurring occurrence can recheck the same search.
+                    wait_context["exhausted"] = True
+                    self._waiting_reason = None
+                    self._set_state(STATE_EXECUTING, summary=current_outputs["summary"])
+                    return current_result
+                outputs = dict(current_outputs)
                 summary = (
                     "Issue search could not start within the 30-minute capacity wait "
                     "budget. No issue was selected or claimed."
@@ -18435,8 +18487,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._update_search_attributes()
                 self._update_memo()
                 return {"status": "FAILED", "outputs": outputs}
-            self._waiting_reason = "provider_profile_slot"
+            self._waiting_reason = "host_capacity" if storage_wait else "provider_profile_slot"
             summary = (
+                current_outputs["summary"] if storage_wait else
                 "Waiting for the selected provider profile's capacity before "
                 "selecting an issue. No issue has been claimed."
             )
@@ -18463,14 +18516,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 f"{execute_payload['idempotency_key']}"
                 f"_capacity_recheck_{wait_context['retryCount']}"
             )
-            current_result = await workflow.execute_activity(
-                route.activity_type,
-                retry_payload,
-                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-                **self._execute_kwargs_for_route(
-                    route,
-                    max_attempts_override=max_attempts_override,
-                ),
+            current_result = await self._execute_issue_search_with_storage_gate(
+                tool_name, route, retry_payload, max_attempts_override,
             )
             outputs = self._get_from_result(current_result, "outputs")
             if isinstance(outputs, Mapping) and outputs.get("capacityEvidence"):

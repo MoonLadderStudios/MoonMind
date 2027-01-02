@@ -1248,6 +1248,41 @@ def test_pass_metrics_report_bytes_by_category_from_existing_estimates(
     assert metrics["bytes.workspace.deleted"] == len("checkout")
     assert metrics["bytes.workspace.budget_exhausted"] == 4096
 
+def test_host_only_pressure_preserves_unsaved_and_active_work(tmp_path):
+    from dataclasses import replace
+
+    root = tmp_path / "agent_jobs"
+    host = tmp_path / "host"
+    host.mkdir()
+    saved = _sandbox_workspace(root, "a" * 24, owner="mm:saved")
+    unsaved = _sandbox_workspace(root, "b" * 24, owner="mm:unsaved")
+    active = _sandbox_workspace(root, "c" * 24, owner="mm:active")
+    _mark_saved(root, "a" * 24, "c" * 24)
+    closures = _Closures({"mm:saved": NOW - timedelta(days=2),
+                          "mm:unsaved": NOW - timedelta(days=2)})
+    disk = _Disk(root, base_percent=40)
+    def probe(path):
+        if path == host:
+            total = 1000 << 30
+            free = (2 if saved.exists() else 60) << 30
+            return DiskUsageSnapshot(total=total, used=total-free, free=free)
+        return disk(path)
+
+    janitor = ManagedRuntimeWorkspaceJanitor(
+        run_store=ManagedRunStore(root / "managed_runs"),
+        session_store=ManagedSessionStore(root / "managed_sessions"),
+        config=replace(_config(root), host_data_path=host),
+        docker_reference_provider=DockerReferenceState,
+        closed_workflow_provider=closures,
+        storage_usage_provider=probe,
+        now=lambda: NOW,
+    )
+    result = janitor.run()
+    assert not saved.exists()
+    assert unsaved.exists() and active.exists()
+    assert result.pressure_evicted_roots == 1
+
+
 
 @pytest.mark.parametrize("marker", ["valid", "missing", "malformed", "stale", "unsaved"])
 def test_normal_retention_requires_current_positive_save(tmp_path: Path, marker: str):

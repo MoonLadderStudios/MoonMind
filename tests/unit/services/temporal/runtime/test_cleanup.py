@@ -1024,3 +1024,13 @@ def test_managed_runtime_cleanup_true_boolean_overrides(value: str) -> None:
 
     assert enabled.enabled is True
     assert dry_run.dry_run is True
+
+
+def test_host_pressure_watermark_is_independent_of_guest_fallback() -> None:
+    high = "MOONMIND_DOCKER_HOST_STORAGE_HIGH_WATERMARK_PERCENT"
+    critical = "MOONMIND_DOCKER_HOST_STORAGE_CRITICAL_WATERMARK_PERCENT"
+    guest = "MOONMIND_DOCKER_STORAGE_CRITICAL_WATERMARK_PERCENT"
+    assert ManagedRuntimeCleanupConfig.from_env({critical: "97", guest: "lots"}).host_critical_watermark_percent == 97
+    for invalid in ("0", "100", "90", "lots"):
+        assert ManagedRuntimeCleanupConfig.from_env({critical: invalid}).host_critical_watermark_percent == 95
+    assert ManagedRuntimeCleanupConfig.from_env({high: "95", critical: "95"}).host_critical_watermark_percent == 95

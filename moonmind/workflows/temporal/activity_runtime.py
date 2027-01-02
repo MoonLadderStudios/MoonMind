@@ -1298,6 +1298,9 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
         "agent_runtime",
         "agent_runtime_reconcile_managed_sessions",
     ),
+    "agent_runtime.storage_pressure": (
+        "agent_runtime", "agent_runtime_storage_pressure",
+    ),
     "agent_runtime.cleanup_managed_runtime_files": (
         "agent_runtime",
         "agent_runtime_cleanup_managed_runtime_files",
@@ -12710,6 +12713,14 @@ class TemporalAgentRuntimeActivities:
                 exc_info=True,
             )
         return summary
+
+    async def agent_runtime_storage_pressure(self, payload: Mapping[str, Any] | None = None, /) -> dict[str, Any]:
+        """Short trusted host-backed storage observation; never takes user paths."""
+        from moonmind.workflows.temporal.runtime.docker_storage_maintenance import observe_storage_pressure
+
+        if payload:
+            raise TemporalActivityRuntimeError("storage observation does not accept overrides")
+        return observe_storage_pressure().to_dict()
 
     async def agent_runtime_cleanup_managed_runtime_files(
         self,

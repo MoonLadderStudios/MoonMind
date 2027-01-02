@@ -512,10 +512,24 @@ anonymous volumes no container references, and unused cache volumes labeled
 `moonmind.cache_owner` expire on every pass, even below the filesystem high
 watermark. Docker Desktop's sparse VM disk can report available capacity while
 the Mac's backing filesystem is full, so that reading must not disable routine
-expiry. Superseded digest-pinned releases are untagged and expire routinely.
+expiry. The trusted worker measures both the workspace filesystem and the
+existing read-only deployment project bind (when configured). Results report
+total and free bytes for both, the limiting filesystem, and an explicit
+unavailable host observation rather than substituting the guest reading.
+Host warning and critical watermarks default to 90% and 95% usage
+(`MOONMIND_DOCKER_HOST_STORAGE_HIGH_WATERMARK_PERCENT` and
+`MOONMIND_DOCKER_HOST_STORAGE_CRITICAL_WATERMARK_PERCENT`). Workspace
+admission uses the existing critical watermark and 10 GiB free floor.
+New issue searches wait before acquiring a claim, new host leases wait before
+launch, and new container jobs wait before image acquisition. Existing lease
+owners, recovery, saves, and maintenance remain eligible. Rechecks use existing
+durable capacity wait boundaries; a search that exhausts its storage wait can
+be tried again at the next occurrence without consuming an issue attempt. Superseded digest-pinned releases are untagged and expire routinely.
 Routine expiry keeps tagged images, because Docker ages an image from its build
-time, not its last use. If usage is still critical once that MoonMind-owned
-waste is gone, the pass removes every other unused image and all unused cache.
+time, not its last use. If workspace usage is still critical once that MoonMind-owned
+waste is gone, the existing escalation removes every other unused image and
+all unused cache. Host-only critical pressure does not introduce blanket
+tagged-image pruning.
 Images the current configuration launches (Host Class images and declared
 container-job image sources) are never pruned, since that only forces a re-pull
 under the same pressure. Docker has no image pin, so a never-started
