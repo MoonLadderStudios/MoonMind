@@ -9588,6 +9588,33 @@ button.workflow-workspace-sidebar-row:active {
   }
 }
 
+
+/* Inventory tables inside Settings have less space than the viewport.
+ * Reuse their existing responsive cards when the actual reading width
+ * (including enlarged text) is too narrow for the comparison table. */
+.omnigent-inventory__table-wrap {
+  container: inventory-table / inline-size;
+}
+
+@container inventory-table (max-width: 45rem) {
+  .data-table-slab[data-responsive="on"] {
+    max-height: none;
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .data-table-slab[data-responsive="on"] .data-table {
+    display: none;
+  }
+
+  .data-table-slab[data-responsive="on"] .data-table-cards {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
 .loading-placeholder {
   --loading-placeholder-row-height: 1rem;
   display: block;

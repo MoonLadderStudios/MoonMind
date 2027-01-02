@@ -206,7 +206,11 @@ describe('Recurring layout and navigation', () => {
     await screen.findByText('Build docs');
     await userEvent.click(page.getByRole('button', { name: 'Skill sidebar filter. No filter applied.' }));
     await userEvent.fill(page.getByRole('searchbox', { name: 'Skill sidebar filter value' }), 'review');
+    // Allow input and React filtering to settle before dismissal.
+    await waitFor(() => expect(screen.queryByText('Build docs')).toBeNull());
     await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Skill sidebar filter value' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Skill sidebar filter: review' })).toBeTruthy();
     expect(screen.queryByText('Build docs')).toBeNull();
     await userEvent.click(page.getByText('Review code', { exact: true }));
     await screen.findByRole('heading', { name: 'Review code', level: 1 });
