@@ -54,11 +54,12 @@ def runtime_resources_install(
     project_dir: Path = typer.Option(
         Path.cwd(), "--project-dir", help="MoonMind deployment project directory."
     ),
+    stage_only: bool = typer.Option(False, "--stage-only", help="Retain the package without selecting it."),
 ) -> None:
     from moonmind.config.runtime_resources_install import install_runtime_resources
 
     try:
-        installed = install_runtime_resources(source, project_dir)
+        installed = install_runtime_resources(source, project_dir, activate=not stage_only)
     except (OSError, ValueError, RuntimeError) as exc:
         from moonmind.config.container_backend_settings import (
             ContainerBackendConfigError,
@@ -78,9 +79,12 @@ def runtime_resources_install(
         )
         raise typer.Exit(code=1) from None
     typer.echo(f"Installed runtime resources: {installed}")
-    typer.echo(
-        "Activate through the standard deployment controller update; ordinary workflows then inherit these resources."
-    )
+    if stage_only:
+        typer.echo("Package staged; the current activation identity was not changed.")
+    else:
+        typer.echo(
+            "Activate through the standard deployment controller update; ordinary workflows then inherit these resources."
+        )
 
 
 def _print_container_job_result(result: ContainerJobResult) -> None:

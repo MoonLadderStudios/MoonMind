@@ -367,7 +367,7 @@ def test_explicit_controller_secret_file_must_exist(tmp_path, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("owned_state", ["record", "container"])
+@pytest.mark.parametrize("owned_state", ["record", "container", "compose-down"])
 def test_unreachable_controller_with_owned_state_keeps_recovery_authority(
     tmp_path, monkeypatch, owned_state
 ):
@@ -375,9 +375,13 @@ def test_unreachable_controller_with_owned_state_keeps_recovery_authority(
     repo.mkdir()
     _install_controller_secret(repo)
     state = repo / "deploy/state/controller"
-    (state / "controller-identity.json").write_text(
-        json.dumps({"project": "moonmind-controller-test", "port": 8472})
-    )
+    identity = {"project": "moonmind-controller-test", "port": 8472}
+    if owned_state == "compose-down":
+        # Compose records the project even if no updates were submitted
+        # between the first successful startup and docker compose down.
+        identity["targetProject"] = identity["project"]
+        (state / "controller-compose.yaml").touch()
+    (state / "controller-identity.json").write_text(json.dumps(identity))
     if owned_state == "record":
         operations = state / "operations"
         operations.mkdir()

@@ -51,6 +51,8 @@ from moonmind.omnigent.workspace_sources import (
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.schemas.workspace_locator_models import SandboxWorkspaceLocator
+from moonmind.security.acting_owner import current_owner_id, workflow_owner_id
+from moonmind.security.operator_admission import login_mode_enabled
 from moonmind.utils.workspace_paths import chown_tree, open_directory
 from moonmind.workflows.temporal.runtime.workspace_locators import (
     SandboxWorkspaceRecord,
@@ -1382,6 +1384,14 @@ class OmnigentWorkspaceMaterializer:
                 "sandbox workspace owner identity is unavailable",
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
+        if login_mode_enabled():
+            await self._verify_human_workspace_owner(owner_workflow_id)
+            root = (self._root / "temporal_sandbox").resolve() / sandbox_locator.workspace_id
+            if root.is_symlink():
+                raise HarnessPlatformError(
+                    "workspace owner root is a symbolic link",
+                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                )
         expected_workspace_id = hashlib.sha256(
             f"{owner_workflow_id}:{owner_step_execution_id}".encode("utf-8")
         ).hexdigest()[:24]
@@ -1393,7 +1403,6 @@ class OmnigentWorkspaceMaterializer:
         )
         record_store = SandboxWorkspaceRecordStore(self._root)
         try:
-            record_store.ensure(owner_record)
             candidate = resolve_sandbox_workspace_locator(
                 sandbox_locator,
                 workspace_root=self._root,
@@ -1403,6 +1412,7 @@ class OmnigentWorkspaceMaterializer:
                 expected_step_execution_id=owner_step_execution_id,
                 must_exist=False,
             )
+            record_store.ensure(owner_record)
         except Exception as exc:
             raise HarnessPlatformError(
                 f"sandbox workspace owner identity cannot be verified: {exc}",
@@ -1534,6 +1544,19 @@ class OmnigentWorkspaceMaterializer:
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
 
+    @staticmethod
+    async def _verify_human_workspace_owner(*workflow_ids: str) -> None:
+        try:
+            actor = await current_owner_id()
+            for workflow_id in workflow_ids:
+                if await workflow_owner_id(workflow_id, require_user=True) != actor:
+                    raise ValueError("workspace belongs to another owner")
+        except Exception as exc:
+            raise HarnessPlatformError(
+                "workspace human owner cannot be verified",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            ) from exc
+
     async def _resolve_granted_workspace(
         self,
         source: CompiledWorkspaceSource,
@@ -1596,6 +1619,16 @@ class OmnigentWorkspaceMaterializer:
                 str(exc),
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             ) from exc
+        if login_mode_enabled():
+            await self._verify_human_workspace_owner(
+                record.workflow_id, target_workflow_id
+            )
+            root = (self._root / "temporal_sandbox").resolve() / grant.workspace_id
+            if root.is_symlink():
+                raise HarnessPlatformError(
+                    "workspace owner root is a symbolic link",
+                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                )
         # Stale generations fail before any filesystem use; the ledger lives
         # beside the owner records, never inside a materialized workspace.
         try:

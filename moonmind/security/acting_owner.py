@@ -23,6 +23,7 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from moonmind.security.resource_owner import (
     OPERATOR_OWNER_ID,
+    names_owner,
     owner_scope,
     recorded_owner_id,
 )
@@ -106,6 +107,7 @@ async def workflow_owner_id(
     workflow_id: str,
     *,
     describe: Callable[[str], Awaitable[Any]] | None = None,
+    require_user: bool = False,
 ) -> str:
     """The owner recorded for a run, or for the nearest recorded run above it.
 
@@ -115,7 +117,9 @@ async def workflow_owner_id(
     another.
 
     An Activity asks Temporal about an unrecorded run. Other code does so only
-    when it passes ``describe``.
+    when it passes ``describe``. Login-mode resource boundaries set
+    ``require_user`` to reject system, unknown and retired-owner records rather
+    than falling back to the deployment operator.
     """
 
     from temporalio import activity
@@ -125,6 +129,21 @@ async def workflow_owner_id(
         TemporalExecutionCanonicalRecord,
         TemporalExecutionRecord,
     )
+
+    def absent() -> str:
+        if require_user:
+            raise CredentialOwnerUnavailableError("run has no recorded human owner")
+        return OPERATOR_OWNER_ID
+
+    async def resolve(session, owner_type, owner_id):
+        if require_user and (
+            str(getattr(owner_type, "value", owner_type) or "").lower() != "user"
+            or not names_owner(str(owner_id))
+            or str(owner_id) == OPERATOR_OWNER_ID
+        ):
+            return absent()
+        owner = await recorded_execution_owner(session, owner_type, owner_id)
+        return absent() if require_user and owner == OPERATOR_OWNER_ID else owner
 
     current = workflow_id.strip()
     in_activity = activity.in_activity()
@@ -136,7 +155,7 @@ async def workflow_owner_id(
     try:
         for _ in range(_MAX_PARENT_DEPTH):
             if not current:
-                return OPERATOR_OWNER_ID
+                return absent()
             async with async_session_maker() as session:
                 record = await session.get(TemporalExecutionCanonicalRecord, current)
                 if record is None and not in_activity:
@@ -146,9 +165,9 @@ async def workflow_owner_id(
                     if record is not None and record.owner_id is None:
                         record = None
                     if record is None and describe is None:
-                        return OPERATOR_OWNER_ID
+                        return absent()
                 if record is not None:
-                    return await recorded_execution_owner(
+                    return await resolve(
                         session, record.owner_type, record.owner_id
                     )
             described = await describe(current)
@@ -157,7 +176,7 @@ async def workflow_owner_id(
                 # A schedule starts its runs without an API record.
                 attributes = getattr(described, "search_attributes", None) or {}
                 async with async_session_maker() as session:
-                    return await recorded_execution_owner(
+                    return await resolve(
                         session,
                         _first(attributes.get("mm_owner_type")),
                         _first(attributes.get("mm_owner_id")),

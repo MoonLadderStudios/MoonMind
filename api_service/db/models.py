@@ -253,6 +253,9 @@ class RecurringWorkflowDefinition(Base):
         String(32), nullable=True
     )
     last_dispatch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_readiness_wait: Mapped[dict[str, Any] | None] = mapped_column(
+        mutable_json_dict(), nullable=True
+    )
     temporal_schedule_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )

@@ -428,12 +428,15 @@ def test_real_manifest_and_cli_sources_are_installable_inputs() -> None:
     assert set(gh["platforms"]) == {"linux/amd64", "linux/arm64"}
     asset_urls = {pin["url"] for pin in gh["platforms"].values()}
     assert len(asset_urls) == 2
-    for asset_url in asset_urls:
-        parsed = urlsplit(asset_url)
+    for platform, pin in gh["platforms"].items():
+        parsed = urlsplit(pin["url"])
         assert parsed.scheme == "https"
-        assert parsed.netloc == "api.github.com"
-        assert parsed.path.startswith("/repos/cli/cli/releases/assets/")
-        assert parsed.path.removeprefix("/repos/cli/cli/releases/assets/").isdigit()
+        assert parsed.netloc == "github.com"
+        arch = platform.removeprefix("linux/")
+        assert parsed.path == (
+            f"/cli/cli/releases/download/v{gh['version']}/"
+            f"gh_{gh['version']}_linux_{arch}.tar.gz"
+        )
         assert not parsed.query and not parsed.fragment
     docker_tool = next(item for item in manifest["tools"] if item["name"] == "docker")
     assert docker_tool["path"] == "bin/moonmind"

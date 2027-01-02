@@ -75,6 +75,7 @@ class RecurringWorkflowDefinitionModel(BaseModel):
     last_scheduled_for: Optional[datetime] = Field(None, alias="lastScheduledFor")
     last_dispatch_status: Optional[str] = Field(None, alias="lastDispatchStatus")
     last_dispatch_error: Optional[str] = Field(None, alias="lastDispatchError")
+    provider_readiness_wait: Optional[dict[str, Any]] = Field(None, alias="providerReadinessWait")
     temporal_schedule_id: Optional[str] = Field(None, alias="temporalScheduleId")
     owner_user_id: Optional[UUID] = Field(None, alias="ownerUserId")
     scope_type: str = Field(..., alias="scopeType")
@@ -247,6 +248,7 @@ def _serialize_definition(
         last_dispatch_error=_effective_value(
             definition, runtime_summary, "last_dispatch_error"
         ),
+        provider_readiness_wait=getattr(definition, "provider_readiness_wait", None),
         temporal_schedule_id=definition.temporal_schedule_id,
         owner_user_id=definition.owner_user_id,
         scope_type=definition.scope_type.value,
@@ -463,7 +465,7 @@ def _definition_state(
         return "paused"
     status_value = _effective_value(definition, runtime_summary, "last_dispatch_status")
     raw = str(status_value or "").lower()
-    return "attention" if "error" in raw or "failed" in raw else "active"
+    return "attention" if raw == "deferred" or "error" in raw or "failed" in raw else "active"
 
 def _definition_state_label(
     definition: RecurringWorkflowDefinition,
@@ -471,6 +473,8 @@ def _definition_state_label(
 ) -> str:
     state = _definition_state(definition, runtime_summary)
     if state == "attention":
+        if _effective_value(definition, runtime_summary, "last_dispatch_status") == "deferred":
+            return "Waiting for provider"
         return "Needs attention"
     return "Active" if state == "active" else "Paused"
 

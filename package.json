@@ -53,7 +53,7 @@
     "eslint-plugin-jsx-a11y-x": "^0.2.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.4.0",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "~4.3.3",
     "jsdom": "^29.0.1",
     "openapi-typescript": "^7.13.0",
     "playwright": "1.61.1",
@@ -68,7 +68,7 @@
     "eslint-plugin-jsx-a11y-x": {
       "minimatch": "^11.0.1"
     },
-    "js-yaml": "^4.3.2"
+    "js-yaml": "~4.3.3"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.7",

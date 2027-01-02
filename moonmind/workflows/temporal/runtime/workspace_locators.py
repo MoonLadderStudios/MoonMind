@@ -454,8 +454,8 @@ class SandboxWorkspaceRecordStore:
         """Record that a verified save holds this workspace's current work.
 
         A missing unsaved marker is not proof of a save, because not every
-        producer records failed saves. Cleanup shortens retention under disk
-        pressure only for workspaces with this positive evidence.
+        producer records failed saves. Cleanup shortens terminal workspace retention only with this
+        positive evidence, including under disk pressure.
         """
 
         self.store_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -489,8 +489,17 @@ class SandboxWorkspaceRecordStore:
         """
 
         try:
-            saved_at = self._saved_marker_path(workspace_id).stat().st_mtime
-        except FileNotFoundError:
+            path = self._saved_marker_path(workspace_id)
+            if (self.store_root / f"{workspace_id}.saved.json").is_symlink() or not path.is_file():
+                return False
+            saved_at = path.stat().st_mtime
+            marker = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(marker, dict) or marker.get("version") != "saved-v1":
+                return False
+            recorded_at = datetime.fromisoformat(marker["recordedAt"])
+            if recorded_at.tzinfo is None or recorded_at.utcoffset() is None:
+                return False
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
             return False
         for path in (
             self._record_path(workspace_id),

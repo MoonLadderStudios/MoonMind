@@ -2096,3 +2096,45 @@ async def test_existing_grant_does_not_authorize_root_ownership_change(
         before.st_uid,
         before.st_gid,
     )
+
+
+@pytest.mark.asyncio
+async def test_login_workspace_grant_must_belong_to_same_human(tmp_path, monkeypatch):
+    from moonmind.security.acting_owner import acting_owner
+    from moonmind.omnigent.host_services import workspace as workspace_module
+
+    alice = "11111111-1111-4111-8111-111111111111"
+    bob = "22222222-2222-4222-8222-222222222222"
+    owners = {"owner-wf": alice, "reader-wf": alice, "intruder-wf": bob}
+
+    async def owner_of(workflow_id, *, require_user):
+        assert require_user
+        return owners[workflow_id]
+
+    monkeypatch.setattr(workspace_module, "login_mode_enabled", lambda: True)
+    monkeypatch.setattr(workspace_module, "workflow_owner_id", owner_of)
+    monkeypatch.setenv("MOONMIND_WORKSPACE_GRANT_SECRET", _TEST_GRANT_SECRET)
+    workspace_id = "owned-ws"
+    _ensure_owned_workspace(tmp_path, workspace_id, owner=("owner-wf", "owner-st"))
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=_never_clone, workspace_root=tmp_path
+    )
+
+    async def materialize(grantee):
+        return await materializer.materialize(
+            _request(
+                _grant_spec(
+                    workspace_id, owner=("owner-wf", "owner-st"),
+                    mode="read_only", grantee=grantee,
+                ),
+                workflow_id=grantee, step_id="reader-st",
+            ),
+            runtime_uid=os.getuid(), runtime_gid=os.getgid(),
+        )
+
+    with acting_owner(bob), pytest.raises(HarnessPlatformError, match="human owner"):
+        await materialize("intruder-wf")
+    with acting_owner(alice):
+        shared = await materialize("reader-wf")
+    assert shared["accessMode"] == "read-only"
+    assert (tmp_path / "temporal_sandbox" / workspace_id / "repo" / "owned.txt").read_text() == "owner content\n"

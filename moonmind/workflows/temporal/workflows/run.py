@@ -310,6 +310,8 @@ from moonmind.workflows.temporal.publish_auto_evidence import (
 )
 from moonmind.workflows.executions.execution_contract import (
     validate_workflow_runtime_targets,
+    workflow_payload_from_parameters,
+    workflow_requires_agent,
 )
 from moonmind.workflows.temporal.recovery_decision import validate_recovery_contract
 from moonmind.workflows.temporal.recovery_manifest import (
@@ -12557,11 +12559,23 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     isinstance(parameters.get("omnigentExecutionPlan"), Mapping)
                     or (parameters.get("assessmentScope") is not None and
                         workflow.patched("run-recurring-assessment-authority-v1"))
+                    or (workflow.patched("run-scheduled-provider-readiness-v1")
+                        and workflow_requires_agent(workflow_payload_from_parameters(parameters), parameters))
                 )
                 and temporal_scheduled_start_time(workflow.info()) is not None
                 and workflow.patched(RUN_SCHEDULED_OCCURRENCE_PLAN_ADMISSION_PATCH)
             ):
-                await self._admit_scheduled_occurrence_plan(parameters)
+                deferred = await self._admit_scheduled_occurrence_plan(parameters)
+                if deferred is not None:
+                    self._publish_context["objectiveOutcome"] = "idle"
+                    self._finish_summary = {"publishContext": dict(self._publish_context), "scheduleDisposition": deferred}
+                    message = f"Scheduled occurrence deferred: {deferred}."
+                    self._close_status = CLOSE_STATUS_COMPLETED
+                    self._set_state(STATE_COMPLETED, summary=message)
+                    await self._record_terminal_state(
+                        state=STATE_COMPLETED, close_status=CLOSE_STATUS_COMPLETED, summary=message
+                    )
+                    return {"status": "deferred", "message": message}
             if self._workflow_patch_enabled("run-recurring-implementation-admission-v1"):
                 await self._await_recurring_implementation_admission(parameters)
             resolved_plan_ref = await self._run_planning_stage(
@@ -13007,7 +13021,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
     async def _admit_scheduled_occurrence_plan(
         self, parameters: dict[str, Any]
-    ) -> None:
+    ) -> str | None:
         """Bind a fresh schedule occurrence to the installed Omnigent runtime.
 
         The schedule action carries the plan compiled when the schedule was
@@ -13021,17 +13035,23 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
             "omnigent.admit_scheduled_occurrence_plan"
         )
+        gate_enabled = workflow.patched("run-scheduled-provider-readiness-v1")
+        scheduled_for = temporal_scheduled_start_time(workflow.info())
         admitted = await workflow.execute_activity(
             "omnigent.admit_scheduled_occurrence_plan",
             {
                 "workflowId": workflow.info().workflow_id,
                 "initialParameters": parameters,
+                **({"scheduledFor": scheduled_for.isoformat()} if gate_enabled and scheduled_for else {}),
             },
             **self._execute_kwargs_for_route(route),
         )
+        if gate_enabled and isinstance(admitted, Mapping) and admitted.get("disposition") == "deferred":
+            return str(admitted.get("reason") or "observation_unavailable")
         self._adopt_admitted_execution_plan(
             parameters, admitted, subject="Scheduled occurrence"
         )
+        return None
 
     async def _admit_step_successor_plan(
         self, parameters: dict[str, Any], *, logical_step_id: str

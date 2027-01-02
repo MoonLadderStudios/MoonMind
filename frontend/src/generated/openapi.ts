@@ -11159,6 +11159,10 @@ export interface components {
             lastDispatchStatus?: string | null;
             /** Lastdispatcherror */
             lastDispatchError?: string | null;
+            /** Providerreadinesswait */
+            providerReadinessWait?: {
+                [key: string]: unknown;
+            } | null;
             /** Temporalscheduleid */
             temporalScheduleId?: string | null;
             /** Owneruserid */
