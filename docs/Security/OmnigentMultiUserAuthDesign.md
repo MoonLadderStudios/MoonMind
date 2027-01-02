@@ -549,3 +549,26 @@ a separate audit product. The default installation path does not change.
 | Login off after adoption | Refused until explicitly returned to a single operator. | The switch defaults to off. | Falling back to a single operator whenever the switch is off. |
 | Administrators reading other people's runs | Allowed and recorded. | Any failure must stay diagnosable. | Denied, with diagnosis from host logs only. |
 | Identity provider | Omnigent accounts, with no MoonMind user table of record. | The single-user conversion retired MoonMind's account system and refuses downgrade. | Restoring MoonMind accounts, or a separate auth proxy in front of both services. |
+
+### Staged account bridge and adoption rehearsal
+
+The account-session bridge forwards a single Omnigent browser session cookie
+to the pinned account API, without machine credentials, shared cookie storage,
+redirects, or a cached administrator role. The upstream account ID and creation
+timestamp identify a durable MoonMind owner incarnation. The transactional
+metadata adoption rehearsal requires the designated first administrator, not
+just any administrator, and records the one-time adoption against the new owner
+while preserving existing history.
+
+This is an implementation foundation only. The sign-in form, cookie login,
+session status and logout endpoints are mounted but refuse all requests until
+the live-readiness gate can be qualified. No live adoption procedure exists. The sign-in capability stays false, and
+an accidental enabled gate refuses admission rather than falling back to the
+shared operator. Metadata adoption refuses existing OAuth volumes and native
+Temporal schedules until their migration is implemented and qualified. The
+upstream scoped-token, two-owner isolation, lifecycle, browser journey, and
+managed activation requirements remain open; no live login may be enabled on
+the strength of the disposable metadata tests. Pending account removal can
+fence the affected owner's new sign-ins in the rehearsal, but the actual
+schedule, workflow, secret and profile cleanup, administrator-cookie deletion
+and upstream reconciliation remain to be implemented with qualified isolation.

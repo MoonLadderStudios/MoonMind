@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 from moonmind.security.operator_admission import (
     OperatorAdmission,
     OperatorAdmissionError,
+    login_mode_enabled,
     resolve_operator_admission,
 )
 
@@ -122,7 +123,9 @@ def _is_direct_backend_peer(client_host: str | None) -> bool:
         return False
     gateway, networks = routes
     try:
-        peer = ipaddress.ip_address((client_host or "").strip().strip("[]").split("%")[0])
+        peer = ipaddress.ip_address(
+            (client_host or "").strip().strip("[]").split("%")[0]
+        )
     except ValueError:
         return True
     if gateway and str(peer) == gateway:
@@ -133,6 +136,11 @@ def _is_direct_backend_peer(client_host: str | None) -> bool:
 async def require_operator(request: Request) -> OperatorAdmission:
     """Strict operator boundary: every operator-facing path resolves here."""
     try:
-        return resolve_operator_admission(**_request_inputs(request))
+        admission = resolve_operator_admission(**_request_inputs(request))
+        # The staged account bridge is not an admission authority yet. Never
+        # let an accidental capability toggle fall back to the shared operator.
+        if login_mode_enabled():
+            raise OperatorAdmissionError("unavailable", "Sign-in is not qualified")
+        return admission
     except OperatorAdmissionError as exc:
         raise _http_exception(exc) from exc
