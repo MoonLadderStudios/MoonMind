@@ -1212,9 +1212,13 @@ describe('Dashboard shared entry', () => {
               nextRunAt: '2026-07-09T09:00:00Z',
               lastDispatchStatus: 'failed',
               lastDispatchError: 'Provider queue rejected the run',
+              providerProfile: 'codex-daily',
               target: {
                 kind: 'queue_task',
-                job: { payload: { repository: 'MoonLadderStudios/MoonMind' } },
+                job: { payload: {
+                  repository: 'MoonLadderStudios/MoonMind',
+                  task: { runtime: { model: 'gpt-6', effort: 'high' } },
+                } },
               },
               policy: {},
             }],
@@ -1233,10 +1237,34 @@ describe('Dashboard shared entry', () => {
     expect(cardList.textContent).toContain('Needs attention');
     expect(cardList.textContent).toContain('Daily at 09:00');
     expect(cardList.textContent).toContain('UTC');
-    expect(cardList.textContent).toContain('Provider Profile');
-    expect(cardList.textContent).toContain('Model');
-    expect(cardList.textContent).toContain('Effort');
-    expect(cardList.textContent).toContain('MoonLadderStudios/MoonMind');
+    expect(cardList.textContent).toContain('Next run');
+    expect(cardList.textContent).toContain('Last result');
+    expect(cardList.textContent).toContain('Unavailable');
+    const setupFacts = [
+      ['Provider Profile', 'codex-daily'],
+      ['Repository', 'MoonLadderStudios/MoonMind'],
+      ['Model', 'gpt-6'],
+      ['Effort', 'high'],
+    ];
+    for (const [label, value] of setupFacts) {
+      expect(within(cardList).queryByText(label, { exact: true })).toBeNull();
+      expect(within(cardList).queryByText(value, { exact: true })).toBeNull();
+    }
+    expect(cardList.querySelector('a')?.getAttribute('href')).toBe('/schedules/schedule-one');
+
+    fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+    const options = screen.getByRole('dialog', { name: 'Schedule view options' });
+    for (const [label] of setupFacts) {
+      const checkbox = within(options).getByRole('checkbox', { name: label }) as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+      fireEvent.click(checkbox);
+    }
+    fireEvent.click(within(options).getByRole('button', { name: 'Close' }));
+
+    for (const [label, value] of setupFacts) {
+      const fact = within(cardList).getByText(label, { exact: true }).closest('div')!;
+      expect(within(fact).getByText(value, { exact: true })).toBeTruthy();
+    }
     expect(cardList.textContent).toContain('Needs attention');
     expect(cardList.querySelector('a')?.getAttribute('href')).toBe('/schedules/schedule-one');
   });
