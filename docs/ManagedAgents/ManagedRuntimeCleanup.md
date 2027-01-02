@@ -350,9 +350,10 @@ budget, until usage is below the watermark and available bytes reach the free
 target, or reports what protected each remaining workspace. Only a verified stopped-boundary save writes
 `<workspace_id>.saved.json`; writable launch or reuse removes it, and later
 owner-record, readiness or claim changes invalidate it. A missing unsaved marker
-proves nothing. Without current save evidence, workspaces keep full retention;
-marker write failure cannot invalidate confirmed saved work. Run/session roots
-keep full retention.
+proves nothing. A canonical terminal sandbox with current, valid saved-v1
+evidence receives the separate saved-terminal retention window. Ordinary
+retention remains for other workspaces and run/session roots. The rescan and
+claims-lock check revalidate save proof and eligibility before early deletion.
 
 ### 6.6 Managed runtime artifact directory
 
@@ -616,7 +617,8 @@ Defaults:
 
 | Resource | Default retention | Reason |
 |---|---:|---|
-| Workspace/session roots | 7 days | Bounds duplicated checkout/build state while keeping recent debugging state. |
+| Saved terminal sandbox workspaces | 3 days | Reclaims saved checkout/build state without waiting for disk pressure. |
+| Other workspace/session roots | 7 days | Keeps recent debugging state without assuming save success. |
 | Artifact directories | 7 days | Keeps a week of completed-workflow troubleshooting data with ownership protection. |
 | Run/session JSON records | Disabled | Records are small and useful for audit/debugging; deletion is opt-in. |
 | Grace window | 1 hour | Avoid racing newly completed runs or just-written records. |
@@ -631,7 +633,8 @@ Environment variables:
 |---|---:|---|
 | `MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED` | `true` | Enables both the retained-state activity and recurring schedule. `false` disables the activity and pauses the schedule. |
 | `MOONMIND_MANAGED_RUNTIME_JANITOR_DRY_RUN` | `false` | When `true`, leaves the schedule active and reports eligible deletes without deleting. |
-| `MOONMIND_MANAGED_RUNTIME_WORKSPACE_RETENTION_DAYS` | `7` | Workspace/session-root retention. |
+| `MOONMIND_MANAGED_RUNTIME_WORKSPACE_RETENTION_DAYS` | `7` | Other workspace/session-root retention. |
+| `MOONMIND_MANAGED_RUNTIME_SAVED_TERMINAL_WORKSPACE_RETENTION_DAYS` | `3` | Retention for terminal sandbox workspaces with current saved-v1 proof; can be increased. |
 | `MOONMIND_MANAGED_RUNTIME_ARTIFACT_RETENTION_DAYS` | `7` | Local managed-runtime artifact retention. |
 | `MOONMIND_MANAGED_RUNTIME_RECORD_RETENTION_DAYS` | unset | Optional run/session JSON record retention; unset means no record deletion. |
 | `MOONMIND_MANAGED_RUNTIME_JANITOR_GRACE_SECONDS` | `3600` | Minimum delay after newest owner activity before deletion. |
@@ -646,7 +649,7 @@ Environment variables:
 
 An installation without explicit janitor settings adopts enabled, non-dry-run cleanup on upgrade. Startup also enables a schedule that was created paused solely under the former default. The first and every later pass remain bounded by the path and optional byte budgets.
 
-Before upgrading, operators may set `MOONMIND_MANAGED_RUNTIME_JANITOR_DRY_RUN=true` to inspect candidates. Operators requiring indefinite local retention must set `MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED=false`. Otherwise, terminal workspaces and eligible local artifact directories older than 7 days may be deleted after startup. Explicit retention settings are preserved. There is no implicit first-run dry run.
+Before upgrading, operators may set `MOONMIND_MANAGED_RUNTIME_JANITOR_DRY_RUN=true` to inspect candidates. Operators requiring indefinite local retention must set `MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED=false`. Otherwise, positively saved terminal sandbox workspaces older than 3 days and other eligible workspaces/artifact directories older than 7 days may be deleted after startup. Check the hourly receipt for `savedTerminalWorkspaceRetentionDays`, `workspaceProtections` (counts by reason), deletion counts, and `availableBytesBefore`/ `availableBytesAfter` (measured across the whole pass, not pressure estimates). Verify protected work remains and worker health before rolling out more widely. Explicit retention settings are preserved. There is no implicit first-run dry run.
 
 ### 8.8 Deletion gates
 
@@ -821,7 +824,7 @@ The implementation should include tests for:
 13. delete path and byte budgets stop a pass cleanly;
 13b. candidates encountered after the delete-path cap do not receive recursive
    size walks;
-14. terminal workspace roots and artifact directories default to seven days of retention;
+14. saved terminal sandboxes default to three days, with other workspace roots and artifact directories retaining seven days;
 15. record deletion is disabled when record retention is unset.
 
 ---
