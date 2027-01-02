@@ -669,6 +669,7 @@ services:
       # retention and deletion policy selected by the startup reconciler.
       - MOONMIND_AGENT_RUNTIME_STORE=${MOONMIND_AGENT_RUNTIME_STORE:-/work/agent_jobs}
       - WORKFLOW_WORKSPACE_ROOT=/work/agent_jobs
+      - MOONMIND_GIT_PACK_REUSE=${MOONMIND_GIT_PACK_REUSE:-0}
       - WORKFLOW_DOCKER_DAEMON_MODE=remote
       # The Omnigent runtime resolves this named volume's authoritative
       # Mountpoint from the selected Docker daemon before creating bind mounts.

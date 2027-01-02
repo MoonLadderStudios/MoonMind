@@ -6,7 +6,7 @@ import hashlib
 import logging
 import os
 from collections.abc import Mapping
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -46,6 +46,7 @@ from moonmind.provider_profiles.claude_configuration import (
     claude_denied_tools_from_handles,
     claude_process_home_from_handles,
 )
+from moonmind.utils.workspace_paths import reserved_workspace_path, reserved_workspace_subpath
 from moonmind.security.egress import omnigent_proxy_env
 from moonmind.security.operator_admission import login_mode_enabled
 
@@ -54,8 +55,30 @@ def docker_attachment_mount(attachment: Mapping[str, Any]) -> str:
     """Render the admitted attachment without inventing a daemon host path."""
 
     kind = str(attachment["kind"])
-    mount = f"type={kind},src={attachment['sourceRef']},dst={attachment['targetPath']}"
+    source = str(attachment["sourceRef"])
     subpath = str(attachment.get("subPath") or "").strip()
+    worker_root = os.getenv("WORKFLOW_WORKSPACE_ROOT") or "/work/agent_jobs"
+    daemon_root = os.getenv("WORKFLOW_WORKSPACE_DAEMON_ROOT", "")
+    workspace_volume = os.getenv("MOONMIND_AGENT_WORKSPACES_VOLUME_NAME", "agent_workspaces")
+    if (
+        (kind == "bind" and (
+            reserved_workspace_path(source, worker_root)
+            or (daemon_root and reserved_workspace_path(source, daemon_root))
+        ))
+        or (kind == "volume" and (
+            reserved_workspace_subpath(subpath)
+            or (source == workspace_volume and (
+                not PurePosixPath(subpath).parts
+                or reserved_workspace_path(Path(worker_root) / subpath, worker_root)
+            ))
+        ))
+    ):
+        raise HarnessPlatformError(
+            "worker service storage cannot be mounted as a workspace",
+            code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+        )
+    mount = f"type={kind},src={source},dst={attachment['targetPath']}"
+
     if subpath:
         if (
             kind != "volume"

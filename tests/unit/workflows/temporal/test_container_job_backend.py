@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import sys
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -2823,3 +2824,71 @@ async def test_login_cache_aliases_share_only_the_same_owners_volume(tmp_path, m
     assert not alice_writer.endswith(",readonly")
     assert alice_reader.endswith(",readonly") and bob_reader.endswith(",readonly")
     assert len(volumes) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("volume", [None, "agent_workspaces"])
+@pytest.mark.parametrize("alias", [False, True])
+async def test_worker_git_reference_namespace_never_is_a_container_job_workspace(
+    tmp_path, monkeypatch, volume, alias
+):
+    from moonmind.workflows.temporal import container_job_backend as module
+
+    monkeypatch.setattr(module, "login_mode_enabled", lambda: False)
+    reserved = tmp_path / ".moonmind-git-references"
+    reserved.mkdir(mode=0o700)
+    selected = reserved
+    if alias:
+        selected = tmp_path / "external-alias"
+        selected.symlink_to(reserved, target_is_directory=True)
+    commands = []
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path, workspace_volume_name=volume,
+        command_runner=_recording_runner(commands),
+    )
+    request = _request(tmp_path, workspaceRef={
+        "kind": "external_state", "artifactRef": selected.name,
+    })
+    with pytest.raises(RuntimeError, match="workspace is unavailable"):
+        await backend.resolve_workspace(request)
+    # A persisted or forged prior resolve receipt is not authority either.
+    request.resolved_workspace_ref = str(selected)
+    if volume:
+        request.resolved_workspace_volume_name = volume
+        request.resolved_workspace_volume_subpath = reserved.name
+    with pytest.raises(RuntimeError, match="workspace is unavailable"):
+        await backend.create_container(request)
+    with pytest.raises(RuntimeError, match="workspace is unavailable"):
+        backend._output_root(request)
+    assert commands == []
+
+
+@pytest.mark.asyncio
+async def test_forged_parent_workspace_receipt_cannot_expose_worker_cache(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal import container_job_backend as module
+    monkeypatch.setattr(module, "login_mode_enabled", lambda: False)
+    (tmp_path/".moonmind-git-references").mkdir()
+    commands = []
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=_recording_runner(commands))
+    request = _request(tmp_path)
+    request.resolved_workspace_ref = str(tmp_path)
+    with pytest.raises(RuntimeError, match="workspace is unavailable"):
+        await backend.create_container(request)
+    assert not commands
+
+
+@pytest.mark.asyncio
+async def test_declared_cache_cannot_mount_whole_workspace_volume(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal import container_job_backend as module
+
+    monkeypatch.setattr(module, "login_mode_enabled", lambda: False)
+    settings = resolve_container_backend_settings(DECLARED_CACHE_SOURCES_ENV)
+    cache = replace(settings.cache_source(PRIMARY_CACHE_REF), volume_name="agent_workspaces")
+    commands = []
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path, workspace_volume_name="agent_workspaces",
+        command_runner=_recording_runner(commands),
+    )
+    with pytest.raises(RuntimeError, match="cannot be exposed as a job cache"):
+        await backend._ensure_cache_volume(cache, request=_request(tmp_path))
+    assert not commands

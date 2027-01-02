@@ -73,3 +73,30 @@ OpenTelemetry counter `moonmind_workspace_locator_legacy_path_usage` with an
 `operation` label whenever checkpoint capture, git-effect classification, or
 recovery/apply consumes a legacy path field; operators use this counter to
 determine when the compatibility window can close.
+
+For optional Git object reuse, set `MOONMIND_GIT_PACK_REUSE=1` on the
+agent-runtime worker. After exact source-read admission and authentication,
+Git borrows a scoped service-owned bare reference during cloning. The remote is
+still contacted with the run's own credential, and only the current remote
+refs and requested pin are checked out. Git dissociates and verifies object
+integrity before the checkout is published. A failed or unavailable reference
+falls back to a fresh private clone. Workspaces and saved work never rely on
+the cache, even when the original host and reference are gone.
+
+The cache is keyed by admitted repository, principal, owner, connection
+revisions, and local volume. Shared read leases permit concurrent clones;
+a nonblocking exclusive lease governs seed publication and eviction. Seeds
+come from a trusted private clone, with no network, credential or hardlinks.
+The logical reference-cache cap is 4 GiB. Idle entries expire after 24 hours during acquisition and the existing
+workspace janitor; a generation also expires after 48 hours even with regular
+use. Live reference readers prevent eviction. The daemon itself holds the shared
+filesystem lease for the bounded clone, so a lost worker cannot release the
+cache's last reader. An image without flock/timeout support uses a private
+clone instead. On filesystems
+supporting Linux copy-on-write and range deduplication, packs with identical
+bytes can share physical extents while retaining independent inodes. On
+unsupported filesystems, dissociation still saves remote transfer but keeps
+private full object copies; no physical storage reduction is claimed there.
+Logs distinguish reference hits, clone duration, seed and pinned logical
+bytes, Git's approximate reported pack transfer (when available), and
+kernel-confirmed physical sharing.

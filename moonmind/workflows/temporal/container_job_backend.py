@@ -50,6 +50,7 @@ from moonmind.config.container_backend_settings import (
 )
 from moonmind.observability.transport import SpoolLogPublisher
 from moonmind.schemas.agent_runtime_models import RunObservabilityEvent
+from moonmind.utils.workspace_paths import reserved_workspace_path
 from moonmind.schemas.container_job_models import (
     INPUT_ATTACHMENTS_TARGET,
     MAX_LOG_PAGE_ENTRIES,
@@ -812,6 +813,10 @@ class DockerContainerJobBackend:
         """
 
         name = cache.volume_name
+        if name == (self._workspace_volume_name or os.getenv(
+            "MOONMIND_AGENT_WORKSPACES_VOLUME_NAME", "agent_workspaces"
+        )):
+            raise RuntimeError("worker workspace volume cannot be exposed as a job cache")
         labels = {
             "moonmind.kind": "container-job-cache",
             "moonmind.cache_ref": cache.cache_ref,
@@ -1328,6 +1333,9 @@ class DockerContainerJobBackend:
                 or not cache.read_only
                 or not selected["readOnly"]
                 or cache.target != selected["target"]
+                or cache.volume_name == (self._workspace_volume_name or os.getenv(
+                    "MOONMIND_AGENT_WORKSPACES_VOLUME_NAME", "agent_workspaces"
+                ))
             ):
                 return readiness_failure("feed_cache_unavailable")
             code, _, _ = await self._runner(("volume", "inspect", cache.volume_name))
@@ -1530,6 +1538,12 @@ class DockerContainerJobBackend:
 
         return self._runner
 
+    def _workspace_path(self, value: str | Path) -> Path:
+        path = Path(value)
+        if reserved_workspace_path(path, self._workspace_root):
+            raise RuntimeError("authorized container-job workspace is unavailable")
+        return path.resolve()
+
     async def resolve_workspace(self, request: ContainerJobActivityRequest):
         locator = request.request.spec.workspace_ref
         if locator is None:
@@ -1577,11 +1591,12 @@ class DockerContainerJobBackend:
                 raise RuntimeError("authorized container-job workspace escapes its authority")
         elif isinstance(locator, ExternalStateLocator):
             safe = re.sub(r"[^A-Za-z0-9_.-]", "_", locator.artifact_ref)
-            workspace = (self._workspace_root / safe).resolve()
+            workspace = self._workspace_path(self._workspace_root / safe)
         else:  # pragma: no cover - discriminated schema prevents this
             raise RuntimeError("unsupported container-job workspace locator")
         if (
             workspace == self._workspace_root
+            or reserved_workspace_path(workspace, self._workspace_root)
             or not workspace.is_relative_to(self._workspace_root)
             # Job-owned attachment storage shares the store but is never a
             # workspace another job could mount.
@@ -3253,6 +3268,10 @@ class DockerContainerJobBackend:
             raise
 
     async def create_container(self, request: ContainerJobActivityRequest):
+        # Persisted resolve evidence does not grant access to a service-owned
+        # namespace. Recheck before any image/network/launch operation.
+        if request.resolved_workspace_ref:
+            self._workspace_path(request.resolved_workspace_ref)
         async with self._assessment_guard(request) as assessment_deadline:
             pass
         spec = request.request.spec
@@ -3353,7 +3372,7 @@ class DockerContainerJobBackend:
                 # Already-running workflows may carry the pre-volume Activity shape.
                 # Reconstruct only deployment-owned metadata at the trusted launch
                 # boundary so those histories use the same daemon-visible mount.
-                workspace = Path(request.resolved_workspace_ref).resolve()
+                workspace = self._workspace_path(request.resolved_workspace_ref)
                 if not workspace.is_relative_to(self._workspace_root):
                     raise RuntimeError("resolved workspace escapes its authority")
                 derived_subpath = workspace.relative_to(self._workspace_root).as_posix()
@@ -3374,7 +3393,7 @@ class DockerContainerJobBackend:
                     raise RuntimeError(
                         "resolved workspace volume is not deployment-authorized"
                     )
-                workspace = Path(request.resolved_workspace_ref).resolve()
+                workspace = self._workspace_path(request.resolved_workspace_ref)
                 if not workspace.is_relative_to(self._workspace_root):
                     raise RuntimeError("resolved workspace escapes its authority")
                 expected_subpath = workspace.relative_to(
@@ -3391,7 +3410,7 @@ class DockerContainerJobBackend:
             else:
                 # Preserve the pre-volume activity shape for already-started runs.
                 workspace_mount = (
-                    f"type=bind,src={request.resolved_workspace_ref},dst=/workspace"
+                    f"type=bind,src={self._workspace_path(request.resolved_workspace_ref)},dst=/workspace"
                 )
             if spec.workspace_read_only:
                 workspace_mount += ",readonly"
@@ -3631,7 +3650,7 @@ class DockerContainerJobBackend:
         storage = self._attachment_storage(request)
         # Source-free jobs have no workspace and capture no workspace paths.
         workspace = (
-            Path(request.resolved_workspace_ref).resolve()
+            self._workspace_path(request.resolved_workspace_ref)
             if request.resolved_workspace_ref
             else None
         )
@@ -3910,7 +3929,7 @@ class DockerContainerJobBackend:
         storage = self._attachment_storage(request)
         if storage is not None:
             return storage.outputs
-        return Path(request.resolved_workspace_ref or "").resolve()
+        return self._workspace_path(request.resolved_workspace_ref or "")
 
     async def _publish_artifact(
         self, request: ContainerJobActivityRequest, name: str, payload: bytes
@@ -4969,7 +4988,7 @@ class DockerContainerJobBackend:
     def _scanner_output_directory(self, request: ContainerJobActivityRequest) -> Path:
         """Admitted output storage is the only writable source-volume submount."""
         validate_scanner_job(request.request.spec)
-        workspace = Path(request.resolved_workspace_ref).resolve()
+        workspace = self._workspace_path(request.resolved_workspace_ref)
         target = workspace
         for part in request.request.spec.repository_scan.output_directory.split("/"):
             target = target / part

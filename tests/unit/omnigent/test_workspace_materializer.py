@@ -1452,3 +1452,167 @@ async def test_historical_remediation_request_materializes_named_evidence_and_re
         assert (workspace / paths['remainingWorkPath']).read_bytes() == payloads['remaining' if separate_remaining_work else 'gate']
         assert (paths['gateResultPath'] != paths['remainingWorkPath']) is separate_remaining_work
         assert (workspace / 'candidate.txt').read_text() == 'uncommitted candidate'
+
+
+@pytest.mark.asyncio
+async def test_materializer_reuses_packs_only_after_private_clone(tmp_path, monkeypatch):
+    from moonmind.omnigent.host_services import git_pack_reuse
+
+    events = []
+
+    class Credentials(_SelectedRepositoryCredentials):
+        async def acquire_repository_use(self, **kwargs):
+            events.append("admitted")
+            acquired = await super().acquire_repository_use(**kwargs)
+            acquired.binding = SimpleNamespace(
+                endpoint="https://github.com", route_id="id:github#123",
+                principal_ref="principal", scope_type="workspace", scope_ref="x",
+                connection_id="connection", policy_revision=1, connection_revision=1,
+                credential_revision=1, role="source_read", operations=("read",),
+            )
+            return acquired
+
+    async def fake_token():
+        return "fixture-token"
+
+    async def actor():
+        return "fixture-owner"
+
+    async def runner(argv, input_bytes=None):
+        if input_bytes:
+            events.append("cloned")
+            local = tmp_path / argv[-3].removeprefix("/work/")
+            local.mkdir(parents=True)
+            (local / "README.md").write_text("private clone")
+            (local / ".git" / "objects").mkdir(parents=True)
+            (local / ".git" / "HEAD").write_text("ref: refs/heads/main")
+        elif "--network" in argv:
+            assert "none" in argv
+            events.append("seeded")
+            seed = tmp_path / argv[-1].removeprefix("/work/")
+            seed.mkdir(mode=0o700)
+            (seed / "objects").mkdir()
+            (seed / "HEAD").write_text("ref: refs/heads/main")
+        return 0, "", ""
+
+    def reuse(reference, checkout):
+        assert events == ["admitted", "cloned", "seeded"]
+        assert (checkout / "README.md").read_text() == "private clone"
+        assert reference.parent == tmp_path / ".moonmind-git-references"
+        assert len(reference.name) == 64
+        events.append("reuse")
+        return git_pack_reuse.PackReuseReceipt()
+
+    monkeypatch.setenv("MOONMIND_GIT_PACK_REUSE", "1")
+    monkeypatch.setattr("moonmind.omnigent.host_services.workspace.current_owner_id", actor)
+    monkeypatch.setattr(git_pack_reuse, "reuse_git_packs", reuse)
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=runner,
+        workspace_root=tmp_path,
+        repository_credential_service=Credentials(fake_token),
+    )
+    await materializer.materialize(
+        _request({
+            "workspaceLocator": {"kind": "sandbox", "workspaceId": _workspace_id(), "relativePath": "repo"},
+            "repository": "owner/repo", "branch": "main",
+        }),
+        plan=object(), runtime_uid=_CONTROLLED_UID, runtime_gid=_CONTROLLED_GID,
+    )
+    assert events == ["admitted", "cloned", "seeded", "reuse"]
+
+
+@pytest.mark.asyncio
+async def test_reference_failure_uses_fresh_private_clone_after_same_admission(tmp_path, monkeypatch):
+    from moonmind.omnigent.host_services import git_pack_reuse, git_reference_cache
+    from contextlib import contextmanager
+
+    events = []
+
+    class Credentials(_SelectedRepositoryCredentials):
+        async def acquire_repository_use(self, **kwargs):
+            events.append("admitted")
+            acquired = await super().acquire_repository_use(**kwargs)
+            acquired.binding = SimpleNamespace(
+                endpoint="https://github.com", route_id="id:github#123",
+                principal_ref="principal", scope_type="workspace", scope_ref="x",
+                connection_id="connection", policy_revision=1, connection_revision=1,
+                credential_revision=1, role="source_read", operations=("read",),
+            )
+            return acquired
+
+    async def token():
+        return "same-fixture-token"
+
+    async def actor():
+        return "owner"
+
+    @contextmanager
+    def borrow(cache, scope):
+        if events == ["admitted"]:
+            events.append("borrow")
+            yield True
+        else:
+            assert events[-1] == "private"
+            yield False
+
+    def discard(cache, scope):
+        events.append("discard")
+
+    async def runner(argv, input_bytes=None):
+        if input_bytes:
+            assert input_bytes == b"same-fixture-token"
+            target = tmp_path / argv[-3].removeprefix("/work/")
+            target.mkdir(parents=True)
+            script = argv[argv.index("-ceu")+1]
+            if "--reference" in script:
+                events.append("failed_reference")
+                (target / "README.md").write_text("do not promote")
+                return 1, "", "broken cache"
+            events.append("private")
+            (target / "README.md").write_text("fresh from origin")
+        return 0, "", ""
+
+    monkeypatch.setenv("MOONMIND_GIT_PACK_REUSE", "1")
+    monkeypatch.setattr("moonmind.omnigent.host_services.workspace.current_owner_id", actor)
+    monkeypatch.setattr(git_reference_cache.GitReferenceCache, "borrow", borrow)
+    monkeypatch.setattr(git_reference_cache.GitReferenceCache, "discard", discard)
+    monkeypatch.setattr(git_pack_reuse, "reuse_git_packs", lambda *args: git_pack_reuse.PackReuseReceipt())
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=runner, workspace_root=tmp_path,
+        repository_credential_service=Credentials(token),
+    )
+    await materializer.materialize(
+        _request({"workspaceLocator": {"kind": "sandbox", "workspaceId": _workspace_id(), "relativePath": "repo"},
+                  "repository": "owner/repo", "branch": "main"}),
+        plan=object(), runtime_uid=_CONTROLLED_UID, runtime_gid=_CONTROLLED_GID,
+    )
+    assert events == ["admitted", "borrow", "failed_reference", "discard", "private"]
+    assert (tmp_path/"temporal_sandbox"/_workspace_id()/"repo"/"README.md").read_text() == "fresh from origin"
+
+
+@pytest.mark.asyncio
+async def test_reference_cache_never_consulted_after_revoked_repository_access(tmp_path, monkeypatch):
+    from moonmind.omnigent.host_services import git_reference_cache
+
+    class Revoked(_SelectedRepositoryCredentials):
+        async def acquire_repository_use(self, **kwargs):
+            raise ValueError("repository access revoked")
+
+    async def no_clone(*args, **kwargs):
+        raise AssertionError("revoked repository must not clone")
+
+    def no_lookup(*args, **kwargs):
+        raise AssertionError("revoked repository must not consult cache")
+
+    monkeypatch.setenv("MOONMIND_GIT_PACK_REUSE", "1")
+    monkeypatch.setattr(git_reference_cache.GitReferenceCache, "borrow", no_lookup)
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=no_clone, workspace_root=tmp_path,
+        repository_credential_service=Revoked(no_clone),
+    )
+    with pytest.raises(ValueError, match="revoked"):
+        await materializer.materialize(
+            _request({"workspaceLocator": {"kind": "sandbox", "workspaceId": _workspace_id(), "relativePath": "repo"},
+                      "repository": "owner/repo", "branch": "main"}),
+            plan=object(), runtime_uid=_CONTROLLED_UID, runtime_gid=_CONTROLLED_GID,
+        )

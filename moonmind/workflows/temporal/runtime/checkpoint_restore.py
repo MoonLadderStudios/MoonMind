@@ -32,7 +32,7 @@ from moonmind.schemas.workspace_locator_models import (
     ManagedWorkspaceLocator,
     SandboxWorkspaceLocator,
 )
-from moonmind.utils.workspace_paths import open_directory, open_regular_file
+from moonmind.utils.workspace_paths import open_directory, open_regular_file, reserved_workspace_path
 from moonmind.workflows.temporal.artifacts import ArtifactAccessContext
 
 from .git_auth import build_github_token_git_environment
@@ -121,7 +121,7 @@ class ManagedCheckpointRestoreService:
             ), locator
         locator = ManagedWorkspaceLocator(runtimeId="codex_cli", agentRunId=req.destination.agent_run_id, relativePath="repo")
         workspace = self.root / req.destination.agent_run_id / "repo"
-        if not workspace.is_relative_to(self.root):
+        if not workspace.is_relative_to(self.root) or reserved_workspace_path(workspace, self.root):
             raise CheckpointRestoreError("CHECKPOINT_DESTINATION_IDENTITY_MISMATCH", "destination escaped managed authority")
         self._check_destination(workspace)
         return workspace, locator

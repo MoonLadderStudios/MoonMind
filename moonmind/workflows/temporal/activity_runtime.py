@@ -144,6 +144,7 @@ from moonmind.utils.logging import (
     redact_sensitive_payload,
     redact_sensitive_text,
 )
+from moonmind.utils.workspace_paths import reserved_workspace_path
 from moonmind.utils.workspace_paths import (
     atomic_write_text,
     open_directory,
@@ -4001,7 +4002,8 @@ class TemporalSandboxActivities:
     ) -> Path:
         workspace = Path(workspace_ref).expanduser().resolve()
         sandbox_root = (self._workspace_root / "temporal_sandbox").resolve()
-        if not workspace.is_relative_to(sandbox_root):
+        if (not workspace.is_relative_to(sandbox_root)
+                or reserved_workspace_path(workspace_ref, self._workspace_root)):
             raise TemporalActivityRuntimeError(
                 f"workspace path escapes sandbox root: {workspace}"
             )
@@ -4019,7 +4021,8 @@ class TemporalSandboxActivities:
                 WORKSPACE_AUTHORITY_MISMATCH, "sandbox workspace identity escapes its authority"
             )
         workspace = (workspace_root / locator.relative_path).resolve()
-        if not workspace.is_relative_to(workspace_root):
+        if (not workspace.is_relative_to(workspace_root)
+                or reserved_workspace_path(workspace, self._workspace_root)):
             raise WorkspaceLocatorResolutionError(
                 WORKSPACE_AUTHORITY_MISMATCH, "sandbox relative path escapes its workspace"
             )

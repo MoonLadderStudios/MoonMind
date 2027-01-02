@@ -20,6 +20,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+from moonmind.omnigent.host_services.git_reference_cache import GitReferenceCache
+from moonmind.utils.workspace_paths import WORKER_RESERVED_WORKSPACE_ROOTS
+
 from moonmind.schemas.agent_runtime_models import (
     ManagedRunRecord,
     TERMINAL_AGENT_RUN_STATES,
@@ -632,6 +635,16 @@ class ManagedRuntimeWorkspaceJanitor:
                     budget=budget,
                 )
             )
+        cache_deleted_paths = cache_deleted_bytes = 0
+        if not self._config.dry_run:
+            remaining_paths = max(0, self._config.max_delete_paths-budget.deleted_paths)
+            maximum = self._config.max_delete_bytes
+            remaining_bytes = None if maximum is None else max(0, maximum-budget.deleted_bytes)
+            cache_deleted_paths, cache_deleted_bytes = GitReferenceCache(
+                self._config.runtime_store_root
+            ).prune_idle(max_entries=remaining_paths, max_bytes=remaining_bytes)
+            budget.deleted_paths += cache_deleted_paths
+            budget.deleted_bytes += cache_deleted_bytes
         storage_pressure = self._relieve_storage_pressure(
             candidates,
             decisions,
@@ -647,7 +660,7 @@ class ManagedRuntimeWorkspaceJanitor:
             )
         )
         available_after = self._available_storage_bytes(errors)
-        return self._summarize(
+        result = self._summarize(
             tuple(decisions),
             scanned_run_records=len(run_records),
             scanned_session_records=len(session_records),
@@ -657,6 +670,13 @@ class ManagedRuntimeWorkspaceJanitor:
             available_bytes_before=available_before,
             available_bytes_after=available_after,
         )
+        if cache_deleted_paths:
+            result = replace(result, metrics={
+                **result.metrics,
+                "resource.git_cache.deleted": cache_deleted_paths,
+                "bytes.git_cache.deleted": cache_deleted_bytes,
+            })
+        return result
 
     def _available_storage_bytes(self, errors: list[str]) -> int | None:
         if self._storage_usage_provider is None:
@@ -1132,6 +1152,7 @@ class ManagedRuntimeWorkspaceJanitor:
                 "managed_sessions",
                 "workspaces",
                 _SANDBOX_STORE,
+                *WORKER_RESERVED_WORKSPACE_ROOTS,
             }
             for path in sorted(child for child in runtime_root.iterdir() if child.is_dir()):
                 if path.name in reserved or path in known_roots:
@@ -1350,6 +1371,7 @@ class ManagedRuntimeWorkspaceJanitor:
                 "managed_runs",
                 "managed_sessions",
                 "workspaces",
+                *WORKER_RESERVED_WORKSPACE_ROOTS,
             }:
                 return runtime_root / relative.parts[0]
         except (OSError, ValueError):

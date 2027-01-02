@@ -1034,3 +1034,43 @@ def test_host_pressure_watermark_is_independent_of_guest_fallback() -> None:
     for invalid in ("0", "100", "90", "lots"):
         assert ManagedRuntimeCleanupConfig.from_env({critical: invalid}).host_critical_watermark_percent == 95
     assert ManagedRuntimeCleanupConfig.from_env({high: "95", critical: "95"}).host_critical_watermark_percent == 95
+
+
+def test_git_cache_idle_cleanup_respects_read_lease_and_dry_run(tmp_path):
+    import time
+
+    from moonmind.omnigent.host_services.git_reference_cache import GitReferenceCache
+
+    root = tmp_path / "agent_jobs"
+    root.mkdir()
+    run_store, session_store = _stores(root)
+    cache = GitReferenceCache(root)
+    cache.root.mkdir(mode=0o700)
+    key = "a" * 64
+    reference = cache.root / key
+    reference.mkdir(mode=0o700)
+    (reference / "objects").mkdir()
+    (reference / "HEAD").write_text("ref: refs/heads/main\n")
+    other = cache.root / ("b"*64)
+    other.mkdir(mode=0o700)
+    (other / "objects").mkdir()
+    (other / "HEAD").write_text("ref: refs/heads/main\n")
+    old = time.time() - 48*3600
+    os.utime(other, (old, old))
+    os.utime(reference, (old, old))
+    report = _janitor(root, run_store, session_store, dry_run=True).run()
+    assert report.scanned_workspace_roots == 0
+    assert reference.exists() and other.exists()
+
+    # Keep an originally fresh borrower active through expiry.
+    os.utime(reference, None)
+    with cache.borrow(key) as available:
+        assert available
+        os.utime(reference, (old, old))
+        report = _janitor(root, run_store, session_store, dry_run=False).run()
+        # The global shared lease blocks all generation deletion.
+        assert reference.exists() and other.exists()
+        assert report.metrics.get("resource.git_cache.deleted", 0) == 0
+    report = _janitor(root, run_store, session_store, dry_run=False).run()
+    assert not reference.exists() and not other.exists()
+    assert report.metrics["resource.git_cache.deleted"] == 2
