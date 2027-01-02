@@ -3,8 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "428_omnigent_account_identity"
-down_revision = "427_artifact_owner_marks"
+revision = "430_omnigent_account_identity"
+down_revision = "429_github_dispatch_effects"
 branch_labels = None
 depends_on = None
 
